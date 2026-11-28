@@ -414,7 +414,8 @@ final class ReceiveHost {
                 // 看不看得清那两个按钮交给用户点一下胶囊。
                 PendingIntent yes = Confirmation.decision(context, session, true);
                 PendingIntent no = Confirmation.decision(context, session, false);
-                LiveCard.invite(context, inviteId(), offer.title(), offer.body(), yes, no);
+                LiveCard.invite(context, inviteId(),
+                        offer.title(), offer.headline(), offer.detail(), yes, no);
             }
             // 三条出口都不通的时候，别让对面等满六十秒。
             //
@@ -492,6 +493,40 @@ final class ReceiveHost {
     // 几十秒，纯属给 SystemUI 加负载。放到 1 秒一次，进度看起来照样是连续的。
     private static final long CARD_EVERY_MS = 1000;
 
+        /**
+         * 收完之后，留给那条轨道把它画满的时间。
+         *
+         * <p># 依据是量出来的（2026-11-28）
+         *
+         * <p>用 `screenrecord` 录一次发送再逐帧量：轨道是**约 30%/s 匀速爬**，不是固定时长的
+         * 补间（0.7 秒从 8% 到 30%，再 0.7 秒到 50%）。所以「等一个动画时长」这个说法本身
+         * 站不住——要等的是「还差多少点 ÷ 30%/s」。
+         *
+         * <p>终态卡**不画轨道**（见 `LiveCard.post` 的 `terminal` 那一支），所以不先等这一段，
+         * 最后一帧就永远不会被人看见——接收侧在 2026-11-28 之前连 100% 那一帧都没投过。
+         *
+         * <p>与发送侧 `SendHost.BAR_PERCENT_PER_SECOND` 同源同值。两处各写一份常量是因为
+         * 它们属于两个类、两条链路，宁可重复一个数字，也不为了「只写一次」把收发的收尾逻辑
+         * 耦到一起。改一处时记得改另一处——两边不一致的表现是「一个方向等够了、另一个没有」。
+         */
+        private static final int BAR_PERCENT_PER_SECOND = 30;
+        private static final long SETTLE_FLOOR_MS = 400;
+        private static final long SETTLE_CEILING_MS = 3500;
+
+        /**
+         * 最后一帧投出去之后等多久再换终态卡。
+         *
+         * @param shown 最后一帧的百分比；{@code -1} 表示从没有过进度帧
+         */
+        private static long settleHoldMs(int shown) {
+            if (shown < 0) {
+                return SETTLE_FLOOR_MS;
+            }
+            int missing = Math.max(0, 100 - shown);
+            long needed = SETTLE_FLOOR_MS + missing * 1000L / BAR_PERCENT_PER_SECOND;
+            return Math.min(needed, SETTLE_CEILING_MS);
+        }
+
         private final Handler main = new Handler(Looper.getMainLooper());
         private long lastCardAt;
 
@@ -540,11 +575,11 @@ final class ReceiveHost {
                     return;
                 }
                 lastCardAt = now;
-                String text = line(done, total);
+                String detail = line(done, total) + " · " + percent + "%";
                 int shown = percent;
-                PendingIntent cancel = cancelAction();
-                main.post(() -> LiveCard.updateWithCancel(context, "正在接收", text, shown,
-                        cancel));
+                // 2026-11-29：不再挂【取消接收】。取消由面板承担，卡片只报告状态。
+                main.post(() -> LiveCard.progress(context, "隔空投送",
+                        "正在接收「" + sender + "」共享的", detail, shown));
             }
         }
 
@@ -629,12 +664,48 @@ final class ReceiveHost {
             settled = true;
             if (cloud) {
                 // 收完不是结束：人还要去打开那份东西。所以这张卡不自己消失，留到人按「完成」。
-                // 第二行和发送完成那张说同一句话的形状：几份、多少字节。这里不写「100%」——
-                // 完成这件事由标题说，而百分比在一张已经画满的轨道旁边是同一个意思说两遍。
                 LiveCard.useCard(inviteId());
-                LiveCard.finishWithActions(context, "接收完成",
-                        published.entries().size() + " 个文件 · " + Explains.bytes(published.bytes()),
-                        openAction(context, published));
+                // 2026-11-28：**先把 100% 那一帧画出来，再换终态卡**。
+                //
+                // 之前这里直接换，于是接收侧永远看不见满格：`progress()` 按 1 秒节流，
+                // 最后一帧多半停在 96%，而终态卡不画轨道（`LiveCard.post` 里 `terminal`
+                // 那一支）——人看到的是「条停在 96%，标题写着接收完成」。发送侧
+                // `SendHost.finished` 早就在等一个动画时长，接收侧没有，这是收发两边
+                // 对不上的那一处。
+                //
+                // 两步都要，缺一不可：
+                // ① 先投一帧 100% 的进度卡（绕过节流），否则等多久都没有东西可等；
+                // ② 等轨道从那一帧爬到 100%，再换成终态。等多久按缺口算，不写死——见
+                //    `settleHoldMs`。收 5.9 MiB 的实测是最后一帧 93%，等约 630 ms 就够；
+                //    而收得很快、最后一帧只到 50% 时，要等约 2 秒。
+                long hold = settleHoldMs(percent);
+                percent = 100;
+                String summary = published.entries().size() + " 个文件 · "
+                        + Explains.bytes(published.bytes());
+                // 卡 id 必须在这里捕获。`LiveCard.sCardId` 是**全局静态**的，而下面那次
+                // `postDelayed` 要等 1.5 秒——这段时间里另一台 iPhone 完全可能开一次接收，
+                // 把 sCardId 改掉。晚到的那次 `finishWithActions` 于是会把「接收完成」画到
+                // 别人那张卡上（或者按那颗卡的 id 去撤）。捕获成 final 局部变量，它认的就是
+                // 自己这一张。
+                int card = inviteId();
+                Runnable finish = () -> {
+                    LiveCard.useCard(card);
+                    LiveCard.finishWithActions(context, "接收完成", summary,
+                            openAction(context, published));
+                };
+                main.post(() -> {
+                    LiveCard.useCard(card);
+                    // 这一帧**仍然挂那颗【取消接收】**，不是偷懒也不是忘了。
+                    //
+                    // `LiveCard.post` 按「按钮行」的形状决定要不要撤卡重投（`rebuilt`）。
+                    // 传 null 会让形状从 stop 变成 live——那张卡就会被撤掉重投，而新通知
+                    // 会把轨道**从 0 重播一遍**入场动画（2026-11-26 22:16 用户实测）。于是
+                    // 这一帧 100% 不但看不到，还会变成「条突然从头开始走」。传同一颗按钮，
+                    // 形状不变，就地更新，轨道从当前画到的位置补间到 100%——这正是要的。
+                    LiveCard.progress(context, "隔空投送",
+                            "正在接收「" + sender + "」共享的", "100% · " + summary, 100);
+                });
+                main.postDelayed(finish, hold);
                 // 收完也想摊开：这张卡上【打开文件】是收尾那一步真正的按钮，而它在摊开的那一面
                 // 才看得见。但摊不摊开不归应用管——应用侧没有这个开关，早先硬撬（Xposed 进
                 // SystemUI 叫插件的 onExpand）会让这张卡在通知中心缺席、并且点空白区域收不

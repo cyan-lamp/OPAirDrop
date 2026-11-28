@@ -150,6 +150,21 @@ final class SendPipeline {
         /** 日志去重：上一次记下来的整体十分位。整件事一条曲线，不是每条流一条。 */
         final java.util.concurrent.atomic.AtomicInteger decile = new java.util.concurrent.atomic.AtomicInteger(-1);
 
+        /**
+         * 这一次投送在线路上发出去的 {@code /Ask} 个数，只在 Rust 侧统计。
+         *
+         * <p>它不参与判定，只回答一个问题：「发送一次，对面手机上问了几次人」。每一次
+         * {@code /Ask} 都意味着一次弹窗，所以这个数与 1 的差就是用户看到的重复弹窗。
+         *
+         * <p># 为什么不在 Java 侧拦 socket
+         *
+         * <p>试过：在 {@code SendPipeline.transfer} 把 {@code getOutputStream()} 包一层嗅探器
+         * 数请求行。**拦不住第二条连接**——Rust 在 {@code dial} 之后重新调
+         * {@code CallObjectMethod(socket, output)} 拿新流（{@code crates/ffi/src/jni.rs} 的
+         * {@code dial}），包在第一条上的那一层就此失效。写在 {@code Client::ask} 里才是唯一
+         * 出口：那是「发一份 offer」这件事本身，绕开它就没有 /Ask。
+         */
+        final java.util.concurrent.atomic.AtomicInteger asks = new java.util.concurrent.atomic.AtomicInteger();
         Flight(int lanes) {
             this.lanes = lanes;
             this.sent = new java.util.concurrent.atomic.AtomicLongArray(lanes);
@@ -165,18 +180,40 @@ final class SendPipeline {
         }
     }
 
-    /** Rust 收尾时给的那张回执。目前只有一个字段有用：实际落地的字节数。 */
+    /** Rust 收尾时给的那张回执。 */
     static final class Report {
+        /** 实际落地的字节数：各车道的 {@code bytes} 相加才是这一次的总量。 */
         long bytes;
+
+        /**
+         * 进程启动以来 Rust 发出过的 {@code /Ask} 总数（{@code asktotal}）。
+         *
+         * <p>单次回执里的 {@code asks} 永远是 1，所以它没有信息量；有用的是这个累计值。
+         * 取法是「这一次的回执」减去「上一次的」，差值就是这一次点击问了几次人。见
+         * {@code crates/ffi/src/send.rs} 的 {@code ASKS_SENT}。
+         *
+         * <p>只有回执里带了这一行才更新；老的回执没有它时保持 {@code -1}（未知）。
+         */
+        long askTotal = -1;
 
         static Report parse(String text) {
             Report report = new Report();
             for (String line : text.split("\n")) {
                 int tab = line.indexOf('\t');
-                if (tab > 0 && line.substring(0, tab).equals("bytes")) {
-                    try {
-                        report.bytes = Long.parseLong(line.substring(tab + 1).trim());
-                    } catch (NumberFormatException notANumber) {
+                if (tab <= 0) {
+                    continue;
+                }
+                String key = line.substring(0, tab);
+                try {
+                    switch (key) {
+                        case "bytes" -> report.bytes = Long.parseLong(line.substring(tab + 1).trim());
+                        case "asktotal" -> report.askTotal = Long.parseLong(line.substring(tab + 1).trim());
+                        default -> {
+                        }
+                    }
+                } catch (NumberFormatException notANumber) {
+                    // 一行的数值坏了不影响其它行；bytes 归零由调用方当「未知」处理。
+                    if (key.equals("bytes")) {
                         report.bytes = 0;
                     }
                 }

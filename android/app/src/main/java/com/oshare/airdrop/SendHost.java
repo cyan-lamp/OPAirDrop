@@ -32,13 +32,76 @@ final class SendHost {
 
     private static final String TAG = "OPAirDropSend";
 
+    /**
+     * 卡片第一行，固定「隔空投送」。
+     *
+     * <p>2026-11-29 由「发送到 XXX」改成固定标题：第一行说的是**这是哪条通道**，第二行才说
+     * 「发给谁」。原来第一行混着两件事，于是在两台设备中间看这张卡的人，要先分辨这是
+     * 「隔空投送」还是别的通知，再去找名字。
+     */
+    private static final String TITLE = "隔空投送";
+
     static final int SUCCESS = 1006;
 
-    /** 成功卡之前留给进度条的时间，见 {@link #finished}：最后一跳很小时用这个。 */
-    private static final long SETTLE_HOLD_MS = 700;
+    /**
+     * 那条轨道每秒能画过多少个百分点。
+     *
+     * <p># 这是量出来的，不是估的
+     *
+     * <p>2026-11-28 16:33 那趟发送（5.1 MiB 照片），用 `screenrecord` 录屏再逐帧切图量：
+     *
+     * ```text
+     * 13.6s  文字 88%   条 ~2%
+     * 13.7s  文字 100%  条 ~8%
+     * 14.2s  文字 100%  条 ~30%
+     * 14.9s  文字 100%  条 ~50%
+     * ```
+     *
+     * 0.7 秒从 8% 爬到 30%（31%/s），再 0.7 秒到 50%（29%/s）——**匀速，约 30%/s**。
+     *
+     * <p>这条数据推翻了此前两个说法，两个都记在这里免得再犯：
+     *
+     * <p>① **不存在「1.5 秒的补间动画」**。若是固定时长补间，8%→100% 该在 1.5 秒内走完；
+     * 实测 1.2 秒才走到 50%，全走完要约 **3 秒**。所以「节拍必须大于动画时长」这个前提本来
+     * 就是错的，`CARD_EVERY_MS` 调到 1600 并没有对症。
+     *
+     * <p>② **节拍不是瓶颈**。这一趟我们只投了 0%、88%、100% 三帧，投得再密也改变不了
+     * 「系统用 3 秒画完、传输只用 0.4 秒」这个比例。把节拍改到 100 ms 只会更糟：每一帧都
+     * 让轨道从当前位置重新起跑，欠的更多。
+     *
+     * <p>真正错配的是两个数量级：**传输 0.4 秒，画条 3 秒**。所以能做的只有一件事——收尾时
+     * 按「还差多少点」等够它爬完，见 {@link #settleHoldMs}。
+     */
+    private static final int BAR_PERCENT_PER_SECOND = 30;
 
-    /** 最后一跳跨满 100 个百分点时给多久。 */
-    private static final long MAX_SETTLE_HOLD_MS = 1500;
+    /** 收尾停顿的下限：差得再少也给一点，免得终态卡紧贴最后一帧闪进来。 */
+    private static final long SETTLE_FLOOR_MS = 400;
+
+    /** 收尾停顿的上限：一条 4 GB 的视频不该让完成卡等半分钟。 */
+    private static final long SETTLE_CEILING_MS = 3500;
+
+    /**
+     * 最后一帧投出去之后，等多久再换成终态卡。
+     *
+     * <p>要等的是「轨道把还欠的那一段爬完」。终态卡**不画轨道**（`LiveCard.post` 的
+     * `terminal` 那一支），所以等不够就等于把一条停在半路的条直接抹掉——用户 2026-11-26
+     * 报的「传到 2/3 就显示发送完成」正是这个。
+     *
+     * <p>按实测速度线性算，而不是给一个固定值：小文件最后一帧从 0% 直接到 100%，要等满
+     * 3.3 秒；20 MB 的文件最后一帧已经到 90% 多，只差几点的几百毫秒就够。固定值对前者太短、
+     * 对后者太长，两头都错。
+     *
+     * @param shown 最后一次真正投到卡上的百分比（{@code -1} 表示还没有过进度帧）
+     */
+    private static long settleHoldMs(int shown) {
+        if (shown < 0) {
+            return SETTLE_FLOOR_MS;
+        }
+        int missing = Math.max(0, 100 - shown);
+        long needed = SETTLE_FLOOR_MS
+                + missing * 1000L / BAR_PERCENT_PER_SECOND;
+        return Math.min(needed, SETTLE_CEILING_MS);
+    }
     static final int REFUSED = 1008;
     static final int CANCELLED = 1009;
     static final int TIMEOUT = 1010;
@@ -72,15 +135,21 @@ final class SendHost {
     private static Canceller canceller;
 
     /**
-     * 把上一次发送原样再发一遍的那段动作。
+     * 最后一次**真正投到卡上**的百分比。
      *
-     * <p>存在这里而不是只留在页面里，是因为卡上的【重试】会去叫一次发送页——而那时页面可能
-     * 已经被系统回收、又刚被这条 intent 建起来。这件事的答案（发给谁、发哪几个文件）在发送
-     * 那一次就定了，和页面活不活着无关，所以它跟着这个类走。
+     * <p>与 {@link #lastPercent} 不是一回事，这个区别是真机日志抓出来的：
      *
-     * <p>{@code null} 是「没有可重来的」：进程被系统杀掉之后就是这样，那时卡上不该挂着【重试】。
+     * <pre>
+     * 19:21:00.190  live card: 发送到 … 76%    ← 真正投出去的那一帧
+     * 19:21:00.682  live card: 发送到 … 100%   ← 也是真正投出去的
+     * 19:21:01.235  settling for 400 ms (last frame 100%)
+     * </pre>
+     *
+     * <p>`lastPercent` 是「最后一次**听说**的百分比」，哪怕那一帧因为节流没投出去它也会更新。
+     * 拿它算缺口，只要文字先到 100%，缺口永远是 0，收尾就只等一个地板值（400 ms）——条还停在
+     * 半路就被终态卡抹掉了。要等的是「屏上那条画到哪了」，所以只能记真正投出去的那一帧。
      */
-    private static Runnable replay;
+    private static int shownPercent = -1;
 
     /**
      * 最后一次说出去的百分比。失败卡把轨道停在它上面，见 {@link LiveCard#failedWithActions}。
@@ -96,18 +165,28 @@ final class SendHost {
      * 起跳，越落越远。2026-11-26 23:42 用户实测「传到 2/3 就发送完了，完成后很快加速滑到
      * 100%」——数字一直是对的（日志里已经报到 100%），落后的是那条被反复重启的动画。
      *
-     * <p>1200ms：系统那条动画比想象的黏——每 450ms 投一次时它仍然追不上，传输结束才
-     * 滑到底（2026-11-27 00:02 用户实测「还是不行」）。间隔必须大于动画时长，这个数值是
-     * 按「动画最长一秒多」定的。
+     * <p>2026-11-28 用户定版：**保留真实进度条，接受它落后文字约 1.5 秒**。因此这里只剩一件
+     * 事可做——别让轨道白跑。
+     *
+     * <p># 逐帧量测之后（16:33 那趟 5.1 MiB）
+     *
+     * <p>原写法「节拍必须大于动画时长」的前提被实测否掉了：不存在固定时长的补间，轨道是约
+     * 30%/s 匀速爬（见 {@link #BAR_PERCENT_PER_SECOND}）。但结论没有变，理由换了——小文件的
+     * 真实形状是「传输 0.4 秒、画条 3 秒」，这段时间里投帧改变不了那个比例，投得越密只是把
+     * 轨道从当前位置反复拽回起点。节拍拉到接近轨道爬一格的时间，投出去的那几帧才真的被看见。
+     *
+     * <p>数值演变：1200 → 450（2026-11-27 00:02「还是不行」）→ 300（`61e6f95`，每帧都打断
+     * 上一帧，落后被放大到接近一半）→ **1600**（现在）。三次都朝「更实时」调错，教训是：
+     * **这条轨道的问题从来不是「投得不够勤」**。
+     *
+     * <p>`ProgressStyle` 没有任何公开开关能动那条动画（API 37 的 36 个方法里只有
+     * `setProgressIndeterminate` 这个二选一），所以这不是「还没调对」，是**在这个形态下的
+     * 唯一解**。嫌滞后的那条路（小文件走不确定态、百分比只写文字）见 Plan.md §6.8 的「备选」。
      */
-    private static final long CARD_EVERY_MS = 300;
+    private static final long CARD_EVERY_MS = 1600;
 
     /** 上一次把进度投到卡上的时刻（{@link SystemClock#uptimeMillis}）。 */
     private static long lastCardAt;
-
-    /** 最近两帧**真正投到卡上**的百分比。收尾的停顿要按最后一跳跨了多远来定。 */
-    private static int shownPercent = -1;
-    private static int beforeShown = -1;
 
     /**
      * 最近造出来的那颗【取消发送】，连同它属于哪一趟。
@@ -157,8 +236,6 @@ final class SendHost {
             // 跑的时候不能清（卡片上那颗【取消发送】必须活着），那一段由 {@code settle()}
             // 在传输收尾时自己清；这里清的是「销毁时已经没有传输在跑」的常态。
             canceller = null;
-            // {@code replay} 有意保留：卡片上那颗【重试】要在页面被回收之后还能把人
-            // 带回「再发一遍」，清了它重试就是一颗死按钮。它的持有期到下一次发送覆盖为止。
         }
     }
 
@@ -239,63 +316,30 @@ final class SendHost {
         Log.i(TAG, "cancel from the card after the send finished: re-flushing the card");
         // 先撤：{@link LiveCard#restate} 走的是同一种形状，不撤的话系统没有理由重建那一行。
         LiveCard.drop(context);
-        if (status == SUCCESS) {
-            LiveCard.restate(context, title, line, 100, null);
-        } else {
-            LiveCard.restate(context, title, line, Math.max(0, lastPercent), retry(context));
-        }
+        // 2026-11-29：两条路都不再挂【重试】，与 finished() 同一个理由。
+        LiveCard.restate(context, title, line, status == SUCCESS ? 100 : Math.max(0, lastPercent),
+                null);
     }
 
-    /**
-     * 记下「这一次怎么重来」。{@link SendActivity#send} 在开线程之前交过来。
-     *
-     * <p>交过来的是动作本身，不是一个可以重新拼出来的描述：要重来一次需要的东西（对端那条
-     * 记录、缓存里那几个文件）全在页面手上，把它们拆成字段再拼回去，等于把「怎么发」写两遍。
-     */
-    static void remember(Runnable action) {
-        synchronized (LOCK) {
-            replay = action;
-        }
-    }
 
-    /**
-     * 卡上按了【重试】：再发一遍刚才那一次。
-     *
-     * <p>在发送页的主线程上被调用（{@link SendActivity} 收到那条 intent 之后），因为这个动作
-     * 要做的事和「人又点了一次那台设备」完全一样——包括它会去碰视图。
-     *
-     * @return {@code false} 表示没有可重来的（进程被杀过、或者页面还没收到文件），调用方该换一
-     *         条路走，而不是什么也不做
-     */
-    static boolean retry() {
-        Runnable action;
-        synchronized (LOCK) {
-            action = replay;
-        }
-        if (action == null) {
-            return false;
-        }
-        try {
-            action.run();
-            return true;
-        } catch (Throwable failure) {
-            Log.w(TAG, "retry from the card failed", failure);
-            return false;
-        }
-    }
 
     /** 起一次发送：还没连上，没有百分比可说，画不确定态。 */
     static void begin(String session, String peer, String contents) {
         lastPercent = -1;
-        lastCardAt = 0;
         shownPercent = -1;
-        beforeShown = -1;
-        show(session, "发送到 " + peer, "准备中 · " + contents, -1);
+        lastCardAt = 0;
+        show(session, TITLE, "正在发送到「" + peer + "」", -1, "准备中 · " + contents);
     }
 
-    /** 连上了，等对方点接受。这一档同样没有百分比。 */
+    /**
+     * 连上了，等对方点接受。这一档没有百分比，但**不再是另一张卡**。
+     *
+     * <p>2026-11-29：用户要求去掉「发送等待卡」。原来这一档的标题是「等待对方接受」，与
+     * 后面的「发送到 …」是两种形状，系统每次换形状都要撤卡重投，轨道因此从零重播一遍。
+     * 现在它只是进度卡的一个没有百分比的状态：标题、第二行都不变，第三行说明在等什么。
+     */
     static void waiting(String session, String peer, String line) {
-        show(session, "等待对方接受", line, -1);
+        show(session, TITLE, "正在发送到「" + peer + "」", -1, line);
     }
 
     /**
@@ -318,7 +362,9 @@ final class SendHost {
             return false;
         }
         lastCardAt = now;
-        show(session, "发送到 " + peer, percent < 0 ? line : percent + "% · " + line, percent);
+        // 三行：身份 / 发给谁 / 几件多大多少百分比。第三行由调用方拼好（它才知道
+        // 「3 张照片」还是「1 个文件」），这里只负责把它与百分比摆到该在的位置。
+        show(session, TITLE, "正在发送到「" + peer + "」", percent, line);
         return true;
     }
 
@@ -369,13 +415,18 @@ final class SendHost {
             settle(session, status, "发送完成", line);
             // 先让进度条真的走完，再改成终态。
             //
-            // 轨道是系统画的，它从「当前画到的位置」出发、用两三百毫秒滑向新值。小文件
-            // 几十毫秒就传完，最后一跳可能从 10% 直接到 100%——人看到的就是「才走了
-            // 10%，怎么就说发送完成了」，然后那条才慢慢滑到底（2026-11-26 23:49 用户
-            // 实测）。停顿得按这一跳跨了多远来给：跨得越多，动画要得越久。
-            int gap = 100 - Math.max(0, beforeShown);
-            long hold = Math.min(MAX_SETTLE_HOLD_MS,
-                    SETTLE_HOLD_MS + gap * ((MAX_SETTLE_HOLD_MS - SETTLE_HOLD_MS) / 100));
+            // 终态卡**不画轨道**，所以等不够就等于把一条停在半路的条直接抹掉——2026-11-26
+            // 用户报的「传到 2/3 就显示发送完成」正是这个形状。
+            //
+            // 等多久由「最后一帧还差多少点」算，不写死：小文件最后一帧从 0% 直接跳到 100%
+            // （16:33 实测 0.4 秒传完 5.1 MiB），欠满 100 点，要等约 3.3 秒；大文件最后一帧
+            // 已经在 90% 上下，几百毫秒就够。固定值对前者太短、对后者太长，两头都错。
+            // 计算依据见 {@link #BAR_PERCENT_PER_SECOND}。用的是 shownPercent（屏上最后
+            // 真正画出去的那一帧），不是 lastPercent（最后听说的那一帧）——两者的差别在
+            // 19:21 那次真机日志里能直接看到，见那个字段的注释。
+            long hold = settleHoldMs(shownPercent);
+            Log.i(TAG, "settling for " + hold + " ms (last painted frame " + shownPercent
+                    + "%, last heard " + lastPercent + "%)");
             new Handler(Looper.getMainLooper()).postDelayed(
                     () -> LiveCard.finishWithActions(context, "发送完成", line, null),
                     hold);
@@ -389,7 +440,14 @@ final class SendHost {
             return;
         }
         settle(session, status, label(status), line);
-        LiveCard.failedWithActions(context, label(status), line, lastPercent, retry(context));
+        // 2026-11-29：失败卡**不再挂【重试】**。用户的要求是「去掉超时重试卡、被拒绝重试卡
+        // 及其相关功能和代码，因为发送面板会显示，可以在面板上操作」。
+        //
+        // 那张卡现在只报告结果：停在断开那一刻的百分比，给一颗【完成】收尾。重来的路在面板上
+        // ——文件还选着、设备还在列表里，再点一次那一台就是新的开始。一个卡片上的重试按钮
+        // 要处理「页面已被回收」、还要在按钮行形状
+        // 变化时撤卡重投，代价与它提供的那一下点击不成比例。
+        LiveCard.failedWithActions(context, label(status), line, lastPercent, null);
     }
 
     /**
@@ -423,15 +481,31 @@ final class SendHost {
      *
      * <p>{@code session} 为空时不挂按钮。那意味着调用方自己都不认为这是一趟可以停的发送。
      */
-    private static void show(String session, String title, String line, int percent) {
+    private static void show(String session, String title, String headline, int percent,
+                             String detail) {
         Context context = context();
         if (context == null || !LiveCard.allowed(context)) {
             return;
         }
         lastPercent = percent;
-        beforeShown = shownPercent;
+        // 这一帧真的投出去了（能走到这里说明没有被节流挡掉）：记下来，收尾的等待按它算缺口。
         shownPercent = percent;
-        LiveCard.updateWithStop(context, title, line, percent, "取消发送", stop(context, session));
+        // 2026-11-29：进度卡**不再挂【取消发送】**。取消改由发送面板的头像格子承担
+        // （点一次开始、再点一次取消），理由见 SendActivity.onCellClick。
+        LiveCard.progress(context, title, headline, meta(percent, detail), percent);
+    }
+
+    /**
+     * 第三行的完整拼装：{@code 3 张照片 · 3.0 MiB / 5.0 MiB · 60%}。
+     *
+     * <p>分开来做是因为三个片段来源不同：件数类型来自调用方的 {@code line}，百分比来自
+     * {@code percent}。拼在一处才不会再出现「文字 60%、卡上 55%」那种两处各算一遍的分歧。
+     */
+    private static String meta(int percent, String detail) {
+        if (percent < 0) {
+            return detail;
+        }
+        return detail + " · " + percent + "%";
     }
 
     /**
@@ -473,36 +547,7 @@ final class SendHost {
         }
     }
 
-    /** 有没有可重来的那一次。没有就不该在卡上挂【重试】。 */
-    private static boolean retryable() {
-        synchronized (LOCK) {
-            return replay != null;
-        }
-    }
 
-    /**
-     * 卡上【重试】指向哪儿：发送页，带着一个说「这次是重试」的动作。
-     *
-     * <p>走 {@code getActivity} 而不是广播，和接收侧那记【打开文件】同一个理由：通知上按下去
-     * 的那一下若先进广播、再由广播起页面，Android 12 起这条蹦床是被拦掉的（{@code BAL_BLOCK}），
-     * 人看到的是一颗点了没反应的按钮。
-     *
-     * <p>{@code NEW_TASK} 不是多余：发送页的窗口不参与任务栈，没有它，这一下可能落在别的
-     * 应用的任务里；{@code SINGLE_TOP} 让页面还活着时走 {@code onNewIntent}，而不是叠出第二块
-     * 面板。
-     */
-    private static PendingIntent retryIntent(Context context) {
-        Intent intent = new Intent(context, SendActivity.class)
-                .setAction(SendActivity.ACTION_RETRY)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        return PendingIntent.getActivity(context, RETRY_REQUEST, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    }
-
-    /** 失败卡上那颗【重试】；没有可重来的就返回 {@code null}，这张卡就只剩【完成】。 */
-    private static PendingIntent retry(Context context) {
-        return retryable() ? retryIntent(context) : null;
-    }
 
     /**
      * 通知标题上的那句话。

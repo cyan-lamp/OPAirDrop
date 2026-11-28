@@ -177,21 +177,127 @@ final class Confirmation {
          */
         final boolean fullySized;
 
-        private Offer(String sender, String body, int seconds,
-                      List<Item> files, long links, List<String> urls, boolean fullySized) {
+        /** `/Ask` 报的件数。可能大于 {@link #files} 的条数（老发送端不发完整名单）。 */
+        final long declared;
+
+        /** 对方声明的总字节数。**部分值**的情况见 {@link #fullySized}，不要直接当总数显示。 */
+        final long bytes;
+
+        /** 对方机型（`SenderModelName`）。老发送端没有第七字段时为空串，不是 null。 */
+        final String model;
+
+        private Offer(String sender, String model, String body, int seconds,
+                      List<Item> files, long links, List<String> urls, boolean fullySized,
+                      long declared, long bytes) {
             this.sender = sender;
+            this.model = model == null ? "" : model;
             this.body = body;
             this.seconds = seconds;
             this.files = files;
             this.links = links;
             this.urls = urls;
             this.fullySized = fullySized;
+            this.declared = declared;
+            this.bytes = bytes;
         }
 
+        /**
+         * 第一行。2026-11-29 由「XXX 想给你发文件」改成固定的「隔空投送」。
+         *
+         * <p>改的理由是**层级**：原来第一行混着两件事——谁发的、要干什么。于是第二行只能
+         * 放「几件多大」这种次要信息，而人最先想知道的其实是「这是隔空投送，不是别的通知」。
+         * 把「隔空投送」提到标题，「谁 → 什么」都挪到第二行，标题就成了这条通知的身份，
+         * 一眼可辨；而原来那句要读到第三行才知道是几张照片还是一个文件。
+         */
         String title() {
-            // 纯链接分享不是一个「文件」。卡上写「想给你发文件」、正文再说「1 个链接」，
-            // 两句就互相打脸——只有链接的时候按它的真名说。
-            return sender + (linksOnly() ? " 想给你发链接" : " 想给你发文件");
+            return "隔空投送";
+        }
+
+        /**
+         * 第二行：「「设备名」的「机型」想要共享」。
+         *
+         * <p>机型来自 `/Ask` 的 {@code SenderModelName}（`summary` 的第七个字段）。老发送端
+         * 没有第七字段——那时只剩设备名，退化成「「设备名」想要共享」，而不是在句子里留一个
+         * 空的「的」。
+         *
+         * <p>机型为空也要退化：iPhone 在某些状态下只报名字不报型号。
+         */
+        String headline() {
+            String name = sender == null || sender.isBlank() ? "附近的设备" : sender;
+            if (model == null || model.isBlank()) {
+                return "「" + name + "」想要共享";
+            }
+            return "「" + name + "」的「" + model + "」想要共享";
+        }
+
+        /**
+         * 第三行：几件、多大、叫什么。
+         *
+         * <p>2026-11-29 按用户要求重写，四种形状：
+         *
+         * <ol>
+         *   <li>全是照片 → {@code 3 张照片 · 12.4 MiB}</li>
+         *   <li>全是视频 → {@code 2 个视频 · 88 MiB}</li>
+         *   <li>单个非照片非视频 → {@code 1 个文件 · 2.1 MiB · report.pdf}（带全名与后缀）</li>
+         *   <li>其余（多个、或混合格式）→ {@code 4 个文件 · 30 MiB}</li>
+         * </ol>
+         *
+         * <p>大小只在 {@link #fullySized} 时写。实况（`.pvt` 目录）与混合场景下 iPhone 对
+         * 目录成员报 {@code FileSize: 0} 而不是缺字段，把部分值当总数会写出「100% 还在传」的
+         * 假进度（2026-11-26 实测：5 张混合报 7.8 MB，实际 30 MB+）。所以实况照片在 `/Ask`
+         * 阶段**只显示「1 张照片」不带大小**，等 `/Upload` 阶段才拿得到真实字节数——这一点
+         * 已在真机上验证过。
+         */
+        String detail() {
+            // 纯链接不是文件，按它的真名说。这个词原来长在 title() 里（「想给你发链接」），
+            // 标题改成固定文案后挪到这里。
+            if (linksOnly()) {
+                return links + " 个链接";
+            }
+            List<Item> files = this.files;
+            long count = declared > 0 ? declared : files.size();
+            if (count <= 0) {
+                return "没有内容";
+            }
+            // 名单不全就叫不出类型（老发送端不发名单）。这时只能按件数说。
+            boolean typed = !files.isEmpty() && files.size() == count;
+            int photos = 0;
+            int videos = 0;
+            if (typed) {
+                for (Item item : files) {
+                    if (isPhotoName(item.name)) {
+                        photos++;
+                    } else if (isVideoName(item.name)) {
+                        videos++;
+                    }
+                }
+            }
+            boolean allPhotos = typed && photos == count;
+            boolean allVideos = typed && videos == count;
+            // 单个「既不是照片也不是视频」的文件才报全名：那是人真正需要看见的东西——一个
+            // 叫 `发票_2026.pdf` 的文件与一个叫 `IMG_0042.HEIC` 的照片，读法完全不同。
+            boolean loneOther = typed
+                    && count == 1
+                    && photos == 0
+                    && videos == 0
+                    && !files.isEmpty();
+            if (allPhotos) {
+                return count + " 张照片" + measured();
+            }
+            if (allVideos) {
+                return count + " 个视频" + measured();
+            }
+            if (loneOther) {
+                // 名字放在最后：前缀（「1 个文件 · 2.1 MiB」）每一项都是定长信息，读的人先扫它，
+                // 再看名字。反过来名字一长就把大小挤到看不见的地方。
+                return "1 个文件" + measured() + " · " + files.get(0).name;
+            }
+            return count + " 个文件" + measured();
+        }
+
+        /** 「 · 12.4 MiB」，只有每一份都报了大小才有。 */
+        private String measured() {
+            return fullySized && bytes > 0 ? " · " + size(bytes) : "";
         }
 
         /**
@@ -204,12 +310,15 @@ final class Confirmation {
             return files.isEmpty() && links > 0;
         }
 
-        /** 正文说清几件、多大，并说明还等多久。 */
+        /**
+         * 旧的一行正文，保留给日志与既有调用方。
+         *
+         * <p>2026-11-29 起卡片显示拆成 {@link #headline()} 与 {@link #detail()} 两行，这个方法
+         * 不再是「屏幕上那句话」。它还留着是因为 {@code invite built:} 那行日志一直用它做
+         * 对照——排查「卡片为什么说成这样」时，需要一处能一眼看全的文本。
+         */
         String body() {
-            // 2026-11-27：倒计时已按用户要求从界面上彻底移除（对齐 iPhone：只给「接受 / 拒绝」）。
-            // 无参的 body() 是**实际投出去的那句话**，以前它转调 body(seconds) 把倒计时也带上了，
-            // 所以只清空 countdown() 之后卡片上仍写着「N 秒后无人应答将自动拒绝」。
-            return body;
+            return headline() + " · " + detail();
         }
 
         /**
@@ -287,8 +396,11 @@ final class Confirmation {
             }
         }
         Offer built = new Offer(sender,
+                // 第七字段是机型；老发送端只有六个字段，那时按没有处理（空串）。
+                field.length > 6 ? field[6] : "",
                 what + (allSized && bytes > 0 ? " · " + size(bytes) : ""),
-                (int) seconds(timeoutMs), entries(field, 4), links, urls(field, 5), allSized);
+                (int) seconds(timeoutMs), entries(field, 4), links, urls(field, 5), allSized,
+                declared, bytes);
         // 这一行是为了回答「卡片上为什么还是六十秒」：它把**解析出来**的秒数与那张卡最终
         // 会显示的第二行一起打出来。如果这里已经是 30 而屏幕上仍是 60，那问题就在卡片
         // 之后（旧卡没收掉、或者另有投递路径）；如果这里还是 60，就说明 decisionTimeout
@@ -534,9 +646,14 @@ final class Confirmation {
 
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
+                // 三行：身份 / 谁要共享 / 共享什么。2026-11-29 改成这个结构，见
+                // Offer.title()、headline()、detail() 各自的注释。
                 .setContentTitle(offer.title())
-                .setContentText(offer.body())
-                .setStyle(new Notification.BigTextStyle().bigText(offer.body()))
+                .setContentText(offer.headline())
+                // BigText 吃三行：ContentText 只有一行，标题之外的那两行都靠它。
+                // 行与行之间用换行而不是空格——这三行是三个层级，不是一句话。
+                .setStyle(new Notification.BigTextStyle()
+                        .bigText(offer.headline() + "\n" + offer.detail()))
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(true)

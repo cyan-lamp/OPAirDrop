@@ -40,6 +40,7 @@ use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use opairdrop_airdrop::client::Error as ClientError;
 use opairdrop_airdrop::{Client, Dial, Item, Sender, TransferId, PATH_ASK};
@@ -147,7 +148,28 @@ struct Sent {
     peer: String,
     /// Payload bytes the archive carried, which is what `/Ask` offered.
     bytes: u64,
+    /// How many `/Ask` requests this run put on the wire. A receiver prompts a person once
+    /// per `/Ask`, so this is the number of prompts that appeared.
+    asks: u32,
+    /// The process-wide count after this run. See [`ASKS_SENT`].
+    ask_total: u32,
 }
+
+/// Every `/Ask` this process has put on the wire, since it started.
+///
+/// # Why a counter and not a log line
+///
+/// 2026-11-28 用户报「发送一次，iPhone 显示多个相同弹窗」。而当时 Java 侧已经把车道固定成
+/// 一条（`SendActivity` 的 `Collections.singletonList(paths)`），`transfer()` 里 `/Ask` 也只有
+/// 一个调用点——按代码读，一次发送只该问一次人。既然读代码得出「不可能」，就必须让现场说话。
+///
+/// 一次 `transfer()` 里的 `asks` 永远是 1，**所以单看它什么也证明不了**。有用的数是这个累计
+/// 值：Java 侧每次点发送会留一行 `send to …`，两次点击就该有两条那种行、累计值加 2。若某一次
+/// 点击让累计值跳了 2 而 `send to` 只出现一次，重复弹窗就在本进程里，且不经过 Java 的发送入口。
+/// 反过来，累计值严格跟着点击次数走，就把「多弹窗」推给了对端或链路，本端不必再改。
+///
+/// 原子而非 `static mut`：多车道一旦恢复，几条车道会同时走到这里。
+static ASKS_SENT: AtomicU32 = AtomicU32::new(0);
 
 /// A reason to stop, with the status the caller branches on.
 #[derive(Debug)]
@@ -486,6 +508,10 @@ fn transfer(
     if let Some(gauge) = meter {
         gauge.say(phase::WAITING);
     }
+    // 这一次问人。写入前的这一刻就是「对面手机上会出现一次弹窗」的时刻（/Ask 被
+    // 接收端接受、由它提示人），所以计数放在调用之前：调用失败也算问过了——一个被拒的
+    // /Ask 仍然是弹出来过的那一次。
+    let ask_total = ASKS_SENT.fetch_add(1, Ordering::Relaxed) + 1;
     let asked = client
         .ask(sender, id, &plan.offered, &[])
         .map_err(describe_error)?;
@@ -514,7 +540,12 @@ fn transfer(
         gauge.say(phase::DONE);
     }
 
-    Ok(Sent { peer, bytes: total })
+    Ok(Sent {
+        peer,
+        bytes: total,
+        asks: 1,
+        ask_total,
+    })
 }
 
 /// One file as `/Ask` describes it, paired with where its bytes are.
@@ -796,7 +827,13 @@ fn parse_transfer_id(text: &str) -> Option<TransferId> {
 /// Renders what a finished transfer reports: tab-separated `key value` lines.
 fn frame(sent: &Sent) -> Vec<u8> {
     let peer = sent.peer.replace(['\n', '\t'], " ");
-    format!("peer\t{peer}\nbytes\t{}\n", sent.bytes).into_bytes()
+    // `asks` 是这一次的，`asktotal` 是进程启动以来的累计。后者才是判断「一次点击弹了几个窗」
+    // 的依据：前者在这个函数里永远是 1（见 `ASKS_SENT`）。
+    format!(
+        "peer\t{peer}\nbytes\t{}\nasks\t{}\nasktotal\t{}\n",
+        sent.bytes, sent.asks, sent.ask_total
+    )
+    .into_bytes()
 }
 
 /// Turns a client error into a status and a message.

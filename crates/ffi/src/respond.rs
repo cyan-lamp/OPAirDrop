@@ -63,8 +63,7 @@ pub const RECORD_ADDRESS: u32 = 8;
 /// waiting for it"），这里补上。
 pub const RECORD_NSEC: u32 = 16;
 /// Every record kind, which is what an announcement of a live instance carries.
-pub const RECORD_ALL: u32 =
-    RECORD_PTR | RECORD_SRV | RECORD_TXT | RECORD_ADDRESS | RECORD_NSEC;
+pub const RECORD_ALL: u32 = RECORD_PTR | RECORD_SRV | RECORD_TXT | RECORD_ADDRESS | RECORD_NSEC;
 
 /// The PTR lifetime: seventy-five minutes, which is the cost of not withdrawing.
 pub const TTL_PTR: u32 = 4500;
@@ -533,6 +532,10 @@ mod tests {
     const HOST: &str = "adas-phone.local";
     const PORT: u16 = 8770;
 
+    /// NSEC. 实现里也写的是裸 `47`（`respond()` 那段），因为 `opairdrop_mdns` 没有为它
+    /// 导出常量——只导出 `TYPE_A`。两处都用同一个字面量，比在这里起一个新名字更诚实。
+    const TYPE_NSEC: u16 = 47;
+
     fn txt() -> Vec<(String, String)> {
         vec![
             ("h".to_string(), "AB12".to_string()),
@@ -577,6 +580,9 @@ mod tests {
             .iter()
             .map(|record| (record.name.clone(), record.record_type, record.ttl))
             .collect();
+        // 第五条是 NSEC（类型 47），2026-11-27 的 `d6b0711` 加的：iPhone 拿到 AAAA 之后
+        // 仍会等一条 A 记录，把「我没有 A」明说出来它才不再等。它的 ttl 跟地址同档。
+        // 这一条加进来时这三处断言没有跟着改，于是 `cargo test` 从这里开始一直是红的。
         assert_eq!(
             kinds,
             vec![
@@ -584,6 +590,7 @@ mod tests {
                 ("Ada._airdrop._tcp.local".to_string(), TYPE_SRV, 120),
                 ("Ada._airdrop._tcp.local".to_string(), TYPE_TXT, 4500),
                 (HOST.to_string(), TYPE_AAAA, 120),
+                (HOST.to_string(), TYPE_NSEC, 120),
             ]
         );
 
@@ -708,7 +715,10 @@ mod tests {
         let message = Message::parse(&answer.packet).unwrap();
         assert_eq!(message.id(), 0);
         let kinds: Vec<u16> = message.records().iter().map(|r| r.record_type).collect();
-        assert_eq!(kinds, vec![TYPE_PTR, TYPE_SRV, TYPE_TXT, TYPE_AAAA]);
+        assert_eq!(
+            kinds,
+            vec![TYPE_PTR, TYPE_SRV, TYPE_TXT, TYPE_AAAA, TYPE_NSEC]
+        );
     }
 
     #[test]
@@ -841,7 +851,9 @@ mod tests {
 
         let message = Message::parse(&bytes).unwrap();
         assert_eq!(message.id(), 0x4321);
-        assert_eq!(message.records().len(), 4);
+        // PTR / SRV / TXT / AAAA / NSEC —— 与 `an_announcement_carries_…` 同一组，
+        // 这里数的是 C 导出那条路径写出来的条数。
+        assert_eq!(message.records().len(), 5);
         assert_eq!(message.records()[2].txt().unwrap().pairs().len(), 3);
     }
 

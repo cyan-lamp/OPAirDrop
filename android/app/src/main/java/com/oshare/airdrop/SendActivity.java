@@ -107,6 +107,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private static final java.util.Map<Integer, long[]> sLanes =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * 上一趟结束时 Rust 报的 {@code /Ask} 累计值；{@code -1} 表示本进程还没发过。
+     *
+     * <p>只为一个判据服务：一次点发送应当只让这个累计值加 1。加 2 就是「一次点击弹了两个窗」，
+     * 而那正是不好复现的那条现象。累计值本身由 {@code crates/ffi/src/send.rs} 维护。
+     */
+    private static long sAskTotal = -1;
+
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 15_000;
 
@@ -212,10 +220,31 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
 
         @Override public void onCellClick(Peers.Peer peer) {
-            // 一次只跑一个传输，所以「正在传」时点任何一台都当作取消：那时页面上没有第二件
-            // 事可以开始，而人点下去的意思只可能是「停下」。
+            // 2026-11-29 定稿：**同一台设备点第一次开始、点第二次取消**。
+            //
+            // # 为什么取消回到格子上
+            //
+            // 2026-11-28 曾把「传输中点设备」改成只提示、不取消，理由是当时的日志显示
+            // 19:40:55→19:40:59 三秒内进了两次 send()，于是判断「用户以为没反应而反复点，
+            // 第二下被当成取消」。用户否认点过第二次，而且那条栈
+            // （`onClick <- performClick <- performClickInternal <- run <- handleCallback`）
+            // 说明点击被投递到了 Handler 而不是在触摸分发的同一栈帧里完成——**这条证据不足以
+            // 断定是人手点的**。既然归因不成立，就不该保留「卡片上那颗按钮」这个替代入口：
+            // 用户 2026-11-29 明确要求移除卡片上的取消，改由格子上按第二次来停。
+            //
+            // # 为什么要点**同一台**
+            //
+            // 正在给 A 发东西时点 B，人的意思更可能是「改发给它」而不是「停下这一趟」；而改目标
+            // 意味着先停再发，两种解释都成立时，把它当成「停下」会让人莫名其妙地丢掉一次传输。
+            // 所以只有点在正在发送的那一台上才算取消；点别的设备给一句说明。
             if (phase != SendPhase.IDLE) {
-                cancelSend();
+                if (peer != null && peer.name != null && peer.name.equals(liveSendPeer)) {
+                    cancelSend();
+                    return;
+                }
+                status(peer, phase == SendPhase.CANCELLING
+                        ? "正在停止…"
+                        : "正在发送给「" + liveSendPeer + "」，再点它一次可以取消");
                 return;
             }
             // 点的时候回表里取一次这一台：对端可能已经被清掉又加回来了（一次广播空白就够
@@ -278,15 +307,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private static final int PICK_FILES = 0x5E4D;
 
-    /**
-     * 这张页面是被流体云上那颗【重试】叫起来的。
-     *
-     * <p>不是 {@code ACTION_SEND} 的另一种写法：那一条带着文件，这一条什么也不带——要发的东西
-     * 上一次就定了，{@link SendHost#retry} 手上就有。带上文件反而会变成第二次解析、第二份缓存
-     * 副本，而人按那颗按钮要的只是「再发一遍刚才那个」。
-     */
-    static final String ACTION_RETRY = "com.oshare.airdrop.action.RETRY";
-
     /** 选择器已经弹出去了。它回来之前再点一次不该叠出第二个。 */
     private boolean picking;
 
@@ -312,6 +332,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     /** 一次发送的生命周期（评审拆分路线：取代 sending/cancelling 两个布尔）。 */
     private volatile SendPhase phase = SendPhase.IDLE;
+
+    /**
+     * 这一趟发给谁（mDNS 实例名）。
+     *
+     * <p>2026-11-29：取消落回设备格子的「点第二次」之后，页面必须知道「正在发的是哪一台」——
+     * 点它才算取消，点别的设备只给一句说明。空串表示当前没有传输。
+     */
+    private volatile String liveSendPeer = "";
 
     /**
      * 这一次投送的名字，卡片期间不变。
@@ -387,16 +415,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         SendHost.register(cardCancel);
 
         Intent source = getIntent();
-        if (ACTION_RETRY.equals(source.getAction())) {
-            // 卡上那记【重试】。把它当成一次性的：动作改掉，屏幕转一下、主题换一下都不会
-            // 让这一页重放一遍发送。
-            source.setAction(null);
-            // 重来的动作多半还在（同一个进程里）；不在（进程被杀过）就退回选文件——
-            // 人按那颗按钮要的是「再发一次」，不是看一块空面板。
-            if (!SendHost.retry()) {
-                requestFiles();
-            }
-        } else if (shared(source)) {
+        // 2026-11-29：卡片上不再有【重试】，所以这条入口连同 ACTION_RETRY 一起删掉了。
+        // 重来的路在面板上：文件还选着、设备还在列表里，再点一次那一台就是新的开始。
+        if (shared(source)) {
             new Thread(() -> intake(source), "opairdrop-intake").start();
         } else {
             // 空手来的（首页「发送文件」）：先把文件选出来，再谈发给谁。
@@ -414,14 +435,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (ACTION_RETRY.equals(intent.getAction())) {
-            setIntent(intent);
-            intent.setAction(null);
-            if (!SendHost.retry()) {
-                requestFiles();
-            }
-            return;
-        }
         if (!shared(intent)) {
             return;
         }
@@ -1160,6 +1173,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private void settle() {
         phase = SendPhase.IDLE;
+        // 这一趟结束了：清掉「正在发给谁」，否则下次点它会误判成「点的是同一台」。
+        liveSendPeer = "";
         live.clear();
         if (pageGone) {
             SendHost.unregister(cardCancel);
@@ -1226,6 +1241,19 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (phase != SendPhase.IDLE) {
             return;
         }
+        // 2026-11-28 取证：一次正常投送只该有**一次** send()。真机日志里出现了连续 6 次
+        // `send to …`（19:20:57 起每 4–7 秒一次），`asktotal` 随之每次 +1，对端因此弹出 6 张
+        // 一模一样的接收卡——**这就是用户报的「多个弹窗」**，与多车道无关（当前代码固定一条
+        // 车道，一次 /Ask）。
+        //
+        // 门卫是上面那句 `phase != IDLE`，所以能被重复进入只可能是**上次跑完时 phase 又变回了
+        // IDLE**，而外面还有东西在叫我。把调用栈打出来，一次就能看清是谁。
+        StackTraceElement[] entry = new Throwable().getStackTrace();
+        StringBuilder trail = new StringBuilder();
+        for (int i = 1; i < Math.min(entry.length, 7); i++) {
+            trail.append(entry[i].getMethodName()).append(" <- ");
+        }
+        Log.i(TAG, "send() entered, phase was IDLE, caller: " + trail);
         if (files.isEmpty()) {
             status(peer, "没有可发送的内容");
             return;
@@ -1233,6 +1261,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 先起名字，再置 {@link #sending}：反过来的话，中间那一瞬 sending 已经是 true 而键
         // 还是上一次那个，卡片上的取消会越过 cardCancel 里「是不是这一次」的判断。
         sendSession = UUID.randomUUID().toString();
+        liveSendPeer = peer.name == null ? "" : peer.name;
         phase = SendPhase.SENDING;
         // 上一趟的取消残留不需要清：phase 赋 SENDING 已把它覆盖——枚举只有一个值，
         // 不存在「两个位一真一假」的组合（这正是取代两个布尔的理由）。
@@ -1243,7 +1272,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 失败时卡上那颗【重试】要落回这里。把「再发一遍」记成动作本身，而不是记一对参数：
         // 这一次要发的东西全在 {@link #files} 里、发去哪全在这个 peer 上，写第二份就是第二个
         // 会过期的副本。
-        SendHost.remember(() -> send(peer));
         // 也从这一刻起卡片接手这块屏幕。两边的数字取自下面同一个进度回调，不各算一遍。
         // 标题上的名字用 {@link #label}：这里多半还只有「iPhone」，握手那一步会把它换成真名。
         SendHost.begin(sendSession, label(peer), files.size() + " 个文件");
@@ -1558,10 +1586,25 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
         // 每条流回的帧各自带一行 {@code bytes}，加起来才是这一次真的送出去多少。
         long bytes = 0;
+        // {@code asktotal} 是进程累计，不能相加：取最大值，再和上一趟比。见下面那行日志。
+        long askTotal = -1;
         for (byte[] frame : frames) {
             if (frame != null) {
-                bytes += SendPipeline.Report.parse(new String(frame, java.nio.charset.StandardCharsets.UTF_8)).bytes;
+                SendPipeline.Report report = SendPipeline.Report.parse(
+                        new String(frame, java.nio.charset.StandardCharsets.UTF_8));
+                bytes += report.bytes;
+                askTotal = Math.max(askTotal, report.askTotal);
             }
+        }
+        // 「发送一次弹了几个窗」的判据。一次点击应当只让累计值加 1；加 2 就是本进程里多问了
+        // 一次人。上一趟的累计值存在静态字段里，因为跨点击的对比只能靠它。见
+        // {@code crates/ffi/src/send.rs} 的 {@code ASKS_SENT}。
+        if (askTotal >= 0) {
+            long before = sAskTotal;
+            sAskTotal = askTotal;
+            long asked = before < 0 ? -1 : askTotal - before;
+            Log.i(TAG, "send asked " + (asked < 0 ? "? (first send this process)" : asked + " time(s)")
+                    + " — asktotal " + askTotal + (asked > 1 ? "  << a second /Ask on one tap" : ""));
         }
         return bytes;
     }
