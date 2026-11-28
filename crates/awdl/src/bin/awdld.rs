@@ -522,8 +522,12 @@ mod device {
                     let pres_ago_ms = link
                         .last_presence_us()
                         .map(|us| now.saturating_sub(us) / 1000);
-                    println!("PRES ago_ms={:?} now_us={} pres_us={:?}",
-                        pres_ago_ms, now, link.last_presence_us());
+                    println!(
+                        "PRES ago_ms={:?} now_us={} pres_us={:?}",
+                        pres_ago_ms,
+                        now,
+                        link.last_presence_us()
+                    );
                     let _ = io::stdout().flush();
                 }
                 last_stats = stats;

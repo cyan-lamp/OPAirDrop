@@ -187,6 +187,7 @@ public final class FluidModule extends XposedModule {
         }
     }
 
+
     /**
      * 把 {@code OplusLiveAlertNotificationsRepository.entryToReminderType} 钉成 13。
      *
@@ -307,6 +308,10 @@ public final class FluidModule extends XposedModule {
             }
         }
     }
+
+
+
+
     private void hookRemindType(ClassLoader loader) throws Exception {
         Class<?> repository = Class.forName(REPOSITORY, false, loader);
 
@@ -742,4 +747,6 @@ public final class FluidModule extends XposedModule {
             return null;
         }
     }
+
+
 }

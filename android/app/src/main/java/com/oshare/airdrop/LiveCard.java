@@ -227,52 +227,27 @@ final class LiveCard {
     }
 
     /**
-     * 正在接收的那张卡，额外挂一颗【取消接收】。
+     * 2026-11-29 收发进度卡：三行，**不挂任何按钮**。
      *
-     * <p># 为什么进度卡该有这颗按钮
+     * <p># 为什么不再有【取消接收】/【取消发送】
      *
-     * <p>点了「接收」之后，人唯一能做的就是把手机放下等它传完。一个几百兆的视频传到一半、
-     * 发现传错了设备，或者对面那台手机就在手上要先说句话——那时卡片上没有任何出口，人只能
-     * 去杀进程或者拔网络。
+     * <p>用户 2026-11-29 明确要求移除。理由是这两颗按钮的位置本来就不对：卡片是**两个方向
+     * 共用**的一个位置，而「停」这个动作在两个方向上的落点不同——发送侧的取消已经在发送面板
+     * 的头像格子上（点一次开始、再点一次取消，见 {@code SendActivity.onCellClick}），接收侧
+     * 则由面板上的同一处承担。同一件事有两个入口，人就得先猜哪个是真的。
      *
-     * <p># 为什么它只在进度中出现，不在邀请中出现
+     * <p># 三行怎么摆
      *
-     * <p>邀请那张卡上已经有【拒绝】了。同一个意思摆两颗按钮，人会以为它们不一样。这颗按钮
-     * 出现的那一刻，正是「拒绝」这个答案已经不可能再给的时候——人已经说了收。
-     *
-     * <p># 按下去之后发生什么
-     *
-     * <p>不是「把已收到的删掉」，是关掉那条连接（{@link ReceiveHost.Attempt#cancel}）。读字节
-     * 的线程从 {@code read} 里出来，走的是和对端走掉完全一样的一条路：卡片撤掉、页面上留一句
-     * 「已取消」。对端看到的是一次 abort，不是一次完成——这与它自己中途取消时发给我们的是
-     * 同一种信号（见 Plan.md 里 /Upload 的 RST 实测）。
-     *
-     * @param cancel 按【取消接收】时的广播；由 {@link ReceiveHost} 带着 session 造出来
+     * <p>{@code headline} 进 {@code setContentText}，{@code detail} 用换行接在它后面。
+     * 不能改用 {@code BigTextStyle}：进度卡必须 {@code setStyle(ProgressStyle)}，
+     * 而一张通知只有一个 style。
      */
-    static void updateWithCancel(Context context, String title, String shortText, int percent,
-                                 PendingIntent cancel) {
-        updateWithStop(context, title, shortText, percent, "取消接收", cancel);
+    static void progress(Context context, String title, String headline, String detail,
+                         int percent) {
+        postThree(context, title, headline, detail, percent);
     }
 
-    /**
-     * 进度卡上那颗「这件事还没结束，要不要停」的按钮，名字由调用方给。
-     *
-     * <p># 为什么名字是参数
-     *
-     * <p>同一颗按钮在两个方向上说的不是一件事：接收时停的是「我不收了」，发送时停的是
-     * 「我发出去的这份不算了」。写成两个方法名只会让 {@code post} 的那两个重载各挂一次，
-     * 而这颗按钮的位置、时机、按下去之后的收尾三者完全相同——不同的只有一个词。
-     *
-     * <p>写错这个词的代价是实打实的：在两台手机中间看这张卡的人，靠这一行判断「我现在停的
-     * 是收还是发」。收发同时进行（一边收一边给第三台发）时，这是唯一能分辨的地方。
-     *
-     * @param label 按钮上那个词，例如「取消接收」「取消发送」
-     * @param stop  按下去要做的事；{@code null} 时这颗按钮不挂
-     */
-    static void updateWithStop(Context context, String title, String shortText, int percent,
-                               String label, PendingIntent stop) {
-        post(context, title, shortText, percent, false, false, null, null, null, label, stop);
-    }
+
 
     /**
      * 同一张卡，但**把它抬起来一次**（系统的抬头，也就是展开后那张大卡）。
@@ -381,10 +356,10 @@ final class LiveCard {
      * @param accept 按「接受」时发的广播；调用方负责把它接到自己的决定上
      * @param refuse 同上，按「拒绝」
      */
-    static void invite(Context context, String title, String shortText,
+    static void invite(Context context, String title, String headline, String detail,
                        PendingIntent accept, PendingIntent refuse) {
         sInviteId = ID;
-        invite(context, ID, title, shortText, accept, refuse);
+        invite(context, ID, title, headline, detail, accept, refuse);
     }
 
     /**
@@ -400,10 +375,10 @@ final class LiveCard {
      * 每条邀请一个通知 id，两条都走流体云渠道（同一 live_card + promoted）：系统自己会把
      * 最新那条画在胶囊/展开位，旧的留在通知中心、仍是流体云样式——用户 2026-11-27 要的就是这个。
      */
-    static void invite(Context context, int id, String title, String shortText,
+    static void invite(Context context, int id, String title, String headline, String detail,
                        PendingIntent accept, PendingIntent refuse) {
         sInviteId = id;
-        postInvite(context, id, title, shortText, accept, refuse, false);
+        postInvite(context, id, title, headline, detail, accept, refuse, false);
     }
 
     /** 按 id 撤一条邀请（接受/拒绝/超时都撤）。 */
@@ -433,8 +408,9 @@ final class LiveCard {
      * 邀请卡唯一的构建点。{@code tick} 为假是第一次投递（要响、要抬头），
      * 为真就是倒计时的更新帧（不响、不抬头）。
      */
-    private static void postInvite(Context context, int id, String title, String shortText,
-                                   PendingIntent accept, PendingIntent refuse, boolean tick) {
+    private static void postInvite(Context context, int id, String title, String headline,
+                                   String detail, PendingIntent accept, PendingIntent refuse,
+                                   boolean tick) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             return;
         }
@@ -444,12 +420,23 @@ final class LiveCard {
         }
         channel(manager);
         alertChannel(manager);
-        String text = shortText;
+        // 2026-11-29 三行结构：标题 / 「谁 → 什么」 / 「几件多大」。
+        //
+        // `shortCriticalText` 只有一个位置，所以给它 headline（第二行）——那是最需要一眼看见
+        // 的一句「谁要共享什么」。`BigTextStyle` 则在展开时把两行都给出来；折叠态由系统从
+        // bigText 里截第一行，与 shortCriticalText 一致，不会出现两个说法。
+        //
+        // 长文本不换行、让它自己滚动，是用户 2026-11-29 明确要求的：文件全名可以很长，
+        // 折成两行会把三行结构挤乱。`setCustomBigContentView` 做不到滚动（流体云不接受自定义
+        // 布局），所以这里只能给全文本、由系统决定怎么处理——这也是为什么第三行把名字放在
+        // 最后：被截断时丢的是名字的尾巴，而不是「1 个文件 · 2.1 MiB」这个结论。
+        String text = headline;
         Notification.Builder builder = new Notification.Builder(context, ALERT_CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setShortCriticalText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(headline + "\n" + detail))
                 // 邀请阶段**不画进度条**：这时没有任何字节在走，一条轨道只会让人以为传输已经开始。
                 // 轨道从「点了接收」那一刻起才该出现（{@link #update} 会给这张卡换上 ProgressStyle）。
                 .setOngoing(true)
@@ -461,7 +448,7 @@ final class LiveCard {
                 // 先「拒绝」后「接收」：加进来的顺序就是左右顺序，而主导动作该在右边——
                 // 这是拿手机的那只手够得最舒服的一侧，也是「接受」与「取消」惯常的排布。
                 .addAction(new Notification.Action.Builder(null, "拒绝", refuse).build())
-                .addAction(new Notification.Action.Builder(null, "接收", accept).build());
+                .addAction(new Notification.Action.Builder(null, "接受", accept).build());
         Notification card = builder.build();
         immersive(card);
         manager.notify(id, card);
@@ -476,7 +463,7 @@ final class LiveCard {
         // 所以这一声得我们自己发。放在 notify 之后：卡先在原位站好，声音再跟上，
         // 人抬头时看到的就是「已经在那儿的那张卡」，而不是「先响一声、卡再慢慢浮出来」。
         chime(context);
-        Log.i(TAG, "live invite: " + title + " · " + shortText);
+        Log.i(TAG, "live invite: " + title + " · " + headline + " · " + detail);
     }
 
     /**
@@ -628,8 +615,8 @@ final class LiveCard {
     private static void post(Context context, String title, String shortText, int percent,
                              boolean alert, boolean terminal, PendingIntent open, String openLabel,
                              PendingIntent retry) {
-        post(context, title, shortText, percent, alert, terminal, open, openLabel, retry,
-                null, null);
+        postInner(context, title, shortText, null, percent, alert, terminal, open, openLabel,
+                retry, null, null);
     }
 
     /**
@@ -645,6 +632,31 @@ final class LiveCard {
     private static void post(Context context, String title, String shortText, int percent,
                              boolean alert, boolean terminal, PendingIntent open, String openLabel,
                              PendingIntent retry, String stopLabel, PendingIntent stop) {
+        postInner(context, title, shortText, null, percent, alert, terminal, open, openLabel,
+                retry, stopLabel, stop);
+    }
+
+    /**
+     * 2026-11-29 三行版：标题 / 一句话 / 细节。
+     *
+     * <p>第二行 {@code headline} 进 {@code setContentText} 与 {@code setShortCriticalText}
+     * ——那是最需要一眼看见的一句（「正在发送到「某人」」）。第三行 {@code detail} 只进
+     * {@code BigTextStyle}，展开时才看得到；折叠态由系统从 bigText 截第一行，与
+     * headline 一致，不会出现两个说法。
+     *
+     * <p>{@code detail} 为 {@code null} 时退化成单行，与改造前的行为完全相同——终态卡
+     * （完成/失败）都走这条路，它们本来就只有一句话。
+     */
+    private static void postThree(Context context, String title, String headline, String detail,
+                                  int percent) {
+        postInner(context, title, headline, detail, percent, false, false, null, null, null,
+                null, null);
+    }
+
+    private static void postInner(Context context, String title, String shortText, String detail,
+                                  int percent, boolean alert, boolean terminal, PendingIntent open,
+                                  String openLabel, PendingIntent retry, String stopLabel,
+                                  PendingIntent stop) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             return;
         }
@@ -656,19 +668,58 @@ final class LiveCard {
 
         // 完成卡（终态且 100%）**不撤卡**，就地改成终态——见下面 notify 前那段。
         boolean complete = terminal && percent >= 100;
-        // 2026-11-28：恢复 2026-11-26 那个能用的写法（cc2eb1f）。我在这几个版本里连着
-        // 加 setProgressPoints / 改 styledByProgress / 删 Segment，把刻度一步步弄坏了：
-        // 真机现象是「文字 73%、条才 45%」「100% 时条只到 1/4」。这三样都不该动——
-        // styledByProgress=true + setProgress + 一个 Segment(100) 就是当时进度准确的原写法。
+        // 进度轨道的写法，2026-11-29 定版，**不要再动这三样**。
+        //
+        // # 为什么是这三样
+        //
+        // `styledByProgress(true)` + `setProgress(...)` + 一个 `Segment(100).setColor(...)`：
+        //
+        // · `styledByProgress` 为真时，系统才把轨道分成「已走过」与「未走过」两截——
+        //   关掉它（`cf2252c` 之后试过）轨道变成一条静止的装饰，走过与没走过**颜色一样**，
+        //   进度就只剩填充宽度这一个线索。用户 2026-11-29 明确要求恢复颜色差别。
+        // · `Segment` 是公开 API 里唯一的上色入口（`setColor`）。段长给 100 表示「整条轨道
+        //   按这一个颜色模板画」，系统再按 `progress` 决定哪一截算走过。
+        //
+        // # 这两天为它做过哪些实验（结论都是「不要动」）
+        //
+        // 2026-11-28~29 为了「条落后于文字」连做了四个单变量实验，全部证否：
+        //
+        // | 变量 | 值 | 结果 |
+        // | --- | --- | --- |
+        // | `CARD_EVERY_MS` | 300 / 1200 / 1600 | 无关 |
+        // | `addProgressSegment` | 有 / 无 | 无关（系统自己会建一个段） |
+        // | `setStyledByProgress` | true / false | 无关（插值仍在，且丢了颜色差别） |
+        // | 钩 `setCanStartAnimation` / `setProgressFraction` | — | 0 命中 |
+        //
+        // 真机取证（挂观察钩打到插件里）给出的是这个：
+        //
+        // <pre>
+        // 333 次/秒  NotificationProgressBarView.setProgressFromModel(…Model(progress=87,…))
+        //            每 83ms 抬 1–3 点：87 → 89 → 91 → 92 → 93 …
+        // </pre>
+        //
+        // 也就是说**系统拿到我们投的值之后自己生成一条约 8 秒的补间**。6 MiB 的照片传 1.9 秒、
+        // 10 MiB 的实况传 5 秒，条却要爬 3–8 秒——两个时间尺度差三倍以上，任何节拍都改变不了。
+        //
+        // 所以这一版把颜色放回去：反正条的位置追不上，至少让人能一眼看出「走过多少」。
+        // 更彻底的方案（流体云意图共享 `shareIntent`，`secondaryData.progress` 直接给值、
+        // 不经通知那层补间）已实测过：接口通，但返回 `10101001 应用无该意图共享权限`，
+        // 需要走 OPPO 开放平台申请。用户 2026-11-29 决定先保持现状。
         Notification.ProgressStyle style = new Notification.ProgressStyle()
                 .setStyledByProgress(true)
                 .setProgressIndeterminate(percent < 0);
         if (percent >= 0) {
             style.setProgress(Math.min(100, percent));
-            // ProgressStyle.Segment 是系统唯一公开的上色入口（setColor），段长按百分比给，
-            // 颜色取主题蓝；系统不支持时它只是不画，不影响进度本身。
+            // 走过的部分上色（2026-11-27 `cf2252c` 引入，用户要的就是这个观感）。
+            //
+            // 2026-11-29 由蓝色 `0xFF2196F3` 改为**白色** `0xFFFFFFFF`：用户在真机上看到蓝色
+            // 之后要求改白。白色在这张卡上的对比度也更稳——流体云底色会随壁纸变，蓝在深色
+            // 底上偏暗、在浅色底上又发灰，白则两种底色都清楚。
+            //
+            // 这一行是整条轨道的颜色模板（段长 100 = 整条），系统再按 `progress` 决定哪一截
+            // 算「走过」。系统不支持时它只是不画，不影响进度本身。
             style.addProgressSegment(new Notification.ProgressStyle.Segment(100)
-                    .setColor(0xFF2196F3));
+                    .setColor(0xFFFFFFFF));
         }
         // 2026-11-28：卡片不缩回的最终解法——给通知挂一个非空 fullScreenIntent。
         // 系统的 entryToReminderType 只看它是否非空就返回 13（强提醒·始终），
@@ -680,8 +731,13 @@ final class LiveCard {
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
-                .setContentText(shortText)
+                // 2026-11-29 三行：标题 / 这句话 / detail。detail 有值时用换行拼在
+                // shortText 后面——**不能改用 BigTextStyle**：进度卡必须
+                // `setStyle(ProgressStyle)`，而一张通知只有一个 style，两者互斥。
+                // `setContentText` 接受文本里的 `\n`，展开态会把它显示成第二行。
+                .setContentText(detail == null ? shortText : shortText + "\n" + detail)
                 // 胶囊里那一行字。系统只在有它的时候才把这张卡提升到状态栏那个位置。
+                // 这里只给 shortText：胶囊空间只有一行，塞进 detail 会被截成半句话。
                 .setShortCriticalText(shortText)
                 .setOngoing(true)
                 // 这里就是「抬头」的开关：true 是安静地换一行字，false 是把卡抬起来。

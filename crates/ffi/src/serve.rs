@@ -173,14 +173,34 @@ impl Watcher {
 /// unchanged: `\x1e` between entries, the line-breaking characters replaced.
 fn summary_of(offer: &Ask) -> String {
     let bytes: u64 = offer.files.iter().filter_map(|file| file.size).sum();
+    // 2026-11-29 第七字段（机型）：邀请卡第二行要写「「设备名」的「机型」想要共享」，
+    // 而前六个字段里只有设备名。机型是 `/Ask` 的 `SenderModelName`，本来就收在
+    // `Ask::sender.model_name` 里，只是此前没往卡片那一侧传。
+    //
+    // **加在末尾而不是插在中间**：Java 那边按位置取字段（`field[0]` 是名字、`field[4]`
+    // 是名单），中间插一个会把后面每一个都错位。末尾追加则老代码读到 `field.length == 6`
+    // 仍然拿到它认识的那六个，新代码按 `field.length > 6` 判有没有——两边都不坏。
+    //
+    // 需要清洗的理由与设备名相同：机型是对方发来的任意文本，换行会把这一行撑成两行。
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
         offer.display_name(),
         offer.files.len(),
         bytes,
         offer.links.len(),
         names_of(&offer.files),
-        links_of(&offer.links)
+        links_of(&offer.links),
+        // 机型是对方发来的任意文本。它不像文件名那样有自己的分隔符可冲突，但它同样不能
+        // 带换行（会把这一行撑成两行）和制表符（会切断字段）。只替换这两类即可。
+        offer
+            .sender
+            .model_name
+            .chars()
+            .map(|ch| match ch {
+                '\t' | '\n' | '\r' => ' ',
+                other => other,
+            })
+            .collect::<String>()
     )
 }
 
@@ -1092,7 +1112,10 @@ mod tests {
             "a refusing answer closes"
         );
         assert_eq!(
-            summary, "Ada 的 iPhone\t1\t7\t0\ta.pdf\u{1f}7\t",
+            // 第七个字段是机型（2026-11-29 追加）。它排在最后，所以前六个的位置一个都没动——
+            // 这条断言同时锁住「追加不破坏既有字段顺序」这件事。
+            summary,
+            "Ada 的 iPhone\t1\t7\t0\ta.pdf\u{1f}7\t\tiPhone14,3",
             "the fifth field names the file, so the prompt can say what it is"
         );
     }
@@ -1118,7 +1141,7 @@ mod tests {
 
         assert_eq!(code, status::OK);
         assert!(String::from_utf8_lossy(&answers).starts_with("HTTP/1.1 200"));
-        assert_eq!(summary, "Mac\t1\t7\t0\ta.pdf\u{1f}7\t");
+        assert_eq!(summary, "Mac\t1\t7\t0\ta.pdf\u{1f}7\t\tMacBookPro18,3");
     }
 
     #[test]
@@ -1147,7 +1170,10 @@ mod tests {
         );
 
         assert_eq!(
-            summary, "链接探针\t0\t0\t2\t\thttps://example.com/a\u{1e}https://example.com/b",
+            summary,
+            "链接探针\t0\t0\t2\t\thttps://example.com/a\u{1e}https://example.com/b".to_string()
+                + "\t"
+                + "iPhone18,1",
             "the link count is the fourth field, and a links offer names no files — \
              but the sixth field is where the links themselves finally cross over, \
              because a link with no URL on this side is a card that cannot be opened"
