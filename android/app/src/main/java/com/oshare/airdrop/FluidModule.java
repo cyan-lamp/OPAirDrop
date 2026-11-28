@@ -247,7 +247,9 @@ public final class FluidModule extends XposedModule {
         // 日志里就会出现真实全名，钩子就能按真名装上。
         if (name instanceof String) {
             String text = (String) name;
-            if (text.contains("seedling") || text.contains("LiveAlert")) {
+            if (text.contains("seedling") || text.contains("LiveAlert")
+                    || text.toLowerCase().contains("seekbar")
+                    || text.toLowerCase().contains("progress")) {
                 log(Log.INFO, TAG, "插件类加载: " + text);
             }
         }

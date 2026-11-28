@@ -103,6 +103,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private static final String TAG = "OPAirDrop";
 
+    /** 2026-11-28：每条车道最近的 (done, whole)——实况照片拆多条车道，显示要用合计。 */
+    private static final java.util.Map<Integer, long[]> sLanes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 15_000;
 
@@ -1274,6 +1278,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             // 相位时可能一个字节都还没写出去；后者也推不出前者，因为 setSoTimeout 那一下
             // 看的就是相位。
             SendPipeline.Flight flight = new SendPipeline.Flight(lanes.size());
+            // 2026-11-28：每次发送都从零开始记车道进度。`sLanes` 是静态的，不清空的话上一次
+            // 传输的 (done, whole) 会留在里面，把这次的合计分母撑大——真机上表现为卡片
+            // 永远停在「发送中 0%」（0 B / 11.9 MiB），进度再也不动。
+            sLanes.clear();
             try {
                 long moved = sendLanes(peer, lanes, flight, tuned);
                 runOnUiThread(() -> {
@@ -1440,18 +1448,32 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     SendHost.waiting(sendSession, peer.name, "等待对方接受…");
                                 }
                                 case Native.Progress.SENDING -> {
+                                    // 2026-11-28：`whole` 是**这一次投送的总字节**（全部文件，
+                                    // 点发送那一刻就定死），而 `done` 只是**这一条车道**已发的
+                                    // 字节。之前直接算 done/whole，分母是总量、分子是单车道，
+                                    // 多车道时永远偏小——真机「文字 73%、条才 45%」的真凶。
+                                    // 正确做法：done 按 lane 累加，whole 用参数（不能累加，它
+                                    // 每条车道给的都是同一个总量）。
+                                    sLanes.put(ln, new long[] { done });
+                                    long sumDone = 0;
+                                    for (long[] lane : sLanes.values()) {
+                                        sumDone += lane[0];
+                                    }
+                                    long allDone = Math.min(sumDone, whole);
+                                    long allWhole = whole;
                                     grid.progress(peer.name,
-                                            whole == 0 ? 0f : Math.min(1f, (float) done / whole));
+                                            allWhole == 0 ? 0f : Math.min(1f, (float) allDone / allWhole));
                                     redrawProgress(peer.name);
-                                    String count = "发送中 " + (whole == 0 ? 0 : done * 100 / whole) + "%";
+                                    String count = "发送中 "
+                                            + (allWhole == 0 ? 0 : allDone * 100 / allWhole) + "%";
                                     // 2026-11-27：列表文字原来每帧都更新、卡片却按节拍更新，
                                     // 同一时刻显示两个数（真机见过 39% vs 59%）。现在只有卡片
                                     // 真的投出去那一帧才同步文字，两个数字永远一致。
                                     // 胶囊标题用真名（/Discover 带回的那个），不是 hash。
                                     if (SendHost.progress(sendSession, label(peer),
-                                            whole == 0 ? -1 : (int) (done * 100 / whole),
+                                            allWhole == 0 ? -1 : (int) (allDone * 100 / allWhole),
                                             files.size() + " 个文件" + (whole == 0 ? ""
-                                                    : " · " + size(done) + " / " + size(whole)))) {
+                                                    : " · " + size(allDone) + " / " + size(allWhole)))) {
                                         status(peer, count);
                                     }
                                 }

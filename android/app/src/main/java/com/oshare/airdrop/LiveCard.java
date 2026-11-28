@@ -314,8 +314,11 @@ final class LiveCard {
 
     static void finishWithActions(Context context, String title, String shortText,
                                   PendingIntent open) {
-        post(context, title, shortText, 100, true, true,
-                open == null ? null : wrapOpen(context, open), "打开文件", null);
+        // 2026-11-28：不再用 `wrapOpen` 套一层 CardDismiss 广播。【打开文件】那颗必须直接落到
+        // 界面（`OpenDownload` 本身就会撤卡），否则就是「广播再去 startActivity」——
+        // 平台按 BAL_BLOCK 拦掉，一点提示都没有：真机上点【打开文件】等于点了【完成】。
+        // 这条在 `OpenLink` 的类注释里早就写明白了，只是这里没跟上。
+        post(context, title, shortText, 100, true, true, open, "打开文件", null);
     }
 
     /**
@@ -328,8 +331,8 @@ final class LiveCard {
      * @param open 打开那条链接的 intent
      */
     static void finishWithLink(Context context, String title, String shortText, PendingIntent open) {
-        post(context, title, shortText, 100, true, true,
-                open == null ? null : wrapOpen(context, open), "打开链接", null);
+        // 同上：直接落界面（`OpenLink` 自己撤卡），不套广播。
+        post(context, title, shortText, 100, true, true, open, "打开链接", null);
     }
 
     /**
@@ -653,34 +656,41 @@ final class LiveCard {
 
         // 完成卡（终态且 100%）**不撤卡**，就地改成终态——见下面 notify 前那段。
         boolean complete = terminal && percent >= 100;
+        // 2026-11-28：恢复 2026-11-26 那个能用的写法（cc2eb1f）。我在这几个版本里连着
+        // 加 setProgressPoints / 改 styledByProgress / 删 Segment，把刻度一步步弄坏了：
+        // 真机现象是「文字 73%、条才 45%」「100% 时条只到 1/4」。这三样都不该动——
+        // styledByProgress=true + setProgress + 一个 Segment(100) 就是当时进度准确的原写法。
         Notification.ProgressStyle style = new Notification.ProgressStyle()
-                // 形状跟着进度走：不设这个，系统画的是一段静态装饰而不是一条在走的轨道。
                 .setStyledByProgress(true)
                 .setProgressIndeterminate(percent < 0);
         if (percent >= 0) {
             style.setProgress(Math.min(100, percent));
-            // 2026-11-27 用户要求：走过的进度要有颜色，能一眼看出「已经过半」。
-            // ProgressStyle.Segment 是系统唯一公开的上色入口（setColor），
-            // 段长按百分比给，颜色取主题蓝；系统不支持时它只是不画，不影响进度本身。
+            // ProgressStyle.Segment 是系统唯一公开的上色入口（setColor），段长按百分比给，
+            // 颜色取主题蓝；系统不支持时它只是不画，不影响进度本身。
             style.addProgressSegment(new Notification.ProgressStyle.Segment(100)
                     .setColor(0xFF2196F3));
         }
-
         // 2026-11-28：卡片不缩回的最终解法——给通知挂一个非空 fullScreenIntent。
         // 系统的 entryToReminderType 只看它是否非空就返回 13（强提醒·始终），
         // 而 13 不会在 3 秒后收成胶囊。这是纯 Java 层，不经过任何 hook。
+        // 2026-11-28：终态卡（已完成/已失败）**不画进度条**。之前传 100 让系统画一条轨道，
+        // 而 ProgressStyle 的进度是**动画**的：从传输最后一帧（比如 60%）爬到 100% 要两秒，
+        // 完成那一瞬间看起来就是「进度条滞后」（真机录屏 11:16:05 → 11:16:07 才爬满）。
+        // 完成这件事由标题说，不需要再画一条在爬的轨道。
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(shortText)
                 // 胶囊里那一行字。系统只在有它的时候才把这张卡提升到状态栏那个位置。
                 .setShortCriticalText(shortText)
-                .setStyle(style)
                 .setOngoing(true)
                 // 这里就是「抬头」的开关：true 是安静地换一行字，false 是把卡抬起来。
                 .setOnlyAlertOnce(!alert)
                 .setShowWhen(false)
                 .setRequestPromotedOngoing(true);
+        if (!terminal && percent >= 0) {
+            builder.setStyle(style);
+        }
         // 左边；【完成】是「这件事到此为止」，永远在最右。前两颗不会同时出现，所以最多两颗。
         if (open != null) {
             builder.addAction(new Notification.Action.Builder(null,
