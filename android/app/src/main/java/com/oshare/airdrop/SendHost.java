@@ -100,7 +100,7 @@ final class SendHost {
      * 滑到底（2026-11-27 00:02 用户实测「还是不行」）。间隔必须大于动画时长，这个数值是
      * 按「动画最长一秒多」定的。
      */
-    private static final long CARD_EVERY_MS = 1200;
+    private static final long CARD_EVERY_MS = 300;
 
     /** 上一次把进度投到卡上的时刻（{@link SystemClock#uptimeMillis}）。 */
     private static long lastCardAt;
