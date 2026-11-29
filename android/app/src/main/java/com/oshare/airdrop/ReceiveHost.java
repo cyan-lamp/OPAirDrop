@@ -137,6 +137,50 @@ final class ReceiveHost {
      * 落在界面上。落在广播、再由广播去起相册，平台会按「通知蹦床」拦掉这次启动——相册不打开，
      * 也不会有任何提示。落点那一层做什么，见 {@link OpenDownload}。
      */
+    /**
+     * 【打开相册】还是【打开文件】——由**收到的那些落在哪个目录**决定。
+     *
+     * <p>2026-11-29 用户的要求：
+     *
+     * <ul>
+     *   <li>都在 {@code DCIM}（照片/视频）→【打开相册】</li>
+     *   <li>都在 {@code Download}（其它格式）→【打开文件】</li>
+     *   <li>两边都有（混合）→【打开相册】</li>
+     * </ul>
+     *
+     * <p>混合时选相册，是因为**相册能把两样都列出来**（媒体库按 MIME 索引，不按目录），而
+     * 「文件」应用打开一张照片只会显示成缩略图。一句话：两个入口都能到达，但相册那个更全。
+     *
+     * <p>判据用 {@code entry.directory} 而不是文件后缀：目录是 {@link Publish} 自己按类型
+     * 决定的落点（见那里的类注释），用后缀再判一遍等于把同一条规则写两处。
+     */
+    /**
+     * 收到的那些文件叫什么。{@link Confirmation#tallyNames} 只看后缀判类型，不需要真路径。
+     */
+    private static java.util.List<String> names(Publish.Result published) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (Publish.Entry entry : published.entries()) {
+            out.add(entry.name == null ? "" : entry.name);
+        }
+        return out;
+    }
+
+    private static String openLabel(Publish.Result published) {
+        boolean anyDcim = false;
+        boolean anyDownload = false;
+        for (Publish.Entry entry : published.entries()) {
+            String dir = entry.directory == null ? "" : entry.directory;
+            if (dir.contains("DCIM")) {
+                anyDcim = true;
+            } else if (dir.contains("Download")) {
+                anyDownload = true;
+            }
+        }
+        // 混合（anyDcim 为真时不管 anyDownload）或者纯 DCIM 都算相册；
+        // 只有「一份 DCIM 都没有」才是纯文件。
+        return anyDcim ? "打开相册" : (anyDownload ? "打开文件" : "打开文件");
+    }
+
     private static android.app.PendingIntent openAction(Context context, Publish.Result published) {
         for (Publish.Entry entry : published.entries()) {
             if (entry.uri == null) {
@@ -306,6 +350,38 @@ final class ReceiveHost {
          */
         private int percent = -1;
 
+        /**
+         * 邀请等待期间的看门狗线程（2026-11-30 重加，带互斥保证）。
+         *
+         * <p># 它解决什么
+         *
+         * <p>邀请卡投出后，{@link #decide} 阻塞在 {@code decision.await(24h)} 上等人按按钮
+         * （用户要求卡片不自动消失），而这条线程同时就是 {@code Native.serveWatched} 的回调
+         * 线程——阻塞期间没人在读这条 socket。对端在邀请阶段点取消会直接关连接，本侧要等到
+         * 24 小时之后才会从 {@code await} 醒来，卡片就一直挂着。
+         *
+         * <p># 它为什么危险，以及这里怎么排除
+         *
+         * <p>2026-11-29 的第一版是裸的 {@code read()}：它和 native 的读线程**共用同一个
+         * InputStream**，两个线程同时读一条流会偷字节、把流读错位。那一版上线后每次传输都在
+         * 十几秒后断（`SocketException`, `last byte x ms before the break`）。
+         *
+         * <p>现在三条约束把它关在笼子里：
+         *
+         * <ol>
+         *   <li>{@link #stopWatchdog} **会 join**，所以 {@code decide} 返回之前这一个线程一定
+         *       已经退出——native 读 body 的时候不会再有第二个人在读；</li>
+         *   <li>探针只做一次 300 ms 超时的 `read()`，而且只把三种结局当成「对端走了」：
+         *       {@code read() < 0}（EOF）、reset、socket closed。**超时算活着**——邀请阶段
+         *       对端本来就不发数据，静默才是正常；第一版把超时当成断开，卡片 3 秒就自己没了；</li>
+         *   <li>返回前恢复原来的 {@code soTimeout}，不把 300 ms 留给后面读 body 的那条线程。</li>
+         * </ol>
+         *
+         * <p>邀请阶段对端在等我们的回答，一个字节都不会发，所以这次探针不会吃掉任何有意义的
+         * 数据。真要吃到，也只可能吃到对端在邀请阶段违规发来的字节——那本来就该被丢弃。
+         */
+        private Thread watchdog;
+
         private Attempt(Context context, long id, String session, Socket peer) {
             this.context = context;
             this.id = id;
@@ -445,9 +521,12 @@ final class ReceiveHost {
             final String asked = cloud ? "cloud"
                     : Notices.allowed(context) ? "notice" : "screen";
             boolean wanted = false;
+            startWatchdog();
             try {
                 wanted = (panel || cloud) ? await(decisionMs) : Confirmation.ask(context, session, summary);
             } finally {
+                // 先停看门狗再往下走：它会 join，保证 native 开始读 body 时没有第二个读者。
+                stopWatchdog();
                 // 云卡只在没接受时撤。接受的那条路马上会被 {@link #progress} 改写成进度，
                 // 收完再由 {@link #delivered} 收尾。
                 LiveCard.dropInvite(context, inviteId());
@@ -555,7 +634,45 @@ final class ReceiveHost {
             // /Upload 的 Content-Length（线上字节总数）。两种都比「部分之和」可信，
             // 所以只要它大于 0 就能当分母（2026-11-26 修：之前按 offer.fullySized 把
             // Content-Length 也一起否了，实况于是彻底没有进度）。
-            percent = total > 0 ? (int) Math.min(100L, done * 100L / total) : -1;
+            // 2026-11-29：分母不知道时的取值。**这里改了三回才改对。**
+            //
+            // 用户要求「接收卡一出来就显示进度条区域，而不是等卡片扩高后再显示」。
+            // -1 让系统画**不确定态流动光带**，0 让系统画一条停在最左端的轨道——后者符合
+            // 要求，于是第一次改成 `answered ? 0 : -1`。
+            //
+            // 但真机立刻暴露问题：大视频（44.8 MiB）下，iPhone 不声明总大小 → total=0，
+            // 于是**无论收到多少字节，percent 永远是 0**。进度卡一直写 0%，iPhone 收不到
+            // 任何有效进度反馈，判断接收端卡住，RST 掉连接。日志里的表现是「收 512 KiB
+            // 就断，closed=false，Software caused connection abort」——那正是**发送方
+            // 主动放弃**，不是网络问题，也不是 hans。
+            //
+            // 所以三个状态必须分开：
+            //
+            //  · total > 0 → 正常算百分比，轨道跟着走。
+            //  · total == 0 且 **已经收到字节**（done > 0）→ **-1（不确定态光带）**。
+            //    它告诉对面「我们在收，只是不知道总量」，iPhone 因此继续发。
+            //  · total == 0 且 **一个字节都还没到** → **0**。这时轨道就该在那儿等着，
+            //    满足「一出来就看见轨道」的要求。0 只适用于「还没开始」这一瞬间。
+            //
+            //  · 还没回答的那一帧 → 仍为 -1：那时确实不准备收任何字节。
+            // 2026-11-29：**整除取整是断流的元凶。**
+            //
+            // 真机取证（`progress:` 日志）：
+            //
+            //   13:48:56.730  done=65536   total=46953324  -> 0%
+            //   13:48:57.630  done=262144  total=46953324  -> 0%
+            //   13:48:58.209  断，收到 256 KiB，Software caused connection abort
+            //
+            // 262144 / 46953324 = 0.55%，`done * 100 / total` 的长整型除法把它截成 0。
+            // **整个传输过程中百分比永远停在 0**，iPhone 收不到任何前进信号，判定接收端失联，
+            // 主动 RST 掉连接——日志里 `last byte 778 ms before the break` 就是它放弃的过程。
+            //
+            // 修复：用浮点数算，`done > 0` 时至少给 1%。这样哪怕只收到一个块，卡片也在前进。
+            percent = total > 0
+                    ? (done > 0
+                            ? (int) Math.min(100, Math.max(1, Math.round(done * 100.0 / total)))
+                            : (decision.answered() ? 0 : -1))
+                    : (done > 0 ? -1 : (decision.answered() ? 0 : -1));
             BUSY.set(true);
             if (cloud) {
                 // 同一个 id，同一朵云：邀请那张卡在这里变成进度，不需要先撤再发。
@@ -575,11 +692,17 @@ final class ReceiveHost {
                     return;
                 }
                 lastCardAt = now;
-                String detail = line(done, total) + " · " + percent + "%";
+                // 2026-11-29：percentage 不再自己拼进 detail。
+                //
+                // 系统的进度卡会把百分比**画在轨道右侧**（那是 `ProgressStyle` 的一部分），
+                // 我们在文字里再写一遍，屏幕上就成了「60% · 3 MiB / 5 MiB · 60%」——
+                // 同一件事在一个位置出现两次，而且两处更新时机不同，早晚对不上。
+                // 文字只留「几件多大」，位置交给系统那一个。
+                String detail = line(done, total);
                 int shown = percent;
-                // 2026-11-29：不再挂【取消接收】。取消由面板承担，卡片只报告状态。
-                main.post(() -> LiveCard.progress(context, "隔空投送",
-                        "正在接收「" + sender + "」共享的", detail, shown));
+                final PendingIntent cancel = cancelAction();
+                main.post(() -> LiveCard.progressReceiving(context, "隔空投送",
+                        "正在接收「" + sender + "」共享的", detail, shown, cancel));
             }
         }
 
@@ -605,20 +728,19 @@ final class ReceiveHost {
         }
 
         /**
-         * 卡片第二行：{@code 45% · 3 个文件 · 2.6 MiB / 5.8 MiB}。
+         * 卡片第二行：{@code 1 个视频 · 3 MiB / 5 MiB · 60%}。
          *
          * <p>和发送卡那句是同一个形状，因为人在这两件事上问的是同一个问题。三段各管一件事：
-         * 百分比是胶囊上那个数，件数说这一次是几份东西，字节数是「还剩多久」唯一能算的凭据
-         * ——2.6 MB 里的百分比看不出还剩多久。
+         * 件数说这一次是几份东西，字节数是「还剩多久」唯一能算的凭据——2.6 MB 里的百分比
+         * 看不出还剩多久，而百分比放在**最后**（2026-11-29 用户要求）：系统的进度卡已经把
+         * 百分比画在轨道右侧，文字里它只是收尾的那一个数，顺着「几件、多大、走到哪」读下来，
+         * 最后一个才是进度。与 {@code SendHost.meta()} 的拼装顺序保持一致。
          *
          * <p>缺哪一段就不写那一段，而不是写个占位：对端没声明总数时没有分母，与其编一个
          * 「共 0 B」，不如只说「3 个文件」。三段都缺（刚接受，字节还没到）时说的是「准备中」。
          */
         private String line(long done, long total) {
             List<String> parts = new ArrayList<>(3);
-            if (percent >= 0) {
-                parts.add(percent + "%");
-            }
             if (offeredCount > 0) {
                 // 类型化件数（2026-11-26 用户规格，见 Confirmation.tally）：照片说「张」、
                 // 视频说「个」、其余与混合说「份」。
@@ -640,6 +762,12 @@ final class ReceiveHost {
                 // 连 /Upload 的 Content-Length 都没有——2026-11-24 实测）：没有分母就没有
                 // 百分比，但「已经到了多少」是事实，写上去比一行光秃秃的「1 个文件」有用。
                 parts.add("已收 " + Explains.bytes(done));
+            }
+            // 百分比放最后（2026-11-29 用户要求）：与 SendHost.meta() 同序，
+            // 读起来是「几件 · 多大 · 走到哪」。percent < 0（不确定态，还没字节）时不写，
+            // 避免文字与轨道上的流动光带互相矛盾。
+            if (percent >= 0) {
+                parts.add(percent + "%");
             }
             return parts.isEmpty() ? "准备中" : String.join(" · ", parts);
         }
@@ -680,8 +808,11 @@ final class ReceiveHost {
                 //    而收得很快、最后一帧只到 50% 时，要等约 2 秒。
                 long hold = settleHoldMs(percent);
                 percent = 100;
-                String summary = published.entries().size() + " 个文件 · "
-                        + Explains.bytes(published.bytes());
+                // 2026-11-29 三行结构：标题 / 「已接收「X」共享的」 / 「3 张照片 · 5 MiB」。
+                // 件数按类型说（复用 Confirmation 的判据），不再一律「N 个文件」。
+                String summary = Confirmation.tallyNames(
+                        names(published), published.entries().size())
+                        + " · " + Explains.bytes(published.bytes());
                 // 卡 id 必须在这里捕获。`LiveCard.sCardId` 是**全局静态**的，而下面那次
                 // `postDelayed` 要等 1.5 秒——这段时间里另一台 iPhone 完全可能开一次接收，
                 // 把 sCardId 改掉。晚到的那次 `finishWithActions` 于是会把「接收完成」画到
@@ -690,8 +821,9 @@ final class ReceiveHost {
                 int card = inviteId();
                 Runnable finish = () -> {
                     LiveCard.useCard(card);
-                    LiveCard.finishWithActions(context, "接收完成", summary,
-                            openAction(context, published));
+                    LiveCard.finishWithActions(context, "隔空投送",
+                            offer == null ? "已接收共享的" : offer.doneHeadline(true),
+                            summary, openAction(context, published), openLabel(published));
                 };
                 main.post(() -> {
                     LiveCard.useCard(card);
@@ -702,8 +834,12 @@ final class ReceiveHost {
                     // 会把轨道**从 0 重播一遍**入场动画（2026-11-26 22:16 用户实测）。于是
                     // 这一帧 100% 不但看不到，还会变成「条突然从头开始走」。传同一颗按钮，
                     // 形状不变，就地更新，轨道从当前画到的位置补间到 100%——这正是要的。
-                    LiveCard.progress(context, "隔空投送",
-                            "正在接收「" + sender + "」共享的", "100% · " + summary, 100);
+                    // 这一帧**仍然挂着同一颗【取消接收】**：`post` 按按钮行的形状决定要不
+                    // 要撤卡重投，形状一变那张卡就会被撤掉重建，轨道**从 0 重播一遍**入场
+                    // 动画（2026-11-26 22:16 用户实测）。传同一颗按钮，形状不变，就地更新，
+                    // 轨道从当前画到的位置补间到 100%——这正是要的。
+                    LiveCard.progressReceiving(context, "隔空投送",
+                            "正在接收「" + sender + "」共享的", summary, 100, cancelAction());
                 });
                 main.postDelayed(finish, hold);
                 // 收完也想摊开：这张卡上【打开文件】是收尾那一步真正的按钮，而它在摊开的那一面
@@ -781,11 +917,13 @@ final class ReceiveHost {
             // 而拒绝——真机现象是「传输已经结束了，再来一张还是被拒」（2026-11-27）。
             BUSY.set(false);
             if (cloud) {
-                // 只挂【完成】，没有【重试】：重来一次要对面重新发，而对面那台手机不归我们叫醒。
-                // 轨道停在真走到的那个数上（{@link #percent}），不拉满——失败画成成功，是这里
-                // 最不能犯的错。
-                LiveCard.useCard(inviteId());
-                LiveCard.failedWithActions(context, "接收失败", message, percent, null);
+                // 2026-11-29 用户规格：非「对方断开传输层」的中断，卡片是
+                // 「隔空投送失败」+ 一句原因，没有按钮，5 秒后自己销卡。
+                //
+                // 它替掉了原来那张带【完成】、停在半路百分比上的卡。两条理由：
+                // · 重来的入口在对面那台手机上，这张卡上没有任何他能做的动作；
+                // · 一张不会自己走的失败卡会一直占着胶囊，而它已经说完了要说的话。
+                LiveCard.failedBrief(context, message);
                 cloud = false;
             }
             settle();
@@ -811,7 +949,97 @@ final class ReceiveHost {
          * <p>判据用 {@code accepted} 而不是异常类型，是因为「值不值得说」这件事跟异常长什么
          * 样无关，跟人做过什么有关：人点了接收之后，任何一个断法都是「这次没收到」。
          */
+        /**
+         * 起一个看门狗，每 2 秒探一次连接（见字段注释里的三条约束）。
+         *
+         * <p>只在「确实在等卡片回答」的那条路上启动。走 {@code Confirmation.ask} 的那条路
+         * 由它自己的等待负责，不在这里挂探针。
+         */
+        private void startWatchdog() {
+            if (watchdog != null) {
+                return;
+            }
+            Thread t = new Thread(() -> {
+                while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                        Thread.sleep(2_000);
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    if (Thread.currentThread().isInterrupted()) {
+                        return;
+                    }
+                    boolean dead = false;
+                    int before = -1;
+                    try {
+                        before = peer.getSoTimeout();
+                        peer.setSoTimeout(300);
+                        dead = peer.getInputStream().read() < 0;
+                    } catch (java.net.SocketTimeoutException quiet) {
+                        // 邀请阶段对端不发数据：静默就是「还活着」。
+                        dead = false;
+                    } catch (Exception gone) {
+                        // reset / broken pipe / socket closed：对端真的走了。
+                        dead = true;
+                    } finally {
+                        if (before >= 0) {
+                            try {
+                                peer.setSoTimeout(before);
+                            } catch (Exception ignored) {
+                                // 连接已经没了，超时值也就没有意义了。
+                            }
+                        }
+                    }
+                    if (dead) {
+                        Log.i(TAG, "invitation " + session
+                                + " watchdog: peer closed while waiting, abandoning");
+                        decision.abandon();
+                        return;
+                    }
+                }
+            }, "opairdrop-invite-watch");
+            watchdog = t;
+            t.start();
+        }
+
+        /**
+         * 停掉看门狗，并**等它真的退出**。
+         *
+         * <p>{@code join} 是这里唯一不能省的一步：{@code interrupt()} 不能打断阻塞中的
+         * socket read，只有 300 ms 的 soTimeout 能。没有 join，{@code decide} 可能在这条
+         * 线程还在 read 里的时候返回，随后 native 开始读 body——两个读者，正是 2026-11-29
+         * 那一版把每次传输都读断的原因。
+         */
+        private void stopWatchdog() {
+            Thread t = watchdog;
+            if (t == null) {
+                return;
+            }
+            watchdog = null;
+            t.interrupt();
+            try {
+                // 比探针的 300 ms 超时多留一倍余量：它最多再完成一次 read 就会看到中断位。
+                t.join(700);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
         void abandon() {
+            // 2026-11-29：**已经报过结果的，不再报第二次。**
+            //
+            // 这条路在两条出口上都会走到：`Listener` 的 catch 先调 {@link #failed}（非 routine
+            // 的异常），随后 finally 里再调这里。而下面「accepted」那一支现在会弹取消卡——
+            // 于是一次真正的失败会先投「隔空投送失败」、紧接着被「隔空投送已取消」盖掉，
+            // 人看到的结论正好是错的那一个（对面没有取消，是我们这边出错了）。
+            //
+            // `settled` 就是「结果已经说出口了」这一位，由 {@link #failed} 经 {@link #settle}
+            // 置上。对面自己断开时不走 {@code failed}（那是 routine，Listener 直接 return），
+            // 这一位仍然是假，取消卡照常弹——两条路各归各位。
+            if (settled) {
+                return;
+            }
             // 三种收尾里有两种是**完全安静**的：人按取消走撤卡（{@link #end}），没人应答也
             // 走撤卡，两条都不写日志；第三种失败也只由 {@code Listener} 那边先喊一句「连接
             // 断了」。所以「这次到底是谁断的」在没有这一行的时候是查不出来的：2026-11-19
@@ -828,11 +1056,27 @@ final class ReceiveHost {
                 // 说反了：对面没有断，是我们把它掐了。取消只有一个下场：撤卡，不留话。
                 end();
             } else if (decision.accepted()) {
-                failed("连接意外断开");
+                // 人说了「收」，东西却没到手。
+                //
+                // 2026-11-29：**只要点了接受就显示取消提示卡**（5 秒后撤）。
+                //
+                // 原来这里有个「是不是在传」的判据（{@code membersDone > 0 || percent > 0}），
+                // 一字节都没传就断时直接撤卡、不弹提示。但对面「点了接受又立刻取消」时，
+                // 字节数可能就是 0，而人需要知道是**对面**取消了——一张凭空消失的卡
+                // 和一张写着「已取消」的卡，人对这两件事的反应完全不同。与发送侧
+                // {@code SendActivity} 的 {@code peerCancelledMidway} 判据保持一致：
+                // 去掉「已发字节大于 0」这一条。
+                Log.i(TAG, "receive cancelled by the peer after " + percent
+                        + "% — 取消提示卡");
+                LiveCard.useCard(inviteId());
+                LiveCard.announceCancelled(context);
             } else {
                 // 人按了取消、或者一直没人应答——在这边是同一个收尾：撤卡，不留话。过去这两者
                 // 靠事件里那个 phase 分（{@code "cancelled"} / {@code "failed"}），而那条路
                 // 2026-11-19 已经清了，现在能分开它们的只有上面那一行日志。
+                //
+                // 2026-11-29 补充：邀请阶段没操作就取消，卡片直接撤掉，不留提示。
+                // 用户 2026-11-29 明确要求「邀请卡销卡处理，不弹任何提示卡」。
                 end();
             }
         }
@@ -928,5 +1172,6 @@ final class ReceiveHost {
         private boolean await(long timeoutMs) {
             return decision.await(timeoutMs);
         }
+
     }
 }

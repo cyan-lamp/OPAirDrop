@@ -301,6 +301,20 @@ final class Confirmation {
         }
 
         /**
+         * 完成卡第二行：{@code 已接收「X」共享的} 或 {@code 已发送到「X」}。
+         *
+         * <p>2026-11-29 与邀请卡的 {@link #headline()} 成对：那个说的是「想要共享」，
+         * 这个说的是「已共享完」。两处都带「」把名字圈出来——名字是对方起的，可能含空格、
+         * 可能就是一个普通词，不加引号会和句子读串。
+         *
+         * @param received {@code true} 是接收侧（我们收到的），{@code false} 是发送侧
+         */
+        String doneHeadline(boolean received) {
+            String name = sender == null || sender.isBlank() ? "附近的设备" : sender;
+            return received ? "已接收「" + name + "」共享的" : "已发送到「" + name + "」";
+        }
+
+        /**
          * 这次是不是「只有链接」。
          *
          * <p>{@code files} 为空还有另一个来源：一个连文件名都不报的老发送端。那时
