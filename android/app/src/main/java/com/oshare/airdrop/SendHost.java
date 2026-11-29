@@ -436,8 +436,11 @@ final class SendHost {
             long hold = settleHoldMs(shownPercent);
             Log.i(TAG, "settling for " + hold + " ms (last painted frame " + shownPercent
                     + "%, last heard " + lastPercent + "%)");
+            // 这一趟的进度卡 id，在排程时捕获。回调要等 1.5~3 秒才跑，那段时间里人可能已经
+            // 开始下一趟，全局 sCardId 那时指向新的进度卡，拿它去撤会撤错。
+            int progress = LiveCard.cardId();
             new Handler(Looper.getMainLooper()).postDelayed(
-                    () -> LiveCard.finishWithActions(context, "隔空投送",
+                    () -> LiveCard.finishWithActions(context, progress, session, "隔空投送",
                             "已发送到「" + peer + "」", line, null, null),
                     hold);
             return;
@@ -457,7 +460,7 @@ final class SendHost {
             if (byPerson) {
                 LiveCard.drop(context);
             } else {
-                LiveCard.announceCancelled(context);
+                LiveCard.announceCancelled(context, session);
             }
             return;
         }
@@ -487,7 +490,7 @@ final class SendHost {
         //
         // `line` 由调用方给成一句短原因（见 {@code SendActivity} 里传的 {@code message}），
         // 不是过去那一整段「该去哪改设置」的指导——那段话仍留在面板那一行。
-        LiveCard.failedBrief(context, line);
+        LiveCard.failedBrief(context, session, line);
     }
 
     /**

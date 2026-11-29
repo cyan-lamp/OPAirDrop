@@ -821,7 +821,7 @@ final class ReceiveHost {
                 int card = inviteId();
                 Runnable finish = () -> {
                     LiveCard.useCard(card);
-                    LiveCard.finishWithActions(context, "隔空投送",
+                    LiveCard.finishWithActions(context, card, "invite-" + card, "隔空投送",
                             offer == null ? "已接收共享的" : offer.doneHeadline(true),
                             summary, openAction(context, published), openLabel(published));
                 };
@@ -923,7 +923,7 @@ final class ReceiveHost {
                 // 它替掉了原来那张带【完成】、停在半路百分比上的卡。两条理由：
                 // · 重来的入口在对面那台手机上，这张卡上没有任何他能做的动作；
                 // · 一张不会自己走的失败卡会一直占着胶囊，而它已经说完了要说的话。
-                LiveCard.failedBrief(context, message);
+                LiveCard.failedBrief(context, session, message);
                 cloud = false;
             }
             settle();
@@ -1069,7 +1069,7 @@ final class ReceiveHost {
                 Log.i(TAG, "receive cancelled by the peer after " + percent
                         + "% — 取消提示卡");
                 LiveCard.useCard(inviteId());
-                LiveCard.announceCancelled(context);
+                LiveCard.announceCancelled(context, session);
             } else {
                 // 人按了取消、或者一直没人应答——在这边是同一个收尾：撤卡，不留话。过去这两者
                 // 靠事件里那个 phase 分（{@code "cancelled"} / {@code "failed"}），而那条路
