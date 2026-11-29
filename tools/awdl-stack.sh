@@ -2253,38 +2253,69 @@ cmd_exclusive() {
 # rate turns out to be undecodable the map goes sparse by itself and this drops
 # back within a few seconds instead of stranding the link.
 #
-# It reads the daemon's own STAT line rather than asking the driver, because
-# that line is the only place the peer map is decoded, and it costs one grep.
+# The trigger used to be "the peer has 14 or more 149 slots", i.e. it waited for
+# a full transfer map before widening. One of the two iPhones on this desk never
+# produces one: measured 2026-11-29/30, it sits at 3 slots while sending the
+# whole 44.8 MiB video, so the watcher stayed narrow for the entire transfer and
+# that phone ran at 238 KB/s instead of the 635 KB/s the wide rate gives it
+# (same file, same minute, measured both ways).
+#
+# So the trigger is now "bytes are moving": the tunnel's own rx_bytes counter
+# growing is observable for every peer, whatever its slot map looks like, and it
+# is the only signal that means "a transfer is running right now" rather than
+# "this peer is present". Idle presence frames move a few KB/s; a transfer moves
+# hundreds. RATE_BUSY_BYTES is the line between them.
+#
+# Narrow stays the resting state on purpose: 2x2 at MCS9 with a VHT80 descriptor
+# on a 20 MHz tap is a shape the far end has to be able to decode, and there is
+# no reason to ask for it while nothing is being sent.
 RATE_WIDE='2 2 1 2 9'
 RATE_NARROW='1 0 1 1 7'
+RATE_BUSY_BYTES=65536
 
 cmd_ratewatch() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     log=$STATE/rate2phase.txt
     cur=narrow
-    low=0
-    say "RATEWATCH_START cur=$cur wide='$RATE_WIDE' narrow='$RATE_NARROW'"
+    quiet=0
+    last=''
+    say "RATEWATCH_START cur=$cur wide='$RATE_WIDE' narrow='$RATE_NARROW' busy=$RATE_BUSY_BYTES"
     while [ -e "$PCI/$AWDL_IF" ] || [ -e "$STATE/stack-boot" ]; do
-        # `|| true` on both: this file runs under `set -eo pipefail`, and `grep`
-        # exits 1 when the map has no 149 at all -- which is exactly the
-        # discovery state this loop is supposed to wait through. Without it the
-        # watcher dies on its first sample instead of idling.
+        # `|| true`: this file runs under `set -eo pipefail`, and `grep` exits 1
+        # when the map has no 149 at all -- which is exactly the discovery state
+        # this loop is supposed to wait through. Without it the watcher dies on
+        # its first sample instead of idling.
         map=$(grep -o 'peer_map=[0-9,]*' "$STATE/awdld.log" 2>/dev/null | tail -1 | cut -d= -f2) || true
         n=$(printf '%s\n' "$map" | tr ',' '\n' | grep -c '^149$') || true
-        if [ "$cur" = narrow ] && [ "$n" -ge 14 ]; then
+        # Bytes moved since the previous sample. No tunnel (rebuild, daemon
+        # restart) yields no number at all: that is "nothing moving", not a
+        # stall followed by a burst.
+        moved=0
+        dev=$(tun_dev) || dev=''
+        if [ -n "$dev" ]; then
+            now=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null) || now=''
+            if [ -n "$now" ] && [ -n "$last" ]; then
+                moved=$((now - last))
+                [ "$moved" -lt 0 ] && moved=0
+            fi
+            [ -n "$now" ] && last=$now
+        fi
+        if [ "$cur" = narrow ] && [ "$moved" -ge "$RATE_BUSY_BYTES" ]; then
             # Retry once: `rc=2` was seen when the tap is mid-rebuild.
             "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1 || \
                 { sleep 1; "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1; }
             rc=$?
-            if [ "$rc" = 0 ]; then cur=wide; low=0; fi
-            printf '%s SWITCH_WIDE rc=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$n" "$map" >> "$log"
+            if [ "$rc" = 0 ]; then cur=wide; quiet=0; fi
+            printf '%s SWITCH_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
         elif [ "$cur" = wide ]; then
-            if [ "$n" -le 8 ]; then low=$((low + 1)); else low=0; fi
-            if [ "$low" -ge 6 ]; then
+            # Back to narrow only after the flow has really stopped: one quiet
+            # sample is a pause between slots, six in a row is the end.
+            if [ "$moved" -lt "$RATE_BUSY_BYTES" ]; then quiet=$((quiet + 1)); else quiet=0; fi
+            if [ "$quiet" -ge 6 ]; then
                 "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1
                 rc=$?
-                if [ "$rc" = 0 ]; then cur=narrow; low=0; fi
-                printf '%s SWITCH_NARROW rc=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$n" "$map" >> "$log"
+                if [ "$rc" = 0 ]; then cur=narrow; quiet=0; fi
+                printf '%s SWITCH_NARROW rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
             fi
         fi
         sleep 1
