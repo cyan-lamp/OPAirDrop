@@ -116,7 +116,45 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private static long sAskTotal = -1;
 
     private static final int CONNECT_TIMEOUT_MS = 15_000;
-    private static final int READ_TIMEOUT_MS = 15_000;
+
+    /**
+     * `/Ask` 之后等对方操作：**无限**（`SO_TIMEOUT = 0`）。
+     *
+     * <p># 这个值是 15 秒、然后 90 秒、最后变成 0 的过程
+     *
+     * <p>15 秒时，屏幕上会弹一张「发送超时」的卡。那个判断错在一个前提上：`/Ask` 的 200
+     * 不是人点了接受才回来的（2026-11-29 真机日志——`ready (handshake done, asking)` 之后
+     * 144 ms 就是 `waiting (the person has been asked)`，而人还在看弹窗）。所以 15 秒到点
+     * 死的不是「HTTP 没回应」，是「人还在考虑」。而 iPhone 那边根本不超时，它会一直等。
+     *
+     * <p>中间试过 90 秒，仍然是猜：凭什么人在对面犹豫一分半就该失败？
+     *
+     * <p># 用户 2026-11-29 给了一条更好的终止条件
+     *
+     * <p>「我点头像取消你就关闭这个邀请，我主动退出发送界面你也关闭这个邀请」。这句话把
+     * 「什么时候放弃」从**时间**换成了**人的动作**——而人要再发一次，必然要经过这两个动作
+     * 之一（面板不关、格子不点，就没有第二次发送）。所以这套等待不会无限堆积：
+     * 每一个挂着的邀请，都有一个明确属于它的关闭方式。
+     *
+     * <p># 为什么无限等待不会把线程钉死
+     *
+     * <p>`SO_TIMEOUT = 0` 让 `read` 一直阻塞，而**阻塞的读在 socket 被关掉时会立刻抛异常**
+     * 出来。取消走 {@link #hangUpAll()} → {@code HangUp.now(socket)}，正是关这条 socket；
+     * 对方断开、进程被杀也一样。所以「无限」只对**连接仍然活着**的那些情况生效——那正是
+     * 我们要等的。
+     */
+    private static final int ASK_READ_TIMEOUT_MS = 0;
+
+    /**
+    * 后台 {@code /Discover} 探测名字的读超时。**与发送等待无关，保持有限。**
+    *
+    * <p>这一处是「问对面一句话、对面立刻回答」，问一个地址不存在的设备时不该一直挂着。
+    * 上面 {@link #ASK_READ_TIMEOUT_MS} 设成 0（等对方在弹窗上做决定）不能用到它这里——
+    * 那两件事的本质完全不同。
+    *
+    * <p>它读设置表里的 `client.read_timeout_ms`，默认 15 秒，够用。
+    */
+    private static final int DISCOVER_READ_TIMEOUT_MS = 15_000;
 
     /**
      * 等「对面收完没有」的读超时。
@@ -332,6 +370,17 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     /** 一次发送的生命周期（评审拆分路线：取代 sending/cancelling 两个布尔）。 */
     private volatile SendPhase phase = SendPhase.IDLE;
+
+    /**
+     * 是否正卡在「已经问了对面，等它点接受」这一档。
+     *
+     * <p>2026-11-29：{@link #phase} 的 {@code SENDING} 同时覆盖了「等对面点接受」和
+     * 「对面对面已经在传」，两段只差一个 {@link SendPipeline.Flight#moving}。但
+     * {@code onDestroy} 要判断的正是「我关面板的时候，对面还没开始传——那我关掉邀请就是
+     * 合理的；对面已经在传了——那我关面板不该打断它」。这个标记把那一档单列出来，
+     * 不用再去翻任何一次 {@code flight}（那是每次发送的局部变量，销毁那一刻不一定还持有）。
+     */
+    private volatile boolean waitingForPeer;
 
     /**
      * 这一趟发给谁（mDNS 实例名）。
@@ -555,6 +604,23 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // STA 共存的会话因子：发送页关了。会话是否还剩监听一个因子，由控制器自己判断。
         RadioSession.setSendActive(this, false);
         SendSession.closed();
+        // 2026-11-29：**主动退出面板 = 关闭这次邀请。**
+        //
+        // 这是用户给的那条终止条件（面板上有它，就不需要超时了）：
+        //
+        //   「我主动退出发送界面你也关闭这个邀请，因为用户想要再一次发送文件必定要经过
+        //    点头像取消或者关闭面板重开这一步操作。」
+        //
+        // 这句话是对的，而且比超时更准：等待阶段真正的问题是「对面那个弹窗最后怎么办」，
+        // 而人关掉面板就是一个明确的意思——这件事我不等了。对口那个弹窗随之消失，
+        // 也省得它在对面屏幕上一直挂着。
+        //
+        // 只在**还没开始走字节**时取消。已经在传的那一趟不能因为面板被划走就中断：
+        // 上面那段注释说的正是这个——人把面板划走是为了去看别的，不是要停下传输。
+        if (phase != SendPhase.IDLE && waitingForPeer) {
+            Log.i(TAG, "leaving the panel while still waiting for the peer: cancelling");
+            cancelSend();
+        }
         pageGone = true;
         if (phase == SendPhase.IDLE) {
             SendHost.unregister(cardCancel);
@@ -1173,6 +1239,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private void settle() {
         phase = SendPhase.IDLE;
+        waitingForPeer = false;
         // 这一趟结束了：清掉「正在发给谁」，否则下次点它会误判成「点的是同一台」。
         liveSendPeer = "";
         live.clear();
@@ -1320,8 +1387,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     redrawProgress(peer.name);
                     status(peer, "已发送 · " + size(moved));
                     // 终态。卡片只在 SUCCESS 上放成功的动画，所以这个码不能换成别的。
-                    SendHost.finished(sendSession, peer.name, SendHost.SUCCESS,
-                            files.size() + " 个文件 · " + size(moved));
+                    SendHost.finished(sendSession, label(peer), SendHost.SUCCESS,
+                            files.size() + " 个文件 · " + size(moved), false);
                 });
             } catch (Exception failed) {
                 // 先把这个决定记下来：下面那段 lambda 里 phase 会被清回 IDLE，那时再问就
@@ -1355,7 +1422,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 // 卡片却写「连接被中断 · 保持两台设备都亮屏」，人只会去查屏幕亮度。
                 boolean unopened = failed instanceof java.net.ConnectException;
                 String message = stopped ? "已取消"
-                        : refused ? "对方拒绝"
+                        // 2026-11-29：「对方拒绝」→「已拒绝」。
+                        // 面板上那台设备的名字就在这一行的左边，再写「对方」是重复；
+                        // 而「已拒绝」说的是**这件事的状态**，不是**那个人的态度**——
+                        // 后者在一个几百毫秒的自动决定里未必成立（可能是对面屏幕锁着）。
+                        : refused ? "已拒绝"
                         : impostor ? "对方身份不符"
                         : timedOut ? (flight.moving.get() ? "对方不再回应" : "对方没有接受")
                         : unopened ? "对方没有在接收"
@@ -1373,53 +1444,49 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     grid.removeProgress(peer.name);
                     redrawProgress(peer.name);
                     status(peer, message, refused);
-                    String who = label(peer);
-                    // 副行只说人做的那个动作，不再补「也许对面根本没看见询问」。补了就是两件事
-                    // 并列摆着，让一句已经确定的话听起来像猜测——401 是 iPhone 自己回的，
-                    // 它就是在问过之后被拒的。要改设置、要亮屏那类指导在页面底部的说明卡里，
-                    // 那里才是一份「对方没出现该去动哪里」的清单。
+                    // 2026-11-29 用户规格：失败卡只写一句原因，不再写「该去哪改设置」。
                     //
-                    // 取消这一支不进卡片（{@link SendHost#finished} 直接撤卡），这里留着只因为
-                    // 它是这段分支的完整一张表：漏了它，下面那个兜底会把「再点一次设备重试」
-                    // 塞给一个刚刚说了不要的人——2026-11-19 15:07 那一版就是这么错的。
-                    String detail = stopped
-                            ? who + " 按下取消，这一趟没有发完"
-                            : refused
-                            ? who + " 拒绝了这次发送"
-                            : impostor
-                            ? message + " · 已中止，没有发出任何内容。对方的证书若是刚换过，重新搜索一次设备再试"
-                            : timedOut
-                            ? who + (flight.moving.get()
-                                    ? " 不再回应 · 保持亮屏、别切走隔空投送，再点一次设备重试"
-                                    : " 没有接受 · 弹窗出现后十五秒内点「接受」；"
-                                            + "没有弹窗就把隔空投送改成「所有人（10 分钟）」并保持亮屏")
-                            // 走过字节的中断和零字节的中断，人要做的不是同一件事，所以这里
-                            // 按「有没有真的发出去过」分流，和接收侧 {@code Listener.because}
-                            // 是同一套判据、同一个道理（那边是「有没有真的收下来」）。
-                            //
-                            // 那句「保持两台设备都亮屏、隔空投送不切走」是给**故障**写的：连
-                            // 都没连上、一个字节都没动，最可能就是环境。已经在流字节的连接断
-                            // 在中途，多半是对面在手机上按了停、或者那台手机把屏幕关了——
-                            // 这时候劝人再去调环境，等于替对面那次「停」编一个不存在的理由。
-                            // 所以只说发生了什么：发了多少、没发完。**刻意不点名是谁停的**，
-                            // 从我们这侧看，「对面取消」和「对面断网」长得一模一样。
-                            : unopened
-                                    ? who + " 现在没在收 · 在 iPhone 上把隔空投送重新选一次"
-                                            + "「所有人」并保持亮屏，再点一次设备重试"
-                            : flight.sentBytes() > 0
-                                    ? "传输在中途被中断，已发出 " + size(flight.sentBytes())
-                                            + "，没有发完"
-                                    : message + " · 保持两台设备都亮屏、隔空投送不切走，"
-                                            + "再点一次设备重试";
+                    // 原来这里拼的是一整段指导（「保持亮屏、别切走隔空投送，再点一次设备
+                    // 重试」之类），装进一张带【完成】、不会自己消失的卡。现在那张卡换成
+                    // 「隔空投送失败」+ 一句原因、5 秒自销（{@code LiveCard.failedBrief}），
+                    // 所以这里只给结论：`message` 正是面板那一行用的同一句话（「连接被中断」
+                    // 「对方身份不符」「对方没有在接收」），一处措辞、两个表面，不会互相打脸。
+                    //
+                    // 该改设置、该亮屏那些指导仍在：页面底部那张说明卡，以及面板那一行。
+                    // 那是「下一步做什么」，不是「刚才发生了什么」——两件事不该挤在同一行。
                     // 各有各的码：人按了取消是 1009，对面不收是 1008，等不到回答是 1010，
                     // 其余（含「对方身份不符」「连接被中断」）都是失败。卡片按这个码选动画
                     // 和那行字，不读上面那几个布尔——词表只有这一份。
-                    SendHost.finished(sendSession, peer.name,
-                            stopped ? SendHost.CANCELLED
+                    // 2026-11-29 修：这里原来传的是 `peer.name`——那是 **mDNS 实例名**
+                    // （形如 `1a2b3c4d5e6f`），而完成卡第二行写的是「已发送到「X」」，
+                    // 用户看到的就是那串哈希。设备名要取 {@link #label}（真名，
+                    // 由 /Discover 问回来或上次缓存），和面板列表、进度卡用的是同一个来源。
+                    // 最后一个参数是「这一趟是人自己按取消结束的吗」——它决定屏上留不留
+                    // 一张「隔空投送已取消」。
+                    //
+                    // `stopped` 为真只有一个来源：{@link #cancelSend} 把 phase 置成
+                    // CANCELLING，而那三个调用点全是人的动作（面板格子、卡片按钮、
+                    // 退出发送界面）。所以 `stopped` 就等价于「人取消」。
+                    //
+                    // 反过来，「对面在传输中途取消」这一支 `stopped` 是 false：我们这边看到的
+                    // 是连接被断（`SocketException` / `EOFException`），而对面已经点过接受
+                    // ——那正是 `moving`。这种情况下用户的卡片不该凭空消失，它会换成那张
+                    // 5 秒的「隔空投送已取消」。
+                    boolean byPerson = stopped;
+                    // 2026-11-29：判据去掉 {@code sentBytes() > 0}。用户要求「只要点了
+                    // 接受就显示取消卡，哪怕一个字节都还没发出去」：对面点了接受又立刻
+                    // 取消，字节数可能是 0，但那一趟确实已经开始过，人需要看到「已取消」
+                    // 而不是一张凭空消失的进度卡。
+                    boolean peerCancelledMidway = !stopped
+                            && flight.moving.get()
+                            && !refused && !timedOut && !impostor;
+                    SendHost.finished(sendSession, label(peer),
+                            (byPerson || peerCancelledMidway) ? SendHost.CANCELLED
                                     : refused ? SendHost.REFUSED
                                     : timedOut ? SendHost.TIMEOUT
                                     : SendHost.FAILED,
-                            detail);
+                            message,
+                            byPerson);
                 });
             }
         }, "opairdrop-send").start();
@@ -1437,7 +1504,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 表读不出来就是 null，下面每个取数都会回落到常量——握手这个界不该因为设置文件坏了而
         // 从「等 12 秒」变成「不等」。
         int connectMs = (int) Tuning.ms(tuned, "client.connect_timeout_ms", CONNECT_TIMEOUT_MS);
-        int readMs = (int) Tuning.ms(tuned, "client.read_timeout_ms", READ_TIMEOUT_MS);
+        // **不再读设置表里的 `client.read_timeout_ms`。**
+        //
+        // 那一行的默认值是 15000，而它描述的是「多久收不到任何字节」——在 `/Ask` 这一段里，
+        // 「收不到字节」的每一秒都是**正常的**（对面在看弹窗）。把它读进来，无论设成多少都是
+        // 在替对面的人决定他有多少时间。要恢复有限等待，改上面那个常量，不要改表。
+        int readMs = ASK_READ_TIMEOUT_MS;
         int uploadReadMs =
                 (int) Tuning.ms(tuned, "client.upload_read_timeout_ms", UPLOAD_READ_TIMEOUT_MS);
 
@@ -1464,18 +1536,31 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                         return;
                                     }
                                     Log.i(TAG, "lane " + ln + ": ready (handshake done, asking)");
+                                    // 2026-11-29：这一档也不投卡了。握手完成到人点接受之间
+                                    // 只有几百毫秒，为它换一次卡片形状，系统就要撤卡重投，
+                                    // 轨道从零重播一遍——代价远大于它提供的信息。
                                     status(peer, "已连接，正在请求发送…");
-                                    SendHost.waiting(sendSession, peer.name, "已连接，正在请求发送…");
                                 }
                                 case Native.Progress.WAITING -> {
                                     if (flight.moving.get()) {
                                         return;
                                     }
+                                    // 2026-11-29：记下「正在等对面点接受」。
+                                    // `onDestroy` 要据此决定关面板时该不该取消这趟邀请——
+                                    // 对面还没开始传，关面板就等于说「不等了」。
+                                    waitingForPeer = true;
                                     Log.i(TAG, "lane " + ln + ": waiting (the person has been asked)");
-                                    status(peer, "等待对方接受…");
-                                    SendHost.waiting(sendSession, peer.name, "等待对方接受…");
+                                    // 2026-11-29：**不再投卡**，只更新面板那一行。
+                                    // 用户要的是「等待中...」，因为「等待对方接受…」把「对方」
+                                    // 这个词说了两遍（面板上那台设备的名字就在旁边），而且
+                                    // 「接受」比实际发生的事窄——对面可能只是还没看手机。
+                                    status(peer, "等待中...");
                                 }
                                 case Native.Progress.SENDING -> {
+                                    // 对面点了接受，字节开始走。这一档之后关面板不该再
+                                    // 取消：传输已经在进行，人划走面板只是为了看别的，
+                                    // 中断它会把已经发出去的半路文件作废。
+                                    waitingForPeer = false;
                                     // 2026-11-28：`whole` 是**这一次投送的总字节**（全部文件，
                                     // 点发送那一刻就定死），而 `done` 只是**这一条车道**已发的
                                     // 字节。之前直接算 done/whole，分母是总量、分子是单车道，
@@ -1728,7 +1813,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         new Thread(() -> {
             SettingsScreen tuned = Tuning.read(this);
             int connectMs = (int) Tuning.ms(tuned, "client.connect_timeout_ms", CONNECT_TIMEOUT_MS);
-            int readMs = (int) Tuning.ms(tuned, "client.read_timeout_ms", READ_TIMEOUT_MS);
+            int readMs = Math.max(DISCOVER_READ_TIMEOUT_MS,
+                    (int) Tuning.ms(tuned, "client.read_timeout_ms", DISCOVER_READ_TIMEOUT_MS));
             try {
                 String name = SendPipeline.discoverName(peer, connectMs, readMs,
                         settingsText(), senderName(), modelName(), senderId());

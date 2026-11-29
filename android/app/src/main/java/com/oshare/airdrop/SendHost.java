@@ -152,9 +152,10 @@ final class SendHost {
     private static int shownPercent = -1;
 
     /**
-     * 最后一次说出去的百分比。失败卡把轨道停在它上面，见 {@link LiveCard#failedWithActions}。
+     * 最后一次说出去的百分比。{@link #restate} 用它把一张已经结束的卡按原样再摆一遍。
      *
-     * <p>写在这里而不是让调用方算：失败那句话里没有进度，而 {@link #finished} 拿到的只有状态码。
+     * <p>写在这里而不是让调用方算：{@link #finished} 拿到的只有状态码，那个百分比是进度回调
+     * 记下的。
      */
     private static int lastPercent = -1;
 
@@ -323,24 +324,27 @@ final class SendHost {
 
 
 
-    /** 起一次发送：还没连上，没有百分比可说，画不确定态。 */
+    /**
+     * 起一次发送：只记账，**不投卡**。
+     *
+     * <p>2026-11-29：原来这里投一张「准备中 · N 个文件」的卡，用户反馈不需要——
+     * 这张卡和后面的进度卡是**同一个位置**，而它只说明「点击生效了」，里面没有任何人
+     * 此刻能操作的信息。它的真实作用只是占住通知位，等着对面答应之后换成进度卡。
+     *
+     * <p>省掉它之后，卡片**只在一个有信息量的时机出现**：对端答应、字节开始走的那一刻
+     * （{@link #progress} 的第一次有效帧）。在此之前的等待，全部由发送面板上那一行
+     * 「等待中...」承担——面板在人手里，卡片在通知栏，人需要操作时看的是面板。
+     *
+     * <p>这一帧仍要把三个百分比相关的账清零：下一次进度回调会把它们推到一个确定的值，
+     * 留着上一趟的数值会把上一趟的百分比带进这一趟的卡上。
+     */
     static void begin(String session, String peer, String contents) {
         lastPercent = -1;
         shownPercent = -1;
         lastCardAt = 0;
-        show(session, TITLE, "正在发送到「" + peer + "」", -1, "准备中 · " + contents);
+        Log.i(TAG, "begin: " + peer + " · " + contents);
     }
 
-    /**
-     * 连上了，等对方点接受。这一档没有百分比，但**不再是另一张卡**。
-     *
-     * <p>2026-11-29：用户要求去掉「发送等待卡」。原来这一档的标题是「等待对方接受」，与
-     * 后面的「发送到 …」是两种形状，系统每次换形状都要撤卡重投，轨道因此从零重播一遍。
-     * 现在它只是进度卡的一个没有百分比的状态：标题、第二行都不变，第三行说明在等什么。
-     */
-    static void waiting(String session, String peer, String line) {
-        show(session, TITLE, "正在发送到「" + peer + "」", -1, line);
-    }
 
     /**
      * 正在走字节。
@@ -395,10 +399,15 @@ final class SendHost {
      * 理由写在那里：「一张停在中间态、也没人能再点的常驻卡，比没有更糟」。同一件事在收和发两个
      * 方向不该长得不一样。
      *
-     * <p>进度停在断开那一刻：{@code lastPercent}。拉满的轨道在胶囊上就是「收完了」的意思，而把
-     * 失败画成成功是这里最不能犯的错。
+     * <p>2026-11-29：失败那一支不再画轨道，也不再留在屏上——它换成「隔空投送失败」
+     * + 一句原因、5 秒自销（{@link LiveCard#failedBrief}）。「停在断开那一刻」那套规则随那张
+     * 卡一起退休了：卡片不再有轨道，就没有把失败画成成功的风险。
      */
-    static void finished(String session, String peer, int status, String line) {
+    /**
+     * @param byPerson 这一趟是**人自己按取消**结束的（{@code true}），还是对面对面取消/
+     *                 网络中断（{@code false}）。只有前者不该留提示卡。
+     */
+    static void finished(String session, String peer, int status, String line, boolean byPerson) {
         Context context = context();
         if (context == null) {
             return;
@@ -412,7 +421,7 @@ final class SendHost {
             return;
         }
         if (status == SUCCESS) {
-            settle(session, status, "发送完成", line);
+            settle(session, status, "隔空投送", line);
             // 先让进度条真的走完，再改成终态。
             //
             // 终态卡**不画轨道**，所以等不够就等于把一条停在半路的条直接抹掉——2026-11-26
@@ -428,26 +437,57 @@ final class SendHost {
             Log.i(TAG, "settling for " + hold + " ms (last painted frame " + shownPercent
                     + "%, last heard " + lastPercent + "%)");
             new Handler(Looper.getMainLooper()).postDelayed(
-                    () -> LiveCard.finishWithActions(context, "发送完成", line, null),
+                    () -> LiveCard.finishWithActions(context, "隔空投送",
+                            "已发送到「" + peer + "」", line, null, null),
                     hold);
             return;
         }
         if (status == CANCELLED) {
-            // 撤卡这一支没有终态可言：屏上已经什么都没有，也就没有一颗按得到的旧按钮。
-            // 记成空，是为了让 {@link #settleCard} 在这趟之后不认任何 session。
+            // 2026-11-29：取消分两种，屏幕上该说的话不同。
+            //
+            // · **人自己按的取消**（面板格子点第二次、或卡片上那颗）—— 屏上什么都不留。
+            //   那件事实现在就在他手底下发生完了，再留一张要人按一次才收得掉的卡是多此一举。
+            //
+            // · **对面取消**（传到一半对面按了取消，我们这边看到连接被断）—— 留一张
+            //   「隔空投送已取消」，5 秒后自动消失。人什么都没做，卡片突然没了，他无法区分
+            //   「对方取消了」「网络断了」「我按错了」。
+            //
+            // 判据是调用方传来的 {@code byPerson}：只有人自己按下去的那条路径会传 true。
+            settle(null, status, null, null);
+            if (byPerson) {
+                LiveCard.drop(context);
+            } else {
+                LiveCard.announceCancelled(context);
+            }
+            return;
+        }
+        // 2026-11-29：**被拒绝、等不到回答都不再投卡。**
+        //
+        // 用户的要求是「去掉超时卡、被拒绝卡，因为发送面板会显示，可以在面板上操作」。
+        // 这一条比「删掉一张卡」更本质：这两件事**都不是传输失败**，而是「对面没答应」——
+        // 屏幕上的结论只有一句「没发出去」，而那台手机就在人手里，他抬头看一眼就比卡片
+        // 说得准。为它弹一张占着胶囊位的卡，等于把「你去那边看看」这个动作换成「看这里」，
+        // 可这里没有任何他能做的事。
+        //
+        // 真正的失败（连接中断、身份不符）仍然留卡：那是需要人知道「东西没到，得再来一次」
+        // 的情况，而它对面可能已经进了飞行模式，抬头看也没用。
+        if (status == REFUSED || status == TIMEOUT) {
+            // 与取消同一口径：屏上什么都不留，面板那一行说过就够了。
             settle(null, status, null, null);
             LiveCard.drop(context);
             return;
         }
         settle(session, status, label(status), line);
-        // 2026-11-29：失败卡**不再挂【重试】**。用户的要求是「去掉超时重试卡、被拒绝重试卡
-        // 及其相关功能和代码，因为发送面板会显示，可以在面板上操作」。
+        // 2026-11-29 用户规格：失败卡改成「隔空投送失败」+ 一句原因，**没有按钮，5 秒自销**。
         //
-        // 那张卡现在只报告结果：停在断开那一刻的百分比，给一颗【完成】收尾。重来的路在面板上
-        // ——文件还选着、设备还在列表里，再点一次那一台就是新的开始。一个卡片上的重试按钮
-        // 要处理「页面已被回收」、还要在按钮行形状
-        // 变化时撤卡重投，代价与它提供的那一下点击不成比例。
-        LiveCard.failedWithActions(context, label(status), line, lastPercent, null);
+        // 原来那张卡停在断开那一刻的百分比上、挂一颗【完成】、不自己消失。三条都被否掉了：
+        // ① 标题按状态码变（「对方身份不符」之类）不如一句固定的结论好扫；
+        // ② 【完成】只是替人点一次「我知道了」，而重来的入口在面板上；
+        // ③ 一张不会自己走的失败卡会一直占着胶囊。
+        //
+        // `line` 由调用方给成一句短原因（见 {@code SendActivity} 里传的 {@code message}），
+        // 不是过去那一整段「该去哪改设置」的指导——那段话仍留在面板那一行。
+        LiveCard.failedBrief(context, line);
     }
 
     /**
@@ -490,9 +530,10 @@ final class SendHost {
         lastPercent = percent;
         // 这一帧真的投出去了（能走到这里说明没有被节流挡掉）：记下来，收尾的等待按它算缺口。
         shownPercent = percent;
-        // 2026-11-29：进度卡**不再挂【取消发送】**。取消改由发送面板的头像格子承担
-        // （点一次开始、再点一次取消），理由见 SendActivity.onCellClick。
-        LiveCard.progress(context, title, headline, meta(percent, detail), percent);
+        // 2026-11-29 恢复【取消发送】：面板收起之后卡片是唯一能按到的地方。
+        // 面板上那个入口（点同一台设备第二次）继续保留，两者并存。
+        LiveCard.progressSending(context, title, headline, meta(percent, detail), percent,
+                stop(context, session));
     }
 
     /**

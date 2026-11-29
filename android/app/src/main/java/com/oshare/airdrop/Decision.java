@@ -76,6 +76,18 @@ final class Decision {
         cancelled = true;
     }
 
+    /**
+     * 连接在等人回答期间断了：把闩放下，让 {@link #await} 立刻返回，但不记成「人答过」。
+     *
+     * <p>由 {@code ReceiveHost.Attempt} 的邀请看门狗调用：对端（iPhone）在邀请卡还挂着的时候
+     * 点了取消，它那边会直接关连接，而本侧正阻塞在闩上，读不到这个 FIN。放下闩之后
+     * {@link #answered()} 仍为 false、{@link #accepted()} 仍为 false，上层按「没人回答过」
+     * 那条安静收尾处理——撤卡、不留一句话。
+     */
+    void abandon() {
+        settled.countDown();
+    }
+
     boolean accepted() {
         return accepted;
     }

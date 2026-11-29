@@ -12,6 +12,8 @@ import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.VibrationAttributes;
@@ -164,6 +166,38 @@ final class LiveCard {
     /** 一张卡一个 id：同时只有一个传输在走，第二个会覆盖第一个，这正是我们要的。 */
     private static final int ID = 0x0B00;
 
+    /** 取消提示卡也占一个独立 id，见 {@link #announceCancelled}。 */
+    private static final int CANCEL_ID = 0x0B20;
+
+    /**
+     * 失败提示卡（「隔空投送失败」，5 秒自销）的 id，见 {@link #failedBrief}。
+     *
+     * <p>取在邀请卡那一段（{@code 0x0B01..0x0B60}）之外：每个 session 一张邀请卡，id 由
+     * 哈希落在那一段里，撞上就会互相覆盖——一张失败卡把另一次邀请的按钮顶掉，人按下去
+     * 落到已经结束的那一趟上。
+     */
+    private static final int FAIL_ID = 0x0B70;
+
+    /**
+     * 完成卡单独占一个 id，**不与进度卡共用**。
+     *
+     * <p>2026-11-29 用户的要求：「发送进度卡和发送完成卡请不要使用同一张卡，发送进度卡结束后
+     * 自动销卡紧接着弹出发送完成卡。」收、发两侧都一样。
+     *
+     * <p># 为什么这件事值得一个独立 id
+     *
+     * <p>同一个 id 上改内容，系统会认为「这条通知更新了」——它按更新处理，于是**胶囊位置的
+     * 轨道从当前值补间到新值**，而不是重新入场。之前为了让 100% 那一帧好看，反倒要靠这个
+     * 特性（见 {@link ReceiveHost} 里那段「仍然挂着同一颗按钮」的注释）。
+     *
+     * <p>但进度卡与完成卡不是「同一件事的两个状态」，是**两件事**：前者说「正在走」，
+     * 后者说「走完了，去打开」。混在一个 id 上，完成卡只能靠改文字来实现，于是系统会把它
+     * 当成进度卡的最后一次更新——轨道还在、进度样式的形状还在，而结论是新的。
+     *
+     * <p>分开之后两件事各归各位：进度卡按 {@link #ID} 撤掉，完成卡以这个 id 全新登场。
+     */
+    private static final int DONE_ID = 0x0B10;
+
     /** 接下来投的卡落在哪个 id（由 ReceiveHost 按自己那条邀请设置）。 */
     private static volatile int sCardId = ID;
 
@@ -227,24 +261,55 @@ final class LiveCard {
     }
 
     /**
-     * 2026-11-29 收发进度卡：三行，**不挂任何按钮**。
-     *
-     * <p># 为什么不再有【取消接收】/【取消发送】
-     *
-     * <p>用户 2026-11-29 明确要求移除。理由是这两颗按钮的位置本来就不对：卡片是**两个方向
-     * 共用**的一个位置，而「停」这个动作在两个方向上的落点不同——发送侧的取消已经在发送面板
-     * 的头像格子上（点一次开始、再点一次取消，见 {@code SendActivity.onCellClick}），接收侧
-     * 则由面板上的同一处承担。同一件事有两个入口，人就得先猜哪个是真的。
+     * 收发进度卡：三行，可以挂一颗「停」。
      *
      * <p># 三行怎么摆
      *
      * <p>{@code headline} 进 {@code setContentText}，{@code detail} 用换行接在它后面。
      * 不能改用 {@code BigTextStyle}：进度卡必须 {@code setStyle(ProgressStyle)}，
      * 而一张通知只有一个 style。
+     *
+     * <p># 【取消接收】/【取消发送】的两次反复（2026-11-29）
+     *
+     * <p>上午按用户要求移除过，理由是「发送面板的头像格子已经能取消」。下午用户在 iPhone 上
+     * 看到对面的进度卡**确实挂着取消**，要求加回来。加回来是对的，理由不是「iPhone 有」，
+     * 而是**面板和卡片不在同一块屏幕上**：人可能已经把面板收起来、正在别的应用里，那时卡片
+     * 是唯一能按到的地方。两个入口并存不是冗余，是一个在手里、一个在通知栏。
+     *
+     * <p>面板上那个入口（点同一台设备第二次）继续保留：它承担的是「发错了，立刻停」，
+     * 而卡片这颗承担的是「不打开应用也能停」。
+     *
+     * @param stopLabel 「取消接收」或「取消发送」——两个方向说的不是一件事，见
+     *                  {@link SendHost#label} 与 {@link ReceiveHost} 各自的调用点
+     * @param stop      {@code null} 时不挂这颗按钮
      */
     static void progress(Context context, String title, String headline, String detail,
+                         int percent, String stopLabel, PendingIntent stop) {
+        postInner(context, title, headline, detail, percent, false, false, null, null, null,
+                stopLabel, stop);
+    }
+
+    /** 不带「停」的那一版：收尾那一帧用，那时已经没有可停的东西了。 */
+    static void progress(Context context, String title, String headline, String detail,
                          int percent) {
-        postThree(context, title, headline, detail, percent);
+        progress(context, title, headline, detail, percent, null, null);
+    }
+
+    /**
+     * 接收侧的进度卡：自动带上「取消接收」。
+     *
+     * <p>两个方向的按钮名字不同，所以不共用一个方法——在中间看这张卡的人靠这一个词判断
+     * 「我现在停的是收还是发」，收发同时进行时这是唯一能分辨的地方。
+     */
+    static void progressReceiving(Context context, String title, String headline, String detail,
+                                  int percent, PendingIntent cancel) {
+        progress(context, title, headline, detail, percent, "取消接收", cancel);
+    }
+
+    /** 发送侧的进度卡：自动带上「取消发送」。 */
+    static void progressSending(Context context, String title, String headline, String detail,
+                                int percent, PendingIntent cancel) {
+        progress(context, title, headline, detail, percent, "取消发送", cancel);
     }
 
 
@@ -289,11 +354,42 @@ final class LiveCard {
 
     static void finishWithActions(Context context, String title, String shortText,
                                   PendingIntent open) {
+        finishWithActions(context, title, shortText, null, open, "打开文件");
+    }
+
+    /**
+     * 三行版完成卡：标题 / 一句话 / 细节，外加一颗【打开…】。
+     *
+     * <p>2026-11-29：完成卡也改成三行，与邀请卡、进度卡同一个结构——第一行说这是什么，
+     * 第二行说和谁，第三行说几件多大。原来它只有「发送完成」+ 一句汇总，读到第一行才知道
+     * 是同谁的那一趟。
+     *
+     * <p>终态卡**不画轨道**（`terminal`），所以 `detail` 可以走 `BigTextStyle`——这条路上
+     * 没有 `ProgressStyle` 与它争那唯一的位置。
+     *
+     * @param openLabel 【打开相册】还是【打开文件】，由接收到的内容决定；发送侧传 {@code null}
+     */
+    static void finishWithActions(Context context, String title, String headline, String detail,
+                                  PendingIntent open, String openLabel) {
+        // 2026-11-29：**先撤进度卡，再以新的 id 投完成卡。**
+        //
+        // 用户的要求是「进度卡结束后自动销卡，紧接着弹出完成卡」——两张不同的卡，而不是
+        // 一张卡换两行字。同一个 id 上改内容，系统按「更新」处理，轨道、进度样式的形状都会
+        // 留下来；换 id 才是真的换了一张卡。
+        //
+        // 顺序不能反：先撤后投，屏上始终有一张；反过来会有一瞬两张并排，而流体云只有一张
+        // 位置，那一瞬的表现是系统自己挑一张显示，挑哪个不确定。
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager != null) {
+            manager.cancel(sCardId);
+        }
+        sCardId = DONE_ID;
         // 2026-11-28：不再用 `wrapOpen` 套一层 CardDismiss 广播。【打开文件】那颗必须直接落到
         // 界面（`OpenDownload` 本身就会撤卡），否则就是「广播再去 startActivity」——
         // 平台按 BAL_BLOCK 拦掉，一点提示都没有：真机上点【打开文件】等于点了【完成】。
         // 这条在 `OpenLink` 的类注释里早就写明白了，只是这里没跟上。
-        post(context, title, shortText, 100, true, true, open, "打开文件", null);
+        postInner(context, title, headline, detail, 100, true, true, open,
+                openLabel == null ? "打开文件" : openLabel, null, null, null);
     }
 
     /**
@@ -328,26 +424,67 @@ final class LiveCard {
     }
 
     /**
-     * 失败的那张卡：停在断开那一刻的百分比上，挂【重试】【取消】，**不自己消失**。
+     * 「隔空投送失败」——一句原因，没有按钮，5 秒后自己走（2026-11-29 用户要求）。
      *
-     * <p># 为什么不像以前那样八秒后自己下去
+     * <p># 它替换掉了原来那张带【完成】的失败卡
      *
-     * <p>失败是唯一一种「人不做点什么，这件事就永远没完成」的状态。一条自己消失的失败提示，
-     * 在通知栏里和「什么都没发生过」长得一模一样——2026-11-17 那次「流体云通知自己关了」就是
-     * 这么被读成「它自己拒的」。留着它，人至少知道自己手上还有一个可以按的按钮。
+     * <p>用户的原话是：非「对方断开传输层」的中断，第一行「隔空投送失败」，第二行把原因说得
+     * 言简意赅，去掉完成按钮，5 秒自动销卡。三条要求对应三个决定：
      *
-     * <p># 为什么进度停在断开那一刻
+     * <ul>
+     *   <li><b>标题固定</b>——失败这件事本身不需要每次换一个说法，人扫一眼就知道结论；变化的
+     *       只有原因那一句。</li>
+     *   <li><b>没有按钮</b>——重来的入口在发送面板上（文件还选着、设备还在列表里），卡片上那
+     *       一颗【完成】只是替人做一次「我知道了」，而这件事没有下一步可做。</li>
+     *   <li><b>5 秒自己走</b>——与取消卡同一个节奏。一张自己不会走的失败卡会一直占着胶囊，
+     *       而它已经说完了要说的话。</li>
+     * </ul>
      *
-     * <p>拉满的轨道在胶囊上就是「收完了」这个意思，而把失败画成成功是这里最不能犯的错。
-     * 收到 4% 断的，轨道就停在 4%，人自己看得出断在中途。{@code percent} 为负（一个字节都还没
-     * 落地）时画 0% 而不是不确定态：那个转圈的动画说的是「正在动」，这条连接已经不会再动了。
+     * <p># 它和取消卡的区别只在文字
      *
-     * @param retry 按【重试】时去哪儿；{@code null} 表示这件事没法重来（比如接收侧），
-     *              那就只挂【完成】
+     * <p>两张卡的机制完全一样（同一个 {@code channel}、同样的提升三件套、同样的 5 秒
+     * {@code postDelayed} 撤卡、同样先撤掉那条还带着轨道的进度卡），差别只有标题那一行：
+     * 一个是「已取消」（对面停了），一个是「失败」（别的什么地方错了）。这也正是人需要区分的
+     * 两件事——前者不用管，后者可能还要再试一次。
+     *
+     * @param reason 第二行。调用方给一句能读的短句（{@link Explains#because} 或面板上那句
+     *               结论），不要给异常类名或英文原文
      */
-    static void failedWithActions(Context context, String title, String shortText, int percent,
-                                  PendingIntent retry) {
-        post(context, title, shortText, Math.max(0, percent), true, true, null, null, retry);
+    static void failedBrief(Context context, String reason) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        channel(manager);
+        // 与取消卡同一条理由：进度卡带着轨道，同 id 改内容会把那条 60% 的轨道留在屏上，
+        // 而「失败」这两个字和一条走了大半的轨道摆在一起，读起来像「还在传」。
+        manager.cancel(sCardId);
+        Notification card = new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("隔空投送失败")
+                .setContentText(reason == null || reason.isEmpty() ? "传输未能完成" : reason)
+                // 提升成流体云的三件套，与取消卡/进度卡一致。少了
+                // `setShortCriticalText` 与 `setRequestPromotedOngoing(true)`，它会落成
+                // 一条普通通知——那正是用户三次强调不要出现的东西。
+                .setShortCriticalText("隔空投送失败")
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setRequestPromotedOngoing(true)
+                .build();
+        immersive(card);
+        manager.notify(FAIL_ID, card);
+        Log.i(TAG, "live card: 隔空投送失败 · " + reason + "（5 秒后撤）");
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            NotificationManager now = context.getSystemService(NotificationManager.class);
+            if (now != null) {
+                now.cancel(FAIL_ID);
+            }
+        }, 5_000);
     }
 
     /**
@@ -541,6 +678,99 @@ final class LiveCard {
         if (manager != null) {
             manager.cancel(sCardId);
         }
+    }
+
+    /**
+     * 「隔空投送已取消」——一张只活 5 秒的墓碑卡。
+     *
+     * <p># 它和「什么都不留」的分工
+     *
+     * <p>2026-11-19 那个版本对「人自己按了取消」什么都不留，理由写在 {@link SendHost#finished}
+     * 里：那件事实现在就在他手底下发生完了，再留一张要人按一次才收得掉的卡是多此一举。
+     *
+     * <p>但 2026-11-29 用户要的这一张说的是**另一件事**：不是「我按了取消」，而是
+     * 「**对面**取消了」。那时人什么也没做，屏幕上那张进度卡突然没了——如果什么都不留，
+     * 他无法区分「对方取消了」「网络断了」「我按错了」。一句话加上 5 秒自动消失，正好。
+     *
+     * <p># 为什么是自动消失而不是留一颗【完成】
+     *
+     * <p>这件事里没有下一步动作：东西没到，也不需要他确认什么。留一颗按钮，只是把「让屏幕
+     * 干净下来」这件事交给用户重复劳动一次。5 秒够读完那七个字，然后它自己走。
+     *
+     * <p># 为什么用 {@code postDelayed} 而不是给通知设 timeout
+     *
+     * <p>{@code Notification.Builder#setTimeoutAfter} 在流体云这套提升过的通知上没有生效
+     * 保证（本机实测过 {@code setShortCriticalText} 那一路的怪癖）。{@code postDelayed} 撤卡
+     * 是我们自己的 {@code cancel()}，走的是和其他撤卡完全一样的路。
+     *
+     * @param keep 5 秒；调用方不必传，这个数是这张卡的定义而不是参数
+     */
+    static void announceCancelled(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        channel(manager);
+        // 2026-11-29：**先撤进度卡，再用独立 id 投这张。**
+        //
+        // 用户的要求是「把进度卡改成取消提示卡」，而这里做成「撤掉旧的、投一张新形状的」：
+        // 进度卡带着 `ProgressStyle` 和轨道，同 id 改内容的话那条轨道会留在屏上——一张写着
+        // 「已取消」却还画着 60% 轨道的卡，是两句话互相打脸。
+        //
+        // **不把 `sCardId` 改成 CANCEL_ID**：那个变量是「接下来投的卡用哪个 id」，
+        // 它指向进度卡。改成 CANCEL_ID 之后，下一次传输的第一帧会落在这个 id 上，
+        // 与还没撤掉的这张取消卡互相覆盖。撤卡要撤的是**当前的那张**，用局部变量存住即可。
+        int current = sCardId;
+        sCardId = current;
+        NotificationManager manager0 = context.getSystemService(NotificationManager.class);
+        if (manager0 != null) {
+            manager0.cancel(current);
+        }
+        Notification card = new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("隔空投送已取消")
+                // 第二、三行与两颗按钮**都不挂**：这张卡只报一件事，多一个字都在抢那七个字
+                // 的位置。用户 2026-11-29 的三条要求（删除第二三行、去掉按钮）正是这个意思。
+                //
+                // 2026-11-29 修：**这张卡必须是流体云卡，不是普通通知。**
+                //
+                // 用户三次强调「取消提示以流体云卡片弹出，普通通知只作兜底」。原来这里写的是
+                // `setRequestPromotedOngoing(false)`、且没有 `setShortCriticalText`——那正好是
+                // 系统判定「这不是实时通知」的两个条件，于是它落进通知栏成了一条普通通知。
+                // 提升成流体云要的三件东西与其它卡完全一样：
+                //
+                //   · `setShortCriticalText(...)`——胶囊那一行字，系统靠它把卡提到状态栏；
+                //   · `setRequestPromotedOngoing(true)`——声明「这是一条实时通知」；
+                //   · `immersive(card)`——告诉流体云把它摊开（与邀请卡/进度卡同一份 extras）。
+                //
+                // 只有在本机压根不允许提升时（{@link #allowed} 为假，例如没拿到
+                // `canPostPromotedNotifications` 的机器）才退回普通通知——那时它至少还在
+                // 通知栏里，比什么都不留强。
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setRequestPromotedOngoing(true)
+                .setShortCriticalText("隔空投送已取消")
+                .build();
+        // 不允许提升的机器上，`setRequestPromotedOngoing(true)` 什么都不做、`shortCriticalText`
+        // 也不会被读——那条路自然退化成一条普通通知，不需要另写一份 builder。
+        immersive(card);
+        manager.notify(CANCEL_ID, card);
+        Log.i(TAG, "live card: 已取消（5 秒后撤）");
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            // 只撤**这一张**（CANCEL_ID），不读成员变量 sCardId。
+            //
+            // 5 秒里人可能已经开始了新的一次发送，那时 sCardId 指向的是新那张有用的卡。
+            // 按固定 id 撤，撤掉的必然是这张墓碑卡；按 sCardId 撤，撤掉的可能是别人。
+            NotificationManager now = context.getSystemService(NotificationManager.class);
+            if (now != null) {
+                now.cancel(CANCEL_ID);
+            }
+        }, 5_000);
     }
 
     /**
