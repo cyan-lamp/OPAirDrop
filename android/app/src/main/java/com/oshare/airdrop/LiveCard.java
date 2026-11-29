@@ -170,13 +170,29 @@ final class LiveCard {
     private static final int CANCEL_ID = 0x0B20;
 
     /**
-     * 失败提示卡（「隔空投送失败」，5 秒自销）的 id，见 {@link #failedBrief}。
+     * 「已取消」与「失败」两张墓碑卡也按会话分 id（2026-11-30 用户要求）。
      *
-     * <p>取在邀请卡那一段（{@code 0x0B01..0x0B60}）之外：每个 session 一张邀请卡，id 由
-     * 哈希落在那一段里，撞上就会互相覆盖——一张失败卡把另一次邀请的按钮顶掉，人按下去
-     * 落到已经结束的那一趟上。
+     * <p>原来它们各自只有一个固定 id，于是「先取消一次、再取消一次」只会留下一张，失败卡
+     * 同理。用户的原话：「接空投送失败卡、已取消卡，都要分开的」。三段互不重叠：
+     *
+     * <pre>
+     *   0x0C00..0x0C3F  完成卡    key = 发送 session / 接收 invite-N
+     *   0x0D00..0x0D3F  失败卡    同上
+     *   0x0E00..0x0E3F  取消卡    同上
+     * </pre>
+     *
+     * <p>撞桶的后果只是「又变回覆盖」，不会撤错别人的卡——撤卡用的都是同一个 key 算出的 id。
      */
-    private static final int FAIL_ID = 0x0B70;
+    private static final int FAIL_BASE = 0x0D00;
+    private static final int CANCEL_BASE = 0x0E00;
+
+    /** 一个 base 段里按 key 落桶。{@code key} 为空时退回该段的第一个 id。 */
+    private static int slotId(int base, String key) {
+        if (key == null || key.isEmpty()) {
+            return base;
+        }
+        return base + (Math.abs(key.hashCode()) % 0x40);
+    }
 
     /**
      * 完成卡单独占一个 id，**不与进度卡共用**。
@@ -198,8 +214,35 @@ final class LiveCard {
      */
     private static final int DONE_ID = 0x0B10;
 
+    /**
+     * 完成卡的 id 从这里起，按会话散列到 {@code 0x0C00..0x0C3F}。
+     *
+     * <p>2026-11-30 用户问：「先后发送完两个文件，完成卡只能显示最新的那个，能不能分别显示
+     * 两张？」原来的答案是「不能」：{@link #finishWithActions} 把 {@code sCardId} 写死成
+     * {@link #DONE_ID}，第二张完成卡投在同一个 id 上，系统按「更新」处理，第一张就没了。
+     * 收、发两侧是同一个毛病。
+     *
+     * <p>0x0Cxx 与邀请卡（{@code 0x0B01..0x0B60}）、取消卡（0x0B20）、失败卡（0x0B70）都不
+     * 重叠。散列到 64 个桶，同屏两张撞桶的概率可以忽略；真撞了也只是「又变回覆盖」，不会
+     * 撤错卡。
+     */
+    private static final int DONE_BASE = 0x0C00;
+
+    /** 一趟传输一张完成卡：同一次会话反复投都落在同一张上（收尾会重复调）。 */
+    private static int doneId(String key) {
+        if (key == null || key.isEmpty()) {
+            return DONE_ID;
+        }
+        return DONE_BASE + (Math.abs(key.hashCode()) % 0x40);
+    }
+
     /** 接下来投的卡落在哪个 id（由 ReceiveHost 按自己那条邀请设置）。 */
     private static volatile int sCardId = ID;
+
+    /** 当前这张进度卡的 id。排程收尾时要捕获它，别等回调里再读全局变量。 */
+    static int cardId() {
+        return sCardId;
+    }
 
     static void useCard(int id) {
         sCardId = id;
@@ -354,7 +397,7 @@ final class LiveCard {
 
     static void finishWithActions(Context context, String title, String shortText,
                                   PendingIntent open) {
-        finishWithActions(context, title, shortText, null, open, "打开文件");
+        finishWithActions(context, sCardId, null, title, shortText, null, open, "打开文件");
     }
 
     /**
@@ -369,7 +412,9 @@ final class LiveCard {
      *
      * @param openLabel 【打开相册】还是【打开文件】，由接收到的内容决定；发送侧传 {@code null}
      */
-    static void finishWithActions(Context context, String title, String headline, String detail,
+    static void finishWithActions(Context context, int cancelId, String key, String title,
+                                  String headline,
+                                  String detail,
                                   PendingIntent open, String openLabel) {
         // 2026-11-29：**先撤进度卡，再以新的 id 投完成卡。**
         //
@@ -381,9 +426,13 @@ final class LiveCard {
         // 位置，那一瞬的表现是系统自己挑一张显示，挑哪个不确定。
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
-            manager.cancel(sCardId);
+            // 撤的是**这一趟**的进度卡（调用方排程时捕获的 id），不是此刻的全局 sCardId：
+            // 收尾有 1.5~3 秒停顿，这期间人完全可能已经开始下一趟，那时 sCardId 指向新的
+            // 进度卡，按它撤等于把新一轮的进度抹掉。
+            manager.cancel(cancelId);
         }
-        sCardId = DONE_ID;
+        // 每趟传输一张完成卡：key 是这一次的会话标识（发送侧用 session，接收侧用邀请 id）。
+        sCardId = doneId(key);
         // 2026-11-28：不再用 `wrapOpen` 套一层 CardDismiss 广播。【打开文件】那颗必须直接落到
         // 界面（`OpenDownload` 本身就会撤卡），否则就是「广播再去 startActivity」——
         // 平台按 BAL_BLOCK 拦掉，一点提示都没有：真机上点【打开文件】等于点了【完成】。
@@ -450,7 +499,7 @@ final class LiveCard {
      * @param reason 第二行。调用方给一句能读的短句（{@link Explains#because} 或面板上那句
      *               结论），不要给异常类名或英文原文
      */
-    static void failedBrief(Context context, String reason) {
+    static void failedBrief(Context context, String key, String reason) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             return;
         }
@@ -477,12 +526,14 @@ final class LiveCard {
                 .setRequestPromotedOngoing(true)
                 .build();
         immersive(card);
-        manager.notify(FAIL_ID, card);
-        Log.i(TAG, "live card: 隔空投送失败 · " + reason + "（5 秒后撤）");
+        // 每趟传输一张失败卡：key 是这一次的会话（发送 session / 接收 invite-N）。
+        final int id = slotId(FAIL_BASE, key);
+        manager.notify(id, card);
+        Log.i(TAG, "live card: 隔空投送失败 · " + reason + "（5 秒后撤, id=" + id + "）");
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             NotificationManager now = context.getSystemService(NotificationManager.class);
             if (now != null) {
-                now.cancel(FAIL_ID);
+                now.cancel(id);
             }
         }, 5_000);
     }
@@ -705,7 +756,7 @@ final class LiveCard {
      *
      * @param keep 5 秒；调用方不必传，这个数是这张卡的定义而不是参数
      */
-    static void announceCancelled(Context context) {
+    static void announceCancelled(Context context, String key) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             return;
         }
@@ -759,8 +810,10 @@ final class LiveCard {
         // 不允许提升的机器上，`setRequestPromotedOngoing(true)` 什么都不做、`shortCriticalText`
         // 也不会被读——那条路自然退化成一条普通通知，不需要另写一份 builder。
         immersive(card);
-        manager.notify(CANCEL_ID, card);
-        Log.i(TAG, "live card: 已取消（5 秒后撤）");
+        // 每趟传输一张取消卡：key 是这次的会话（发送 session / 接收 invite-N）。
+        final int id = slotId(CANCEL_BASE, key);
+        manager.notify(id, card);
+        Log.i(TAG, "live card: 已取消（5 秒后撤, id=" + id + "）");
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             // 只撤**这一张**（CANCEL_ID），不读成员变量 sCardId。
             //
@@ -768,7 +821,7 @@ final class LiveCard {
             // 按固定 id 撤，撤掉的必然是这张墓碑卡；按 sCardId 撤，撤掉的可能是别人。
             NotificationManager now = context.getSystemService(NotificationManager.class);
             if (now != null) {
-                now.cancel(CANCEL_ID);
+                now.cancel(id);
             }
         }, 5_000);
     }
@@ -1035,7 +1088,8 @@ final class LiveCard {
         manager.notify(sCardId, card);
         Log.i(TAG, "live card: " + title + " · " + shortText + " · " + percent + "%"
                 + (rebuilt ? " (rebuilt " + shape + ")" : "")
-                + (alert ? " (heads-up)" : ""));
+                + (alert ? " (heads-up)" : "")
+                + " id=" + sCardId);
     }
 
     /** 这条渠道，第一次用到时建；顺手把历史上那几条删掉。 */
