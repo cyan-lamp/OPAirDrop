@@ -533,6 +533,10 @@ final class SendHost {
         lastPercent = percent;
         // 这一帧真的投出去了（能走到这里说明没有被节流挡掉）：记下来，收尾的等待按它算缺口。
         shownPercent = percent;
+        // 进度卡一律投到进度卡自己的 id 上。少了这一句，游标还停在上一趟完成卡的 id 上，
+        // 这一帧进度就把那张卡覆盖成「正在发送 0%」，收尾再按同一个 id 撤一次——真机表现
+        // 正是「发送完成卡只留最新那个」（2026-11-30）。
+        LiveCard.useProgressCard();
         // 2026-11-29 恢复【取消发送】：面板收起之后卡片是唯一能按到的地方。
         // 面板上那个入口（点同一台设备第二次）继续保留，两者并存。
         LiveCard.progressSending(context, title, headline, meta(percent, detail), percent,

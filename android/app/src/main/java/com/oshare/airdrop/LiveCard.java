@@ -239,6 +239,19 @@ final class LiveCard {
     /** 接下来投的卡落在哪个 id（由 ReceiveHost 按自己那条邀请设置）。 */
     private static volatile int sCardId = ID;
 
+    /**
+     * 把「下一张卡投到进度卡上」这件事重新声明一遍。
+     *
+     * <p>必须有这一句，而且必须由发送侧在每一帧进度前调用。原因：{@code sCardId} 是「下一
+     * 张卡用哪个 id」的全局游标，完成卡投出去时它被改成 {@code doneId(key)} 并**留在那里**。
+     * 下一趟发送如果不把它改回来，进度帧就会画到上一趟的完成卡上——先把那张卡换成「正在
+     * 发送 0%」，收尾再按同一个 id 撤掉。真机表现正是「发送完成卡只留最新那个」（2026-11-30；
+     * 接收侧因为每帧都调 {@code useCard(inviteId())} 才没这个毛病）。
+     */
+    static void useProgressCard() {
+        sCardId = ID;
+    }
+
     /** 当前这张进度卡的 id。排程收尾时要捕获它，别等回调里再读全局变量。 */
     static int cardId() {
         return sCardId;
