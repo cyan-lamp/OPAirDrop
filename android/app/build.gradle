@@ -183,7 +183,14 @@ def sha256 = { File file ->
 // previous daemon, which is the failure mode this whole task exists to make impossible.
 def stageKernelAssets = tasks.register('stageKernelAssets') {
     def outDir = kernelAssetDir.map { it.dir('kernel') }
-    inputs.files(fileTree(kernelSrc) { include '*.ko.gz', 'wonder-ven' })
+    // 2026-11-29: accept an uncompressed `.ko` as well as `.ko.gz`.
+    //
+    // The checked-in form is gzipped (11 MB instead of 38), but the form a person actually
+    // drops in when they want a specific build is the module itself. Before this, such a
+    // drop was invisible: the task's inputs only globbed `*.ko.gz`, so Gradle reported
+    // UP-TO-DATE and the APK kept the payload staged by the previous build — the exact
+    // "did I ship the driver I think I shipped" failure this task exists to prevent.
+    inputs.files(fileTree(kernelSrc) { include '*.ko.gz', '*.ko', 'wonder-ven' })
     inputs.file(stackScript)
     // Not `inputs.file(awdld)`: Gradle rejects a missing declared input before any code of
     // this task runs, and the message worth printing is the command that builds it.
@@ -204,17 +211,32 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
         if (!dir.mkdirs()) {
             throw new GradleException("cannot create ${dir}")
         }
-        FileTree gz = fileTree(kernelSrc) { include '*.ko.gz' }
-        if (gz.isEmpty()) {
+        FileTree modules = fileTree(kernelSrc) { include '*.ko.gz', '*.ko' }
+        if (modules.isEmpty()) {
             throw new GradleException(
                     "no module payloads in ${kernelSrc}\n" +
                     "see kernel/README.md for where they come from")
         }
-        gz.each { File source ->
-            String name = source.name.substring(0, source.name.length() - '.gz'.length())
-            new File(dir, name).withOutputStream { out ->
-                new java.util.zip.GZIPInputStream(new FileInputStream(source)).withStream { input ->
-                    input.transferTo(out)
+        modules.each { File source ->
+            String name = source.name.endsWith('.gz')
+                    ? source.name.substring(0, source.name.length() - '.gz'.length())
+                    : source.name
+            // Both forms of the same module present is an instruction the build cannot
+            // follow: one of the two is the one somebody meant. Stop instead of picking.
+            if (new File(dir, name).exists()) {
+                throw new GradleException(
+                        "duplicate module payload: ${name} exists as both .ko and .ko.gz " +
+                        "in ${kernelSrc} — keep one")
+            }
+            if (source.name.endsWith('.gz')) {
+                new File(dir, name).withOutputStream { out ->
+                    new java.util.zip.GZIPInputStream(new FileInputStream(source)).withStream { input ->
+                        input.transferTo(out)
+                    }
+                }
+            } else {
+                new File(dir, name).withOutputStream { out ->
+                    source.withInputStream { input -> input.transferTo(out) }
                 }
             }
         }
