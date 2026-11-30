@@ -47,6 +47,7 @@ pub mod browse;
 pub mod buffer;
 pub mod jni;
 pub mod livephoto;
+mod livephoto_meta;
 pub mod respond;
 pub mod send;
 pub mod serve;
