@@ -1220,8 +1220,19 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 结算路径更新）。不记这一位，下一趟的结算会把「取消的那次 + 这次」算成同一趟问了
         // 两个窗——2026-11-30 那条「a second /Ask on one tap」正是这么来的误报。
         sCancelledSinceReport = true;
-        Log.i(TAG, "send cancelled by the person");
-        hangUpAll();
+        // 2026-11-30：**还在等对面点接受时，用 FIN，不用 RST。**
+        //
+        // 那一刻 iPhone 屏幕上是一张待处理的邀请卡，管它的是苹果的接收侧状态机。RST 在
+        // iOS 眼里是「网络出错」，不是「这次传被取消了」——`HangUp.refuse` 那张四模式 A/B
+        // 表测的就是这件事（RST 静默重试、纯 FIN 才认结束）。RST 掉一张邀请卡，卡片状态机
+        // 留在原地，人下次再发就叠出第二张一模一样的卡。
+        //
+        // 已经开传之后再取消仍用 RST：那时对面在读数，RST 让它立刻标失败，正是要的效果
+        // （见 `HangUp.now` 的对称性说明）。
+        boolean inviting = waitingForPeer;
+        Log.i(TAG, "send cancelled by the person"
+                + (inviting ? " (still an invitation: closing with FIN)" : ""));
+        hangUpAll(inviting);
     }
 
     /**
@@ -1232,12 +1243,21 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 的后果是「点了取消没反应」。
      */
     private void hangUpAll() {
+        hangUpAll(false);
+    }
+
+    /** 同上；{@code politely} 为真时用 FIN 而不是 RST，理由见 {@link #cancelSend}。 */
+    private void hangUpAll(boolean politely) {
         Socket[] all;
         synchronized (live) {
             all = live.toArray(new Socket[0]);
         }
         for (Socket one : all) {
-            HangUp.now(one);
+            if (politely) {
+                HangUp.refuse(one);
+            } else {
+                HangUp.now(one);
+            }
         }
     }
 
