@@ -276,6 +276,14 @@ const PEER_SILENCE_US: u64 = 2_000_000;
 /// have left for its channel-6 slot. 25 ms is one period of evidence and no more.
 const PEER_LIVE_US: u64 = 25_000;
 
+/// 听见一台陌生对端之后，多久之内把 MIF 补出去。
+///
+/// MIF 才带名字和身份（AWDL-17），PSF 只带时钟：对端要等我们的下一个 MIF 才确认我们
+/// 「是一个节点」，而 MIF 原本排在 PSF 之后的半个时隙（约 56 ms）。2026-11-30 参考
+/// houji-airdrop 的 `fast_discovery`（其 `FAST_MIF_COOLDOWN_US = 20 ms`）：听见陌生对端
+/// 的那一刻就把这一发提前，让它的扫描窗口一到就拿到我们的身份，而不是等下一轮。
+const FAST_MIF_DELAY_US: u64 = 20_000;
+
 /// AWDL-16: how far clear of the slot edge at its head a unicast frame must stay.
 ///
 /// The number is the protocol's, not a tuning knob. A frame that starts before it lands
@@ -949,6 +957,20 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 // channel. What the gate wants to know is whether the radio that sent it
                 // was here, and that is already true by the time it is in hand.
                 self.last_data_us = now_us;
+                // 2026-11-30：**数据帧也是在场证据。**
+                //
+                // `last_anchor_us` 原来只由带时钟的 presence 帧刷新（约 113 ms 一次），
+                // 而一台正在传输的 iPhone 中间可以连着几秒不发 action 帧 —— 它忙着发数据。
+                // 结果 `peer_age` 在传输中一路涨，看起来像「对端走了」，而它其实正在给我们
+                // 灌几十兆。houji-airdrop 在同样位置有这条注释（`node.rs` 的
+                // "Data proves a peer is still there", patch owl-07），我们漏了。
+                //
+                // 刷新它同时也是给 `PEER_SILENCE_US` 那条释放规则续命：一条从对端来的数据帧
+                // 比任何时钟都更能说明它还在。
+                if self.peer == Some(src) {
+                    self.last_anchor_us = now_us;
+                    self.anchor_rejects = 0;
+                }
                 if dst != self.node.addr && !dst.is_group() {
                     self.stats.rx_not_ours += 1;
                     return Ok(false);
@@ -1004,7 +1026,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             self.anchor_rejects = 0;
             self.stats.anchor_released += 1;
         }
-        if self.peer.is_none() {
+        let adopted = self.peer.is_none();
+        if adopted {
             self.peer = Some(src);
         }
         if self.peer != Some(src) {
@@ -1016,6 +1039,16 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // rather than after: a frame from this node that this crate cannot read a clock
         // out of is still a reason not to hand the anchor to somebody else.
         self.last_anchor_us = now_us;
+
+        // 刚认下的对端：把 MIF 拉到 20 ms 内。它此刻正在扫，而我们的名字只在 MIF 里，
+        // 等半个时隙（约 56 ms）之后再发就等于让它的这一轮白扫。只提前、不推后。
+        if adopted {
+            let soon = now_us + FAST_MIF_DELAY_US;
+            self.next_mif_us = Some(match self.next_mif_us {
+                Some(due) if due <= soon => due,
+                _ => soon,
+            });
+        }
 
         if let Some(theirs) = action::election_of(frame) {
             if !self.node.outranks(&theirs) {
@@ -1068,6 +1101,25 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// The node whose clock this link keeps, once one has been heard.
     pub fn peer(&self) -> Option<Mac> {
         self.peer
+    }
+
+    /// How long since the node named by [`Self::peer`] was last heard, in milliseconds.
+    ///
+    /// `None` when no peer is chosen, or when one is and it has not been heard yet. The
+    /// number is the age of [`Self::last_anchor_us`], which is refreshed by the presence
+    /// frames that carry the peer's clock — one every ~113 ms while it is on the air.
+    ///
+    /// Added 2026-11-30 for the device list. iOS decides "a device is next to me" from
+    /// these link-layer presences, not from mDNS, which is why its list reacts in one to
+    /// two seconds while an mDNS-silence rule can only answer in tens. This getter is the
+    /// same evidence, exposed so the list can be as quick without changing what the link
+    /// itself believes.
+    pub fn peer_age_ms(&self, now_us: u64) -> Option<u64> {
+        self.peer?;
+        if self.last_anchor_us == 0 {
+            return None;
+        }
+        Some(now_us.saturating_sub(self.last_anchor_us) / 1_000)
     }
 
     /// How far off the peer's slot boundary this node was at the last frame, in TU.
@@ -1667,6 +1719,63 @@ mod tests {
         }
         assert_eq!(l.stats.tx_packets, 1);
         assert_eq!(l.stats.tx_bytes, packet.len() as u64);
+    }
+
+    /// 听见一台陌生对端，MIF 必须被提前到 20 ms 内。
+    ///
+    /// 名字与身份只在 MIF 里（AWDL-17）。原本它排在 PSF 之后半个时隙，对端扫到我们的
+    /// 那一刻拿不到身份，只能等下一轮——这正是「面板打开后设备出现慢」的一截。
+    #[test]
+    fn hearing_a_new_peer_pulls_the_mif_forward() {
+        let mut l = single_link();
+        let heard_at = open_us();
+
+        // 一条来自陌生对端的 presence 帧：把本机发出的那条的发送地址改成对端。
+        // 直接调 `listen`，因为这里要验的是「认下对端之后 MIF 提前」，不是帧解析。
+        assert!(l.announce(heard_at).expect("announce"));
+        let mut theirs = l.radio.outbound.last().cloned().expect("a presence frame");
+        theirs[10..16].copy_from_slice(&peer().bytes());
+        l.listen(peer(), &theirs, heard_at);
+
+        let due = l.next_mif_us.expect("a MIF should be scheduled");
+        assert!(
+            due <= heard_at + FAST_MIF_DELAY_US,
+            "the MIF should be pulled forward, due in {} us",
+            due - heard_at
+        );
+    }
+
+    /// 传输中的 iPhone 可能几秒不发 action 帧，只发数据 —— 那也算它还在。
+    ///
+    /// 没有这一条时，`peer_age` 会在传输中一路涨（几秒到十几秒），拿它判活的界面会看到
+    /// 「对面走了」，而实际上几十兆正在流进来。houji-airdrop 在同样位置有这条
+    /// （`node.rs` 的 "Data proves a peer is still there"，patch owl-07）。
+    #[test]
+    fn a_data_frame_from_the_peer_counts_as_being_there() {
+        let mut l = single_link();
+        let mut buf = [0u8; 2048];
+
+        // 直接把对端与「最后听到」摆成一条 presence 刚到的样子：这条用例要验的是
+        // 「数据帧也算证据」，不是帧解析（解析另有它的用例）。
+        let heard_at = open_us();
+        l.peer = Some(peer());
+        l.last_anchor_us = heard_at;
+        let stale = heard_at + 5_000_000;
+        let age_before = l.peer_age_ms(stale).expect("a peer with a clock");
+        assert!(
+            age_before >= 4_000,
+            "the presence frame should have gone stale, got {age_before} ms"
+        );
+
+        // 只有数据帧到达，没有新的 presence。
+        let payload = ipv6_to(&node().addr.link_local(), 64);
+        l.radio
+            .inbound
+            .push(frame::data_frame(peer(), node().addr, 9, 9, &payload, 36));
+        let _ = l.down(&mut buf, stale + 1_000);
+
+        let age_after = l.peer_age_ms(stale + 1_000).expect("still a peer");
+        assert_eq!(age_after, 0, "the data frame should have refreshed it");
     }
 
     #[test]

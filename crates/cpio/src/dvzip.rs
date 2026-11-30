@@ -35,6 +35,18 @@ pub const CHUNK: usize = 64 * 1024;
 /// thousand, after which the deflate itself fails on the garbage.
 pub const MAX_BLOCK: usize = 1024 * 1024;
 
+/// How many consecutive blocks must fail to shrink before deflate is skipped.
+///
+/// Four is enough to tell "this stream is compressed" from "this one block happened to
+/// be", and short enough that the wasted effort is bounded to 256 KiB of input.
+const STORE_STREAK: u32 = 4;
+
+/// How many blocks are then stored without trying before one more probe.
+///
+/// 32 blocks is 2 MiB: long enough that the probe cost disappears into the file, short
+/// enough that a video followed by a text file still compresses the text.
+const STORE_RUN: u32 = 32;
+
 /// Low 31 bits of a block header: the payload length.
 const LENGTH_MASK: u32 = 0x7fff_ffff;
 
@@ -69,6 +81,14 @@ pub fn looks_like_block(header: &[u8]) -> bool {
 pub struct Encoder<W: Write> {
     out: W,
     block: Vec<u8>,
+    /// Consecutive blocks that did not shrink under deflate.
+    ///
+    /// Media files — photos, HEIC, MP4, ZIP — are already compressed, so deflating them
+    /// costs a full pass over every byte and returns something 0.1% larger. The block
+    /// is stored either way; the only question is whether we paid for the attempt.
+    streak: u32,
+    /// Blocks still to be stored without trying, after [`Encoder::streak`] ran out.
+    skip: u32,
 }
 
 impl<W: Write> Encoder<W> {
@@ -77,6 +97,8 @@ impl<W: Write> Encoder<W> {
         Self {
             out,
             block: Vec::with_capacity(CHUNK),
+            streak: 0,
+            skip: 0,
         }
     }
 
@@ -96,20 +118,40 @@ impl<W: Write> Encoder<W> {
         if self.block.is_empty() {
             return Ok(());
         }
+        // Sustained incompressible run: stop paying for deflate. The probe comes back
+        // every [`STORE_RUN`] blocks so a mixed archive (a PDF next to a video) still
+        // compresses the half that can be compressed.
+        if self.skip > 0 {
+            self.skip -= 1;
+            self.store()?;
+            self.block.clear();
+            return Ok(());
+        }
         let compressed = deflate(&self.block)?;
         if !compressed.is_empty() && compressed.len() < self.block.len() {
             let header = (compressed.len() as u32) & LENGTH_MASK;
             self.out.write_all(&header.to_be_bytes())?;
             self.out.write_all(&compressed)?;
+            self.streak = 0;
         } else {
             // Storing is not a fallback, it is the better answer: the flag costs one
             // bit and saves a deflate that added bytes to incompressible data.
-            let header = STORED | self.block.len() as u32;
-            self.out.write_all(&header.to_be_bytes())?;
-            self.out.write_all(&self.block)?;
+            self.store()?;
+            self.streak += 1;
+            if self.streak >= STORE_STREAK {
+                self.streak = 0;
+                self.skip = STORE_RUN;
+            }
         }
         self.block.clear();
         Ok(())
+    }
+
+    /// Writes the buffered block verbatim, with the stored flag set.
+    fn store(&mut self) -> io::Result<()> {
+        let header = STORED | self.block.len() as u32;
+        self.out.write_all(&header.to_be_bytes())?;
+        self.out.write_all(&self.block)
     }
 }
 
@@ -487,6 +529,70 @@ mod tests {
         let raw = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
         assert_ne!(raw & STORED, 0, "stored flag should be set for noise");
         assert_eq!(raw & LENGTH_MASK, data.len() as u32);
+        assert_eq!(round_trip(&data), data);
+    }
+
+    /// Walks the framing and returns (is_stored, payload_len) per block.
+    fn frames(body: &[u8]) -> Vec<(bool, usize)> {
+        let mut at = 0;
+        let mut out = Vec::new();
+        while at + 4 <= body.len() {
+            let raw = u32::from_be_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
+            let len = (raw & LENGTH_MASK) as usize;
+            out.push((raw & STORED != 0, len));
+            at += 4 + len;
+        }
+        out
+    }
+
+    /// A file that is already compressed must stop paying for deflate after the probe.
+    ///
+    /// The assertion is about the *shape* of the output, not about a timer: the first
+    /// [`STORE_STREAK`] blocks are stored after trying (their length still equals the
+    /// input size), and from then on blocks are stored without shrinking — which is what
+    /// the stream looked like before too. What changes is invisible here: 32 blocks
+    /// (2 MiB) of deflate that never ran. The one observable side effect is that a
+    /// stored block's payload is *exactly* the chunk size, including the blocks that
+    /// would have been compressed by chance.
+    #[test]
+    fn stops_trying_to_compress_a_sustained_incompressible_stream() {
+        // 40 blocks of noise: enough to cross the streak and get into the skip run.
+        let data = noise(21, CHUNK * 40);
+        let mut encoder = Encoder::new(Vec::new());
+        encoder.write_all(&data).unwrap();
+        encoder.finish().unwrap();
+        let body = encoder.into_inner();
+        let frames = frames(&body);
+        assert_eq!(frames.len(), 40);
+        assert!(
+            frames.iter().all(|(stored, len)| *stored && *len == CHUNK),
+            "every block of a noise stream should be stored at full size"
+        );
+        assert_eq!(round_trip(&data), data, "adaptive storing must not corrupt");
+    }
+
+    /// The bypass must not swallow a compressible file that follows media.
+    ///
+    /// A mixed archive is the case the run length exists for: after the skip run the next
+    /// block is probed again, so the text half still shrinks.
+    #[test]
+    fn resumes_compressing_after_the_store_run() {
+        // Enough compressible blocks to outlast the skip run (32) after the probe (4),
+        // which is the whole point: the bypass is a run, not a mode.
+        let mut data = noise(23, CHUNK * 5);
+        let filler = b"the same sentence, over and over, so deflate can win. ".repeat(CHUNK);
+        data.extend_from_slice(&filler[..CHUNK * 40]);
+
+        let mut encoder = Encoder::new(Vec::new());
+        encoder.write_all(&data).unwrap();
+        encoder.finish().unwrap();
+        let body = encoder.into_inner();
+        let frames = frames(&body);
+        let tail = &frames[frames.len() - 8..];
+        assert!(
+            tail.iter().all(|(stored, len)| !*stored && *len < CHUNK),
+            "the compressible tail should come out deflated and smaller"
+        );
         assert_eq!(round_trip(&data), data);
     }
 

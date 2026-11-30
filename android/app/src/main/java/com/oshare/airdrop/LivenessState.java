@@ -169,7 +169,7 @@ final class LivenessState {
      * 两次敲空才认它走了。真正被压掉的是「关 AirDrop 之后那段干等」——
      * 实测 2.5 秒那一档是 3.9 秒才消失，1.2 秒这一档应该在 2 秒出头。
      */
-    static final long KNOCK_AFTER_MS = 1_200;
+    static final long KNOCK_AFTER_MS = 500;
     /**
      * 两次敲门之间隔多久。这个数只防手滑刷屏，不是判据。
      *
@@ -178,7 +178,15 @@ final class LivenessState {
      * 1.2 秒等待 + 两次敲门（实测一次 20 毫秒、一次 164 毫秒）= 两秒出头就能删掉一台关了
      * AirDrop 的 iPhone，而它在 {@link #CONNECTABLE_MS} 那条路上要 20 秒。
      */
-    static final long KNOCK_EVERY_MS = 600;
+    static final long KNOCK_EVERY_MS = 400;
+    // 2026-11-30 02:36 实测：1.2 秒这一档在真机上是 **4 秒**才从列表消失，而不是注释里写的
+    // 「两秒出头」。原因不是敲门慢，是 `lastHeard` 一直被 iPhone 的**缓存 mDNS 应答**续命
+    // （`heard_ms=1470` 时第二下才落下）：关掉 AirDrop 之后那几秒，记录照答、端口已死，
+    // 而「安静够久才敲」这条门槛被缓存答案一次次重置。
+    //
+    // 所以两处一起收：500 ms 就敲，两下之间 400 ms。缓存答案还在的时候也照敲，两次敲空
+    // 仍然要 `KNOCK_FAILS` 次（不放松），但总耗时从 4 秒降到 1~2 秒——这正是用户要的
+    // 「像 iPhone 那样」的量级。敲空的代价按 2026-11-19 18:09 的 240 次实测只有几十毫秒。
     /**
      * 敲空之后，还要它安静多久才真的删。
      *
@@ -354,7 +362,19 @@ final class LivenessState {
         if (!peer.connectable() || peer.knocking) {
             return false;
         }
-        return silence >= KNOCK_AFTER_MS && now - peer.knockedAt >= KNOCK_EVERY_MS;
+        // 2026-11-30 02:38：**不再要求「安静够久才敲」。**
+        //
+        // 那一句是 4 秒延迟的全部来源，而且它的前提是错的：关掉 AirDrop 之后，iPhone 的
+        // mDNS 应答器还会拿缓存继续答几秒（自家日志 11-19 18:16 记过四趟），每一次缓存答案
+        // 都把「安静」清零，于是敲门被一次次推迟——真机时间线：
+        //
+        //   02:38:05.736 第一敲   ← 关掉之后 3.4 秒才敲到
+        //   02:38:06.312 第二敲 → marking it gone   ← 敲门本身只要 0.6 秒
+        //
+        // 敲门便宜（11-19 18:09 连敲 240 次，240/240 全连上，中位 70 ms），缓存答案却是假证据。
+        // 所以只要这一台还在表里、还能敲，就按 {@link #KNOCK_EVERY_MS} 一直敲：敲通即续命，
+        // 敲空到 {@code KNOCK_FAILS} 次就认它走了。`silence` 仍然收着，只用于日志与删表那条路。
+        return now - peer.knockedAt >= KNOCK_EVERY_MS;
     }
 
     /**

@@ -90,7 +90,14 @@ final class Peers {
      * <p>但两次敲空**不足以**判死，还得看它有没有在说话，见 {@link #QUIET_BEFORE_GONE_MS}：
      * 一台不停宣告的 iPhone 可以让 8770 关着而自己一直在，那时按敲空删除就是纯粹的闪烁。
      */
-    private static final int KNOCK_FAILS = 2;
+    /**
+     * 敲空几次认它走了。
+     *
+     * <p>2026-11-30：2 → 3。敲门现在不看安静（见 {@code LivenessState.knockDue}），两次样本
+     * 之间只隔 400 ms，端口偶发一次拒绝就会让一台在身边的 iPhone 闪一下。三次把窗口拉到
+     * 1.2 秒，而用户要的 1~2 秒仍然满足。
+     */
+    private static final int KNOCK_FAILS = 3;
 
     /**
      * 端口守望多久问一次 8770。
