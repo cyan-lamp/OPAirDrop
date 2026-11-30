@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
@@ -910,7 +911,7 @@ final class Listener {
                     systemName(context),
                     // 包一层只为记下「它什么时候开口、第一句是什么」。见 {@link Spoken}：它不改
                     // 字节、不改时机，只是把读到的抄一份。
-                    new Spoken(peer.getInputStream(), Explains.where(peer), System.currentTimeMillis()),
+                    new Spoken(new Patient(peer.getInputStream()), Explains.where(peer), System.currentTimeMillis()),
                     peer.getOutputStream(),
                     summary -> {
                         // The one moment a serving thread can tell a request from a body: the
@@ -919,8 +920,7 @@ final class Listener {
                         // 这一段的上限是表里的「读取超时」：传一个几百兆的视频时，两次读到数据
                         // 之间的空档可以很长，而这条界只该由拿着手机的人来定。
                         try {
-                            peer.setSoTimeout(
-                                    timeoutOf(tuned, "server.read_timeout_ms", TRANSFER_TIMEOUT_MS));
+                            peer.setSoTimeout(QUIET_BODY_MS);
                         } catch (IOException gone) {
                             // The connection died while the offer was being drawn; the read
                             // that follows reports it, and this bound no longer matters.
@@ -1229,6 +1229,44 @@ final class Listener {
      * <p>读到的字节原样往后传，只是顺手抄一份：不改长度、不改时机、不提前读。一旦它开始参与，
      * 它就不再是证据，而是另一个可能出错的地方。
      */
+    /** 正文阶段多久没有字节就认为对端说完了；与 nekodrop 的 END_MARKER_WAIT_SECONDS 同值。 */
+    private static final int QUIET_BODY_MS = 500;
+
+    /**
+     * 把「读超时」翻成「流结束」的那一层。
+     *
+     * <p>iPhone 发完正文后不一定发 chunked 的 0 长度终止块，也不一定发 cpio 的
+     * {@code TRAILER!!!}，然后它等我们的 200、我们等它的下一个字节——两边互等，只能等超时。
+     * 这里把 {@link java.net.SocketTimeoutException} 变成 {@code -1}，让上面那层解码器看到
+     * 「流结束」并交出已经解出的内容；归档是否完整由 cpio 的结束标记判断，缺了照样报错，
+     * 所以不会发出残缺文件。
+     *
+     * <p>只在正文阶段生效：建连与读请求头用的是更长的那条界，那时超时是真失败。
+     */
+    private static final class Patient extends FilterInputStream {
+        Patient(InputStream raw) {
+            super(raw);
+        }
+
+        @Override
+        public int read() throws IOException {
+            try {
+                return super.read();
+            } catch (SocketTimeoutException quiet) {
+                return -1;
+            }
+        }
+
+        @Override
+        public int read(byte[] into, int at, int len) throws IOException {
+            try {
+                return super.read(into, at, len);
+            } catch (SocketTimeoutException quiet) {
+                return -1;
+            }
+        }
+    }
+
     private static final class Spoken extends FilterInputStream {
         /** 一行请求最多留这么长，够看到方法、路径和版本。 */
         private static final int CAP = 120;

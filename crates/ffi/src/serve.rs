@@ -345,6 +345,12 @@ pub(crate) struct Store {
     decide: Option<Decide>,
     /// Who to tell how far a receive has got, or `None` to stay quiet.
     watcher: Option<Watcher>,
+    /// 进度回调报过的最大 done。
+    ///
+    /// 2026-11-30：「数据全到齐、只差结束标记」时 `upload` 会以读超时收尾，那条错误路径上
+    /// 拿不到 `Inbox` 的已落盘字节（它在 `Result` 里跟着错误一起丢了）。进度回调是唯一在
+    /// 失败路径上也走过的通道，所以用它当凭据：done 到了声明总数，就说明这一份是完整的。
+    seen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// What the offer in hand says the whole transfer weighs. The hook's denominator, and
     /// the reason `accept` reads the sizes: by the time bytes are landing the offer has
     /// been consumed.
@@ -381,6 +387,11 @@ impl Store {
 }
 
 impl Receiver for Store {
+    fn landed_bytes(&self) -> u64 {
+        let seen = self.seen.load(std::sync::atomic::Ordering::Relaxed);
+        seen.max(self.landed.bytes)
+    }
+
     fn discover(&mut self) -> DiscoverAnswer {
         // Not `DiscoverAnswer::new`: that answers with the crate constant, and the row is
         // what makes a wrong guess undoable without a rebuild. See
@@ -469,8 +480,11 @@ impl Receiver for Store {
             None => inbox::receive_with(&self.directory, self.limits, &mut tapped),
             Some(watcher) => {
                 let members_total = self.members_total;
-                let hook: inbox::Progress =
-                    Arc::new(move |done, members| watcher.say(done, total, members, members_total));
+                let seen = self.seen.clone();
+                let hook: inbox::Progress = Arc::new(move |done, members| {
+                    seen.fetch_max(done, std::sync::atomic::Ordering::Relaxed);
+                    watcher.say(done, total, members, members_total)
+                });
                 inbox::receive_watched(&self.directory, self.limits, &mut tapped, hook)
             }
         };
@@ -837,6 +851,7 @@ pub(crate) unsafe fn serve(
         declared: 0,
         members_total: 0,
         fully_sized: false,
+        seen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
     });
 
     // SAFETY: the caller guarantees `read`, `write` and `context` for the duration of this
