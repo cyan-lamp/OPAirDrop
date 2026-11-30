@@ -185,6 +185,12 @@ impl<W: Write> Write for Encoder<W> {
 pub struct Decoder<R: Read> {
     inner: R,
     block: Vec<u8>,
+    /// 读下一块用的缓冲，跨块复用。
+    ///
+    /// 原来是每块一次 `vec![0u8; length]`：iPhone 用 128 KiB 块，一次传输就是成百上千次
+    /// 分配与释放。2026-11-30 改成复用：容量只增不减，长度按块调整。块之间不共享内容，
+    /// 所以复用在语义上等价——`head` 那份诊断副本仍然只抄前 64 字节，顺序不变。
+    payload: Vec<u8>,
     position: usize,
     done: bool,
     /// Bytes consumed from `inner` so far, so a bad header can name its offset.
@@ -260,6 +266,7 @@ impl<R: Read> Decoder<R> {
         Self {
             inner,
             block: Vec::new(),
+            payload: Vec::new(),
             position: 0,
             done: false,
             offset: 0,
@@ -377,16 +384,22 @@ impl<R: Read> Decoder<R> {
                 ));
             }
 
-            let mut payload = vec![0u8; length];
+            if self.payload.len() < length {
+                self.payload.resize(length, 0);
+            }
             let mut filled = 0;
             while filled < length {
-                let read = match self.inner.read(&mut payload[filled..]) {
+                let read = match self.inner.read(&mut self.payload[filled..length]) {
                     Ok(n) => n,
                     Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(e),
                 };
                 if read == 0 {
-                    self.keep(&payload[..filled]);
+                    let room = HEAD_DUMP - self.head.len();
+                    if room > 0 {
+                        let take = room.min(filled);
+                        self.head.extend_from_slice(&self.payload[..take]);
+                    }
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         format!(
@@ -398,13 +411,24 @@ impl<R: Read> Decoder<R> {
                 filled += read;
             }
             self.offset += length as u64;
-            self.keep(&payload);
+            // 缓冲可能是上一块留下的、比本块更长的那个：截到真实长度，否则交换过去会
+            // 把上一次的尾巴当成这一块的内容。
+            self.payload.truncate(length);
+            // 诊断副本。直接在两个字段上写而不调 `keep`：`keep` 借的是整个 `self`，
+            // 会和下面读 `self.payload` 打架；这里 `head` 与 `payload` 是两个不相干字段。
+            let room = HEAD_DUMP - self.head.len();
+            if room > 0 {
+                let take = room.min(length);
+                self.head.extend_from_slice(&self.payload[..take]);
+            }
 
-            self.block = if raw & STORED != 0 {
-                payload
+            if raw & STORED != 0 {
+                // 已压缩的块（照片、视频）占绝大多数：**交换缓冲**而不是复制，读进来的
+                // 那份直接成为 `block`，旧的 `block` 变成下一次的读缓冲。
+                std::mem::swap(&mut self.block, &mut self.payload);
             } else {
-                inflate(&payload)?
-            };
+                self.block = inflate(&self.payload[..length])?;
+            }
             // Only the first block: the question this answers is about where the body
             // started, and block two onwards would push the first out of the log line.
             if self.decoded.is_empty() {
