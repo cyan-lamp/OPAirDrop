@@ -230,7 +230,7 @@ pub struct Server<R> {
     drain_limit: u64,
 }
 
-impl<R: Receiver> Server<R> {
+impl<R: Receiver + Send> Server<R> {
     pub fn new(receiver: R) -> Server<R> {
         Server {
             receiver,
@@ -261,7 +261,7 @@ impl<R: Receiver> Server<R> {
     /// the plist it claimed to be (which is answered `400` before the error is returned).
     /// None of these are exceptional enough to be worth a stack trace: a phone hanging up
     /// between requests is the normal way this function ends.
-    pub fn serve<In: Read, Out: Write>(
+    pub fn serve<In: Read + Send, Out: Write>(
         &mut self,
         input: &mut In,
         output: &mut Out,
@@ -486,7 +486,7 @@ impl<R: Receiver> Server<R> {
     /// 评审 P0-1：`/Upload` 必须经过这条连接上 `/Ask` 的用户接受。TLS 不认证客户端
     /// （`Listener` 是 `setNeedClientAuth(false)`），「问人」是唯一的通行控制；旧代码
     /// 对没有 `/Ask` 的连接照单全收，等于同链路任何人都能静默写收件箱。
-    fn upload<In: Read, Out: Write>(
+    fn upload<In: Read + Send, Out: Write>(
         &mut self,
         request: &Request,
         input: &mut In,
@@ -543,8 +543,13 @@ impl<R: Receiver> Server<R> {
         // receiver that *insists* on chunking turns a working `Content-Length` sender into
         // a `400`, and there is nothing in the archive that needs to know which framing
         // carried it.
-        let mut body = request.body(input);
-        let outcome = self.receiver.upload(&mut body, &upload);
+        // 2026-11-30：一边读、一边解。诊断见 docs/RECEIVE-THROUGHPUT.md：`app_limited`
+        // 置位、失败点固定在「已收 N MiB」而不是「传了多少秒」——接收队列被灌满，对端写
+        // 不动、等自己的超时到了就断。解码与落盘搬到另一条线程后，读这一侧只做 `read`
+        // 加一次入队，socket 永远有人抽。
+        let outcome = decode_behind(request.body(input), |body| {
+            self.receiver.upload(body, &upload)
+        });
         match outcome {
             Ok(()) => {
                 send(output, &Response::new(200))?;
@@ -613,6 +618,87 @@ fn send<Out: Write>(output: &mut Out, response: &Response) -> Result<(), Error> 
     output.write_all(&response.to_bytes())?;
     output.flush()?;
     Ok(())
+}
+
+/// 队列里能压多少块，以及每块多大。
+///
+/// 8 × 1 MiB 的在途余量比任何一次解压或一次 FUSE 写的停顿都长，又小于接收缓冲：读线程
+/// 不会因为下游短暂停顿而停手太久；真停下来时也只是让内核把窗口收回去，比丢掉再重传便宜。
+const AHEAD_BLOCKS: usize = 8;
+const AHEAD_BYTES: usize = 1 << 20;
+
+/// 边读边解：读留在**当前线程**，解码与落盘搬到另一条线程。
+fn decode_behind<R: Read, T: Send>(
+    body: R,
+    consume: impl FnOnce(&mut (dyn Read + Send)) -> T + Send,
+) -> T {
+    std::thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(AHEAD_BLOCKS);
+        let worker = scope.spawn(move || {
+            let mut ahead = Ahead {
+                recv,
+                block: Vec::new(),
+                at: 0,
+            };
+            consume(&mut ahead)
+        });
+
+        let mut body = body;
+        loop {
+            let mut block = vec![0u8; AHEAD_BYTES];
+            match body.read(&mut block) {
+                Ok(0) => {
+                    let _ = send.send(Ok(Vec::new()));
+                    break;
+                }
+                Ok(read) => {
+                    block.truncate(read);
+                    if send.send(Ok(block)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    let _ = send.send(Err(error));
+                    break;
+                }
+            }
+        }
+        drop(send);
+        match worker.join() {
+            Ok(outcome) => outcome,
+            Err(panicked) => std::panic::resume_unwind(panicked),
+        }
+    })
+}
+
+/// 队列这一侧的那个 `Read`。
+struct Ahead {
+    recv: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    block: Vec<u8>,
+    at: usize,
+}
+
+impl Read for Ahead {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.at >= self.block.len() {
+            match self.recv.recv() {
+                Ok(Ok(block)) => {
+                    self.block = block;
+                    self.at = 0;
+                    if self.block.is_empty() {
+                        return Ok(0);
+                    }
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Ok(0),
+            }
+        }
+        let take = buf.len().min(self.block.len() - self.at);
+        buf[..take].copy_from_slice(&self.block[self.at..self.at + take]);
+        self.at += take;
+        Ok(take)
+    }
 }
 
 fn send_continue<Out: Write>(output: &mut Out) -> Result<(), Error> {
@@ -1212,6 +1298,48 @@ mod tests {
         let mut output = Vec::new();
         server.serve(&mut input, &mut output).expect("not an error");
         assert!(output.is_empty());
+    }
+
+    /// 比队列更大的正文必须完整到达：队列满了只是阻塞读线程，不丢字节。
+    ///
+    /// 真机的正文远大于 8 × 1 MiB，这条守的是背压语义——若「队列满」时丢一个字节，落盘的
+    /// 文件就是短的，表现为「传完了但打不开」。
+    #[test]
+    fn a_body_larger_than_the_queue_arrives_intact() {
+        let data: Vec<u8> = (0..AHEAD_BYTES * 2 + 12_345)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let mut seen = Vec::new();
+        decode_behind(&data[..], |body| {
+            io::copy(body, &mut seen).expect("the copy cannot fail");
+        });
+        assert_eq!(seen.len(), data.len());
+        assert_eq!(seen, data, "every byte arrives, in order");
+    }
+
+    /// 正文读到一半出错，错误要原样交给消费者，而不是当成正常结束。
+    #[test]
+    fn a_read_error_reaches_the_consumer_instead_of_looking_like_eof() {
+        struct Broken {
+            sent: bool,
+        }
+        impl Read for Broken {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.sent {
+                    self.sent = true;
+                    buf[0] = 7;
+                    return Ok(1);
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "the peer left",
+                ))
+            }
+        }
+        let mut seen = Vec::new();
+        let outcome = decode_behind(Broken { sent: false }, |body| io::copy(body, &mut seen));
+        assert!(outcome.is_err(), "the reset must not read as a clean end");
+        assert_eq!(seen, [7], "and the bytes before it are still delivered");
     }
 
     fn id() -> TransferId {
