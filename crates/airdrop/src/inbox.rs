@@ -45,7 +45,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -182,11 +182,23 @@ enum Settlement {
 pub type Progress = Arc<dyn Fn(u64, u32) + Send + Sync>;
 
 /// A member that is currently being written.
+/// 落盘缓冲，与 nekodrop 接收侧同值（4 MiB）。
+const WRITE_BUFFER_BYTES: usize = 4 << 20;
+
 struct Member {
     name: String,
     target: PathBuf,
     temp: PathBuf,
-    file: Option<File>,
+    /// 带缓冲的临时文件。
+    ///
+    /// 2026-11-30：**参照 nekodrop 的接收侧**（`patch-engine.py` 把 `os.fdopen(fd, 'wb')`
+    /// 改成 `buffering=4 * MIB`）。我们原来是直接 `File::create` + 每块一次 `write_all`：
+    /// 128 KiB 的块一次系统调用，收 200 MB 就是一千多次，而每次都是一次用户态到内核的
+    /// 拷贝加一次块层排队。接收只有 0.7 MB/s，这一条是最便宜的嫌疑之一，先排掉。
+    ///
+    /// 4 MiB 与 nekodrop 同值；同一时刻只有一个成员在写（见 `allowed`），所以峰值内存
+    /// 就是这个数。
+    file: Option<BufWriter<File>>,
     written: u64,
     /// Bytes this member may still write, which is the budget minus everything already
     /// published. Only one member is open at a time, so this cannot drift.
@@ -215,7 +227,8 @@ impl Member {
             .map(|base| base.to_string_lossy().into_owned())
             .unwrap_or_default();
         let temp = parent.join(format!(".{base}{PARTIAL}"));
-        let file = File::create(&temp).map_err(Error::Io)?;
+        let file =
+            BufWriter::with_capacity(WRITE_BUFFER_BYTES, File::create(&temp).map_err(Error::Io)?);
 
         Ok(Member {
             name,
@@ -232,7 +245,11 @@ impl Member {
 
     /// Closes the file and renames it onto its final name.
     fn publish(&mut self) -> io::Result<()> {
-        self.file.take();
+        // `take()` 之后 BufWriter 被丢弃，丢弃会 flush **但吞掉错误**——磁盘满时那意味着
+        // 一个被 rename 成正式名字的残缺文件。所以这里显式 flush 并把错误交出去。
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+        }
         fs::rename(&self.temp, &self.target)
     }
 
