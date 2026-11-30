@@ -115,6 +115,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private static long sAskTotal = -1;
 
+    /**
+     * 上一次结算之后，有没有哪一趟是被人取消掉的。
+     *
+     * <p>被取消的那一趟问过人（弹过窗）、但永远不会结算，于是它那次 /Ask 会累到下一趟的
+     * 差值里。这一位让结算分得清「同一趟问了两次」（bug）和「上一趟被取消」（只是按了取消）。
+     */
+    private static boolean sCancelledSinceReport;
+
     private static final int CONNECT_TIMEOUT_MS = 15_000;
 
     /**
@@ -1208,6 +1216,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             return;
         }
         phase = SendPhase.CANCELLING;
+        // 这一趟问过人就被人取消了，它那次 /Ask 永远不会有结算（{@link #sAskTotal} 只在
+        // 结算路径更新）。不记这一位，下一趟的结算会把「取消的那次 + 这次」算成同一趟问了
+        // 两个窗——2026-11-30 那条「a second /Ask on one tap」正是这么来的误报。
+        sCancelledSinceReport = true;
         Log.i(TAG, "send cancelled by the person");
         hangUpAll();
     }
@@ -1686,10 +1698,18 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // {@code crates/ffi/src/send.rs} 的 {@code ASKS_SENT}。
         if (askTotal >= 0) {
             long before = sAskTotal;
+            boolean cancelled = sCancelledSinceReport;
             sAskTotal = askTotal;
+            sCancelledSinceReport = false;
             long asked = before < 0 ? -1 : askTotal - before;
+            // 被取消的那一趟也算进差值，所以只有「这段时间没取消过」时，差值才是「同一趟问了
+            // 几个窗」。2026-11-30：那条「a second /Ask on one tap」正是取消一次 + 重发一次
+            // 凑出来的误报。
+            boolean twice = asked > 1 && !cancelled;
             Log.i(TAG, "send asked " + (asked < 0 ? "? (first send this process)" : asked + " time(s)")
-                    + " — asktotal " + askTotal + (asked > 1 ? "  << a second /Ask on one tap" : ""));
+                    + " — asktotal " + askTotal
+                    + (cancelled && asked > 1 ? " (a cancelled send in between)" : "")
+                    + (twice ? "  << a second /Ask on one tap" : ""));
         }
         return bytes;
     }
