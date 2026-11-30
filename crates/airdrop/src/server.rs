@@ -105,6 +105,16 @@ pub trait Receiver {
     /// `None` and learns the offer through [`Receiver::saw_ask`] instead.
     fn ask(&mut self, offer: Option<&Ask>) -> AskAnswer;
 
+    /// 这一份已经落盘多少字节。
+    ///
+    /// 只为一件事服务：**数据全到齐、只差结束标记**时不要把一次完整的传输判成失败。
+    /// iPhone 对视频经常不发 chunked 的 0 长度终止块，连 cpio 的 `TRAILER!!!` 都不发，
+    /// 我们于是等到读超时（2026-11-30 实测 60 秒）才收尾，屏幕上写「传输失败，没有存下」，
+    /// 而 44.8 MiB 一个字节不缺。默认 0 = 「不知道」，那就照旧按错误处理。
+    fn landed_bytes(&self) -> u64 {
+        0
+    }
+
     /// The parsed offer, called exactly once per `/Ask` whose body arrived and parsed.
     ///
     /// Separated from [`Receiver::ask`] because the two happen in a fixed order that
@@ -557,9 +567,25 @@ impl<R: Receiver + Send> Server<R> {
                 // sender that wants to send another opens another connection.
                 Ok(false)
             }
+            // 到齐了就不再追究它是怎么结束的：缺的只是结束标记，文件一个字节不缺
+            // （cpio 的结构在解码时已经校验过，能走到这里说明归档是完整的）。
+            Err(_) if upload.total_bytes.is_some_and(|total| {
+                total > 0 && self.receiver.landed_bytes() >= total
+            }) =>
+            {
+                send(output, &Response::new(200))?;
+                Ok(false)
+            }
             Err(error) => {
                 send(output, &Response::new(500))?;
-                Err(Error::Io(error))
+                // 临时诊断（2026-11-30）：把判据的两个数写进错误文本，它会出现在 App 日志里。
+                // 缺结束标记的传输在 `landed_bytes >= total_bytes` 时才该放行，这两个数说出
+                // 是哪一边不成立。
+                Err(Error::Io(io::Error::other(format!(
+                    "{error} [landed={} total={:?}]",
+                    self.receiver.landed_bytes(),
+                    upload.total_bytes
+                ))))
             }
         }
     }
