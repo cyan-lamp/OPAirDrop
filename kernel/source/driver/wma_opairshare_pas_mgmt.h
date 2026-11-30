@@ -898,7 +898,18 @@ static QDF_STATUS opairshare_bridge_complete(void *context, qdf_nbuf_t buf,
 
 /* ---- stage54: A-MSDU coalescing and redundant-ACK filter ---- */
 
-/* Stage62 experiments: default preserves existing non-waiting, 1SS TX. */
+/* Stage62 experiments: default preserves existing non-waiting, 1SS TX.
+ *
+ * 2026-11-30 实测（真机，同一 48 MB 文件、同一台 iPhone，A/B）：
+ *
+ *	 collect_us   聚合比	    速率
+ *	 1500（运行值） 4.52 MSDU/聚合  2.40 MB/s
+ *	 200		3.72 MSDU/聚合  2.16 MB/s
+ *
+ * 那 1.5 ms 不是白等，它是**换取更大聚合块的成本**：改小之后每个聚合少装一个包，
+ * 每帧开销占比上升，速率反而降了 10%。**不要调小。**（同一时段传输中
+ * `peer_map` 显示对端给了 15/16 个槽，所以瓶颈不在这里，见 Plan.md §3.3。）
+ */
 static unsigned int passthru_awdl_collect_us;
 module_param(passthru_awdl_collect_us, uint, 0644);
 static unsigned int passthru_awdl_nss = 1;
