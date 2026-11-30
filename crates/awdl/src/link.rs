@@ -632,7 +632,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return Ok(true);
         }
 
-        let copies = self.copies_now(len);
+        let copies = self.copies_now(packet);
         self.queue.push_back(Pending {
             packet: packet.to_vec(),
             dst,
@@ -665,12 +665,28 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// there: a lost acknowledgement costs a retransmit the peer was going to make
     /// anyway, while a dropped SYN-ACK costs a round trip on a link whose timer is
     /// seconds long.
-    fn copies_now(&self, len: usize) -> u8 {
+    fn copies_now(&self, packet: &[u8]) -> u8 {
         if self.queue.len() >= WINDOW_FRAMES {
-            1
-        } else {
-            copies_for(len, self.burst)
+            return 1;
         }
+        // **纯 TCP ACK 只发一份。**
+        //
+        // 2026-11-30 真机数据：接收 iPhone 发来的大文件时只有 0.5 MB/s，而同一台 iPhone
+        // 发给 Windows 上的 nekodrop 是 20~35 MB/s。速率折算成「每秒 500 包」，正好是
+        // cwnd 卡在初始 10 段的样子（10 × 1386 B ÷ 一次往返）。
+        //
+        // 让 cwnd 一直长不起来的机制就在这里：我们给每个 ACK 发 4 份（`copies_for` 对任何
+        // ≤`BURST_MAX` 的包都给 `burst` 份），对端接连收到同样的 ACK，就会把重复当成丢包
+        // 信号、触发快速重传并把 cwnd 减半——刚涨起来又被打回去。而改成 1 份时又因为丢
+        // ACK 直接断流（同一天实测两次失败），所以答案不是「多」也不是「少」，是**分类**。
+        //
+        // SYN/FIN/RST 仍然多副本：握手那几帧丢了要等秒级的 RTO，重复它们也没有「重复 ACK」
+        // 的歧义（对端按序号去重）。
+        // 2026-11-30 实测：**不能降到 1**。降到 1 时传输在 7.8 MiB 处
+        // `Software caused connection abort` —— AWDL 没有链路层重传，丢一个 ACK 就是对方
+        // 等 RTO，等够就放弃。所以「重复 ACK 让 cwnd 减半」那条推断是错的，副本是保命的，
+        // 不是浪费。真正要查的是**延迟**（平均排队 3~13 ms），不是数量。
+        copies_for(packet.len(), self.burst)
     }
 
     /// How long before a queued frame may go out: zero when one may go now.
