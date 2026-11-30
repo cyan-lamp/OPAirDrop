@@ -283,6 +283,13 @@ pub(crate) struct CallbackReader {
     pub(crate) failure: Option<isize>,
 }
 
+// SAFETY: `context` is opaque here — this layer only hands it back to `read`, which the caller
+// built to be callable from whichever thread drives the read. 2026-11-30: the body of an upload
+// is read on the connection thread and decoded on another, so this value travels between them;
+// the JNI-side context is a `Stream`, which holds a `JavaVM` pointer and global references and
+// attaches per call.
+unsafe impl Send for CallbackReader {}
+
 impl CallbackReader {
     /// Wraps `read`, whose `context` must stay valid for as long as this value lives.
     pub(crate) fn new(read: ReadCallback, context: *mut c_void) -> CallbackReader {

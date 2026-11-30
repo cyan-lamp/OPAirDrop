@@ -80,6 +80,12 @@ pub(crate) struct Decide {
     context: *mut c_void,
 }
 
+// SAFETY: `context` is opaque to this layer — it is only handed back to `callback`. The
+// marker is needed because `Store` (which holds one) now travels with the `Server` value into
+// the receive pipeline. `decide` itself is only ever called while the offer is being answered,
+// on the connection thread that owns it; it never runs on the decode thread.
+unsafe impl Send for Decide {}
+
 impl Decide {
     /// A decider built from a callback and the context it was made for.
     ///

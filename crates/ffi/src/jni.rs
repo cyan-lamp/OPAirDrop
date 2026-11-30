@@ -44,7 +44,7 @@ use std::ptr;
 
 use jni_sys::{
     jbyte, jbyteArray, jclass, jint, jlong, jobject, jobjectArray, jsize, jstring, JNIEnv,
-    JNINativeInterface_,
+    JNIInvokeInterface_, JNINativeInterface_, JavaVM, JNI_OK, JNI_VERSION_1_6,
 };
 
 use crate::api::{self, status};
@@ -1535,7 +1535,9 @@ fn class_for(outcome: i32) -> &'static str {
 
 /// A Java `InputStream` seen as the C ABI's read callback.
 struct Stream {
-    env: *mut JNIEnv,
+    /// 见 [`Attached`]：环境按线程现取。
+    vm: *mut JavaVM,
+    /// 全局引用：局部引用只在其创建线程的栈帧里有效，而这个流可能被判给另一条线程。
     stream: jobject,
     /// Reused across crossings: a fresh array every 64 KiB would spend more time in the
     /// collector than in the copy.
@@ -1577,8 +1579,34 @@ impl Stream {
             return Err(());
         }
 
+        let mut vm: *mut JavaVM = ptr::null_mut();
+        // SAFETY: `env` is valid; `vm` is a writable slot.
+        if unsafe { (entry!(table, GetJavaVM))(env, &mut vm) } != JNI_OK || vm.is_null() {
+            unsafe { (entry!(table, DeleteLocalRef))(env, buffer) };
+            return Err(());
+        }
+        // SAFETY: both are live local references here.
+        let stream = unsafe { (entry!(table, NewGlobalRef))(env, stream) };
+        let buffer = if stream.is_null() {
+            ptr::null_mut()
+        } else {
+            unsafe { (entry!(table, NewGlobalRef))(env, buffer) }
+        };
+        if stream.is_null() || buffer.is_null() {
+            // SAFETY: null or live global references made just above.
+            unsafe {
+                if !stream.is_null() {
+                    (entry!(table, DeleteGlobalRef))(env, stream);
+                }
+                if !buffer.is_null() {
+                    (entry!(table, DeleteGlobalRef))(env, buffer);
+                }
+            }
+            return Err(());
+        }
+
         Ok(Stream {
-            env,
+            vm,
             stream,
             buffer,
             read,
@@ -1589,11 +1617,20 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        // SAFETY: `buffer` is a local reference this struct owns, and `env` is the one it
-        // was created with.
-        unsafe { delete_local(self.env, self.buffer) };
+        // SAFETY: `vm` is the live VM this stream was made with; the guard attaches if this
+        // thread has no environment, which is what dropping from another thread needs.
+        let Some(held) = (unsafe { Attached::acquire(self.vm) }) else {
+            return;
+        };
+        unsafe {
+            delete_global(held.env, self.stream);
+            delete_global(held.env, self.buffer);
+        }
     }
 }
+
+/// 可跨线程使用：它只持有 VM 指针与全局引用，JNI 规范允许任意线程使用这两样。
+unsafe impl Send for Stream {}
 
 /// The C ABI's read callback, backed by `InputStream.read`.
 ///
@@ -1610,34 +1647,33 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
     if stream.failed {
         return -1;
     }
-    // SAFETY: `stream.env` is the valid environment the stream was made with.
+    // 环境按线程现取：这条回调可能已经不在创建 `Stream` 的那条线程上。
+    let Some(held) = (unsafe { Attached::acquire(stream.vm) }) else {
+        stream.failed = true;
+        return -1;
+    };
+    let env = held.env;
+    // SAFETY: `env` is the valid environment the stream was made with.
     //
     // Checked before anything else crosses: a callback can be entered again after an earlier
     // failure left its exception pending, and calling `InputStream.read` then aborts the
     // process under CheckJNI instead of failing this connection.
-    if unsafe { pending(stream.env) } {
+    if unsafe { pending(env) } {
         stream.failed = true;
         return -1;
     }
-    let table = unsafe { table(stream.env) };
+    let table = unsafe { table(env) };
 
     let want = len.min(READ_CHUNK) as jsize;
     // SAFETY: `stream.read` is `InputStream.read([BII)I` on `stream.stream`, `buffer` is an
     // array this layer allocated for exactly that purpose, and the trailing numbers are the
     // `int offset, int length` the variadic call expects.
     let got = unsafe {
-        (entry!(table, CallIntMethod))(
-            stream.env,
-            stream.stream,
-            stream.read,
-            stream.buffer,
-            0,
-            want,
-        )
+        (entry!(table, CallIntMethod))(env, stream.stream, stream.read, stream.buffer, 0, want)
     };
 
-    // SAFETY: `stream.env` is valid.
-    if unsafe { pending(stream.env) } {
+    // SAFETY: `env` is valid.
+    if unsafe { pending(env) } {
         // The Java exception is the one the caller should see, so it is left pending and
         // the shim is told not to throw over it.
         stream.failed = true;
@@ -1656,10 +1692,8 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
 
     // SAFETY: `got` bytes are present in `stream.buffer`, and `buf` has room for `len`,
     // which is at least `want`.
-    unsafe {
-        (entry!(table, GetByteArrayRegion))(stream.env, stream.buffer, 0, got, buf as *mut jbyte)
-    };
-    if unsafe { pending(stream.env) } {
+    unsafe { (entry!(table, GetByteArrayRegion))(env, stream.buffer, 0, got, buf as *mut jbyte) };
+    if unsafe { pending(env) } {
         stream.failed = true;
         return -1;
     }
@@ -1674,7 +1708,9 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
 /// no such value). A shared struct with two nullable method ids would put both questions
 /// at every call site.
 struct Sink {
-    env: *mut JNIEnv,
+    /// 同 [`Stream::vm`]。
+    vm: *mut JavaVM,
+    /// 全局引用，理由同 [`Stream::stream`]。
     stream: jobject,
     /// Reused across crossings, for the same reason as the reader's.
     buffer: jbyteArray,
@@ -1715,8 +1751,34 @@ impl Sink {
             return Err(());
         }
 
+        let mut vm: *mut JavaVM = ptr::null_mut();
+        // SAFETY: `env` is valid; `vm` is a writable slot.
+        if unsafe { (entry!(table, GetJavaVM))(env, &mut vm) } != JNI_OK || vm.is_null() {
+            unsafe { (entry!(table, DeleteLocalRef))(env, buffer) };
+            return Err(());
+        }
+        // SAFETY: both are live local references here.
+        let stream = unsafe { (entry!(table, NewGlobalRef))(env, stream) };
+        let buffer = if stream.is_null() {
+            ptr::null_mut()
+        } else {
+            unsafe { (entry!(table, NewGlobalRef))(env, buffer) }
+        };
+        if stream.is_null() || buffer.is_null() {
+            // SAFETY: null or live global references made just above.
+            unsafe {
+                if !stream.is_null() {
+                    (entry!(table, DeleteGlobalRef))(env, stream);
+                }
+                if !buffer.is_null() {
+                    (entry!(table, DeleteGlobalRef))(env, buffer);
+                }
+            }
+            return Err(());
+        }
+
         Ok(Sink {
-            env,
+            vm,
             stream,
             buffer,
             write,
@@ -1727,11 +1789,19 @@ impl Sink {
 
 impl Drop for Sink {
     fn drop(&mut self) {
-        // SAFETY: `buffer` is a local reference this struct owns, and `env` is the one it
-        // was created with.
-        unsafe { delete_local(self.env, self.buffer) };
+        // SAFETY: as for `Stream::drop`.
+        let Some(held) = (unsafe { Attached::acquire(self.vm) }) else {
+            return;
+        };
+        unsafe {
+            delete_global(held.env, self.stream);
+            delete_global(held.env, self.buffer);
+        }
     }
 }
+
+/// 同 [`Stream`]：只持有 VM 指针与全局引用。
+unsafe impl Send for Sink {}
 
 /// The C ABI's write callback, backed by `OutputStream.write`.
 ///
@@ -1752,15 +1822,21 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
     if sink.failed {
         return -1;
     }
-    // SAFETY: `sink.env` is the valid environment the sink was made with.
+    // 同 `read_stream`。
+    let Some(held) = (unsafe { Attached::acquire(sink.vm) }) else {
+        sink.failed = true;
+        return -1;
+    };
+    let env = held.env;
+    // SAFETY: `env` is the valid environment the sink was made with.
     //
     // Same rule as the reader: a pending exception from the other half of this connection
     // would turn the first `SetByteArrayRegion` below into a process abort.
-    if unsafe { pending(sink.env) } {
+    if unsafe { pending(env) } {
         sink.failed = true;
         return -1;
     }
-    let table = unsafe { table(sink.env) };
+    let table = unsafe { table(env) };
 
     let mut written = 0;
     while written < len {
@@ -1769,15 +1845,15 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
         // `written` is at least `take` long; `sink.buffer` has room for `take`.
         unsafe {
             (entry!(table, SetByteArrayRegion))(
-                sink.env,
+                env,
                 sink.buffer,
                 0,
                 take as jsize,
                 buf.add(written) as *const jbyte,
             )
         };
-        // SAFETY: `sink.env` is valid.
-        if unsafe { pending(sink.env) } {
+        // SAFETY: `env` is valid.
+        if unsafe { pending(env) } {
             sink.failed = true;
             return -1;
         }
@@ -1785,7 +1861,7 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
         // trailing numbers are the `int offset, int length` the variadic call expects.
         unsafe {
             (entry!(table, CallVoidMethod))(
-                sink.env,
+                env,
                 sink.stream,
                 sink.write,
                 sink.buffer,
@@ -1793,8 +1869,8 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
                 take as jsize,
             )
         };
-        // SAFETY: `sink.env` is valid.
-        if unsafe { pending(sink.env) } {
+        // SAFETY: `env` is valid.
+        if unsafe { pending(env) } {
             // The Java exception is the one the caller should see, so it is left pending.
             sink.failed = true;
             return -1;
@@ -2048,7 +2124,9 @@ unsafe extern "C" fn decide_java(context: *mut c_void, summary: *const u8, len: 
 /// none worth reporting: an offer is either being read or bytes are landing, and only the
 /// second one produces a number.
 struct Landing {
-    env: *mut JNIEnv,
+    /// 见 [`Attached`]：进度回调会在解码那条线程上发生，环境必须按线程现取。
+    vm: *mut JavaVM,
+    /// 全局引用，理由同 [`Stream::stream`]。
     object: jobject,
     /// Cached `Landing.landed(JJ)V`.
     landed: jni_sys::jmethodID,
@@ -2106,13 +2184,34 @@ impl Landing {
         if unsafe { pending(env) } {
             unsafe { (entry!(table, ExceptionClear))(env) };
         }
+        let mut vm: *mut JavaVM = ptr::null_mut();
+        // SAFETY: `env` is valid; `vm` is a writable slot.
+        if unsafe { (entry!(table, GetJavaVM))(env, &mut vm) } != JNI_OK || vm.is_null() {
+            return Err(());
+        }
+        // SAFETY: `object` is a live local reference here.
+        let object = unsafe { (entry!(table, NewGlobalRef))(env, object) };
+        if object.is_null() {
+            return Err(());
+        }
+
         Ok(Landing {
-            env,
+            vm,
             object,
             landed,
             members,
             failed: false,
         })
+    }
+}
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        // SAFETY: `vm` is the live VM this landing was made with.
+        let Some(held) = (unsafe { Attached::acquire(self.vm) }) else {
+            return;
+        };
+        unsafe { delete_global(held.env, self.object) };
     }
 }
 
@@ -2141,28 +2240,34 @@ unsafe extern "C" fn report_landing(
     if landing.failed {
         return;
     }
-    // SAFETY: `landing.env` is valid.
+    // 环境按线程现取：进度回调跑在解码那条线程上。
+    let Some(held) = (unsafe { Attached::acquire(landing.vm) }) else {
+        landing.failed = true;
+        return;
+    };
+    let env = held.env;
+    // SAFETY: `env` is valid.
     //
     // A pending exception — from a write that failed a moment ago, say — makes the call
     // below abort the process. The receive is not abandoned for this; the meter simply
     // stops being told.
-    if unsafe { pending(landing.env) } {
+    if unsafe { pending(env) } {
         landing.failed = true;
         return;
     }
-    let table = unsafe { table(landing.env) };
+    let table = unsafe { table(env) };
     // SAFETY: `landed` is `Landing.landed(JJ)V` on the object the caller handed over.
     unsafe {
         (entry!(table, CallVoidMethod))(
-            landing.env,
+            env,
             landing.object,
             landing.landed,
             done as jlong,
             total as jlong,
         )
     };
-    // SAFETY: `landing.env` is valid.
-    if unsafe { pending(landing.env) } {
+    // SAFETY: `env` is valid.
+    if unsafe { pending(env) } {
         // The exception stays pending: it is the Java caller's, and it is the honest report.
         landing.failed = true;
     }
@@ -2170,15 +2275,15 @@ unsafe extern "C" fn report_landing(
         // SAFETY: `members` is `Landing.members(II)V` on the same live object.
         unsafe {
             (entry!(table, CallVoidMethod))(
-                landing.env,
+                env,
                 landing.object,
                 landing.members,
                 members as jint,
                 member_total as jint,
             )
         };
-        // SAFETY: `landing.env` is valid.
-        if unsafe { pending(landing.env) } {
+        // SAFETY: `env` is valid.
+        if unsafe { pending(env) } {
             landing.failed = true;
         }
     }
@@ -2788,12 +2893,101 @@ unsafe fn pending(env: *mut JNIEnv) -> bool {
 /// # Safety
 ///
 /// `env` must be valid and `reference` a local reference that has not been released.
+unsafe fn delete_global(env: *mut JNIEnv, reference: jobject) {
+    if reference.is_null() {
+        return;
+    }
+    // SAFETY: `reference` is a live global reference.
+    unsafe { (entry!(table(env), DeleteGlobalRef))(env, reference) };
+}
+
 unsafe fn delete_local(env: *mut JNIEnv, reference: jobject) {
     if reference.is_null() {
         return;
     }
     // SAFETY: `reference` is a live local reference.
     unsafe { (entry!(table(env), DeleteLocalRef))(env, reference) };
+}
+
+/// The function table of the `JavaVM`; `&**` for the same reason as [`table`].
+unsafe fn vm_table<'a>(vm: *mut JavaVM) -> &'a JNIInvokeInterface_ {
+    // SAFETY: `vm` came from `GetJavaVM`, and the invoke table outlives it.
+    unsafe { &**vm }
+}
+
+/// A thread that has an `JNIEnv`, and knows whether it has to give it back.
+///
+/// `JNIEnv` is thread-local: the one an entry point receives is only valid on that thread.
+/// 2026-11-30 — the receive path could not be split into "one thread reads, another decodes"
+/// because the bridges below stored that environment. Holding the `JavaVM` and asking it for
+/// the current thread's environment removes the constraint.
+///
+/// The two cases must not be collapsed: a thread the JVM attached (every entry point) already
+/// has an environment and must **not** be detached — that would take the thread away from the
+/// JVM that owns it. A thread of ours does not, so it attaches and detaches around each call.
+struct Attached {
+    env: *mut JNIEnv,
+    vm: *mut JavaVM,
+    detach: bool,
+}
+
+impl Attached {
+    /// # Safety
+    ///
+    /// `vm` must be a live `JavaVM`.
+    unsafe fn acquire(vm: *mut JavaVM) -> Option<Attached> {
+        if vm.is_null() {
+            return None;
+        }
+        let mut env: *mut c_void = ptr::null_mut();
+        // SAFETY: `vm` is live and `env` is a writable slot.
+        let present = unsafe {
+            (entry!(vm_table(vm), GetEnv))(
+                vm,
+                &mut env as *mut *mut c_void as *mut _,
+                JNI_VERSION_1_6 as jint,
+            )
+        };
+        if present == JNI_OK {
+            return Some(Attached {
+                env: env as *mut JNIEnv,
+                vm,
+                detach: false,
+            });
+        }
+        let mut args = jni_sys::JavaVMAttachArgs {
+            version: JNI_VERSION_1_6 as jint,
+            name: ptr::null_mut(),
+            group: ptr::null_mut(),
+        };
+        // SAFETY: `vm` is live; the arguments describe an ordinary attachment.
+        let joined = unsafe {
+            (entry!(vm_table(vm), AttachCurrentThread))(
+                vm,
+                &mut env as *mut *mut c_void as *mut _,
+                &mut args as *mut _ as *mut c_void,
+            )
+        };
+        if joined != JNI_OK {
+            return None;
+        }
+        Some(Attached {
+            env: env as *mut JNIEnv,
+            vm,
+            detach: true,
+        })
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        if self.detach {
+            // SAFETY: this guard attached the thread, so it may release it.
+            unsafe {
+                (entry!(vm_table(self.vm), DetachCurrentThread))(self.vm);
+            }
+        }
+    }
 }
 
 /// The function table the JVM handed us.
