@@ -303,6 +303,8 @@ mod device {
         let mut packet_buf = vec![0u8; PACKET_BUF];
         let mut last_status = start;
         let mut last_stats = link.stats();
+        // 只打一次：这台 iPhone 的 presence 帧长什么样，看一行就够。
+        let mut tlvs_logged = false;
         let mut mismatch_reported = false;
         // Opened here rather than at the top so `RADIO` lands after `LINK_UP` and
         // `CHANNEL`: a log read top to bottom should describe the link before it
@@ -522,6 +524,19 @@ mod device {
                     //
                     // 标定（2026-11-27 实测）：`now` 本身就是**微秒**，不需要 TU×1024 折算——
                     // 第一版按 TU 折算，量出 41 789 秒这种荒唐值，正是这一步错的。
+                    // 认下对端的第一拍，把它 presence 帧里的 TLV 清单打一行。取证的唯一
+                    // 目的：确认 AWDL-17 说的 Version / Device Class 在这台 iPhone 上是
+                    // 哪两个 type。见 `Link::peer_tlvs`。
+                    if !tlvs_logged {
+                        if let Some(list) = link.peer_tlvs() {
+                            let dumped: Vec<String> = list
+                                .iter()
+                                .map(|(kind, len)| format!("{kind}:{len}"))
+                                .collect();
+                            println!("PEER_TLVS {}", dumped.join(" "));
+                            tlvs_logged = true;
+                        }
+                    }
                     let pres_ago_ms = link
                         .last_presence_us()
                         .map(|us| now.saturating_sub(us) / 1000);

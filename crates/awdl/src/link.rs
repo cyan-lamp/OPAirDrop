@@ -443,6 +443,25 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// keeps obeying that device's slot map while the phone in the room sends its presence
     /// frames into the floor.
     peer: Option<Mac>,
+    /// 认下这个对端时，它那条 presence 帧里的 TLV 清单：`(type, length)`。
+    ///
+    /// 2026-11-30 真机取到的样子（iPhone，隔空投送「所有人」）：
+    /// `4:73 5:21 18:41 24:40 12:47 7:9 17:14 16:40 21:2 6:11 2:24 2:67 2:34`
+    /// —— Sync / Election v1 / Channel Sequence / Election v2 / HT / VHT / ARPA / Service Params
+    /// 都对得上本文件里的常量，**但没有独立的 Version 或 Device Class TLV**，而 `type 2`
+    /// 出现了三次。也就是说 AWDL-17 那句「版本与设备类非零才认」不是读某个固定 type 就能
+    /// 满足的，得解 `type 2` 的内容。
+    ///
+    /// 这解释了 2026-11-30 早上那次失败：照 houji 的 `valid` 判定盲写门控，五个既有用例
+    /// 当场挂掉。所以这一项**不做**——判据拿不到、收益很小（能发 presence 的设备本来都会发
+    /// MIF）、风险不小（判错就是「AirDrop 开着却永远连不上」）。
+    ///
+    /// 2026-11-30：判「对端是不是一个真正的节点」需要 MIF 里 Version / Device Class 的
+    /// 实际取值（AWDL-17），而照抄别人的常量会把「能连」变成「永远连不上」——那天试过，
+    /// 五个用例当场失败。所以先只把它记下来，由 `awdld` 打一行日志，拿到真机上的真实清单
+    /// 之后再决定判据。
+    peer_tlvs: Option<Vec<(u8, usize)>>,
+
     /// When the node named by `peer` was last heard, in microseconds on the schedule's clock.
     ///
     /// Zero until one is chosen. Only meaningful while `peer` is `Some`.
@@ -505,6 +524,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             last_presence_us: None,
             next_mif_us: None,
             peer: None,
+            peer_tlvs: None,
             last_anchor_us: 0,
             last_data_us: 0,
             live_override: true,
@@ -1029,6 +1049,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         let adopted = self.peer.is_none();
         if adopted {
             self.peer = Some(src);
+            self.peer_tlvs = action::tlvs(frame)
+                .map(|list| list.iter().map(|tlv| (tlv.kind, tlv.body.len())).collect());
         }
         if self.peer != Some(src) {
             // Not the node whose clock we keep. Its phase describes a superframe we are
@@ -1101,6 +1123,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// The node whose clock this link keeps, once one has been heard.
     pub fn peer(&self) -> Option<Mac> {
         self.peer
+    }
+
+    /// 认下对端时它那条 presence 帧里的 TLV 清单，`None` 表示还没认下。
+    ///
+    /// 只用于取证：`awdld` 在认下对端的第一拍把它打进日志，用来确认 Version 与
+    /// Device Class 这两个 TLV 在这台 iPhone 上到底是哪两个 type、有多长。
+    pub fn peer_tlvs(&self) -> Option<&[(u8, usize)]> {
+        self.peer_tlvs.as_deref()
     }
 
     /// How long since the node named by [`Self::peer`] was last heard, in milliseconds.
