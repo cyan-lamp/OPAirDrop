@@ -493,7 +493,7 @@ mod device {
                         None => "off".to_string(),
                     };
                     println!(
-                        "STAT {} phy={} peer={} err={}tu elect={} slot={} next_tu={} aw={} own={} radio={} peer_map={}",
+                        "STAT {} phy={} peer={} peer_age={} err={}tu elect={} slot={} next_tu={} aw={} own={} radio={} peer_map={}",
                         stats,
                         match (link.phy_channel(), link.phy_mhz()) {
                             (Some(ch), Some(mhz)) if link.off_channel() =>
@@ -503,6 +503,9 @@ mod device {
                         },
                         link.peer()
                             .map(|mac| mac.to_string())
+                            .unwrap_or_else(|| "none".to_string()),
+                        link.peer_age_ms(now)
+                            .map(|ms| ms.to_string())
                             .unwrap_or_else(|| "none".to_string()),
                         link.phase_err_tu(),
                         if link.node().height == 0 { "self" } else { "follow" },

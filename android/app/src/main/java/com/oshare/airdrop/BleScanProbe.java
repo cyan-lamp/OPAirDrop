@@ -38,6 +38,20 @@ final class BleScanProbe {
 
     private static final String TAG = "OPAirDrop";
 
+    /** AirDrop 可发现性信标在 Apple 厂商数据里的类型字节。 */
+    private static final int AIRDROP = 0x05;
+
+    /**
+     * 标签 → 最后一次听到的时刻（{@code elapsedRealtime}）。
+     *
+     * <p>标签是信标载荷前三个字节，也就是这台设备的 20 位 AppleID 哈希：同一台每次相同，
+     * 不同设备不同。用它做键而不是用 MAC——iOS 的 BLE MAC 是随机化的，会轮换。
+     */
+    private static final java.util.Map<String, Long> LAST = new java.util.LinkedHashMap<>();
+
+    /** 是否已经起过那个每秒报年龄的线程。 */
+    private static volatile boolean ticking;
+
     /** Apple 的厂商 ID（小端写在广播里是 4C 00）。 */
     private static final int APPLE = 0x004C;
 
@@ -116,6 +130,40 @@ final class BleScanProbe {
     }
 
     /**
+     * 每秒把每台 AirDrop 设备的「距上次听到」打一行。
+     *
+     * <p>这一行是这次测量的全部意义：在 iPhone 上切「关闭 / 联系人 / 所有人」，看这个数
+     * 多久跟着变。它回答的是「BLE 能不能当 1~2 秒的判据」，而不是「AirDrop 有没有开」——
+     * 后者要等这个数被验证过才敢下结论。
+     */
+    private static void startTicking() {
+        if (ticking) {
+            return;
+        }
+        ticking = true;
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(1_000);
+                } catch (InterruptedException stopped) {
+                    return;
+                }
+                long now = android.os.SystemClock.elapsedRealtime();
+                StringBuilder line = new StringBuilder();
+                synchronized (LAST) {
+                    for (java.util.Map.Entry<String, Long> e : LAST.entrySet()) {
+                        line.append(e.getKey()).append('=')
+                                .append(now - e.getValue()).append("ms ");
+                    }
+                }
+                Log.i(TAG, "ble ages: " + (line.length() == 0 ? "(none)" : line.toString().trim()));
+            }
+        }, "opairdrop-ble-ages");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
      * 只记「有没有 Apple 的帧」，其余不记：这条日志每几秒可能几十行，写多了会把别的证据冲掉。
      * 命中时把厂商数据长度与首字节一起写下来——AirDrop 的 nearby-info 帧首字节是 0x10/0x05 一类，
      * 长度能区分「它只是普通 BLE 广播」和「它确实在喊隔空投送」。
@@ -126,6 +174,19 @@ final class BleScanProbe {
         }
         byte[] apple = record.getManufacturerSpecificData(APPLE);
         if (apple == null || apple.length == 0) {
+            return;
+        }
+        // AirDrop 的可发现性是 0x05 这一种：扫到它 = 这台设备的隔空投送此刻开着。
+        if ((apple[0] & 0xFF) == AIRDROP && apple.length >= 4) {
+            String tag = String.format("%02x%02x%02x", apple[1], apple[2], apple[3]);
+            boolean fresh;
+            synchronized (LAST) {
+                fresh = !LAST.containsKey(tag);
+                LAST.put(tag, android.os.SystemClock.elapsedRealtime());
+            }
+            Log.i(TAG, "ble airdrop: " + tag + " rssi=" + result.getRssi()
+                    + " len=" + apple.length + (fresh ? " (new)" : ""));
+            startTicking();
             return;
         }
         StringBuilder hex = new StringBuilder();
