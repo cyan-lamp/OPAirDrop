@@ -94,16 +94,8 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
         // 所以自己造一个 UUID 并写进视频的 moov/meta（图片那一半在合成的第一步做，
         // 见 `MotionPhoto`）。没有这一步，相机实况永远发不成实况。
         let fresh = fresh_uuid();
-        // 先补**三条 mebx 轨**（still-image-time 就在里面），再写 moov/meta 的标识符。
-        //
-        // 2026-11-30：只写标识符是不够的——iPhone 能播放、勾选实况发回时却报「无法读取
-        // 媒体」，因为它要从 still-image-time 轨道读静帧时刻。见 `livephoto_meta` 的模块
-        // 文档与 `docs/LIVE-PHOTO.md`。
-        //
-        // 顺序不能反：`livephoto_meta::attach` 会重排 moov 的子 box（把 mebx 轨插在 meta
-        // 之前），而 `with_identifier` 是「替换整段 meta」——它得在最后，替换掉的是已经含
-        // 三条轨的那个 moov 里的 meta。
-        if let Some(rewritten) = crate::livephoto_meta::attach(&video, &fresh) {
+        // 先改容器品牌，再写标识：两步都只动元数据，采样数据一个字节不碰。
+        if let Some(rewritten) = as_quicktime(&video) {
             video = rewritten;
         }
         if let Some(rewritten) = with_identifier(&video, &fresh) {
@@ -143,6 +135,20 @@ const EXIF_TEMPLATE: &[u8] = include_bytes!("livephoto_exif.bin");
 /// 模板里那条旧 UUID（模板来源照片的 ContentIdentifier）。
 const TEMPLATE_UUID: &[u8] = b"672FB079-402D-4E1E-AECE-67D388C64CE8";
 
+/// 模板里另外两条 UUID，也必须换掉。
+///
+/// <p>2026-11-30：`with_makernote` 原来只替换 [`TEMPLATE_UUID`] 那一处，而模板
+/// （来源是一张真 iPhone 拍的照片）里还有两个别的 UUID 留在原处。于是发出去的图片带着
+/// 「本次的 + 两个陌生人的」三个标识——iPhone 在勾选实况重发时要拿它去和视频对，多出来
+/// 的候选只会把配对搅乱。
+///
+/// <p>这三条都换成同一个本次 UUID：它们本来就是同一次拍摄的标识，Apple 也写同一个值。
+const TEMPLATE_UUIDS: [&[u8]; 3] = [
+    TEMPLATE_UUID,
+    b"D6932423-9B9A-4A7E-91E2-70525D93C25E",
+    b"993755CE-5479-48E5-AF40-8D4A8A2E670D",
+];
+
 /// 把图片的 EXIF 换成模板（含 MakerNote），并写回源图的朝向与尺寸。
 ///
 /// <p>只在图片自己**没有** MakerNote 时才动手：转发场景（iPhone 发来、我们合成、再发
@@ -151,11 +157,85 @@ fn with_makernote(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     if uuid.len() != 36 || find(jpeg, b"Apple iOS").is_some() {
         return None;
     }
+
+    // 从哪个 EXIF 段动手。相机原图带着自己的 EXIF（机型、焦距、GPS、时间……），
+    // 那些**必须原样保留**：用户确认过它们不是实况失败的原因，而且改掉之后
+    // 照片就不是他拍的那张了（2026-11-30 实测反馈）。
+    let Some((segment_at, body_end)) = exif_segment(jpeg) else {
+        // 完全没有 EXIF 段（罕见）：退回「整段套模板」的旧路径，否则这张图连
+        // 配对所需的最小结构都没有。
+        return with_exif_template(jpeg, uuid);
+    };
+    let exif = &jpeg[segment_at + 4..body_end];
+    if !exif.starts_with(b"Exif\x00\x00") || exif.len() > 0xF000 {
+        // 加上 MakerNote 会超出一个 APP1 段的上限：退回原样发送。
+        return None;
+    }
+    let mut tiff = exif[6..].to_vec();
+    // 源图没有 `0x927C`（少数机型）：只能在 ExifIFD 里补一项，那就还是走模板路径。
+    let Some(native) = maker_note_slot(&tiff) else {
+        return with_exif_template(jpeg, uuid);
+    };
+
+    // Apple 的 MakerNote：从真机实况里取的模板，只把配对 UUID 换成本次的。
+    let mut apple = EXIF_TEMPLATE
+        .get(6 + maker_note_offset(&EXIF_TEMPLATE[6..])?..)?
+        .get(..maker_note_len(&EXIF_TEMPLATE[6..])?)
+        .map(|bytes| bytes.to_vec())?;
+    let mut replaced = 0;
+    for old in TEMPLATE_UUIDS {
+        if let Some(at) = find(&apple, old) {
+            apple[at..at + 36].copy_from_slice(uuid.as_bytes());
+            replaced += 1;
+        }
+    }
+    if replaced == 0 {
+        return None;
+    }
+
+    // 源图的 `0x927C` 指向原来那 329 字节 JSON。改成指向追加在 TIFF 末尾的
+    // Apple MakerNote：只动这一个标签项（12 字节）与长度，其余标签、值区、
+    // IFD1 全都不搬，所以机型、焦距、GPS、朝向、时间一个字节不变。
+    let new_at = tiff.len() as u32;
+    let tag_cell = native;
+    let count_at = tag_cell + 4;
+    let offset_at = tag_cell + 8;
+    let big = tiff[0] == 0x4D;
+    let write = |bytes: &mut [u8], at: usize, value: u32| {
+        let raw = if big { value.to_be_bytes() } else { value.to_le_bytes() };
+        bytes[at..at + 4].copy_from_slice(&raw);
+    };
+    write(&mut tiff, count_at, apple.len() as u32);
+    write(&mut tiff, offset_at, new_at);
+    tiff.extend_from_slice(&apple);
+
+    let mut out = Vec::with_capacity(jpeg.len() + apple.len());
+    out.extend_from_slice(&jpeg[..segment_at]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\x00\x00");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[body_end..]);
+    Some(out)
+}
+
+/// 兜底：把整段 EXIF 换成模板。
+///
+/// <p>只在源图**没有可用 EXIF 段**、或 ExifIFD 里没有 `0x927C` 时才走这里。相机原图
+/// 通常两者都有，走的是 [`with_makernote`] 的「只换 MakerNote」路径——那条路保住机型、
+/// 焦距、GPS 与拍摄时间。
+fn with_exif_template(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     let mut template = EXIF_TEMPLATE.to_vec();
-    let at = find(&template, TEMPLATE_UUID)?;
-    template[at..at + 36].copy_from_slice(uuid.as_bytes());
-    // 模板的方向与尺寸是它来源那张照片的，不是这张的。读不到源图的尺寸就整段不写：
-    // 编一对假尺寸比沿用模板的 4032×3024 更糟。
+    let mut replaced = 0;
+    for old in TEMPLATE_UUIDS {
+        if let Some(at) = find(&template, old) {
+            template[at..at + 36].copy_from_slice(uuid.as_bytes());
+            replaced += 1;
+        }
+    }
+    if replaced == 0 {
+        return None;
+    }
     if let Some(frame) = frame(jpeg) {
         stamp_frame(&mut template, &frame);
     }
@@ -168,36 +248,141 @@ fn with_makernote(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(jpeg.len() + segment.len());
     out.extend_from_slice(&jpeg[..2]);
     let mut at = 2;
-    let mut replaced = false;
+    let mut inserted = false;
     while at + 4 <= jpeg.len() {
         if jpeg[at] != 0xFF {
             out.extend_from_slice(&jpeg[at..]);
-            return replaced.then_some(out);
+            return inserted.then_some(out);
         }
         let marker = jpeg[at + 1];
         if marker == 0xDA || marker == 0xD9 {
-            // 没有 EXIF 段（罕见）：插在图像数据之前。
-            if !replaced {
+            if !inserted {
                 out.extend_from_slice(&segment);
-                replaced = true;
+                inserted = true;
             }
             out.extend_from_slice(&jpeg[at..]);
-            return replaced.then_some(out);
+            return inserted.then_some(out);
         }
         let length = ((jpeg[at + 2] as usize) << 8) | jpeg[at + 3] as usize;
         if length < 2 || at + 2 + length > jpeg.len() {
             return None;
         }
         let body = &jpeg[at + 4..at + 2 + length];
-        if marker == 0xE1 && body.starts_with(b"Exif\x00\x00") && !replaced {
+        if marker == 0xE1 && body.starts_with(b"Exif\x00\x00") && !inserted {
             out.extend_from_slice(&segment);
-            replaced = true;
+            inserted = true;
         } else {
             out.extend_from_slice(&jpeg[at..at + 2 + length]);
         }
         at += 2 + length;
     }
-    replaced.then_some(out)
+    inserted.then_some(out)
+}
+
+/// 源 JPEG 里那段 `Exif\x00\x00` 的 APP1：返回 `(段起点, 段终点)`。
+fn exif_segment(jpeg: &[u8]) -> Option<(usize, usize)> {
+    let mut at = 2;
+    while at + 4 <= jpeg.len() {
+        if jpeg[at] != 0xFF {
+            return None;
+        }
+        let marker = jpeg[at + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        let length = ((jpeg[at + 2] as usize) << 8) | jpeg[at + 3] as usize;
+        if length < 2 || at + 2 + length > jpeg.len() {
+            return None;
+        }
+        if marker == 0xE1 && jpeg[at + 4..].starts_with(b"Exif\x00\x00") {
+            return Some((at, at + 2 + length));
+        }
+        at += 2 + length;
+    }
+    None
+}
+
+/// `0x927C` 标签项在 TIFF 里的位置（含 12 字节项本身）。
+fn maker_note_slot(tiff: &[u8]) -> Option<usize> {
+    let (ifd, big) = ifd0(tiff)?;
+    let read = |at: usize| -> u32 {
+        let raw = [tiff[at], tiff[at + 1], tiff[at + 2], tiff[at + 3]];
+        if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) }
+    };
+    let count = if big {
+        u16::from_be_bytes([tiff[ifd], tiff[ifd + 1]])
+    } else {
+        u16::from_le_bytes([tiff[ifd], tiff[ifd + 1]])
+    };
+    for index in 0..count as usize {
+        let cell = ifd + 2 + index * 12;
+        if cell + 12 > tiff.len() {
+            return None;
+        }
+        let tag = if big {
+            u16::from_be_bytes([tiff[cell], tiff[cell + 1]])
+        } else {
+            u16::from_le_bytes([tiff[cell], tiff[cell + 1]])
+        };
+        // ExifIFD 里才有 MakerNote。
+        if tag == 0x8769 {
+            let sub = read(cell + 8) as usize;
+            if sub + 2 > tiff.len() {
+                return None;
+            }
+            let sub_count = if big {
+                u16::from_be_bytes([tiff[sub], tiff[sub + 1]])
+            } else {
+                u16::from_le_bytes([tiff[sub], tiff[sub + 1]])
+            };
+            for sub_index in 0..sub_count as usize {
+                let sub_cell = sub + 2 + sub_index * 12;
+                if sub_cell + 12 > tiff.len() {
+                    return None;
+                }
+                let sub_tag = if big {
+                    u16::from_be_bytes([tiff[sub_cell], tiff[sub_cell + 1]])
+                } else {
+                    u16::from_le_bytes([tiff[sub_cell], tiff[sub_cell + 1]])
+                };
+                if sub_tag == 0x927C {
+                    return Some(sub_cell);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 模板里的 MakerNote 数据起点与长度（以 TIFF 的 `tiff` 起点为 0）。
+fn maker_note_offset(tiff: &[u8]) -> Option<usize> {
+    let slot = maker_note_slot(tiff)?;
+    let (_, big) = ifd0(tiff)?;
+    let raw = [tiff[slot + 8], tiff[slot + 9], tiff[slot + 10], tiff[slot + 11]];
+    Some(if big as usize > 0 { u32::from_be_bytes(raw) as usize } else { u32::from_le_bytes(raw) as usize })
+}
+
+/// 模板里 MakerNote 的字节长度。
+fn maker_note_len(tiff: &[u8]) -> Option<usize> {
+    let slot = maker_note_slot(tiff)?;
+    let (_, big) = ifd0(tiff)?;
+    let raw = [tiff[slot + 4], tiff[slot + 5], tiff[slot + 6], tiff[slot + 7]];
+    Some(if big as usize > 0 { u32::from_be_bytes(raw) as usize } else { u32::from_le_bytes(raw) as usize })
+}
+
+/// TIFF 头的字节序与 IFD0 起点。
+fn ifd0(tiff: &[u8]) -> Option<(usize, bool)> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let big = match &tiff[..2] {
+        b"MM" => true,
+        b"II" => false,
+        _ => return None,
+    };
+    let raw = [tiff[4], tiff[5], tiff[6], tiff[7]];
+    let offset = if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) };
+    Some((offset as usize, big))
 }
 
 /// 源图在屏幕上「怎么摆」：EXIF 的朝向标记 + SOF 里的存储尺寸。
@@ -392,9 +577,30 @@ fn put(bytes: &mut [u8], ifd: usize, big: bool, tag: u16, value: u32) {
 /// 一个 v4 UUID，大写带连字符——和 Apple 写在 MOV 里、plist 里的形状一致。
 fn fresh_uuid() -> String {
     let mut bytes = [0u8; 16];
-    if let Ok(mut source) = std::fs::File::open("/dev/urandom") {
+    // 读不到 `/dev/urandom` 就退到「时间 + 地址」——**绝不能留全零**。
+    //
+    // 2026-11-30：在 Windows 上跑测试时发现，这条路读失败时 `bytes` 一直是全零，而后面
+    // 的位掩码（版本 4、变体 10）动不了它们，于是产出一个 00000000-0000-4000-8000-...
+    // 的「合法 v4」。安卓上有 `/dev/urandom`，真机不受影响，但标识符全零在语义上等于
+    // 「没有配对」，真出一次就是实况发出去配不上。
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut source| {
         use std::io::Read as _;
-        let _ = source.read_exact(&mut bytes);
+        source.read_exact(&mut bytes)
+    });
+    if read.is_err() {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ (&bytes as *const [u8; 16] as usize as u64);
+        // xorshift 混两轮，够把相邻调用的种子拉开。
+        let mut state = seed | 1;
+        for byte in bytes.iter_mut() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
     }
     bytes[6] = (bytes[6] & 0x0F) | 0x40;
     bytes[8] = (bytes[8] & 0x3F) | 0x80;
@@ -442,6 +648,33 @@ fn fresh_uuid() -> String {
 /// 放进 `.pvt` 当实况反而只有黑屏。而能正常播放的那份实况视频（iPhone 来源）恰好 moov 在
 /// 尾部。iOS 的实况播放器取这段视频的方式比 AVPlayer 挑：moov 在前它就不出画面。
 /// 挪位置不动任何采样偏移，是最省事又最贴近真机的做法。
+/// 把视频的 `ftyp` 品牌改成 QuickTime。
+///
+/// <p>2026-11-30 对照：iPhone 自己录的实况视频是 `ftyp qt  `，而安卓相机（OPPO/OnePlus）
+/// 写的是 `ftyp mp42` + `isom`。播放器两种都认，但 iOS 在**勾选实况重新导出**时走的是
+/// QuickTime 那条分支，`mp42` 品牌可能让它按普通 MP4 处理——表现正是「能播、不能作为
+/// 实况发回」。
+///
+/// <p>只改品牌字段（4 字节），不动编码、不动采样表：这段视频的编解码器仍是相机原来的，
+/// 换品牌不影响解码，只是把容器宣告成 QuickTime 的写法。`compatible_brands` 一并写成
+/// `qt  `，否则播放器仍会按第一名之外的那条线索判成 MP4。
+fn as_quicktime(video: &[u8]) -> Option<Vec<u8>> {
+    let (ftyp_at, ftyp_size) = top_box(video, b"ftyp")?;
+    // `ftyp` 的结构：size(4) + "ftyp"(4) + major_brand(4) + minor_version(4) + compatible(4n)
+    if ftyp_size < 16 || ftyp_at + ftyp_size > video.len() {
+        return None;
+    }
+    let mut out = video.to_vec();
+    out[ftyp_at + 8..ftyp_at + 12].copy_from_slice(b"qt  ");
+    // compatible_brands：全部写成 qt  ，长度保持不变。
+    let mut at = ftyp_at + 16;
+    while at + 4 <= ftyp_at + ftyp_size {
+        out[at..at + 4].copy_from_slice(b"qt  ");
+        at += 4;
+    }
+    Some(out)
+}
+
 fn with_identifier(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     let (moov_at, moov_size) = top_box(video, b"moov")?;
     // mdat 在 moov 前面时，往后追加不会移动任何采样数据，偏移一个都不用改。
@@ -486,7 +719,7 @@ fn with_identifier(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     for trak in other_traks {
         children.extend_from_slice(trak);
     }
-    let meta = meta_box(uuid);
+    let meta = meta_box(uuid)?;
     children.extend_from_slice(&meta);
     let grown = 8 + children.len();
     let mut fresh = Vec::with_capacity(grown);
@@ -562,46 +795,55 @@ const HDLR: &[u8] = &[
 
 const IDENTIFIER_KEY: &[u8] = b"com.apple.quicktime.content.identifier";
 
-fn meta_box(uuid: &str) -> Vec<u8> {
-    let value = uuid.as_bytes();
-    let mut keys = Vec::new();
-    keys.extend_from_slice(&(8 + 4 + 4 + 4 + 4 + IDENTIFIER_KEY.len() as u32).to_be_bytes());
-    keys.extend_from_slice(b"keys");
-    keys.extend_from_slice(&[0, 0, 0, 0]);
-    keys.extend_from_slice(&1u32.to_be_bytes());
-    keys.extend_from_slice(&(IDENTIFIER_KEY.len() as u32).to_be_bytes());
-    keys.extend_from_slice(b"mdta");
-    keys.extend_from_slice(IDENTIFIER_KEY);
-
-    let mut data = Vec::new();
-    data.extend_from_slice(&(8 + 4 + 4 + value.len() as u32).to_be_bytes());
-    data.extend_from_slice(b"data");
-    data.extend_from_slice(&1u32.to_be_bytes());
-    data.extend_from_slice(&0u32.to_be_bytes());
-    data.extend_from_slice(value);
-
-    let mut item = Vec::new();
-    item.extend_from_slice(&(4 + 4 + data.len() as u32).to_be_bytes());
-    item.extend_from_slice(&1u32.to_be_bytes());
-    item.extend_from_slice(&data);
-
-    let mut ilst = Vec::new();
-    ilst.extend_from_slice(&(8 + item.len() as u32).to_be_bytes());
-    ilst.extend_from_slice(b"ilst");
-    ilst.extend_from_slice(&item);
-
-    let mut meta = Vec::new();
-    meta.extend_from_slice(
-        &(8 + HDLR.len() as u32 + keys.len() as u32 + ilst.len() as u32).to_be_bytes(),
-    );
-    meta.extend_from_slice(b"meta");
-    meta.extend_from_slice(HDLR);
-    meta.extend_from_slice(&keys);
-    meta.extend_from_slice(&ilst);
-    meta
+/// `moov/meta`：**整段照抄**真机实况里的那一份，只换里面的配对 UUID。
+///
+/// <p>2026-12-01 真机对照结论：这就是「能往返」的唯一关键。
+///
+/// <p>原来这里是自己拼一个最小 meta（172 字节，只有一个 `content.identifier` 键）。
+/// 相机实况这样发出去，iPhone 能显示、能播放，但勾选「实况」重新发送时报「无法读取
+/// 媒体」。把同一份文件里的 meta 换成真机那份 1008 字节的（`hdlr` + 11 个键的 `keys`
+/// 表 + `ilst`），**其它一切都不动**（轨道、编码、顺序、mebx 轨都不加），往返立刻成功。
+/// 单独加三条 mebx 轨但用最小 meta，仍然失败——所以关键就是这份 meta 本身。
+///
+/// <p>那份模板在 `livephoto_meta.bin` 里（和三条 mebx 轨放在同一个资源里，此处只取
+/// 末尾的 meta）。里面的旧 UUID 必须换掉：留着就是两个不同的配对标识。
+fn meta_box(uuid: &str) -> Option<Vec<u8>> {
+    let meta = meta_template()?;
+    let mut out = meta.to_vec();
+    // 模板里的旧 UUID 形状固定（8-4-4-4-12），逐个字符找，替换成本次的。
+    let mut replaced = false;
+    for index in 0..out.len() {
+        if out[index].is_ascii_hexdigit() && uuid_at(&out[index..]).is_some() {
+            out[index..index + 36].copy_from_slice(uuid.as_bytes());
+            replaced = true;
+            break;
+        }
+    }
+    replaced.then_some(out)
 }
 
-/// 顶层 box 的位置与大小。
+/// 模板里的 `meta` box（`livephoto_meta.bin` 末尾那 1008 字节）。
+fn meta_template() -> Option<&'static [u8]> {
+    let blob = crate::livephoto_meta::template_bytes();
+    if blob.len() < 16 || &blob[..4] != b"LPM2" {
+        return None;
+    }
+    let count = u16::from_be_bytes([blob[4], blob[5]]) as usize;
+    let cursor = 10 + u32::from_be_bytes([blob[6], blob[7], blob[8], blob[9]]) as usize;
+    let mut at = cursor;
+    for _ in 0..count {
+        if at + 10 > blob.len() {
+            return None;
+        }
+        let trak_len = u32::from_be_bytes([blob[at], blob[at + 1], blob[at + 2], blob[at + 3]])
+            as usize;
+        let chunks = u16::from_be_bytes([blob[at + 8], blob[at + 9]]) as usize;
+        at += 10 + chunks * 4 + trak_len;
+    }
+    (at < blob.len()).then_some(&blob[at..])
+}
+
+/// 顶层 box 的位置与大小。/// 顶层 box 的位置与大小。
 ///
 /// <p>长度一律走 [`box_at`]：相机视频的 `mdat` 用的是 64 位长度（`size=1` 再跟一个
 /// `largesize`），按 32 位读会得到 1，然后被判成「坏的 box」——上一版就是这么在真机上
@@ -940,7 +1182,7 @@ mod tests {
         let mdia = boxed(b"mdia", &minf);
         let mut moov = boxed(b"trak", &mdia);
         if with_meta {
-            moov.extend_from_slice(&meta_box("11111111-2222-4333-8444-555555555555"));
+            moov.extend_from_slice(&meta_box("11111111-2222-4333-8444-555555555555").expect("template meta"));
         }
         let mut out = boxed(b"ftyp", b"mp42\x00\x00\x00\x00mp42");
         out.extend_from_slice(&boxed(b"moov", &moov));
@@ -1086,12 +1328,13 @@ mod tests {
         video.extend_from_slice(b"moov");
 
         let out = with_identifier(&video, uuid).expect("moov without meta gets one");
-        assert_eq!(out.len(), video.len() + 172);
+        // 用的是真机那一份完整 meta（1008 字节），不是只写一个 identifier 的最小版。
+        assert_eq!(out.len(), video.len() + 1008);
         assert_eq!(content_identifier(&out).as_deref(), Some(uuid));
         // moov 自己的 size 要跟着长（28 是 moov 的起点）。
         assert_eq!(
             u32::from_be_bytes([out[28], out[29], out[30], out[31]]),
-            (8 + 172) as u32
+            (8 + 1008) as u32
         );
     }
 

@@ -578,14 +578,7 @@ impl<R: Receiver + Send> Server<R> {
             }
             Err(error) => {
                 send(output, &Response::new(500))?;
-                // 临时诊断（2026-11-30）：把判据的两个数写进错误文本，它会出现在 App 日志里。
-                // 缺结束标记的传输在 `landed_bytes >= total_bytes` 时才该放行，这两个数说出
-                // 是哪一边不成立。
-                Err(Error::Io(io::Error::other(format!(
-                    "{error} [landed={} total={:?}]",
-                    self.receiver.landed_bytes(),
-                    upload.total_bytes
-                ))))
+                Err(Error::Io(error))
             }
         }
     }

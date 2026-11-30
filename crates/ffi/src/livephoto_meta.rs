@@ -40,6 +40,11 @@
 /// 模板资源。
 const TEMPLATE: &[u8] = include_bytes!("livephoto_meta.bin");
 
+/// 原始的模板字节，给 `livephoto` 取其中那段 `meta` 用。
+pub(crate) fn template_bytes() -> &'static [u8] {
+    TEMPLATE
+}
+
 /// `content.identifier` 在 ilst 里的值长度：形如
 /// `672FB079-402D-4E1E-AECE-67D388C64CE8`。
 const IDENTIFIER_LEN: usize = 36;
