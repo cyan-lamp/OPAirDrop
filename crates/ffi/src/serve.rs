@@ -1482,6 +1482,7 @@ mod tests {
             declared: 0,
             members_total: 0,
             fully_sized: false,
+            seen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
 
         // Asked with nobody to ask: every transfer is taken, and the sizes are read on the

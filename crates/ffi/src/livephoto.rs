@@ -94,6 +94,18 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
         // 所以自己造一个 UUID 并写进视频的 moov/meta（图片那一半在合成的第一步做，
         // 见 `MotionPhoto`）。没有这一步，相机实况永远发不成实况。
         let fresh = fresh_uuid();
+        // 先补**三条 mebx 轨**（still-image-time 就在里面），再写 moov/meta 的标识符。
+        //
+        // 2026-11-30：只写标识符是不够的——iPhone 能播放、勾选实况发回时却报「无法读取
+        // 媒体」，因为它要从 still-image-time 轨道读静帧时刻。见 `livephoto_meta` 的模块
+        // 文档与 `docs/LIVE-PHOTO.md`。
+        //
+        // 顺序不能反：`livephoto_meta::attach` 会重排 moov 的子 box（把 mebx 轨插在 meta
+        // 之前），而 `with_identifier` 是「替换整段 meta」——它得在最后，替换掉的是已经含
+        // 三条轨的那个 moov 里的 meta。
+        if let Some(rewritten) = crate::livephoto_meta::attach(&video, &fresh) {
+            video = rewritten;
+        }
         if let Some(rewritten) = with_identifier(&video, &fresh) {
             video = rewritten;
             identifier = Some(fresh);
@@ -594,7 +606,7 @@ fn meta_box(uuid: &str) -> Vec<u8> {
 /// <p>长度一律走 [`box_at`]：相机视频的 `mdat` 用的是 64 位长度（`size=1` 再跟一个
 /// `largesize`），按 32 位读会得到 1，然后被判成「坏的 box」——上一版就是这么在真机上
 /// 一直找不到 mdat 的。
-fn top_box(bytes: &[u8], kind: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn top_box(bytes: &[u8], kind: &[u8]) -> Option<(usize, usize)> {
     let mut at = 0;
     while at + 8 <= bytes.len() {
         let size = box_at(bytes, at)?;
@@ -1224,5 +1236,30 @@ mod tests {
     #[test]
     fn no_identifier_is_not_an_error() {
         assert_eq!(content_identifier(b"no keys here"), None);
+    }
+
+    /// 调试用：把合成结果写到 `OPAIRDROP_LIVE_OUT`，用来和 Apple 原件逐项对比。
+    ///
+    /// 只在设了环境变量时跑，平时是一条被跳过的用例。
+    #[test]
+    fn dump_synthesis_for_comparison() {
+        let (Ok(src), Ok(dst)) = (
+            std::env::var("OPAIRDROP_LIVE_IN"),
+            std::env::var("OPAIRDROP_LIVE_OUT"),
+        ) else {
+            return;
+        };
+        let bytes = std::fs::read(&src).expect("read the source");
+        let live = split(&bytes).expect("it is a motion photo");
+        std::fs::write(format!("{dst}.image"), &live.image).expect("write the image half");
+        std::fs::write(format!("{dst}.video"), &live.video).expect("write the video half");
+        eprintln!(
+            "image={} video={} identifier={:?} timescale={} duration={}",
+            live.image.len(),
+            live.video.len(),
+            live.identifier,
+            live.timescale,
+            live.duration
+        );
     }
 }
