@@ -512,15 +512,6 @@ fn transfer(
     // 接收端接受、由它提示人），所以计数放在调用之前：调用失败也算问过了——一个被拒的
     // /Ask 仍然是弹出来过的那一次。
     let ask_total = ASKS_SENT.fetch_add(1, Ordering::Relaxed) + 1;
-    // 2026-11-30：对面手机上出现过**一次点击弹两个窗**。计数只有这一处，
-    // 所以「跳 2」只能来自这个函数被跑了两遍——而 Java 侧的 `send() entered` 只打了一行。
-    // 这一行把「第几次、哪个对端、哪条线程」钉死，下次复现就能分辨是两趟运行，还是一趟
-    // 里 `ask` 被调了两次。
-    eprintln!(
-        "send: /Ask #{ask_total} id={id} files={} thread={:?}",
-        plan.offered.len(),
-        std::thread::current().id()
-    );
     let asked = client
         .ask(sender, id, &plan.offered, &[])
         .map_err(describe_error)?;
