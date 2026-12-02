@@ -596,6 +596,12 @@ impl Plan {
 }
 
 fn describe(paths: &[PathBuf]) -> Result<Plan, Failure> {
+    // 入口先留一行：`OPAirDropLive` 一条都没有时，至少能分清「没走到这里」和「走了但
+    // 没进实况分支」——2026-12-02 排查「iPhone 收到一个文件」时，缺的就是这个区分。
+    crate::debug_log(
+        "OPAirDropLive",
+        &format!("plan {} path(s)", paths.len()),
+    );
     let mut plan = Plan {
         offered: Vec::with_capacity(paths.len()),
         members: Vec::with_capacity(paths.len()),
@@ -624,7 +630,55 @@ fn describe(paths: &[PathBuf]) -> Result<Plan, Failure> {
         // 但收的人不会去找。所以拆成两个成员，各自带自己的名字和大小。
         if is_image(&name) && metadata.len() <= SPLIT_LIMIT {
             if let Ok(bytes) = fs::read(path) {
-                if let Some(live) = livephoto::split(&bytes) {
+                // 一行交代拆包结果：iPhone 收到「一个文件」时，看这行就知道卡在哪一步。
+                let split = livephoto::split(&bytes);
+                match &split {
+                    Some(live) => {
+                        let brand = live.video.get(8..12).unwrap_or(b"????");
+                        let has_mebx = holds(&live.video, b"mebx");
+                        let has_key = holds(&live.video, b"content.identifier");
+                        // 图那一半的 UUID 必须和视频的一致，否则 iPhone 不认这一对；
+                        // metadata.plist 缺了则整个 .pvt 只是个装着两个文件的目录。
+                        let image_id = livephoto::makernote_identifier(&live.image);
+                        // 从**写好的视频**里读回标识：模板里若还有第二处 UUID 没换掉，
+                        // iOS 可能读到旧的那个，`key=true` 只看得到键名、看不到值。
+                        let video_id = livephoto::content_identifier(&live.video);
+                        let stale = livephoto::stale_template_uuids(&live.video);
+                        // 产物静图的段结构：前置那张能成功、后置这张不能，差异就在这里
+                        // （后置源图带一个满长 65,535 的 APP4「QTI Debug」，EXIF 也大 25 倍）。
+                        crate::debug_log(
+                            "OPAirDropLive",
+                            &format!("image segs {}", livephoto::segment_markers(&live.image)),
+                        );
+                        let has_still = holds(&live.video, b"still-image-time");
+                        let plist = live.plist();
+                        crate::debug_log(
+                            "OPAirDropLive",
+                            &format!(
+                                "split ok {} | image={} video={} brand={} mebx={} key={} \
+                                 id={:?} video_id={:?} image_id={:?} plist={:?} stale={} still={}",
+                                name,
+                                live.image.len(),
+                                live.video.len(),
+                                String::from_utf8_lossy(brand),
+                                has_mebx,
+                                has_key,
+                                live.identifier,
+                                video_id,
+                                image_id,
+                                plist.as_ref().map(|text| text.len()),
+                                stale,
+                                has_still
+                            ),
+                        );
+                    }
+                    None => crate::debug_log(
+                        "OPAirDropLive",
+                        &format!("split none {} | 按普通文件发送", name),
+                    ),
+                }
+                if let Some(live) = split {
+                    keep_last_send(&live);
                     // iPhone 之间的实况是一个**目录包**：`IMG_0001.pvt/` 里放图片与
                     // 视频，`/Ask` 只列那个目录、类型是 `com.apple.private.live-photo-
                     // bundle`。平级两个文件发过去时，收的那一端会老老实实落成两条独立
@@ -1447,3 +1501,40 @@ mod live_bundle_tests {
         assert!(total > 0, "分母不能是那个 0");
     }
 }
+
+/// `hay` 里有没有 `needle`。只用来打诊断，不追求算法。
+fn holds(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return false;
+    }
+    (0..=hay.len() - needle.len()).any(|at| &hay[at..at + needle.len()] == needle)
+}
+
+/// 调试用：把这次**发出去的**三件（图 / 视频 / plist）留一份。
+///
+/// <p>2026-12-02：相机后置实况发到 iPhone 仍是「一个文件」，而前置那张正常。日志里两边
+/// 的标识、mebx、品牌全一样，唯一不同的是**源图结构**（后置那张带一个满长 65,535 的
+/// APP4「QTI Debug」段、EXIF 也大 25 倍）。要判断是我们拼坏的还是 iOS 不认，必须先看
+/// 我们真正发出去的那一份。
+///
+/// <p>只写 debug 构建；路径写死是刻意的——release 不会执行到这里。
+/// 注意：`debug_assertions` **不能用来判断「这是不是 debug 包」**——`android/build.sh`
+/// 里 Rust 永远是 `cargo build --release`，两个变体都关着它，写了等于没写
+/// （2026-12-02 白等一轮就是因为它）。所以这里用**开关文件**：默认不写，排查时手碰一个
+/// `dump-send` 即可，正式包不会带着它复制文件。
+fn keep_last_send(live: &livephoto::LivePhoto) {
+    let base = std::path::Path::new("/storage/emulated/0/Android/data/com.oshare.airdrop/files");
+    // 默认**不写**：一次发送要复制十几 MB，正式包不能带这个。排查时手动开：
+    //   adb shell touch /storage/emulated/0/Android/data/com.oshare.airdrop/files/dump-send
+    if !base.join("dump-send").exists() {
+        return;
+    }
+    let root = &base.join("last-send");
+    let _ = std::fs::create_dir_all(root);
+    let _ = std::fs::write(root.join("image.jpg"), &live.image);
+    let _ = std::fs::write(root.join("video.mov"), &live.video);
+    if let Some(plist) = live.plist() {
+        let _ = std::fs::write(root.join("metadata.plist"), plist.as_bytes());
+    }
+}
+
