@@ -337,6 +337,13 @@ pub(crate) struct CallbackWriter {
     pub(crate) failure: Option<isize>,
 }
 
+/// SAFETY: 与 [`CallbackReader`] 同一条理由——这里只有函数指针与一个对上层不透明的
+/// `context`，本层从不解释它。它需要 `Send` 是因为 200 现在由**解码线程**写出去
+/// （2026-12-02：`Server::upload` 解完就答，不等正文的结束标记），这个值因此要跨到
+/// 那条线程上。真正被两个线程同时碰到的只有 `context` 指向的那个 JNI 侧结构，而那里
+/// 读只碰 `reader`、写只碰 `sink`（见 `jni::read_connection` 的说明）。
+unsafe impl Send for CallbackWriter {}
+
 impl CallbackWriter {
     /// Wraps `write`, whose `context` must stay valid for as long as this value lives.
     pub(crate) fn new(write: WriteCallback, context: *mut c_void) -> CallbackWriter {
