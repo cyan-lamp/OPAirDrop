@@ -149,14 +149,6 @@ final class Listener {
     private static final int REQUEST_TIMEOUT_MS = 60_000;
 
     /**
-     * 正文阶段的读超时：1 秒回来一次，只为让「收够了没有」这个判断能及时生效。
-     *
-     * <p>它不是结束判据——结束只看 {@code Patient} 里那个总字节数。这条界的意义是
-     * 「一次 read 最多挡 1 秒」，好让判断有机会跑；数据在流时 read 立刻返回，不产生等待。
-     */
-    private static final int BODY_POLL_MS = 1_000;
-
-    /**
      * How long a transfer may go without delivering a byte before it is dropped, when the table
      * cannot be read.
      *
@@ -907,19 +899,15 @@ final class Listener {
         warm.start();
         // 一次接收，三个表面：本应用的通知、互传那张卡片、以及页面上的进度。它们说的是同一
         // 件事，所以由同一个对象发出去，而不是各自在自己那一层里再算一遍（见 ReceiveHost）。
-        // 正文总量：iPhone 不发 totalbytes 头（请求头是 chunked、没有长度），真正的数在
-        // /Ask 的 plist 里，由解码侧算出来、经 Meter.landed 送到这里。读侧的 Patient
-        // 拿它决定何时收尾。
+        // 只留给日志：Spoken 从请求头里解 `totalbytes`（iPhone 通常不发），解到了就报一句。
+        // 读侧**不再**拿它做结束判据——`done` 是解码后的字节数，压缩流末尾还没到时它就已经
+        // 等于总量，用它收工会把归档切断（19:05 那次 `block truncated at 130526 of 131072`）。
         final java.util.concurrent.atomic.AtomicLong declared =
                 new java.util.concurrent.atomic.AtomicLong(-1);
-        // 解码侧说「正文已经完整」（done >= total）。这是唯一可靠的收尾依据：
-        // iPhone 发完正文不一定发 chunked 的终止块，等它就会卡到读超时。
-        final java.util.concurrent.atomic.AtomicBoolean complete =
-                new java.util.concurrent.atomic.AtomicBoolean(false);
         ReceiveHost.Attempt attempt = ReceiveHost.open(context, peer);
         // 谁在看进度。每条连接一个：进度只画在那条连接自己的邀请上，而同一时刻只有一条连接
         // 拿着卡（见 {@link #card}），所以卡上那个数永远只属于一个人。
-        Meter meter = new Meter(attempt, declared, complete);
+        Meter meter = new Meter(attempt);
         // 库里按路径写文件，而公共目录（Pictures、Movies…）在 targetSdk 37 下只能走媒体库，
         // 所以先落到应用自己的暂存目录，收完再由 Publish 搬进公共目录并挂到媒体库上。
         // 暂存目录只属于这一次连接，finally 里无条件删掉。
@@ -950,7 +938,7 @@ final class Listener {
                     // 见底时才碰一次。
                     new Spoken(
                             new Patient(new java.io.BufferedInputStream(
-                                    peer.getInputStream(), 64 * 1024), peer, complete),
+                                    peer.getInputStream(), 64 * 1024)),
                             Explains.where(peer), System.currentTimeMillis(), declared),
                     peer.getOutputStream(),
                     summary -> {
@@ -963,7 +951,7 @@ final class Listener {
                             // 正文阶段用 1 秒轮询，而不是一条 60 秒的死线。
                             // 「读完没有」的判据只有一个：解码侧声明的总字节收够了没有
                             // （见 Patient）。轮询只是为了让这个判断能及时生效。
-                            peer.setSoTimeout(BODY_POLL_MS);
+                            peer.setSoTimeout(REQUEST_TIMEOUT_MS);
                         } catch (IOException gone) {
                             // The connection died while the offer was being drawn; the read
                             // that follows reports it, and this bound no longer matters.
@@ -1351,105 +1339,63 @@ final class Listener {
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /**
+     * 正文读层：**只搬运，不判断「读完了没有」**（2026-12-02 19:1x，撤回「收够即收尾」）。
+     *
+     * <p># 为什么把 on-the-fly 的收尾判定撤掉
+     *
+     * <p>「100% 卡住」那阵子，这里的办法是：解码侧说「正文已经收够声明总量」时就置位，
+     * 下一次读空返回 {@code -1} 让上游收工。后来 Rust 侧把「chunk 边界遇到 EOF 视为正常结束」
+     * 做掉了（对端发完正文就转去等我们的 200，本来就不发终止块），这条判定就没有存在必要了。
+     *
+     * <p>而它有直接的反作用：{@code done} 是**解码后**的字节数，压缩流末尾那块或填充还没到，
+     * {@code done} 就已经等于声明总量——于是我们在最后一个块中间收工，解码器读到的归档是断的：
+     *
+     * <pre>
+     *   DVZip block truncated at 130526 of 131072
+     *   implausible DVZip block length 2023511227 (header 0x789c54bb at offset 128279)
+     * </pre>
+     *
+     * <p>所以回到最朴素的语义：读到什么给什么，返回 {@code -1} 只表示真的 EOF，
+     * 抛 {@link SocketTimeoutException} 只表示真的超时。读完没有由 Rust 的分帧
+     * （{@code Bounded} 读够、{@code Chunked} 读到 0 长度块或边界 EOF）决定。
+     *
+     * <p>这一层只剩一件事是它自己的：每 2 秒播报一次真实吞吐。
+     */
     private static final class Patient extends FilterInputStream {
-        /** 收够之后留给「对端可能还会发终止块」的窗口。 */
-        private static final int DONE_QUIET_MS = 400;
-        /** 连续多少次空转才算对端死了（每次 {@link #BODY_POLL_MS}，合计约 60 秒）。 */
-        private static final int DEAD_TRIES = 60;
-
-        private final java.net.Socket socket;
-        /** 解码侧说「正文已经完整」。置位之后，下一次读空就是结束，不必再等。 */
-        private final java.util.concurrent.atomic.AtomicBoolean complete;
-        /** 正文已经过手多少字节。只为吞吐播报与日志，不作为结束依据。 */
+        /** 正文已经过手多少字节。只为吞吐播报，不参与任何判定。 */
         private long body;
         private long reportedAt = System.currentTimeMillis();
         private long reportedBody;
         private int calls;
-        /** 连续读空了几次；读到任何字节就归零。 */
-        private int quiet;
 
-        Patient(InputStream raw, java.net.Socket socket,
-                java.util.concurrent.atomic.AtomicBoolean complete) {
+        Patient(InputStream raw) {
             super(raw);
-            this.socket = socket;
-            this.complete = complete;
         }
 
         @Override
         public int read() throws IOException {
-            for (;;) {
-                try {
-                    int got = super.read();
-                    if (got >= 0) {
-                        body++;
-                        settle();
-                    }
-                    return got;
-                } catch (SocketTimeoutException tick) {
-                    if (done()) {
-                        return -1;
-                    }
-                }
+            int got = super.read();
+            if (got >= 0) {
+                body++;
             }
+            return got;
         }
 
         @Override
         public int read(byte[] into, int at, int len) throws IOException {
-            for (;;) {
-                try {
-                    int got = super.read(into, at, len);
-                    if (got > 0) {
-                        body += got;
-                        observe(got, len);
-                        settle();
-                    }
-                    return got;
-                } catch (SocketTimeoutException tick) {
-                    if (done()) {
-                        return -1;
-                    }
-                }
+            int got = super.read(into, at, len);
+            if (got > 0) {
+                body += got;
+                observe(got, len);
             }
-        }
-
-        /** 读到字节：清空空转计数；已经收够就把窗口收紧到 400 毫秒。 */
-        private void settle() {
-            quiet = 0;
-            if (!complete.get()) {
-                return;
-            }
-            try {
-                socket.setSoTimeout(DONE_QUIET_MS);
-            } catch (IOException gone) {
-                // 连接已经没了：下一次读会报出来。
-            }
-        }
-
-        /**
-         * 读超时之后：收工、继续等、还是真失败。
-         *
-         * <p>「收工」只由一个条件触发——解码侧说正文完整。别的超时一律继续等，等够
-         * {@link #DEAD_TRIES} 次才当成对端死了抛出去。
-         *
-         * @throws SocketTimeoutException 对端确实没动静了
-         */
-        private boolean done() throws IOException {
-            if (complete.get()) {
-                Log.i(TAG, "正文已收够声明总量，收尾（已过手 " + body + " B）");
-                return true;
-            }
-            if (++quiet >= DEAD_TRIES) {
-                throw new SocketTimeoutException("正文超过 "
-                        + (DEAD_TRIES * BODY_POLL_MS / 1000) + " 秒没有字节，且没收到声明的总字节");
-            }
-            return false;
+            return got;
         }
 
         /**
          * 每 2 秒播报一次真实吞吐。纯观测，不影响读取。
          *
          * <p>`avg` 远小于 `want` 说明数据来得慢（链路）；两者接近而总速率低才是我们在拖。
-         * 2026-12-02 加这条就是为了分清这两种情况。
          */
         private void observe(int got, int want) {
             long now = System.currentTimeMillis();

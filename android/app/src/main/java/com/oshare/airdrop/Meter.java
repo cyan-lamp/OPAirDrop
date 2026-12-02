@@ -78,27 +78,8 @@ final class Meter implements Native.Landing {
         /** 画卡的那条线程。一条连接一条，随 {@link #close} 退出。 */
         private final Thread poster;
 
-        /**
-         * 解码侧算出来的正文总量，转手交给读侧的 {@code Patient}。
-         *
-         * <p>2026-12-02 01:16 打出来的请求头原文是
-         * {@code POST /Ask HTTP/1.1 ... Transfer-Encoding: chunked}——**iPhone 根本不发
-         * `totalbytes` 头**，所以「从请求头解总量」那条路走不通（那几版里日志一直是
-         * `总量 -1`）。真正的总量在 `/Ask` 的 plist 里，由解码侧算出来，经 {@link #landed}
-         * 的第二个参数送到这里——进度能显示 100% 就是因为它。
-         *
-         * <p>读侧拿到它，就能在「已收 = 总量」时把读超时压短，不必干等对端发终止块。
-         */
-        private final java.util.concurrent.atomic.AtomicLong declared;
-
-        /** 正文是否已经收够声明的总字节。置位之后读侧立刻收尾，不再干等终止块。 */
-        private final java.util.concurrent.atomic.AtomicBoolean complete;
-
-        Meter(ReceiveHost.Attempt attempt, java.util.concurrent.atomic.AtomicLong declared,
-                java.util.concurrent.atomic.AtomicBoolean complete) {
+        Meter(ReceiveHost.Attempt attempt) {
             this.attempt = attempt;
-            this.declared = declared;
-            this.complete = complete;
             this.poster = new Thread(this::post, "opairdrop-post");
             this.poster.setDaemon(true);
             this.poster.start();
@@ -108,14 +89,6 @@ final class Meter implements Native.Landing {
         public void landed(long done, long total) {
             this.done = done;
             this.total = total;
-            if (total > 0) {
-                declared.set(total);
-                // 这一行是「100% 卡住」的开关：正文到齐的当下就置位，读侧下一次
-                // 读空即可收工。判据是字节数，不是静默时长。
-                if (done >= total) {
-                    complete.set(true);
-                }
-            }
             // 记在投递之前：被节流掉的那几次恰恰是最后几次，漏记的话，一个在两百毫秒内断掉
             // 的传输会被读成「一个字节都没走过」。
             this.lastAt = System.nanoTime();
