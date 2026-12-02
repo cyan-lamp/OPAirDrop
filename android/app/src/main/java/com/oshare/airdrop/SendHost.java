@@ -343,6 +343,11 @@ final class SendHost {
         shownPercent = -1;
         lastCardAt = 0;
         Log.i(TAG, "begin: " + peer + " · " + contents);
+        // 发送前把 hans 放行规则写一次（2026-12-02 用户定：不轮询，只在用的时刻写）。
+        // 放后台线程：这一步要起 su，几十毫秒，不能挡在发送路径上；跑在传输前面就够了。
+        Thread warm = new Thread(() -> HansGuard.ensure("发送前"), "hans-before-send");
+        warm.setDaemon(true);
+        warm.start();
     }
 
 
