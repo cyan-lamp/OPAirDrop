@@ -153,6 +153,35 @@ public class MirrorCoverTest {
     }
 
     /**
+     * 单图拍平：前置实况里有一类**只有一张图**——没有增益图、也没有 MPF，主图 EOI 就是
+     * 文件尾（2026-12-02 22:21 的 IMG_0518.JPG：`grep MPF` 零命中）。
+     *
+     * <p>原来的 `flattenFront` 一进门就 `parseFront` 找 MPF，直接抛「MPF 缺失」，异常一路
+     * 抛回 Publish，一对配对正确的实况被拆成「照片 + 一个 MOV」两份。没有第二张图就没有
+     * 偏移要重算，转置像素、把方向与尺寸归一就够——这条钉住的就是那条路径。
+     */
+    @Test
+    public void front_single_picture_without_mpf_is_flattened_too() throws IOException {
+        byte[] encoded = bytes(PRIMARY);
+        byte[] source = withExif(encoded, "MM", 5);
+        assertFalse("夹具本身不该带 MPF",
+                new String(source, StandardCharsets.ISO_8859_1).contains("MPF\0"));
+
+        byte[] out = MirrorCover.rebuildSingle(source, encoded);
+
+        assertEquals("方向必须归一", 1, MirrorCover.orientationOf(out));
+        assertEquals("宽度取编码器那份 SOF", 16, u16be(out, sofOf(out) + 7));
+        assertEquals("高度取编码器那份 SOF", 16, u16be(out, sofOf(out) + 5));
+        assertTrue("EXIF 段要照抄过来（镜头/GPS 都在里面）",
+                new String(out, StandardCharsets.ISO_8859_1).contains("Exif\0\0"));
+        assertFalse("单图拍平不该凭空造出 MPF",
+                new String(out, StandardCharsets.ISO_8859_1).contains("MPF\0"));
+        assertArrayEquals("扫描数据必须取编码器那一份",
+                java.util.Arrays.copyOfRange(encoded, sosOf(encoded), encoded.length),
+                java.util.Arrays.copyOfRange(out, sosOf(out), out.length));
+    }
+
+    /**
      * 「EOI 之后还有没有附图」这个判断必须准，它是「要不要重写 EXIF」的开关。
      *
      * <p>2026-12-01 的故障：`ExifInterface.saveAttributes()` 重写 JPEG 只保留到 EOI，
@@ -739,6 +768,17 @@ public class MirrorCoverTest {
         u16(t, 18, orientation, big);
         u32(t, 22, 0, big);           // next IFD = 0
         return t;
+    }
+
+    /** 给一张现成 JPEG 前面挂一个只含 Orientation 的 EXIF 段（单图拍平的夹具用）。 */
+    private static byte[] withExif(byte[] jpeg, String endian, int orientation) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(0xFF);
+        out.write(0xD8);
+        byte[] exif = app("Exif\0\0", exifBody(endian, orientation));
+        out.write(exif, 0, exif.length);
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
     }
 
     /** XMP：只保留 Container 目录里的 GainMap 一项与它的长度。 */

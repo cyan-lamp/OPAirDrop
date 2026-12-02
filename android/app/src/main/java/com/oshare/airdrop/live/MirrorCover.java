@@ -464,10 +464,83 @@ public final class MirrorCover {
 
     /** iPhone 前置 EXIF=5：两张图同做对角线转置，并丢弃其余 MPF 辅助图。输入不含视频。 */
     public static byte[] flattenFront(byte[] image) throws IOException {
+        // 单张主图也要能拍平：iPhone 前置实况里有一类**没有增益图、也没有 MPF**的
+        // （2026-12-02 22:21 的 IMG_0518.JPG 就是：`grep MPF` 零命中，主图 EOI 就是文件尾）。
+        // 只按「两张图」写死，这类会以 `MPF 缺失` 抛出去，配对好的实况又被拆成图 + 视频两份。
+        // 没有第二张图就没有偏移要重算，转置像素、把方向与尺寸归一即可。
+        Jpeg primary = parse(image, 0);
+        if (primary.primaryEnd == image.length) {
+            return rebuildSingle(image, transposeJpeg(image));
+        }
         Front front = parseFront(image);
-        byte[] primary = java.util.Arrays.copyOf(image, front.primaryEnd);
+        byte[] main = java.util.Arrays.copyOf(image, front.primaryEnd);
         byte[] gain = java.util.Arrays.copyOfRange(image, front.primaryEnd, front.gainEnd);
-        return rebuildFront(image, transposeJpeg(primary), transposeJpeg(gain));
+        return rebuildFront(image, transposeJpeg(main), transposeJpeg(gain));
+    }
+
+    /**
+     * 单图拍平的字节级部分：APP 段（含 EXIF）照抄原图，扫描数据用转置后的那一份，
+     * 然后把 EXIF 里还写着的 {@code Orientation=5} 与旧尺寸改掉。
+     *
+     * <p>不碰 MPF——这张图本来就没有；增益图整段不存在，所以也没有偏移要重算。
+     * 与[双图那条](#rebuild(byte[], byte[]))共用 {@link #patchFrontExif} 的目的是
+     * 「方向与尺寸只有一处改写逻辑」，两边不可能说出不同的数。
+     */
+    static byte[] rebuildSingle(byte[] source, byte[] encoded) throws IOException {
+        Jpeg fresh = parse(encoded, 0);
+        if (fresh.primaryEnd != encoded.length) {
+            throw new IOException("编码结果不是单张 JPEG");
+        }
+        if (!fresh.baseline) {
+            throw new IOException("编码结果不是单扫描 baseline JPEG");
+        }
+        Jpeg original = parse(source, 0);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream(encoded.length);
+        out.write(0xFF);
+        out.write(0xD8);
+        for (Segment segment : original.segments) {
+            if (segment.marker >= 0xE0 && segment.marker <= 0xEF || segment.marker == 0xFE) {
+                out.write(source, segment.start, segment.end - segment.start);
+            }
+        }
+        for (Segment segment : fresh.segments) {
+            if (segment.marker < 0xE0 || segment.marker > 0xEF) {
+                if (segment.marker != 0xFE) {
+                    out.write(encoded, segment.start, segment.end - segment.start);
+                }
+            }
+        }
+        out.write(encoded, fresh.sos, fresh.primaryEnd - fresh.sos);
+        byte[] result = out.toByteArray();
+
+        // EXIF 现在在结果里的位置由拼接决定，不按原偏移推算。
+        Segment exif = null;
+        for (int at = 2; at + 4 <= result.length; ) {
+            if (u8(result, at) != 0xFF) {
+                throw new IOException("拼接后段链损坏");
+            }
+            int marker = u8(result, at + 1);
+            if (marker == 0xDA) {
+                break;
+            }
+            int length = be16(result, at + 2);
+            if (length < 2 || length > result.length - at - 2) {
+                throw new IOException("拼接后段越界");
+            }
+            if (marker == 0xE1 && matches(result, at + 4, "Exif\0\0")) {
+                exif = new Segment(at, at + 2 + length, marker);
+                break;
+            }
+            at += 2 + length;
+        }
+        if (exif == null) {
+            throw new IOException("拍平后 EXIF 缺失");
+        }
+        // 传进去的必须是**结果里**那张 JPEG：`patchFrontExif` 从 SOF 取尺寸，而段的偏移
+        // 都相对于它拿到的那个缓冲。用编码结果的原偏移会在拼好的图上读错位置。
+        patchFrontExif(result, exif, parse(result, 0));
+        return result;
     }
 
     private static byte[] transposeJpeg(byte[] jpeg) throws IOException {
@@ -678,10 +751,17 @@ public final class MirrorCover {
                 write16(data, cell + 8, 1, tiff);
                 orientation = true;
             } else if (tag == 0x0100 || tag == 0x0101) {
-                if (read16(data, cell + 2, tiff) != 4
-                        || read32(data, cell + 4, tiff, segment.end) != 1)
-                    throw new IOException("EXIF 图像尺寸类型不是单个 LONG");
-                write32(data, cell + 8, tag == 0x0100 ? width : height, tiff);
+                // 这两条 EXIF 允许 SHORT 也允许 LONG。原来只认 LONG，遇到 SHORT 就把整次
+                // 拍平判失败——而尺寸的真值是 SOF，这里只是给查看器看的，不值得为它的
+                // 类型把一对配好的实况拆掉。
+                if (read32(data, cell + 4, tiff, segment.end) != 1) continue;
+                int type = read16(data, cell + 2, tiff);
+                int value = tag == 0x0100 ? width : height;
+                if (type == 4) {
+                    write32(data, cell + 8, value, tiff);
+                } else if (type == 3) {
+                    write16(data, cell + 8, value & 0xFFFF, tiff);
+                }
             } else if (tag == 0x8769) {
                 int sub = tiff + (int) read32(data, cell + 8, tiff, segment.end);
                 if (sub < tiff || sub > segment.end - 2) throw new IOException("EXIF 子 IFD 越界");
@@ -691,10 +771,14 @@ public final class MirrorCover {
                     int tagAt = sub + 2 + 12 * j;
                     int subTag = read16(data, tagAt, tiff);
                     if (subTag != 0xA002 && subTag != 0xA003) continue;
-                    if (read16(data, tagAt + 2, tiff) != 4
-                            || read32(data, tagAt + 4, tiff, segment.end) != 1)
-                        throw new IOException("EXIF 像素尺寸类型不是单个 LONG");
-                    write32(data, tagAt + 8, subTag == 0xA002 ? width : height, tiff);
+                    if (read32(data, tagAt + 4, tiff, segment.end) != 1) continue;
+                    int type = read16(data, tagAt + 2, tiff);
+                    int value = subTag == 0xA002 ? width : height;
+                    if (type == 4) {
+                        write32(data, tagAt + 8, value, tiff);
+                    } else if (type == 3) {
+                        write16(data, tagAt + 8, value & 0xFFFF, tiff);
+                    }
                 }
             }
         }
