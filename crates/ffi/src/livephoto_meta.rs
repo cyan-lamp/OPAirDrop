@@ -140,11 +140,18 @@ fn template(bytes: &[u8]) -> Option<Template<'_>> {
 /// 末尾那个新 `mdat`。播放器只认 box 链，`free` 会被跳过。
 pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     if uuid.len() != IDENTIFIER_LEN {
+        crate::debug_log("OPAirDropLive", "attach: uuid 长度不对");
         return None;
     }
-    let template = template(TEMPLATE)?;
+    let Some(template) = template(TEMPLATE) else {
+        crate::debug_log("OPAirDropLive", "attach: 模板解析失败");
+        return None;
+    };
 
-    let (moov_at, moov_size) = crate::livephoto::top_box(video, b"moov")?;
+    let Some((moov_at, moov_size)) = crate::livephoto::top_box(video, b"moov") else {
+        crate::debug_log("OPAirDropLive", "attach: 找不到 moov");
+        return None;
+    };
     if moov_size < 8 {
         return None;
     }
@@ -153,6 +160,7 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     // 缺少 identifier 时使用本方法。这里仍检查，以免将来有其他调用方误用。
     let moov = &video[moov_at..moov_at + moov_size];
     if moov.windows(4).any(|window| window == b"mebx") {
+        crate::debug_log("OPAirDropLive", "attach: moov 已有 mebx，跳过");
         return None;
     }
 
@@ -166,6 +174,7 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     while at + 8 <= moov.len() {
         let size = read_u32(moov, at) as usize;
         if size < 8 || at + size > moov.len() {
+            crate::debug_log("OPAirDropLive", "attach: moov 子 box 长度越界");
             return None;
         }
         if &moov[at + 4..at + 8] != b"meta" {
@@ -174,28 +183,47 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
         at += size;
     }
     if at != moov.len() {
+        crate::debug_log("OPAirDropLive", "attach: moov 子 box 没走完");
         return None;
     }
 
-    // 2. 三条轨的样本装进新 mdat，紧跟在「旧文件的末尾」之后。
+    // 2. 三条轨的样本装进新 mdat，紧跟在**最后一个走得通的 box 之后**。
     //
-    //    新 mdat 的头部先占位，等 moov 的长度定下来再回填？不需要——mdat 在最前，moov 在它
-    //    后面，两者长度互不影响。
-    let samples_at = video.len() + 8; // mdat 的 8 字节头之后
+    //    不接 `video.len()` 的原因（2026-12-02）：相机那段视频尾巴上挂着几十到一千多字节的
+    //    杂数据（OPPO 私有 `comm` box 之后还剩 137 字节；前置那张在 `moov` 之后还有 1449
+    //    字节）。把新 mdat 接在杂数据后面，box 链中间就多了一段读不出来的字节——顺序解析的
+    //    播放器走到那里就停了，永远看不到我们追加的 moov（＝没有 mebx 轨、没有标识）。
+    //    苹果自己的视频是一条干净链，这里也对齐成那样。
+    let clean_len = chain_end(video).unwrap_or(video.len());
+    let samples_at = clean_len + 8; // mdat 的 8 字节头之后
+    // **轨号必须重排，mvhd.next_track_ID 必须跟着改**（2026-12-02 白屏的真正原因）。
+    //
+    // 源视频只有 2 条轨、`next_track_ID = 3`；模板里这三条 mebx 轨固定用 3/4/5。直接塞进去，
+    // 文件就出现「next_track_ID = 3，而最大轨号是 5」——规范要求 next_track_ID 大于所有轨号，
+    // AVFoundation 比 ffmpeg 严格得多，遇到这种不一致会把轨丢掉：视频轨没了，画面就是白的。
+    // 这也解释了「只有相机拍的才白屏」——iPhone 来的视频原样不动，不带 mebx，不经过这里。
+    let base_id = children_max_track_id(&children);
     let mut tracks = Vec::new();
-    for track in &template.tracks {
+    for (order, track) in template.tracks.iter().enumerate() {
         let mut trak = track.trak.to_vec();
         for (index, start) in track.starts.iter().enumerate() {
             let cell = track.stco_at + 16 + index * 4;
             let value = samples_at as u32 + *start;
             trak[cell..cell + 4].copy_from_slice(&value.to_be_bytes());
         }
+        if !rewrite_track_id(&mut trak, base_id + 1 + order as u32) {
+            crate::debug_log("OPAirDropLive", "attach: 改轨号失败");
+            return None;
+        }
         tracks.push(trak);
     }
 
     // 3. meta：把 `content.identifier` 的占位值换成本次的 UUID。
     let mut meta = template.meta.to_vec();
-    let placeholder = identifier_value_at(&meta)?;
+    let Some(placeholder) = identifier_value_at(&meta) else {
+        crate::debug_log("OPAirDropLive", "attach: meta 里找不到标识占位");
+        return None;
+    };
     meta[placeholder..placeholder + IDENTIFIER_LEN].copy_from_slice(uuid.as_bytes());
 
     for trak in &tracks {
@@ -203,18 +231,25 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     }
     children.extend_from_slice(&meta);
 
+    // 所有轨都进去了，再把 mvhd 的 next_track_ID 抬到「最大轨号 + 1」。
+    let tracks_total = base_id + template.tracks.len() as u32 + 1;
+    if !rewrite_next_track_id(&mut children, tracks_total) {
+        crate::debug_log("OPAirDropLive", "attach: 改 next_track_ID 失败");
+        return None;
+    }
+
     let fresh_len = 8 + children.len();
     let samples_len = template.samples.len();
     let mdat_len = 8 + samples_len;
 
     let mut out =
-        Vec::with_capacity(video.len() + mdat_len + fresh_len + 8);
+        Vec::with_capacity(clean_len + mdat_len + fresh_len + 8);
     // 旧 moov 原地变成等长的 free：后面的字节一个都不动，已有 stco 全部继续有效。
     out.extend_from_slice(&video[..moov_at]);
     out.extend_from_slice(&(moov_size as u32).to_be_bytes());
     out.extend_from_slice(b"free");
     out.resize(out.len() + moov_size - 8, 0);
-    out.extend_from_slice(&video[moov_at + moov_size..]);
+    out.extend_from_slice(&video[moov_at + moov_size..clean_len]);
 
     // 新 mdat + 样本。
     out.extend_from_slice(&(mdat_len as u32).to_be_bytes());
@@ -226,6 +261,119 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     out.extend_from_slice(b"moov");
     out.extend_from_slice(&children);
     Some(out)
+}
+
+/// 从文件头顺序走 box，返回**最后一个完整 box 结束的位置**。
+///
+/// <p>尾部杂数据（相机私有 box 之后剩下的那几十字节、或者 moov 之后的填零）不算在内。
+/// 走不下去时退回 `None`，调用方按原长度处理——宁可留着杂数据，也不猜。
+fn chain_end(video: &[u8]) -> Option<usize> {
+    let mut at = 0usize;
+    let mut end = 0usize;
+    while at + 8 <= video.len() {
+        let mut size = read_u32(video, at) as usize;
+        if size == 1 {
+            // 64 位长度：mdat 超过 4 GiB 时用它。前置那张的 mdat 就是这种。
+            if at + 16 > video.len() {
+                break;
+            }
+            let mut big = [0u8; 8];
+            big.copy_from_slice(&video[at + 8..at + 16]);
+            size = usize::try_from(u64::from_be_bytes(big)).ok()?;
+        } else if size == 0 {
+            // 到文件尾。
+            return Some(video.len());
+        }
+        if size < 8 || at + size > video.len() {
+            break;
+        }
+        at += size;
+        end = at;
+    }
+    (end > 0).then_some(end)
+}
+
+/// `children`（一个 moov 的子 box 串）里最大的 `track_ID`；没有轨时返回 0。
+fn children_max_track_id(children: &[u8]) -> u32 {
+    let mut max = 0u32;
+    let mut at = 0usize;
+    while at + 8 <= children.len() {
+        let size = read_u32(children, at) as usize;
+        if size < 8 || at + size > children.len() {
+            break;
+        }
+        if &children[at + 4..at + 8] == b"trak" {
+            if let Some(id) = track_id(&children[at..at + size]) {
+                max = max.max(id);
+            }
+        }
+        at += size;
+    }
+    max
+}
+
+/// 读一条 `trak` 的 `tkhd` 里的 track_ID。
+fn track_id(trak: &[u8]) -> Option<u32> {
+    let (at, size) = child(trak, 8, b"tkhd")?;
+    let body = at + 8;
+    let version = *trak.get(body)?;
+    let cell = body + if version == 0 { 12 } else { 20 };
+    (cell + 4 <= at + size).then(|| read_u32(trak, cell))
+}
+
+/// 把一条 `trak` 的 track_ID 改成 `id`。字段等长，位置不变。
+fn rewrite_track_id(trak: &mut [u8], id: u32) -> bool {
+    let Some((at, size)) = child(trak, 8, b"tkhd") else {
+        return false;
+    };
+    let body = at + 8;
+    let Some(&version) = trak.get(body) else {
+        return false;
+    };
+    let cell = body + if version == 0 { 12 } else { 20 };
+    if cell + 4 > at + size {
+        return false;
+    }
+    trak[cell..cell + 4].copy_from_slice(&id.to_be_bytes());
+    true
+}
+
+/// 把 moov 里 `mvhd` 的 `next_track_ID` 写成 `id`。
+fn rewrite_next_track_id(moov: &mut [u8], id: u32) -> bool {
+    let Some((at, size)) = child(moov, 0, b"mvhd") else {
+        return false;
+    };
+    let body = at + 8;
+    let Some(&version) = moov.get(body) else {
+        return false;
+    };
+    let cell = body + if version == 0 { 96 } else { 108 };
+    if cell + 4 > at + size {
+        return false;
+    }
+    moov[cell..cell + 4].copy_from_slice(&id.to_be_bytes());
+    true
+}
+
+/// 从 `from` 开始，在一串 box 里找指定类型，返回 (起点, 长度)。
+///
+/// <p>`from` 的取值有讲究：一串**子 box 拼接**（比如 moov 的 children）从 0 开始；
+/// 而一个**完整 box**（比如一条 `trak`）要从 8 开始，否则第一轮读到的是它自己的头
+/// （类型是 `trak`），`at += size` 之后直接越界退出，永远找不到里面的 `tkhd`。
+/// 2026-12-02 就是这么让 `attach()` 整体失败的（日志里 `mebx=false`）。
+fn child(bytes: &[u8], from: usize, kind: &[u8; 4]) -> Option<(usize, usize)> {
+    let mut at = from;
+    while at + 8 <= bytes.len() {
+        let size = read_u32(bytes, at) as usize;
+        if size < 8 || at + size > bytes.len() {
+            return None;
+        }
+        if &bytes[at + 4..at + 8] == kind {
+            return Some((at, size));
+        }
+        at += size;
+    }
+    None
 }
 
 /// `content.identifier` 在 ilst 里的值（UTF-8 文本）所在位置。

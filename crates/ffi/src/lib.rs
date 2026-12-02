@@ -48,6 +48,33 @@ pub mod buffer;
 pub mod jni;
 pub mod livephoto;
 mod livephoto_meta;
+
+/// 往 logcat 打一行（Android），其它平台是空操作。
+///
+/// <p>2026-12-02：发送路径（实况拆包、写标识、补 mebx 轨）出问题时，Rust 侧没有任何
+/// 观测手段，只能靠猜——一个「iPhone 收到的是一个文件」排查了两小时。加这条通道之后，
+/// 每步的输入输出都能在 logcat 里看到。
+pub(crate) fn debug_log(tag: &str, message: &str) {
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::CString;
+        extern "C" {
+            fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+        }
+        if let (Ok(name), Ok(text)) = (CString::new(tag), CString::new(message)) {
+            // 4 = ANDROID_LOG_INFO
+            unsafe {
+                __android_log_write(4, name.as_ptr(), text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        // 主机上（cargo test）也要能看见，否则这些诊断只在真机 logcat 里有，
+        // 一条链路要跑设备才知道卡在哪。
+        eprintln!("{tag}: {message}");
+    }
+}
 pub mod respond;
 pub mod send;
 pub mod serve;

@@ -1,4 +1,6 @@
-package com.oshare.airdrop;
+package com.oshare.airdrop.live;
+
+import com.oshare.airdrop.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -6,6 +8,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * iPhone 实况照片的接收适配（2026-11-26，基于真机取证：IMG_0232.JPG + IMG_0232.MOV
@@ -117,6 +121,15 @@ public final class MotionPhoto {
             + "</x:xmpmeta>";
 
     public static Motion make(byte[] jpeg, byte[] video) throws IOException {
+        return make(jpeg, video, 0);
+    }
+
+    /**
+     * @param gainLength 增益图（第二张 JPEG）的长度；0 表示按普通实况处理。
+     *                   前置拍平的图带一张 HDR 增益图，XMP 里必须同时列出它，
+     *                   否则第三方只找到主图与视频，增益图成了孤儿数据。
+     */
+    public static Motion make(byte[] jpeg, byte[] video, int gainLength) throws IOException {
         if (jpeg == null || jpeg.length < 4 || (jpeg[0] & 0xFF) != 0xFF
                 || (jpeg[1] & 0xFF) != 0xD8) {
             throw new IOException("不是 JPEG（缺 SOI）");
@@ -126,8 +139,8 @@ public final class MotionPhoto {
         }
 
         // XMP：OPPO 模板（照抄 motion-live-photo 的 "oppo full-support"，四家实测通）。
-        String len = String.valueOf(video.length);
-        byte[] xmp = OPPO_XMP.replace("{LEN}", len).getBytes(StandardCharsets.UTF_8);
+        // 有增益图时在 Primary 与 MotionPhoto 之间补一项，与 fixed10 的目录顺序一致。
+        byte[] xmp = xmpWithGainMap(video.length, gainLength);
         byte[] xmpSeg = new byte[2 + 2 + 29 + xmp.length];
         xmpSeg[0] = (byte) 0xFF;
         xmpSeg[1] = (byte) 0xE1;
@@ -200,6 +213,16 @@ public final class MotionPhoto {
                 xmpWritten = true;
             } else if (marker == 0xE1 && isXmp(jpeg, pos, length)) {
                 // 原 XMP 丢掉：它声明的是"这段视频有多长"，而长度由我们重新算过。
+            } else if (marker == 0xE2 && gainLength == 0 && isMpf(jpeg, pos, length)) {
+                // **没有增益图时，MPF 必须整段丢掉**（2026-12-02 17:02 的故障）。
+                //
+                // 那张 iPhone 前置实况的 MPF 写着「两张图」：图1 2,034,795、图2 206,062。
+                // 而文件里根本没有第二张图——图2 声明的落点正好是**视频开头**。播放器按 MPF
+                // 去找「第二张图/视频」，拿到的是视频的前 206 KB 当 JPEG 解，必然失败。
+                // 用户看到的就是「显示实况但播不动」；同一天的后置那张没有 MPF，一切正常。
+                //
+                // MPF 只描述「主图之外还有哪些图」（增益图、景深图）。一张都没有时它就是
+                // 过期声明，留着只会误导。视频位置由 XMP 的 MotionPhoto 项声明，不靠它。
             } else {
                 rest.write(jpeg, pos, 2 + length);
             }
@@ -215,11 +238,239 @@ public final class MotionPhoto {
         out.write(0xFF);
         out.write(0xD8);
         rest.writeTo(out);
-        out.write(video);
+        // 品牌统一成 isom：微信按 major_brand 选解析器，只认这个（见 withIsomBrand）。
+        out.write(withIsomBrand(video));
 
         long[] info = new long[3];
         walkMoov(video, 0, video.length, info);
+        // 宽高要从 trak 里的 tkhd 取，walkMoov 到不了那一层（见 videoTkhd 的注释）。
+        int[] tkhd = videoTkhd(video);
+        if (tkhd != null) {
+            info[1] = tkhd[1];
+            info[2] = tkhd[2];
+        }
         return new Motion(out.toByteArray(), (int) info[0], (int) info[1], (int) info[2]);
+    }
+
+    /**
+     * OPPO 模板 + 可选的 GainMap 目录项。
+     *
+     * <p>目录顺序照 fixed10（四个 App 与 ProXDR 都通过的那份）：Primary、GainMap、
+     * MotionPhoto。GainMap 的长度必须等于那张图的字节数，否则渲染器按错误长度
+     * 取数据，SDR 会错位——这条在 2026-12-01 的 flat2 上踩过一次。
+     */
+    private static byte[] xmpWithGainMap(int videoLength, int gainLength)
+            throws IOException {
+        String xmp = OPPO_XMP.replace("{LEN}", Integer.toString(videoLength));
+        if (gainLength > 0) {
+            String anchor = "          <rdf:li rdf:parseType=\"Resource\">\n"
+                    + "            <Container:Item\n              Item:Mime=\"video/mp4\"";
+            int at = xmp.indexOf(anchor);
+            if (at < 0) throw new IOException("XMP 模板缺少视频项");
+            String item = "          <rdf:li rdf:parseType=\"Resource\">\n"
+                    + "            <Container:Item\n              Item:Mime=\"image/jpeg\"\n"
+                    + "              Item:Semantic=\"GainMap\"\n"
+                    + "              Item:Length=\"" + gainLength + "\"\n"
+                    + "              Item:Padding=\"0\"/>\n          </rdf:li>\n";
+            xmp = xmp.substring(0, at) + item + xmp.substring(at);
+        }
+        return xmp.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 图里第二张 JPEG（增益图）的长度；没有就返回 0。
+     *
+     * <p>只认「MPF 声明两张图、entry1 不是 0」的情形——这是前置拍平的输出形态。
+     * 普通相机实况（1 图）返回 0，走原模板。
+     */
+    /**
+     * 主图结束的位置（正好在 EOI 之后）。结构不认识时返回 -1。
+     *
+     * <p>这是「主图 / 附图」唯一可靠的分界线：EOI 在哪，主图就在哪结束。MPF 里那个
+     * 第二张图的长度**不能**当分界用——2026-12-02 收到的一张 iPhone 前置实况，MPF 声明
+     * 第二张图 206,062 字节，而文件里 EOI 之后一个字节都没有（Apple 打包时把增益图丢了，
+     * 声明却留着）。按声明去切，切点落进主图内部，`ExifInterface` 直接报「JPEG 缺少 EOI」，
+     * `oplus_` 标记没写上，微信就不显示实况。
+     */
+    public static int primaryEnd(byte[] jpeg) {
+        if (jpeg == null || jpeg.length < 4) return -1;
+        try {
+            int at = 2;
+            while (at + 4 <= jpeg.length) {
+                if ((jpeg[at] & 0xFF) != 0xFF) return -1;
+                int marker = jpeg[at + 1] & 0xFF;
+                if (marker == 0xD9) return at + 2;
+                int length = ((jpeg[at + 2] & 0xFF) << 8) | (jpeg[at + 3] & 0xFF);
+                if (length < 2 || at + 2 + length > jpeg.length) return -1;
+                if (marker == 0xDA) {
+                    int scan = at + 2 + length;
+                    while (scan + 1 < jpeg.length) {
+                        if ((jpeg[scan] & 0xFF) != 0xFF) {
+                            scan++;
+                            continue;
+                        }
+                        int next = jpeg[scan + 1] & 0xFF;
+                        // 扫描数据里的 FF00 是字节填充，FFD0..FFD7 是重启标记，都不结束扫描。
+                        if (next == 0x00 || next >= 0xD0 && next <= 0xD7) {
+                            scan += 2;
+                            continue;
+                        }
+                        return next == 0xD9 ? scan + 2 : -1;
+                    }
+                    return -1;
+                }
+                at += 2 + length;
+            }
+        } catch (RuntimeException ignored) {
+            // 结构不认识就当作「没有附图」，绝不因此写坏实况。
+        }
+        return -1;
+    }
+
+    /**
+     * 主图之后还挂着多少字节（增益图、附图）。0 表示没有。
+     *
+     * <p>**按真实字节算，不读 MPF 的声明**（原因见 {@link #primaryEnd}）。
+     */
+    public static int gainMapLength(byte[] jpeg) {
+        int end = primaryEnd(jpeg);
+        if (end <= 0 || end >= jpeg.length) return 0;
+        return jpeg.length - end;
+    }
+
+    private static int tiff16(byte[] data, int at, boolean big) {
+        return big ? ((data[at] & 0xFF) << 8) | (data[at + 1] & 0xFF)
+                : ((data[at + 1] & 0xFF) << 8) | (data[at] & 0xFF);
+    }
+
+    private static long tiff32(byte[] data, int at, boolean big) {
+        if (big) {
+            return ((long) (data[at] & 0xFF) << 24) | ((data[at + 1] & 0xFF) << 16)
+                    | ((data[at + 2] & 0xFF) << 8) | (data[at + 3] & 0xFF);
+        }
+        return (long) (data[at] & 0xFF) | ((long) (data[at + 1] & 0xFF) << 8)
+                | ((long) (data[at + 2] & 0xFF) << 16) | ((long) (data[at + 3] & 0xFF) << 24);
+    }
+
+    /**
+     * 主图 EOI 之后是否还有内容（iPhone 多图实况的附图）。
+     *
+     * <p>2026-12-01 的真实故障：`IMG_8707.JPG` 收到时是「主图 + 7 张附图」的 8 图实况，
+     * 但落库后只剩主图（1,781,761 字节，EOI 之后 0 字节），而 MPF 里
+     * `NumberOfImages` 仍是 8、entry1 指向的 1781761 已经越界。附图是被
+     * {@code ExifInterface.saveAttributes()} 截掉的——它重写 JPEG 时只保留到 EOI。
+     *
+     * <p>截断之后有两个后果，都会让用户看见：多图结构自相矛盾（照片显示错乱/颠倒），
+     * 以及 MPF 指向越界导致后续解析失败。
+     *
+     * <p>所以调用方要先用这个方法判断：**EOI 之后还有字节就不要重写 EXIF**。
+     * 标记（UserComment=oplus_）只是 ColorOS 扫描器的加分项，附图是内容，不能拿内容换标记。
+     */
+    public static boolean hasAttachedPictures(byte[] jpeg) {
+        if (jpeg == null || jpeg.length < 4) return false;
+        try {
+            int at = 2;
+            while (at + 4 <= jpeg.length) {
+                if ((jpeg[at] & 0xFF) != 0xFF) return false;
+                int marker = jpeg[at + 1] & 0xFF;
+                if (marker == 0xD9) {
+                    return at + 2 < jpeg.length;
+                }
+                int length = ((jpeg[at + 2] & 0xFF) << 8) | (jpeg[at + 3] & 0xFF);
+                if (length < 2 || at + 2 + length > jpeg.length) return false;
+                if (marker == 0xDA) {
+                    // 扫描数据里的 FF00 是字节填充，FFD0..FFD7 是重启标记，都不结束扫描。
+                    int scan = at + 2 + length;
+                    while (scan + 1 < jpeg.length) {
+                        if ((jpeg[scan] & 0xFF) != 0xFF) {
+                            scan++;
+                            continue;
+                        }
+                        int next = jpeg[scan + 1] & 0xFF;
+                        if (next == 0x00 || next >= 0xD0 && next <= 0xD7) {
+                            scan += 2;
+                            continue;
+                        }
+                        if (next == 0xD9) {
+                            return scan + 2 < jpeg.length;
+                        }
+                        return false;
+                    }
+                    return false;
+                }
+                at += 2 + length;
+            }
+        } catch (RuntimeException ignored) {
+            // 结构不认识就当作「没有附图」，行为与旧代码一致。
+        }
+        return false;
+    }
+
+    /**
+     * 把视频 ftyp 的 major_brand 改成 `isom`。
+     *
+     * <p>2026-12-01 的三组真机对照，差异只在品牌字段：
+     *
+     * <pre>
+     *   fixed10（相册/微信/小红书/抖音全通）  major=isom  compatible=[isom,iso2,avc1,mp41]
+     *   前置实况（相册正常，微信不显示实况）  major=mp42  compatible=[isom,mp42]
+     *   OPPO 往返（只能相册播放）              major=qt    compatible=[qt,qt]
+     * </pre>
+     *
+     * <p>微信按 major_brand 选解析器，只认 `isom`。我们自己的 MediaMuxer 输出的是
+     * `mp42`，所以合成出来的实况在相册里好、在微信里不成实况。
+     *
+     * <p>只在 compatible_brands 里**已经**含 `isom` 时才改——否则就是拿一个 qt 容器
+     * 硬贴 MP4 招牌，那属于伪装，应该走重封装（{@link #remuxBytes}）。
+     */
+    static byte[] withIsomBrand(byte[] video) {
+        if (video == null || video.length < 16) return video;
+        if (video[4] != 'f' || video[5] != 't' || video[6] != 'y' || video[7] != 'p') return video;
+        int size = ((video[0] & 0xFF) << 24) | ((video[1] & 0xFF) << 16)
+                | ((video[2] & 0xFF) << 8) | (video[3] & 0xFF);
+        if (size < 16 || size > video.length) return video;
+        if (video[8] == 'i' && video[9] == 's' && video[10] == 'o' && video[11] == 'm') {
+            return video;
+        }
+        boolean compatible = false;
+        for (int at = 16; at + 4 <= size; at += 4) {
+            if (video[at] == 'i' && video[at + 1] == 's' && video[at + 2] == 'o'
+                    && video[at + 3] == 'm') {
+                compatible = true;
+                break;
+            }
+        }
+        if (!compatible) return video;
+        byte[] out = video.clone();
+        out[8] = 'i';
+        out[9] = 's';
+        out[10] = 'o';
+        out[11] = 'm';
+        return out;
+    }
+
+    /** 视频是不是 QuickTime（iPhone 发来的 MOV），需要重封装成 MP4 才能被第三方播。 */
+    public static boolean isQuickTime(byte[] video) {
+        if (video == null || video.length < 12) return false;
+        if (video[4] != 'f' || video[5] != 't' || video[6] != 'y' || video[7] != 'p') return false;
+        return video[8] == 'q' && video[9] == 't';
+    }
+
+    /** 字节进出的重封装：写临时文件、passthrough 换容器、读回并统一品牌。 */
+    public static byte[] remuxBytes(byte[] input, String tempPath) throws IOException {
+        File source = new File(tempPath + ".in");
+        File target = new File(tempPath);
+        try {
+            Files.write(source.toPath(), input);
+            // 方向在 MOV/MP4 里是 tkhd 矩阵，MediaMuxer 重封装会把它重建成恒等。
+            // 不显式带过去，iPhone 后置实况落下来视频就是横的（2026-12-02 13:14 实测：
+            // 封面 Orientation=6，而视频 tkhd 是 a=1 b=0 c=0 d=1）。
+            remuxToMp4(source, target, rotationOf(input));
+            return withIsomBrand(Files.readAllBytes(target.toPath()));
+        } finally {
+            source.delete();
+            target.delete();
+        }
     }
 
     /** 这个 APP1 段是不是 EXIF（"Exif\0\0" 开头）。 */
@@ -230,6 +481,13 @@ public final class MotionPhoto {
     }
 
     /** 这个 APP1 段是不是 XMP（XAP 命名空间串开头）。 */
+    /** 这一段是不是 MPF（APP2 里的 `MPF\0`）。 */
+    private static boolean isMpf(byte[] jpeg, int at, int length) {
+        return length > 12 && at + 8 <= jpeg.length
+                && jpeg[at + 4] == 'M' && jpeg[at + 5] == 'P'
+                && jpeg[at + 6] == 'F' && jpeg[at + 7] == 0;
+    }
+
     private static boolean isXmp(byte[] jpeg, int at, int length) {
         int need = 2 + XAP_URI.length();
         if (length < need || at + 2 + need > jpeg.length) {
@@ -253,8 +511,13 @@ public final class MotionPhoto {
         return out;
     }
 
+    /** 将视频画面逐帧水平翻转并编码为 H.264 MP4；AAC 音频样本原样复制。 */
+    public static File mirrorVideo(File input, File output) throws IOException {
+        return VideoMirror.mirrorVideo(input, output);
+    }
+
     /** MOV/MP4 → 标准 MP4：音视频轨 passthrough 重封装（无重编码），元数据轨丢弃。 */
-    private static void remuxToMp4(File mov, File mp4) throws IOException {
+    private static void remuxToMp4(File mov, File mp4, int rotation) throws IOException {
         android.media.MediaExtractor extractor = new android.media.MediaExtractor();
         android.media.MediaMuxer muxer = null;
         String step = "A:setDataSource";
@@ -290,6 +553,10 @@ public final class MotionPhoto {
                 throw new IOException("MOV 里没有可保留的音视频轨");
             }
             step = "C:start";
+            // 必须赶在 start() 之前：MediaMuxer 只在这时接受方向提示。
+            if (rotation != 0 && muxer != null) {
+                muxer.setOrientationHint(rotation);
+            }
             muxer.start();
             step = "D:copy";
             java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(maxInput);
@@ -366,16 +633,166 @@ public final class MotionPhoto {
                         out[0] = duration * 1000 / timescale;
                     }
                 }
-            } else if (type.equals("tkhd")) {
-                int version = v[body] & 0xFF;
-                int head = version == 0 ? 76 : version == 1 ? 84 : version == 2 ? 92 : -1;
-                if (head >= 0 && body + head + 8 <= next) {
-                    out[1] = u32(v, body + head) >> 16;
-                    out[2] = u32(v, body + head + 4) >> 16;
-                }
             }
+            // 原来这里还有一个 tkhd 分支，永远不会命中：tkhd 在 moov/trak 下，
+            // 而这个循环只递归 moov。宽高改由 videoTkhd 单独取（2026-12-02）。
+            
             i = next;
         }
+    }
+
+    /**
+     * 视频轨的 tkhd：{@code [旋转角度, 宽, 高]}；找不到返回 {@code null}。
+     *
+     * <p>为什么要单独走一遍：{@link #walkMoov} 只递归 {@code moov}，而 {@code tkhd} 在
+     * {@code moov/trak/tkhd}，隔着两层。它那个 tkhd 分支从来没命中过，所以落库的
+     * {@code o_video_width/height} 一直是 0（2026-12-02 日志 {@code 视频 2435ms 0x0}）。
+     *
+     * <p>方向也在这里读：iPhone 后置实况的旋转**只写在 tkhd 矩阵里**，界面上那个
+     * 「顺时针 90°」不是元数据以外的东西。
+     */
+    static int[] videoTkhd(byte[] v) {
+        int moovAt = -1;
+        int moovEnd = -1;
+        for (int i = 0; i + 8 <= v.length; ) {
+            long size = u32(v, i);
+            if (size == 1 && i + 16 <= v.length) {
+                size = u64(v, i + 8);
+            } else if (size == 0) {
+                size = v.length - i;
+            }
+            if (size < 8 || i + size > v.length) {
+                return null;
+            }
+            if (u32(v, i + 4) == 0x6D6F6F76L) {
+                moovAt = i + 8;
+                moovEnd = i + (int) size;
+                break;
+            }
+            i += (int) size;
+        }
+        if (moovAt < 0) {
+            return null;
+        }
+        for (int t = moovAt; t + 8 <= moovEnd; ) {
+            long size = u32(v, t);
+            if (size < 8 || t + size > moovEnd) {
+                return null;
+            }
+            int end = t + (int) size;
+            if (u32(v, t + 4) == 0x7472616BL && isVideoTrak(v, t + 8, end)) {
+                int k = findBox(v, t + 8, end, "tkhd");
+                if (k < 0) {
+                    return null;
+                }
+                int body = k + 8;
+                int version = v[body] & 0xFF;
+                int matrix = body + (version == 0 ? 40 : version == 1 ? 52 : -1);
+                if (matrix < 0 || matrix + 44 > end) {
+                    return null;
+                }
+                int a = (int) u32(v, matrix);
+                int b = (int) u32(v, matrix + 4);
+                int c = (int) u32(v, matrix + 12);
+                int d = (int) u32(v, matrix + 16);
+                int width = (int) (u32(v, matrix + 36) >>> 16);
+                int height = (int) (u32(v, matrix + 40) >>> 16);
+                return new int[] {rotationOfMatrix(a, b, c, d), width, height};
+            }
+            t += (int) size;
+        }
+        return null;
+    }
+
+    /** 视频轨的旋转角度（0/90/180/270）。读不到就当 0——没方向总比转错好。 */
+    static int rotationOf(byte[] video) {
+        int[] tkhd = videoTkhd(video);
+        return tkhd == null ? 0 : tkhd[0];
+    }
+
+    /**
+     * tkhd 矩阵的左上 2×2 → 旋转角度。
+     *
+     * <p>16.16 定点，只比量级与符号，不乘 3×3（乘 w=1073741824 会让 long 溢出，
+     * 结果正负不可信——同一处坑在 {@code MirrorCover} 里踩过）。
+     */
+    static int rotationOfMatrix(int a, int b, int c, int d) {
+        if (Math.abs(a) > Math.abs(b)) {
+            return a > 0 ? 0 : 180;
+        }
+        return b > 0 ? 90 : 270;
+    }
+
+    /**
+     * 视频轨的样本格式是不是 `avc1`/`avc3`（H.264）。
+     *
+     * <p>2026-12-02 的真机故障：相机拍的实况（HEVC `hvc1`）发到 iPhone，**播放时是白屏**。
+     * 把发出去的那段拿回来验：ffmpeg 完整解码无错、首帧平均 RGB 131/140/135（不是白帧），
+     * 说明样本数据没问题，是 iOS 不认这段 HEVC 补片。而苹果自己的实况视频一律是 `avc1`。
+     *
+     * <p>所以要发出去之前先转成 H.264。判据只看样本条目里的格式四字码，不猜：
+     * `avc1`/`avc3` 什么都不用做，其余（`hvc1`/`hev1`/`vp09`/`av01`）一律转。
+     */
+    public static boolean isAvc(byte[] video) {
+        String codec = videoCodec(video);
+        return "avc1".equals(codec) || "avc3".equals(codec);
+    }
+
+    /** 视频轨的样本格式四字码（`avc1`/`hvc1`…）；读不到返回空串。 */
+    public static String videoCodec(byte[] video) {
+        if (video == null || video.length < 32) return "";
+        int moov = findBox(video, 0, video.length, "moov");
+        if (moov < 0) return "";
+        int moovEnd = moov + (int) u32(video, moov);
+        for (int t = moov + 8; t + 8 <= moovEnd; ) {
+            int size = (int) u32(video, t);
+            if (size < 8 || t + size > moovEnd) return "";
+            if (u32(video, t + 4) == 0x7472616BL && isVideoTrak(video, t + 8, t + size)) {
+                int mdia = findBox(video, t + 8, t + size, "mdia");
+                if (mdia < 0) return "";
+                int minf = findBox(video, mdia + 8, mdia + (int) u32(video, mdia), "minf");
+                if (minf < 0) return "";
+                int stbl = findBox(video, minf + 8, minf + (int) u32(video, minf), "stbl");
+                if (stbl < 0) return "";
+                int stsd = findBox(video, stbl + 8, stbl + (int) u32(video, stbl), "stsd");
+                if (stsd < 0 || stsd + 20 > video.length) return "";
+                // stsd：8 字节头 + 4 版本/标志 + 4 条目数，然后第一条目的 4 字节长度 + 4 字节格式。
+                return new String(video, stsd + 20, 4, StandardCharsets.US_ASCII);
+            }
+            t += size;
+        }
+        return "";
+    }
+
+    /** 在 [from, to) 的直接子 box 里找指定类型，返回它的起点；没有返回 -1。 */
+    private static int findBox(byte[] v, int from, int to, String type) {
+        for (int i = from; i + 8 <= to; ) {
+            long size = u32(v, i);
+            if (size == 1 && i + 16 <= to) {
+                size = u64(v, i + 8);
+            } else if (size == 0) {
+                size = to - i;
+            }
+            if (size < 8 || i + size > to) {
+                return -1;
+            }
+            if (type.equals(new String(v, i + 4, 4, StandardCharsets.US_ASCII))) {
+                return i;
+            }
+            i += (int) size;
+        }
+        return -1;
+    }
+
+    /** 这条 trak 的 handler_type 是不是 {@code vide}。 */
+    private static boolean isVideoTrak(byte[] v, int from, int to) {
+        int mdia = findBox(v, from, to, "mdia");
+        if (mdia < 0) {
+            return false;
+        }
+        int e = mdia + (int) u32(v, mdia);
+        int hdlr = findBox(v, mdia + 8, Math.min(e, v.length), "hdlr");
+        return hdlr >= 0 && hdlr + 20 <= v.length && u32(v, hdlr + 16) == 0x76696465L;
     }
 
     private static long u32(byte[] v, int at) {
@@ -437,11 +854,43 @@ public final class MotionPhoto {
      * （mov）。返回视频名集合（配对成功、将并入图片的），无配对返回空——独立的
      * 视频照常按视频落库，不误伤。
      */
-    static java.util.Map<String, String> pairs(java.util.List<String> names) {
-        java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
+    /**
+     * 实况配对：视频名 -> 图名。
+     *
+     * <p>判据三条**同时**成立（2026-12-02 用户定）：
+     * ① 同一个目录；② 同 stem；③ 该目录里有 {@code metadata.plist}。
+     *
+     * <p># 为什么要 plist
+     *
+     * <p>只按 stem 配会错配：用户可能同时选了一张照片和一条同名但无关的视频（几十秒那种），
+     * 按 stem 会把它当实况嵌进图片，文件白白膨胀。Apple 的实况包是一个 {@code IMG_x.pvt}
+     * 目录，里面图、视频、{@code metadata.plist} 三件平级——**plist 是这个包的身份证**，
+     * 没有它的同名图 + 视频不是实况。
+     *
+     * <p># 为什么要按目录分组
+     *
+     * <p>原来用 stem 做全局 key（{@code putIfAbsent}），一次投递里两个批次各有一份同名实况时
+     * 只有一对能配上，另一对退化成「照片 + 一个 mov」。键里带目录就各配各的。
+     *
+     * <p># 为什么不看时长
+     *
+     * <p>用户明确要求不做时长判据：实况视频长度各家不一致，拿它当闸门会误杀合法的实况。
+     *
+     * <p>AppleDouble（{@code ._IMG_x.JPG}）是扩展属性载体，不是内容，既不参与配对，
+     * 也不提供 plist 信号。
+     */
+    public static java.util.Map<String, String> pairs(java.util.List<String> names) {
+        java.util.Set<String> packaged = new java.util.HashSet<>();
         java.util.Map<String, String> videos = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> images = new java.util.LinkedHashMap<>();
         for (String name : names) {
+            if (isAppleDouble(name)) {
+                continue;
+            }
+            if (isPlistMarker(name)) {
+                packaged.add(dirOf(name));
+                continue;
+            }
             String lower = name.toLowerCase(Locale.ROOT);
             String file = lower.substring(lower.lastIndexOf('/') + 1);
             int dot = file.lastIndexOf('.');
@@ -450,24 +899,32 @@ public final class MotionPhoto {
             }
             String stem = file.substring(0, dot);
             String ext = file.substring(dot + 1);
+            String key = dirOf(name) + "/" + stem;
             if (ext.equals("mov")) {
-                videos.putIfAbsent(stem, name);
+                videos.putIfAbsent(key, name);
             } else if (ext.equals("jpg") || ext.equals("jpeg") || ext.equals("heic")
                     || ext.equals("heif")) {
-                images.putIfAbsent(stem, name);
+                images.putIfAbsent(key, name);
             }
         }
+        java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
         for (java.util.Map.Entry<String, String> video : videos.entrySet()) {
             String image = images.get(video.getKey());
-            if (image != null) {
+            if (image != null && packaged.contains(dirOf(video.getValue()))) {
                 map.put(video.getValue(), image);
             }
         }
         return map;
     }
 
+    /** 名字所在的目录，根目录返回空串。配对要按目录分组，所以单独抽出来。 */
+    private static String dirOf(String name) {
+        int slash = name.lastIndexOf('/');
+        return slash < 0 ? "" : name.substring(0, slash);
+    }
+
     /** Live Photo 包的标记文件（metadata.plist），不落库。 */
-    static boolean isPlistMarker(String name) {
+    public static boolean isPlistMarker(String name) {
         String file = name.toLowerCase(Locale.ROOT);
         return file.endsWith("/metadata.plist") || file.equals("metadata.plist");
     }
@@ -477,7 +934,7 @@ public final class MotionPhoto {
      * .pvt 包里 macOS/iOS 的扩展属性载体，不是内容，不落库（会变成 Download 里的
      * 垃圾文件）。
      */
-    static boolean isAppleDouble(String name) {
+    public static boolean isAppleDouble(String name) {
         String file = name.toLowerCase(Locale.ROOT);
         int slash = file.lastIndexOf('/');
         String base = file.substring(slash + 1);
