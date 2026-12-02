@@ -138,6 +138,11 @@ public class LivenessFloorTest {
     public void the_list_only_shows_devices_it_can_name() {
         long now = 100_000;
 
+        // 这一条只管「叫什么名字能上屏」。活着没有是 {@link Peers.Peer#serviceAlive} 的事，
+        // 所以每条都先给一次新鲜的 mDNS 应答，让失败只可能来自命名判据。
+        // （467b720 给 listed() 加了存活这一道之后，这里原来一个都没设 seenAt/portAt，
+        //   于是每条都在第一道就返回 false，断言看着红、其实测的已经不是它想测的东西。）
+
         // 连不上（地址或端口缺一条）：不上屏。
         Peers.Peer incomplete = new Peers.Peer("ffff");
         assertFalse("记录没凑齐就不是一台能发的设备",
@@ -145,17 +150,20 @@ public class LivenessFloorTest {
 
         // 有真名：立刻上屏，不用等窗口。
         Peers.Peer named = peer("gggg", "fe80::2");
+        named.seenAt = now;
         named.readyAt = now;
         assertTrue(SendActivity.listed(named, "王小明's iPhone", now));
 
         // 没有真名、也没有型号（recall 从磁盘造的那条）：等到天荒地老也不上屏——
         // 它唯一能显示的名字是「附近设备」，用户明确要求不出现这种格子。
         Peers.Peer bare = peer("hhhh", "fe80::3");
+        bare.seenAt = now;
         bare.readyAt = 0;
         assertFalse(SendActivity.listed(bare, null, now));
 
         // 有型号：先等名字窗口（1.5 秒），过了就按型号上屏（「iPhone」说得对）。
         Peers.Peer typed = peer("iiii", "fe80::4");
+        typed.seenAt = now;
         typed.model = "iPhone17,1";
         typed.readyAt = now;
         assertFalse("窗口内还可能有真名，先等一下", SendActivity.listed(typed, null, now));
