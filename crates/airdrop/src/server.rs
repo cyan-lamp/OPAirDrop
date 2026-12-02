@@ -271,7 +271,7 @@ impl<R: Receiver + Send> Server<R> {
     /// the plist it claimed to be (which is answered `400` before the error is returned).
     /// None of these are exceptional enough to be worth a stack trace: a phone hanging up
     /// between requests is the normal way this function ends.
-    pub fn serve<In: Read + Send, Out: Write>(
+    pub fn serve<In: Read + Send, Out: Write + Send>(
         &mut self,
         input: &mut In,
         output: &mut Out,
@@ -496,7 +496,7 @@ impl<R: Receiver + Send> Server<R> {
     /// 评审 P0-1：`/Upload` 必须经过这条连接上 `/Ask` 的用户接受。TLS 不认证客户端
     /// （`Listener` 是 `setNeedClientAuth(false)`），「问人」是唯一的通行控制；旧代码
     /// 对没有 `/Ask` 的连接照单全收，等于同链路任何人都能静默写收件箱。
-    fn upload<In: Read + Send, Out: Write>(
+    fn upload<In: Read + Send, Out: Write + Send>(
         &mut self,
         request: &Request,
         input: &mut In,
@@ -557,12 +557,32 @@ impl<R: Receiver + Send> Server<R> {
         // 置位、失败点固定在「已收 N MiB」而不是「传了多少秒」——接收队列被灌满，对端写
         // 不动、等自己的超时到了就断。解码与落盘搬到另一条线程后，读这一侧只做 `read`
         // 加一次入队，socket 永远有人抽。
-        let outcome = decode_behind(request.body(input), |body| {
-            self.receiver.upload(body, &upload)
+        //
+        // 2026-12-02 19:3x：**200 由解码线程在解完的那一刻写出去**，不再等正文的结束标记。
+        //
+        // 现场：iPhone 发 `.pvt` 实况（7.2 MB，6 个成员），正文在 19:30:59.3 就全部到了，
+        // 归档完整落盘（`recv-debug.txt` 的 `outcome=ok names=6 bytes=7200241`），可对端既
+        // 不发 0 长度终止块也不关连接——它在等我们的 200。读线程于是卡在 `socketRead0`，
+        // 而 `decode_behind` 要等这条线程退出才能返回，200 就一直发不出去；4.7 秒后对端
+        // 自己超时 abort，我们才拿到 `Software caused connection abort`，把一份完好的归档
+        // 判成「传输在中途被中断，已收到 6.9 MiB，没有存下」。
+        //
+        // 「归档已经完整」不需要对端确认：`inbox` 见过 cpio 的结束标记才返回 `Ok`。所以
+        // 让解码线程自己把 200 写回去，对端一收到就收手，读线程随即看到 EOF。整条链路上
+        // 只有这里同时知道「解码成功了」和「那条连接还在」。
+        let (outcome, answered, output) = decode_behind(request.body(input), |body| {
+            let outcome = self.receiver.upload(body, &upload);
+            // 写失败不算解码失败：这个 `false` 只是「200 还没发出去」，下面还会再试一次。
+            let answered = outcome.is_ok() && send(output, &Response::new(200)).is_ok();
+            (outcome, answered, output)
         });
         match outcome {
+            // 归档解出来了。200 通常已经由解码线程发出去了；没发出去（那条线刚好断了）
+            // 就在这里补一次，补上了算成功，补不上也不算这次传输的错——文件在盘上。
             Ok(()) => {
-                send(output, &Response::new(200))?;
+                if !answered {
+                    let _ = send(output, &Response::new(200));
+                }
                 // Always a close: the archive is the last thing a sender has to say, and a
                 // sender that wants to send another opens another connection.
                 Ok(false)

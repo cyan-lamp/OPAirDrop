@@ -2476,18 +2476,15 @@ unsafe extern "C" fn read_connection(context: *mut c_void, buf: *mut u8, len: us
     if context.is_null() {
         return -1;
     }
-    // SAFETY: the caller passes the `Connection` created above, and the C ABI drives the
-    // callbacks on one thread, so the borrows the two trampolines take cannot overlap.
-    let connection = unsafe { &mut *(context as *mut Connection) };
+    // SAFETY: the caller passes the `Connection` created above. 只借 `reader` 这一个字段
+    // ——从 2026-12-02 起读与写**可以**同时发生（解码线程在解完那一刻自己把 200 写出去，
+    // 读线程还堵在 receive 上），所以这里绝不能先造一个 `&mut Connection` 再投影字段：
+    // 那样两边就是同一个结构的两个 `&mut`。按字段投影，读碰 `reader`、写碰 `sink`，
+    // 两块内存不相交。
+    let reader = unsafe { &mut (*context.cast::<Connection>()).reader };
     // SAFETY: `buf` and `len` come from the caller unchanged, and the field's address is
     // valid for the call.
-    unsafe {
-        read_stream(
-            &mut connection.reader as *mut Stream as *mut c_void,
-            buf,
-            len,
-        )
-    }
+    unsafe { read_stream(reader as *mut Stream as *mut c_void, buf, len) }
 }
 
 /// The C ABI's write callback, pointed at the connection's sink.
@@ -2499,10 +2496,11 @@ unsafe extern "C" fn write_connection(context: *mut c_void, buf: *const u8, len:
     if context.is_null() {
         return -1;
     }
-    // SAFETY: as above.
-    let connection = unsafe { &mut *(context as *mut Connection) };
+    // SAFETY: 同 `read_connection`，只借 `sink` 字段。这条回调现在可能在解码线程上被调用
+    // （`Server::upload` 解完就写 200，不等正文结束），而读线程还堵在 `reader` 上。
+    let sink = unsafe { &mut (*context.cast::<Connection>()).sink };
     // SAFETY: as above, for the sink.
-    unsafe { write_sink(&mut connection.sink as *mut Sink as *mut c_void, buf, len) }
+    unsafe { write_sink(sink as *mut Sink as *mut c_void, buf, len) }
 }
 
 /// 可空串的读取：null 是文档化的「省略」（默认值 / 不上报机型），不是错误。
