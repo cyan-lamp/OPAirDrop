@@ -287,6 +287,16 @@ fn chain_end(video: &[u8]) -> Option<usize> {
         if size < 8 || at + size > video.len() {
             break;
         }
+        // **类型必须是四个可打印 ASCII**，否则到此为止（2026-12-02 白屏的真因）。
+        //
+        // 相机视频在 mdat 之后挂着自己的私有段，可它那 8 字节头是
+        // `00 0b 94 84 | 9a 99 99 3f`——长度合理（758,916，正好到文件尾），类型却是
+        // 1.2 的浮点字节。只看长度会把这条当成合法 box，于是新 mdat/moov 被接在它后面；
+        // AVFoundation 顺序走 box 链，碰到非法类型就停，永远看不到我们追加的 moov
+        // ——画面就是白的。ffmpeg 会扫着找，所以我在主机上一直判它「文件没问题」。
+        if !video[at + 4..at + 8].iter().all(|b| (0x20..=0x7E).contains(b)) {
+            break;
+        }
         at += size;
         end = at;
     }
