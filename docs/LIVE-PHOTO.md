@@ -331,6 +331,38 @@ outcome=ok names=6 bytes=7200241
 `jni::read_connection` / `write_connection` 按字段投影（读只借 `reader`、写只借 `sink`），
 **不要再回到先造 `&mut Connection` 再取字段的写法**。
 
+### 3.7 前置实况可能只有一张图，也就没有 MPF（2026-12-02 22:43，`e487824`）
+
+`IMG_0518.JPG` 是一张 iPhone **前置**实况的静图：Orientation=5、视频带反射矩阵，但**没有
+增益图、也没有 MPF**——`grep MPF` 零命中，主图 EOI 就是文件尾。
+
+`flattenFront` 当时一进门就 `parseFront` 找 APP2 的 `MPF\0`，于是：
+
+```
+实况配对输入：names=[IMG_0518.pvt, IMG_0518.pvt/IMG_0518.JPG, IMG_0518.pvt/._IMG_0518.JPG,
+              IMG_0518.pvt/IMG_0518.MOV, IMG_0518.pvt/metadata.plist, ._IMG_0518.pvt]
+              -> pairs={IMG_0518.pvt/IMG_0518.MOV=IMG_0518.pvt/IMG_0518.JPG}
+Motion Photo 合成失败，图按原图落库：java.io.IOException: MPF 缺失
+```
+
+配对是对的，合成在拍平这一步就死了，异常抛回 `Publish` 之后按失败回退成「照片 + 一个 MOV」。
+
+**现在的判据**：先看主图 EOI 是否就是文件尾。
+
+| 结构 | 走哪条 | 做什么 |
+| --- | --- | --- |
+| EOI 之后还有字节 | `parseFront` + `rebuildFront` | 两张图（或八张图）逐张转置，MPF 的偏移与长度按新字节重算 |
+| EOI 就是文件尾 | `rebuildSingle` | 只转置主图；APP 段（EXIF/ICC/XMP）照抄，`patchFrontExif` 把 Orientation 归一、尺寸换成 SOF 那份；**不碰 MPF** |
+
+两条路共用 `patchFrontExif`，所以「方向与尺寸」只有一处改写逻辑。
+
+**顺带放宽**：EXIF 的 `ImageWidth/ImageLength`(0x0100/0x0101) 与 `PixelX/YDimension`
+(0xA002/0xA003) 允许 SHORT 也允许 LONG。原来只认 LONG，遇到 SHORT 一样会把配好的实况
+拆散；认不出类型就跳过——尺寸的真值是 SOF，EXIF 里那两条只是给查看器看的。
+
+真机结果：`前置实况已拍平` → `实况照片已合成`（4576 KiB，视频 2965 ms 1440×1920），
+媒体库 `o_is_live_photo=1`，没有独立 MOV 落库。
+
 ## 4. 发送：iPhone 实况怎么处理
 
 **目标**：iPhone 认这是实况，并且**能再发回去**（导出）。
