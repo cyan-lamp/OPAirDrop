@@ -282,6 +282,26 @@ XMP GainMap 270336 / 实际 270336
 
 ---
 
+### 3.5 接收侧三处「声明必须等于字节」（2026-12-02 全部真机验证过）
+
+这三处的共同点：文件里有个**声明**说「后面还有这么多字节」，而**实际字节**并不支持它。
+按声明去处理，就会把一个完整的东西处理坏，而且坏得很隐蔽（照片能开、播放器不报错）。
+
+| # | 声明 | 实际 | 后果 | 现在的做法 |
+| --- | --- | --- | --- | --- |
+| 1 | MPF 说第二张图（增益图）206,062 字节 | EOI 之后一个字节都没有 | 按声明切图 → 切点落进主图 → `ExifInterface` 报「JPEG 缺少 EOI」→ `oplus_` 没写上 → 微信不显示实况 | `MotionPhoto.primaryEnd()` 只认 EOI；`gainMapLength()` = 真实剩余字节 |
+| 2 | XMP 里有 `Item:Semantic="GainMap"` 项 | 增益图不存在 | 合成时又写了一条不存在的声明 | 同上，长度按真实字节算；为 0 就不写这一项 |
+| 3 | MPF 说「两张图」，第二张在偏移 X | X 正好是视频起点 | 播放器按 MPF 取「第二张图」→ 拿到视频前 206 KB 当 JPEG → 「显示实况但播不动」 | 没有增益图时**整段丢掉 MPF**（`make()` 里 `gainLength == 0 && isMpf(...)` 跳过） |
+
+**为什么是间歇性的**：第 1 条踩不踩到，取决于 MPF 那条声明与真实字节差多少。`IMG_0539` 那次
+切点落进主图、`ExifInterface` 抛异常、原字节被留下，于是 `oplus_` 没写但镜头信息还在；
+`IMG_0540` 那次切点刚好没抛，重写成功，`LensModel` 反而被 `ExifInterface` 丢了。同一段代码，
+两个不一样的结果——所以不要用「上一次是好的」来推断这一次。
+
+**写 `oplus_` 不要用 `ExifInterface.saveAttributes()`**：它重写 JPEG 时只往回写自己那张标签
+清单，`LensModel(0xA434)`、`LensMake`、`LensSerialNumber` 都会被静默丢掉。现在走 `ExifTag`：
+只重建 EXIF 段，把 `ExifIFD` 搬到 TIFF 末尾补/换一条 `0x9286`，其余标签逐字节不动。
+
 ## 4. 发送：iPhone 实况怎么处理
 
 **目标**：iPhone 认这是实况，并且**能再发回去**（导出）。
@@ -317,6 +337,22 @@ video.mov 顶层 box 逐个走完 → 剩 0 字节才算过
 mebx 出现 3 次、content.identifier 1 次、still-image-time 1 次
 metadata.plist 与 apple-metadata.plist 逐字节相同
 ```
+
+### 4.3 MakerNote 的差距（次要）
+
+Apple 原件的 MakerNote 有 53 个标签，我们搬的那段（`apple_makernote.bin`，1455 B）只有 38 个：
+
+```
+Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0045 0046
+                  0048 0049 0052 0055 0058 005E 0060
+我们有、Apple 没有：000C 000D 0010 0028 004F
+```
+
+配对用的 `0011` 两边都有，所以不影响配对；是否影响导出**未验证**，优先级低于上面的三条判据。
+
+**模板已整段删除**（2026-12-02）：原来缺 EXIF 或缺 `0x927C` 时会套一整段 12 KB 的 iPhone EXIF，把用户的机型、镜头、GPS 全顶掉。现在的规矩是——有 `0x927C` 就只换它的值，没有就把 ExifIFD 搬到 TIFF 末尾补一项，**连 ExifIFD 都没有就不改**（这次发不成实况，但照片是他拍的那张）。
+
+---
 
 ### 4.4 仍未解决：相机实况在 iPhone 上「白屏」（2026-12-02 18:3x）
 
@@ -380,22 +416,6 @@ ftyp(mp42) · free · free · mdat · comm · mdat(mebx) · moov        走完�
 从 0 会先读到 `trak` 自己的头、`at += size` 直接越界退出，于是永远找不到 `tkhd`，
 `attach()` 整体返回 `None` —— 表现为日志里 `mebx=false`、iPhone 那边连实况都不认。
 现在 `child(bytes, from, kind)` 显式带起点：子 box 串传 0，完整 box 传 8。
-
-### 4.3 MakerNote 的差距（次要）
-
-Apple 原件的 MakerNote 有 53 个标签，我们搬的那段（`apple_makernote.bin`，1455 B）只有 38 个：
-
-```
-Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0045 0046
-                  0048 0049 0052 0055 0058 005E 0060
-我们有、Apple 没有：000C 000D 0010 0028 004F
-```
-
-配对用的 `0011` 两边都有，所以不影响配对；是否影响导出**未验证**，优先级低于上面的三条判据。
-
-**模板已整段删除**（2026-12-02）：原来缺 EXIF 或缺 `0x927C` 时会套一整段 12 KB 的 iPhone EXIF，把用户的机型、镜头、GPS 全顶掉。现在的规矩是——有 `0x927C` 就只换它的值，没有就把 ExifIFD 搬到 TIFF 末尾补一项，**连 ExifIFD 都没有就不改**（这次发不成实况，但照片是他拍的那张）。
-
----
 
 ## 5. 非 iPhone 实况
 
@@ -573,17 +593,21 @@ fixed10（四家全通）  size=32  minor=512  compatible=[isom, iso2, avc1, mp4
 | `MirrorCover` | 静图：前置判据 `looksLikeFrontCamera()`、转置 `flattenFront()`、`orientationOf()`、MPF 偏重算 |
 | `VideoMirror` | 视频：按逆矩阵重编码 `flattenTransposeBytes()` |
 | `LivePhoto` | **编排**：`fuse(图, 视频)` —— 决定「拍平 / 只换容器 / 原样」→ 打 oplus_ 标记 → 合成 → 写回 |
+| `ExifTag` | 字节级写 `UserComment`：只重建 EXIF 段、只加/换一条 `0x9286`，其余标签逐字节不动 |
 
 `Publish` 不再参与任何实况判断，只做「搬进公共目录 + 插媒体库」，实况那一支现在只有一句：
 `liveMotion.put(name, LivePhoto.fuse(source, new File(staged, videoName)))`。
 
 包外只暴露必要的方法（`public`），其余仍是包内可见——跨包调用面就这些：
-`MotionPhoto.pairs/make/gainMapLength/hasAttachedPictures/isQuickTime/isPlistMarker/isAppleDouble/remuxBytes`、
+`MotionPhoto.pairs/make/gainMapLength/primaryEnd/hasAttachedPictures/isQuickTime/isPlistMarker/isAppleDouble/remuxBytes/videoCodec/isAvc`、
 `MirrorCover.looksLikeFrontCamera/orientationOf`、`VideoMirror.flattenTransposeBytes`、`LivePhoto.fuse`。
 
 配套改了两处可见性：`com.oshare.airdrop.Log` 类与它的 `v/d/i/w/e` 改为 `public`（跨包要用）。
 
-测试跟着搬进 `app/src/test/java/com/oshare/airdrop/live/`，仍是三个文件。
+测试跟着搬进 `app/src/test/java/com/oshare/airdrop/live/`，现在六个：
+`MirrorCoverTest` / `VideoMirrorTest` / `MotionPhotoPairTest` / `MotionPhotoTkhdTest` /
+`MotionPhotoGainTest` / `ExifTagTest` / `MotionPhotoCodecTest`。全量 88 条，1 条既有失败
+（`LivenessFloorTest`，与本目录无关，改动前就红）。
 
 ### 8.2 配对判据（2026-12-02 改）
 
@@ -645,25 +669,54 @@ AAC 音频样本原样复制。
    那正是 `o_video_width/height` 长期是 0 的原因（日志里 `视频 2435ms 0x0`）。
    要读它必须先进 `trak`，并且用 `mdia/hdlr == "vide"` 确认是视频轨，否则会把音轨的
    `tkhd` 当成视频（音轨的宽高是 0）。
+9. **`metadata.plist` 只能有一个键**（256 B）。多写 `PairidIdentifier` / `TimingInfo` 会让
+   iOS 不认这个补充包，表现是「iPhone 只收到一个文件」。
+10. **`next_track_ID` 必须大于所有轨号**。补完 mebx 轨不抬它，AVFoundation 会丢轨。
+11. **遍历 box 时，`child()` 扫完整 box 从 8 开始、扫子 box 拼接从 0**。写错的后果不是报错，
+    而是「找不到 → 静默返回 None → 整段功能悄悄没生效」（日志里只看到 `mebx=false`）。
+12. **box 链校验不能只看长度**：相机私有段那 8 字节可能是「长度刚好到文件尾、类型是浮点字节」，
+    只看长度会把它当合法 box，新追加的东西就落在它后面。类型必须是四个可打印 ASCII。
+13. **`ffmpeg` 能解码 ≠ iOS 能播**。ffmpeg 会扫着找 box、对不一致很宽容；AVFoundation 顺序解析、
+    遇到可疑就停。今天有三次都是「ffmpeg 说没问题」而 iPhone 白屏。
 
 ---
 
 ## 10. 构建环境注意
 
-这台机器上 `cargo` 会因**残留进程占着 target 目录锁**而空转（`rustc` 0 秒 CPU、持续几十分钟）。
-判断方法：`Get-Process rustc | Select CPU`，CPU 不涨就是卡在等锁。
-处理：杀掉全部 `cargo`/`rustc` 后**只在前台跑单条命令**。
+### 10.1 cargo 的 target 目录锁（踩过五次以上）
+
+`cargo` 会因**别的构建占着同一个 `target`** 而空转。判据不是「时间久」，是**CPU 不涨**：
+
+```text
+Get-Process rustc,cargo | Select Id,ProcessName,CPU,StartTime
+rustc 跑了 11 分钟、CPU 只有 2.9 秒  → 在等锁，不是在算
+```
+
+处理：`Stop-Process` 掉全部 `cargo`/`rustc`，然后**串行**跑——Android 构建与主机
+`cargo test` 不要同时开，它们共用 `target`。
+
+**别用 `grep` 把 stderr 一起滤掉**：`Blocking waiting for file lock on build directory`
+就打在 stderr 上，滤掉之后只剩「构建怎么这么慢」的错觉。今天为此白等了两轮各十分钟。
+
+### 10.2 adb 守护会自己重启
+
+`adb` 打印 `daemon not running; starting now` 时，所有 `logcat` 抓取进程会一起 exit 255。
+抓取死了要重挂，别误判成设备掉线或应用崩溃。抓取建议用追加重定向（`>>`），
+否则重挂时会把之前那段的现场覆盖掉。
+
+### 10.3 Rust 侧不能用 `debug_assertions` 区分构建类型
+
+`android/build.sh` 里永远是 `cargo build --release`，debug 变体也关着它。
+要按构建类型分流只能用**开关文件**（例如发送产物留档看 `files/dump-send` 是否存在）。
 
 ---
 
 ## 附：待办（按可验证性排序）
 
-| 优先级 | 项 | 可验证方式 |
+| 优先级 | 项 | 判据 |
 | --- | --- | --- |
-| 1 | **`live` 包改动的真机验证**：发一次实况，确认仍然「配对 + 拍平/重封装」 | 日志看 `实况配对输入 … pairs={…}`、`前置实况已拍平`、`实况照片已合成` |
-| 2 | `ftyp` 三组对照实验（`compatible` / `minor`） | 发微信，看能否显示 |
-| 3 | 发送侧补 mebx 三条轨 + `still-image-time` | 发到 iPhone → 勾选实况发回 |
-| 4 | Ori=7：`transposeJpeg` 换成反对角线矩阵 | 收一张 Ori=7 的前置实况，不应再退化成「图 + mov」 |
-| 5 | 单文件实况识别（§5.5，Android 才需要，iPhone 对端可暂缓） | 收一张单文件 Motion Photo，`o_is_live_photo` 应为 1 |
-
-已验证 / 已完成：配对判据改为「同目录 + 同 stem + `metadata.plist`」（§8.2）；实况代码收进 `live` 包（§8.1）。
+| 1 | **相机实况白屏：按 Apple 形状整体重建视频** | 单 `mdat`（原样本 + mebx 样本）、`moov` 在末尾、丢掉 `comm`、`stco/co64` 按位移重算；发到 iPhone 能播 |
+| 2 | `ftyp` 三组对照实验（`compatible` / `minor`） | 发微信，看能否显示实况 |
+| 3 | 发送侧 AVC 转码（若要统一成苹果的 `qt` + `avc1`） | 前置 Main10 会掉 HDR，需先确认取舍 |
+| 4 | 接收侧：`Ori=7` 会抛异常退化成图 + mov | 收一张多图实况，四个 App 都验 |
+| 5 | 三星 / 小米 / 大疆样本补进 §5.1 | 按 §1.4 阶梯能否命中 |
