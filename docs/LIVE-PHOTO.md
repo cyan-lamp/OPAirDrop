@@ -343,9 +343,31 @@ iPhone 自己发的实况发回去一切正常。
 **品牌已不再改写**（`as_quicktime` 保留但发送路径不调）：苹果的 `qt  ` 是配 `avc1` 的，
 相机是 `hvc1`，品牌与编码不配套 —— 而唯一能播的相机样本是 `isom` + `hvc1`。
 
-**下一步的判据**：把留档目录里发出去的那份（`files/last-send/video.mov`，开关 `files/dump-send`）
-与 `IMG_0529` 的 mdat/moov 逐 box 比对，重点看两条 mebx 轨的样本表是否指向正确区间，
-以及「两个 mdat + 中间夹 `comm` 私有 box」是否被 AVFoundation 拒绝。
+**又排除一条（18:47）**：留档产物里 `box 链` 曾经出现过非法类型（相机私有段那 8 字节头是
+`00 0b 94 84 | 9a 99 99 3f`，长度到文件尾、类型是 1.2 的浮点字节），`chain_end()` 只看长度
+就把它当合法 box，新 mdat/moov 被接在它后面。加了「类型必须是四个可打印 ASCII」的校验后，
+产物链变成：
+
+```
+ftyp(mp42) · free · free · mdat · comm · mdat(mebx) · moov        走完剩 0 字节
+```
+
+**仍然白屏。** 所以「链上有非法 box」也不是原因——现在链是干净的、`mebx×3`、`still-image-time`
+都在、`next_track_ID` 也对。
+
+**剩下的唯一差异**（与能播的 Apple 产物比）：
+
+| | 能播 | 我们 |
+| --- | --- | --- |
+| 品牌 | `qt  ` | `mp42`/`isom` |
+| 编码 | `avc1` | `hvc1` |
+| 顶层 box | `ftyp · wide · mdat · moov` | `ftyp · free · free · mdat · comm · mdat · moov` |
+| mdat 数量 | 1 | 2（纯为装 mebx 样本） |
+| 私有 box | 无 | 有 `comm`（OPPO 元数据，~800 KB） |
+
+**下一步（尚未做，属正经改造）**：不再用「原地换 free + 末尾追加」这套，而是**按 Apple 的形状
+整体重建**：单个 `mdat`（原样本 + mebx 样本接在一起）、`moov` 在末尾、丢掉 `comm`、
+所有 `stco/co64` 按位移重算。这是唯一还没试过、且与能播样本同形的做法。
 
 ### 4.5 补轨时必须重排轨号（已修）
 
