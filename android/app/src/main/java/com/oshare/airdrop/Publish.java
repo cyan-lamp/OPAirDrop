@@ -8,13 +8,14 @@ import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
 
-import java.io.ByteArrayOutputStream;
+import com.oshare.airdrop.live.LivePhoto;
+import com.oshare.airdrop.live.MotionPhoto;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -228,23 +229,10 @@ final class Publish {
                         }
                     }
                     if (videoName != null) {
-                        // Oplus 扫描器的硬条件：EXIF 的 UserComment 必须 oplus_ 开头
-                        // （checkOplusTag，反编译 ModernMediaScanner 确认）。原来这里换的是
-                        // 一整段 OPPO EXIF 模板；现在保留原图的 EXIF（它带着 Apple 的
-                        // MakerNote 与 Live Photo 的 ContentIdentifier，见 MotionPhoto.make），
-                        // 所以只改这一个字段。必须在 make() 之前：saveAttributes 重写文件会
-                        // 截掉 EOI 之后的东西，而 make() 正是要在那里嵌视频。
-                        android.media.ExifInterface exif =
-                                new android.media.ExifInterface(source.getPath());
-                        exif.setAttribute("UserComment", "oplus_" + source.getName());
-                        exif.saveAttributes();
-                        MotionPhoto.Motion motion = MotionPhoto.make(
-                                readAll(source), readAll(new File(staged, videoName)));
-                        java.nio.file.Files.write(source.toPath(), motion.data);
-                        liveMotion.put(name, motion);
-                        Log.i(TAG, "实况照片已合成：" + source.getName() + "（含 "
-                                + motion.data.length / 1024 + " KiB，视频 "
-                                + motion.durationMs + "ms " + motion.width + "x" + motion.height + "）");
+                        // 实况怎么处理全在 com.oshare.airdrop.live：配对判据（MotionPhoto.pairs）、
+                        // 前置拍平（MirrorCover）、视频转置（VideoMirror）、编排（LivePhoto）。
+                        // 这一层只负责「搬进公共目录 + 插媒体库」，不参与实况的任何判断。
+                        liveMotion.put(name, LivePhoto.fuse(source, new File(staged, videoName)));
                     }
                 } catch (IOException | RuntimeException failure) {
                     Log.w(TAG, "Motion Photo 合成失败，图按原图落库：" + failure);
@@ -286,6 +274,9 @@ final class Publish {
         if (entries.isEmpty() && !reason.isEmpty()) {
             throw new IOException(reason);
         }
+        // 一次接收结束就把 hans 放行规则补一遍：下一次投递到来之前规则一定在，
+        // 不用等定时器那一拍。2026-12-01 23:41 的断流就是规则在传输中途不存在。
+        HansGuard.ensure("接收完成");
         // 报的是真正落到公共目录的字节数，不是收到的：有文件没存下时，这两个数不一样，
         // 而通知上那句话说的是「存到」，不该把没存下的算进去。
         return new Result(entries, landed, skipped, reason);
@@ -512,18 +503,6 @@ final class Publish {
     /** 扩展名到 MIME。查不到的一律 {@code application/octet-stream}。 */
     private static final java.util.Map<String, String> TYPES = types();
 
-    /** 整文件读进内存（合成 Motion Photo 时的 JPG 与 MOV 都不大：视频几 MiB 级）。 */
-    private static byte[] readAll(File file) throws IOException {
-        try (FileInputStream in = new FileInputStream(file);
-             ByteArrayOutputStream out = new ByteArrayOutputStream((int) file.length())) {
-            byte[] buffer = new byte[64 << 10];
-            int n;
-            while ((n = in.read(buffer)) > 0) {
-                out.write(buffer, 0, n);
-            }
-            return out.toByteArray();
-        }
-    }
 
     private static java.util.Set<String> set(String... values) {
         return java.util.Collections.unmodifiableSet(

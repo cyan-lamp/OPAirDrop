@@ -28,7 +28,7 @@ import android.content.Context;
  * {@link App#onCreate} 里读一次，之后每次在设置页按下保存再读一次。不做"每次写日志都读一遍
  * 设置文件"：那是一次文件读取加一次解析，而它会被每一个报文触发。
  */
-final class Log {
+public final class Log {
 
     /** 与 {@code log.level} 的四个取值一一对应。数值只用于比较，不对外。 */
     static final int OFF = 0;
@@ -100,35 +100,35 @@ final class Log {
 
     // ------------------------------------------------------------ 四个口子
 
-    static int v(String tag, String message) {
+    public static int v(String tag, String message) {
         if (level >= DEBUG) {
             Diagnostics.write("debug", tag, message);
         }
         return android.util.Log.v(tag, message);
     }
 
-    static int d(String tag, String message) {
+    public static int d(String tag, String message) {
         if (level >= DEBUG) {
             Diagnostics.write("debug", tag, message);
         }
         return android.util.Log.d(tag, message);
     }
 
-    static int i(String tag, String message) {
+    public static int i(String tag, String message) {
         if (level >= INFO) {
             Diagnostics.write("info", tag, message);
         }
         return android.util.Log.i(tag, message);
     }
 
-    static int w(String tag, String message) {
+    public static int w(String tag, String message) {
         if (level >= WARN) {
             Diagnostics.write("warn", tag, message);
         }
         return android.util.Log.w(tag, message);
     }
 
-    static int e(String tag, String message) {
+    public static int e(String tag, String message) {
         if (level >= ERROR) {
             Diagnostics.write("error", tag, message);
         }
@@ -142,15 +142,15 @@ final class Log {
      * 签名得盖得住调用点，少一个就是编不过。异常折叠进那一行：文件日志是给人拿走的，堆栈散在
      * 后面几行、没有级别前缀，读的人会更难认；而且 logcat 那一路本来就有完整堆栈。
      */
-    static int i(String tag, String message, Throwable error) {
+    public static int i(String tag, String message, Throwable error) {
         return i(tag, message + " — " + error);
     }
 
-    static int w(String tag, String message, Throwable error) {
+    public static int w(String tag, String message, Throwable error) {
         return w(tag, message + " — " + error);
     }
 
-    static int e(String tag, String message, Throwable error) {
+    public static int e(String tag, String message, Throwable error) {
         return e(tag, message + " — " + error);
     }
 

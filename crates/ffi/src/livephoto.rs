@@ -85,28 +85,64 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
         return None;
     }
     let mut video = bytes[cut..].to_vec();
-    let mut identifier = content_identifier(&video);
-    if identifier.is_none() {
-        // 相机自己拍的实况没有 Apple 的配对标识（OPPO 不写这套）：视频里没有
-        // content.identifier，图片里没有 MakerNote。这样发过去，收的一端只看到一对
-        // 没有关联的图与视频——iPhone 甚至会把 `.pvt` 当成打不开的图片。
-        //
-        // 所以自己造一个 UUID 并写进视频的 moov/meta（图片那一半在合成的第一步做，
-        // 见 `MotionPhoto`）。没有这一步，相机实况永远发不成实况。
-        let fresh = fresh_uuid();
-        // 先改容器品牌，再写标识：两步都只动元数据，采样数据一个字节不碰。
-        if let Some(rewritten) = as_quicktime(&video) {
-            video = rewritten;
+    let mut image = bytes[..image_end].to_vec();
+    // 配对标识有两个来源：视频里的 `content.identifier`，与图片 MakerNote 的 0x0011。
+    // iPhone 要求**两边都有且相同**。
+    //
+    // 2026-12-02 的故障就在这一步的取法上：我们自己合成的视频没有 mebx 轨（重封装时被
+    // MediaMuxer 丢了），视频里读不到标识，于是这里新造一个写给视频——而图片的 MakerNote
+    // 还是**苹果原来的那个 UUID**，两边对不上。发回 iPhone 的表现是「收到一个文件，
+    // 不是实况」。所以**图片里的标识优先**：它是原配，动它才需要重排整棵 IFD。
+    let from_image = makernote_identifier(&image);
+    // Apple 的标识存在 mebx 轨的**样本数据**里（键名在 moov 的 `keys` 原子，值在 mdat），
+    // 而 `content_identifier` 只在键名之后 512 字节内找值——苹果自己的视频因此读不到，
+    // 于是我们误以为「视频没有标识」，给它补了一个新的 meta，视频从 5,024,726 长到
+    // 5,040,377（2026-12-02 实测）。所以这里换成最直接的判据：**视频字节里出现过这个
+    // UUID 就算两边一致**，一个字节都不动。
+    let video_holds_image_id = from_image
+        .as_ref()
+        .map(|id| find(&video, id.as_bytes()).is_some())
+        .unwrap_or(false);
+    let from_video = content_identifier(&video);
+    let (identifier, write_video) = if video_holds_image_id {
+        (from_image.clone(), false)
+    } else {
+        match (from_image, from_video) {
+            (Some(image_id), Some(video_id)) if image_id == video_id => (Some(image_id), false),
+            (Some(image_id), _) => (Some(image_id), true),
+            (None, Some(video_id)) => (Some(video_id), false),
+            // 相机自己拍的实况两边都没有标识（OPPO 不写这套）：造一个，两边都补。
+            (None, None) => (Some(fresh_uuid()), true),
         }
-        if let Some(rewritten) = with_identifier(&video, &fresh) {
-            video = rewritten;
-            identifier = Some(fresh);
+    };
+    if write_video {
+        if let Some(id) = &identifier {
+            // **不改品牌了**（2026-12-02 18:1x）。原来这里把 ftyp 改成 `qt  `，理由是
+            // 「QuickTime 容器微信才认」。但实况补片是给 iOS 的，而唯一能在 iPhone 上
+            // **播放正常**的相机样本（`IMG_0529.JPG`，用户从 iPhone 发回来的）是
+            // `ftyp isom` + `hvc1`；我们改成 `qt  ` + `hvc1` 的那几份在 iPhone 上是白屏。
+            // 苹果自己的补片确实是 `qt  `，但那是配 avc1 的。品牌与编码要配套，
+            // 不配套就不动——保持相机原样。
+            let _ = as_quicktime;
+            // **要的是 `attach`，不是 `with_identifier`**（2026-12-02 定位）。
+            //
+            // `with_identifier` 只往 moov 里塞一个 meta（键值对），没有任何 mebx 轨；
+            // 而 iOS 判「这是不是实况」看的是 mebx 轨里的
+            // `com.apple.quicktime.still-image-time`。少了它，`.pvt` 包发过去收到的
+            // 永远是「一个文件」。`livephoto_meta::attach` 早就实现了三条 mebx 轨
+            // （旧 moov 原地换 free、新 moov 追加到末尾，一个偏移都不动），
+            // 但此前没有任何调用方——这段代码一直躺在那里没人接。
+            //
+            // 模板缺失时退回 `with_identifier`：至少标识在，比完全没有强。
+            let rewritten = crate::livephoto_meta::attach(&video, id)
+                .or_else(|| with_identifier(&video, id));
+            if let Some(rewritten) = rewritten {
+                video = rewritten;
+            }
         }
     }
-    let mut image = bytes[..image_end].to_vec();
-    // 图片那一半：相机实况的 EXIF 里没有 Apple 的 MakerNote（0x0011 就是配对 UUID），
-    // 而 iPhone 看的是**两边都有且相同**。视频补了、图片没补，照样配不成对——用户实测
-    // 的表现是「iPhone 显示一张打不开的图片」。
+    // 图片那一半：相机实况的 EXIF 里没有 Apple 的 MakerNote（0x0011 就是配对 UUID）。
+    // 已经有 Apple MakerNote 的图原样不动——里面的 UUID 就是上面选定的那个。
     if let Some(id) = &identifier {
         if let Some(rewritten) = with_makernote(&image, id) {
             image = rewritten;
@@ -122,15 +158,19 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
     })
 }
 
-/// 真机一张 Live Photo 的完整 EXIF（12 KB），从用户的 iPhone 照片里提取。
+/// Apple 的 MakerNote（tag `0x927C`），1455 字节，从真机实况里取。
 ///
-/// <p>用它当模板而不是自己拼：Apple 的 MakerNote（tag 0x927C）是一棵带偏移的私有
-/// IFD 树，1455 字节里有十几个 tag，UUID（tag 0x0011）埋在偏移 1132 处。照着规范一位
-/// 一位手写，错了的后果是「图片能开、但不是实况」，而错在哪里没有任何东西会告诉你。
+/// <p># 为什么只留这一段，不再留整份 EXIF 模板（2026-12-02）
 ///
-/// <p>模板里的拍摄信息（机型、镜头、序列号）随文件一起发给对端。这是用户自己设备拍的
-/// 照片，收的一方也是他自己的设备；换成空值需要重排整棵 IFD，收益只是好看。
-const EXIF_TEMPLATE: &[u8] = include_bytes!("livephoto_exif.bin");
+/// <p>原来这里放的是**一整段 12 KB 的 EXIF**，配套一个 `with_exif_template()`：只要源图
+/// 缺 EXIF、或缺 `0x927C`，就把整段 EXIF 换成模板。代价是用户的 `Make/Model`、`LensModel`、
+/// GPS 全部被模板里的值顶掉——相机拍的实况发到 iPhone 上「机型被改了、镜头和地址没了」，
+/// 就是这条路径造成的。**照片是用户拍的，它的拍摄信息不该被我们改。**
+///
+/// <p>所以模板整段删掉，只留 MakerNote 本身。它是 Apple 的私有 IFD 树（UUID 埋在偏移
+/// 1132 处），不是拍摄信息、也不含机型/GPS——手写这棵树错了没有任何东西会提示，而
+/// 它作为一段固定字节搬来搬去没有副作用。其余标签一律原样保留。
+const APPLE_MAKERNOTE: &[u8] = include_bytes!("apple_makernote.bin");
 
 /// 模板里那条旧 UUID（模板来源照片的 ContentIdentifier）。
 const TEMPLATE_UUID: &[u8] = b"672FB079-402D-4E1E-AECE-67D388C64CE8";
@@ -162,26 +202,18 @@ fn with_makernote(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     // 那些**必须原样保留**：用户确认过它们不是实况失败的原因，而且改掉之后
     // 照片就不是他拍的那张了（2026-11-30 实测反馈）。
     let Some((segment_at, body_end)) = exif_segment(jpeg) else {
-        // 完全没有 EXIF 段（罕见）：退回「整段套模板」的旧路径，否则这张图连
-        // 配对所需的最小结构都没有。
-        return with_exif_template(jpeg, uuid);
+        // 完全没有 EXIF 段：不造。没有 EXIF 的图我们给不出「不丢信息」的版本，
+        // 与其套一段别人的拍摄信息，不如原样发——iPhone 会当成普通照片，但照片是真的。
+        return None;
     };
     let exif = &jpeg[segment_at + 4..body_end];
-    if !exif.starts_with(b"Exif\x00\x00") || exif.len() > 0xF000 {
-        // 加上 MakerNote 会超出一个 APP1 段的上限：退回原样发送。
+    if !exif.starts_with(b"Exif\x00\x00") {
         return None;
     }
     let mut tiff = exif[6..].to_vec();
-    // 源图没有 `0x927C`（少数机型）：只能在 ExifIFD 里补一项，那就还是走模板路径。
-    let Some(native) = maker_note_slot(&tiff) else {
-        return with_exif_template(jpeg, uuid);
-    };
 
-    // Apple 的 MakerNote：从真机实况里取的模板，只把配对 UUID 换成本次的。
-    let mut apple = EXIF_TEMPLATE
-        .get(6 + maker_note_offset(&EXIF_TEMPLATE[6..])?..)?
-        .get(..maker_note_len(&EXIF_TEMPLATE[6..])?)
-        .map(|bytes| bytes.to_vec())?;
+    // Apple 的 MakerNote：一段固定的私有结构，只把配对 UUID 换成本次的。
+    let mut apple = APPLE_MAKERNOTE.to_vec();
     let mut replaced = 0;
     for old in TEMPLATE_UUIDS {
         if let Some(at) = find(&apple, old) {
@@ -192,6 +224,12 @@ fn with_makernote(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     if replaced == 0 {
         return None;
     }
+
+    // 源图没有 `0x927C`（少数机型）：把 ExifIFD 搬到 TIFF 末尾补一项，
+    // 其余标签（机型、镜头、GPS、时间）一个字节不动。
+    let Some(native) = maker_note_slot(&tiff) else {
+        return insert_maker_note(jpeg, segment_at, body_end, &apple);
+    };
 
     // 源图的 `0x927C` 指向原来那 329 字节 JSON。改成指向追加在 TIFF 末尾的
     // Apple MakerNote：只动这一个标签项（12 字节）与长度，其余标签、值区、
@@ -219,64 +257,116 @@ fn with_makernote(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 兜底：把整段 EXIF 换成模板。
+/// 在「有 EXIF、但没有 `0x927C` 槽位」的图里补一条 MakerNote。
 ///
-/// <p>只在源图**没有可用 EXIF 段**、或 ExifIFD 里没有 `0x927C` 时才走这里。相机原图
-/// 通常两者都有，走的是 [`with_makernote`] 的「只换 MakerNote」路径——那条路保住机型、
-/// 焦距、GPS 与拍摄时间。
-fn with_exif_template(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
-    let mut template = EXIF_TEMPLATE.to_vec();
-    let mut replaced = 0;
-    for old in TEMPLATE_UUIDS {
-        if let Some(at) = find(&template, old) {
-            template[at..at + 36].copy_from_slice(uuid.as_bytes());
-            replaced += 1;
-        }
-    }
-    if replaced == 0 {
+/// <p>做法：把 ExifIFD **整段搬到 TIFF 末尾**再补一项。已有条目逐条复制，它们指向的值区
+/// 一个字节不动，所以机型、镜头、GPS、拍摄时间全部原样；IFD0 里的 `0x8769` 改成指向新位置。
+/// 这比「整段换模板」多几十行，换来的正是用户要的那件事：**照片还是他拍的那张**。
+///
+/// <p>不做的情形：没有 ExifIFD、或加完超过单个 APP1 段的上限。两种都返回 `None`，
+/// 调用方原样发送——宁可这次发不成实况，也不拿别人的拍摄信息去顶他的。
+fn insert_maker_note(
+    jpeg: &[u8],
+    segment_at: usize,
+    body_end: usize,
+    note: &[u8],
+) -> Option<Vec<u8>> {
+    let body = jpeg.get(segment_at + 4..body_end)?;
+    if !body.starts_with(b"Exif\x00\x00") {
         return None;
     }
-    if let Some(frame) = frame(jpeg) {
-        stamp_frame(&mut template, &frame);
-    }
-
-    let mut segment = Vec::with_capacity(template.len() + 4);
-    segment.extend_from_slice(&[0xFF, 0xE1]);
-    segment.extend_from_slice(&((template.len() + 2) as u16).to_be_bytes());
-    segment.extend_from_slice(&template);
-
-    let mut out = Vec::with_capacity(jpeg.len() + segment.len());
-    out.extend_from_slice(&jpeg[..2]);
-    let mut at = 2;
-    let mut inserted = false;
-    while at + 4 <= jpeg.len() {
-        if jpeg[at] != 0xFF {
-            out.extend_from_slice(&jpeg[at..]);
-            return inserted.then_some(out);
-        }
-        let marker = jpeg[at + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            if !inserted {
-                out.extend_from_slice(&segment);
-                inserted = true;
-            }
-            out.extend_from_slice(&jpeg[at..]);
-            return inserted.then_some(out);
-        }
-        let length = ((jpeg[at + 2] as usize) << 8) | jpeg[at + 3] as usize;
-        if length < 2 || at + 2 + length > jpeg.len() {
-            return None;
-        }
-        let body = &jpeg[at + 4..at + 2 + length];
-        if marker == 0xE1 && body.starts_with(b"Exif\x00\x00") && !inserted {
-            out.extend_from_slice(&segment);
-            inserted = true;
+    let source = &body[6..];
+    let (ifd0_at, big) = ifd0(source)?;
+    let rd16 = |at: usize| -> Option<u16> {
+        let raw = [*source.get(at)?, *source.get(at + 1)?];
+        Some(if big {
+            u16::from_be_bytes(raw)
         } else {
-            out.extend_from_slice(&jpeg[at..at + 2 + length]);
+            u16::from_le_bytes(raw)
+        })
+    };
+    let rd32 = |at: usize| -> Option<u32> {
+        let raw = [
+            *source.get(at)?,
+            *source.get(at + 1)?,
+            *source.get(at + 2)?,
+            *source.get(at + 3)?,
+        ];
+        Some(if big {
+            u32::from_be_bytes(raw)
+        } else {
+            u32::from_le_bytes(raw)
+        })
+    };
+
+    // IFD0 里的 ExifIFD 指针（0x8769）。没有就放弃：重建整棵树不是这里该做的事。
+    let count0 = rd16(ifd0_at)? as usize;
+    let mut sub_cell = None;
+    for index in 0..count0 {
+        let cell = ifd0_at + 2 + index * 12;
+        if rd16(cell)? == 0x8769 {
+            sub_cell = Some(cell);
+            break;
         }
-        at += 2 + length;
     }
-    inserted.then_some(out)
+    let sub_cell = sub_cell?;
+    let sub = rd32(sub_cell + 8)? as usize;
+    let count = rd16(sub)? as usize;
+    let entries = count.checked_mul(12)?;
+    if sub + 2 + entries + 4 > source.len() {
+        return None;
+    }
+
+    let mut tiff = source.to_vec();
+    let new_sub = tiff.len();
+    let note_at = new_sub + 2 + (count + 1) * 12 + 4;
+    let mut block = Vec::with_capacity(note_at - new_sub + note.len());
+    push16(&mut block, (count + 1) as u16, big);
+    block.extend_from_slice(&source[sub + 2..sub + 2 + entries]);
+    push16(&mut block, 0x927C, big);
+    push16(&mut block, 7, big); // UNDEFINED
+    push32(&mut block, note.len() as u32, big);
+    push32(&mut block, note_at as u32, big);
+    push32(&mut block, 0, big); // 下一棵 IFD
+    block.extend_from_slice(note);
+    tiff.extend_from_slice(&block);
+    let moved = if big {
+        (new_sub as u32).to_be_bytes()
+    } else {
+        (new_sub as u32).to_le_bytes()
+    };
+    tiff[sub_cell + 8..sub_cell + 12].copy_from_slice(&moved);
+
+    // 单个 APP1 段的长度字段是 u16；装不下就原样发。
+    if tiff.len() + 8 > u16::MAX as usize {
+        return None;
+    }
+    let mut out = Vec::with_capacity(jpeg.len() + note.len() + 32);
+    out.extend_from_slice(&jpeg[..segment_at]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\x00\x00");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&jpeg[body_end..]);
+    Some(out)
+}
+
+fn push16(out: &mut Vec<u8>, value: u16, big: bool) {
+    let raw = if big {
+        value.to_be_bytes()
+    } else {
+        value.to_le_bytes()
+    };
+    out.extend_from_slice(&raw);
+}
+
+fn push32(out: &mut Vec<u8>, value: u32, big: bool) {
+    let raw = if big {
+        value.to_be_bytes()
+    } else {
+        value.to_le_bytes()
+    };
+    out.extend_from_slice(&raw);
 }
 
 /// 源 JPEG 里那段 `Exif\x00\x00` 的 APP1：返回 `(段起点, 段终点)`。
@@ -383,195 +473,6 @@ fn ifd0(tiff: &[u8]) -> Option<(usize, bool)> {
     let raw = [tiff[4], tiff[5], tiff[6], tiff[7]];
     let offset = if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) };
     Some((offset as usize, big))
-}
-
-/// 源图在屏幕上「怎么摆」：EXIF 的朝向标记 + SOF 里的存储尺寸。
-///
-/// <p>尺寸取自 SOF 而不是 EXIF：SOF 是解码器真正会读到的值，EXIF 里的
-/// `0x0100/0x0101` 有些机型根本不写。朝向只认 `0x0112`，缺失或越界时按 1（正立）——
-/// 绝大多数相机把像素转正、标记留 1，按 1 处理最不容易错。
-#[derive(Clone, Copy)]
-struct Frame {
-    orientation: u16,
-    width: u32,
-    height: u32,
-}
-
-/// 读源图的显示参数；读不到尺寸返回 `None`（没有 SOF 说明这不是一张能解出来的 JPEG）。
-fn frame(jpeg: &[u8]) -> Option<Frame> {
-    let mut out = Frame {
-        orientation: 1,
-        width: 0,
-        height: 0,
-    };
-    let mut at = 2;
-    while at + 4 <= jpeg.len() {
-        if jpeg[at] != 0xFF {
-            return None;
-        }
-        let marker = jpeg[at + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        // 无长度的独立标记（TEM / RSTn），段链里不该出现；真出现就跳两字节。
-        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
-            at += 2;
-            continue;
-        }
-        let length = ((jpeg[at + 2] as usize) << 8) | jpeg[at + 3] as usize;
-        if length < 2 || at + 2 + length > jpeg.len() {
-            return None;
-        }
-        let body = &jpeg[at + 4..at + 2 + length];
-        if marker == 0xE1 && body.starts_with(b"Exif\x00\x00") {
-            if let Some((big, ifd0)) = tiff_head(&body[6..]) {
-                if let Some((_, value)) = entry(&body[6..], ifd0, big, 0x0112) {
-                    // 0 与 9 以上都不是合法朝向，当正立处理。
-                    if (1..=8).contains(&value) {
-                        out.orientation = value as u16;
-                    }
-                }
-            }
-        } else if is_sof(marker) && body.len() >= 5 {
-            // SOF：精度(1) 高(2) 宽(2)，都是大端。
-            out.height = ((body[1] as u32) << 8) | body[2] as u32;
-            out.width = ((body[3] as u32) << 8) | body[4] as u32;
-        }
-        at += 2 + length;
-    }
-    (out.width > 0 && out.height > 0).then_some(out)
-}
-
-/// SOF 系列（帧头）：0xC0–0xCF 里排除 DHT(0xC4)、JPG(0xC8)、DAC(0xCC)。
-fn is_sof(marker: u8) -> bool {
-    (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
-}
-
-/// 把源图的朝向与尺寸写进模板里**已有的**那几条 tag。
-///
-/// <p>只改值、不动类型、不增删条目：模板是一棵已经对好的偏移树，加一条 tag 就得重排
-/// 整棵 IFD 并修正所有 `value offset`。这几条都是计数为 1 的短值，值就存在条目内部的
-/// 那四个字节里，改它不影响任何偏移。
-fn stamp_frame(template: &mut [u8], frame: &Frame) {
-    let Some(tiff) = template.get_mut(6..) else {
-        return;
-    };
-    let Some((big, ifd0)) = tiff_head(tiff) else {
-        return;
-    };
-    put(tiff, ifd0, big, 0x0112, frame.orientation as u32);
-    put(tiff, ifd0, big, 0x0100, frame.width);
-    put(tiff, ifd0, big, 0x0101, frame.height);
-    // ExifIFD 里的 0xA002/0xA003 是「实际像素尺寸」，iPhone 排版也看它。
-    if let Some((_, exif)) = entry(tiff, ifd0, big, 0x8769) {
-        put(tiff, exif as usize, big, 0xA002, frame.width);
-        put(tiff, exif as usize, big, 0xA003, frame.height);
-    }
-}
-
-/// TIFF 头：字节序（`MM` 大端 / `II` 小端）与第一层 IFD 的偏移。
-fn tiff_head(tiff: &[u8]) -> Option<(bool, usize)> {
-    if tiff.len() < 8 {
-        return None;
-    }
-    let big = match &tiff[..2] {
-        b"MM" => true,
-        b"II" => false,
-        _ => return None,
-    };
-    let at = num32(tiff, 4, big)? as usize;
-    (at + 2 <= tiff.len()).then_some((big, at))
-}
-
-fn num16(bytes: &[u8], at: usize, big: bool) -> Option<u16> {
-    let pair = [*bytes.get(at)?, *bytes.get(at + 1)?];
-    Some(if big {
-        u16::from_be_bytes(pair)
-    } else {
-        u16::from_le_bytes(pair)
-    })
-}
-
-fn num32(bytes: &[u8], at: usize, big: bool) -> Option<u32> {
-    let quad = [
-        *bytes.get(at)?,
-        *bytes.get(at + 1)?,
-        *bytes.get(at + 2)?,
-        *bytes.get(at + 3)?,
-    ];
-    Some(if big {
-        u32::from_be_bytes(quad)
-    } else {
-        u32::from_le_bytes(quad)
-    })
-}
-
-/// 在这一层 IFD 里找 `tag`，返回（类型，值）。只认**计数为 1** 的 SHORT/LONG：
-/// 这两个长度不超过四个字节，值就在条目内部，取它不必跟偏移。
-fn entry(bytes: &[u8], ifd: usize, big: bool, tag: u16) -> Option<(u16, u32)> {
-    let count = num16(bytes, ifd, big)? as usize;
-    for index in 0..count {
-        let at = ifd + 2 + index * 12;
-        if at + 12 > bytes.len() {
-            return None;
-        }
-        if num16(bytes, at, big)? != tag {
-            continue;
-        }
-        let kind = num16(bytes, at + 2, big)?;
-        if num32(bytes, at + 4, big)? != 1 {
-            return None;
-        }
-        return match kind {
-            3 => num16(bytes, at + 8, big).map(|value| (kind, value as u32)),
-            4 => num32(bytes, at + 8, big).map(|value| (kind, value)),
-            _ => None,
-        };
-    }
-    None
-}
-
-/// 把 `tag` 的值改成 `value`，类型沿用原条目（SHORT 写两字节，LONG 写四字节）。
-/// 找不到或类型不认识就什么都不做——少改一条顶多让尺寸不准，改错一格就整段解析不了。
-fn put(bytes: &mut [u8], ifd: usize, big: bool, tag: u16, value: u32) {
-    let count = match num16(bytes, ifd, big) {
-        Some(count) => count as usize,
-        None => return,
-    };
-    for index in 0..count {
-        let at = ifd + 2 + index * 12;
-        if at + 12 > bytes.len() {
-            return;
-        }
-        if num16(bytes, at, big) != Some(tag) {
-            continue;
-        }
-        let kind = match num16(bytes, at + 2, big) {
-            Some(kind) => kind,
-            None => return,
-        };
-        let value_at = at + 8;
-        let raw = match kind {
-            3 => {
-                let short = value as u16;
-                if big {
-                    short.to_be_bytes().to_vec()
-                } else {
-                    short.to_le_bytes().to_vec()
-                }
-            }
-            4 => {
-                if big {
-                    value.to_be_bytes().to_vec()
-                } else {
-                    value.to_le_bytes().to_vec()
-                }
-            }
-            _ => return,
-        };
-        bytes[value_at..value_at + raw.len()].copy_from_slice(&raw);
-        return;
-    }
 }
 
 /// 一个 v4 UUID，大写带连字符——和 Apple 写在 MOV 里、plist 里的形状一致。
@@ -867,33 +768,36 @@ impl LivePhoto {
     /// 配对用的 UUID、一段时间信息、版本号 1。少了它，收到的那一端把 `.pvt` 当成一个
     /// 装着两个文件的普通目录：图能看、视频能放，但不是实况。没有 UUID 就配不成对，
     /// 这时不出 plist，让对端至少还能当两个文件用。
+    /// `.pvt` 包里那张 `metadata.plist`——**和苹果一字不差，只有一个键**。
+    ///
+    /// <p># 为什么不是三个键（2026-12-02）
+    ///
+    /// <p>原来写 `PairidIdentifier` + `TimingInfo`（带 epoch/flags/timescale/value）+ `Version`，
+    /// 610 字节。而真机 iPhone 发出来的那张是 **256 字节、一个键**：
+    ///
+    /// <pre>
+    /// &lt;key&gt;PFVideoComplementMetadataVersionKey&lt;/key&gt;
+    /// &lt;string&gt;1&lt;/string&gt;
+    /// </pre>
+    ///
+    /// <p>配对信息本来就由**视频 mebx 轨的 `content.identifier`** 与**图片 MakerNote 的
+    /// 0x0011** 承担，plist 里再声明一遍是 iOS 没有的写法。最硬的证据：把 iPhone 发来的
+    /// 实况原样发回去，图与视频一个字节都没改，唯一被我们换掉的就是这张 plist，
+    /// 而它照样被当成「一个文件」。
+    ///
+    /// <p>缩进用 tab、末尾一个换行，都与样本逐字对齐。
     pub fn plist(&self) -> Option<String> {
-        let identifier = self.identifier.as_ref()?;
-        Some(format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>PFVideoComplementMetadataPairidIdentifierKey</key>
-	<string>{identifier}</string>
-	<key>PFVideoComplementMetadataTimingInfoKey</key>
-	<dict>
-		<key>epoch</key>
-		<integer>0</integer>
-		<key>flags</key>
-		<integer>1</integer>
-		<key>timescale</key>
-		<integer>{}</integer>
-		<key>value</key>
-		<integer>{}</integer>
-	</dict>
-	<key>PFVideoComplementMetadataVersionKey</key>
-	<string>1</string>
-</dict>
-</plist>
-"#,
-            self.timescale, self.duration
-        ))
+        Some(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+\t<key>PFVideoComplementMetadataVersionKey</key>\n\
+\t<string>1</string>\n\
+</dict>\n\
+</plist>\n"
+                .to_string(),
+        )
     }
 }
 
@@ -1091,7 +995,77 @@ fn number_after(haystack: &[u8], key: &[u8]) -> Option<usize> {
 /// 值是一个 36 字符的 UUID 字符串，装在 `moov/meta/ilst` 的 data box 里。这里不解析整棵
 /// box 树：先找到键名，再在它之后找第一个形状正确的 UUID——键名和值在同一个 ilst 里，
 /// 中间只隔几十字节，而逐个 box 解析要跟着 `keys` 的索引表跳，出错的方式反而更多。
-fn content_identifier(video: &[u8]) -> Option<String> {
+/// 静图的段结构，形如 `FFD8 E1(21501) E2(1716) E4(65535) C0 DB DD DA`。
+///
+/// <p>只用来打诊断：2026-12-02 相机后置实况发到 iPhone 仍是「一个文件」，而前置那张正常，
+/// 二者源图唯一的差别是**段结构**（后置带一个满长 65,535 的 APP4、EXIF 大 25 倍）。
+/// 把产物静图逐段列出来，就能分清是我们拼坏了还是 iOS 不认这种结构。
+pub(crate) fn segment_markers(jpeg: &[u8]) -> String {
+    let mut out = String::from("FFD8");
+    let mut at = 2usize;
+    while at + 4 <= jpeg.len() {
+        if jpeg[at] != 0xFF {
+            out.push_str(&format!(" <non-marker {at}>"));
+            break;
+        }
+        let marker = jpeg[at + 1];
+        if marker == 0xD9 {
+            out.push_str(" FFD9");
+            break;
+        }
+        if marker == 0xDA {
+            out.push_str(" DA");
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        out.push_str(&format!(" {marker:02X}({len})"));
+        if len < 2 {
+            break;
+        }
+        at += 2 + len;
+    }
+    out
+}
+
+/// 视频里还残留着几条**模板自带的** UUID。
+///
+/// <p>`meta_box()` 只替换模板里**第一处** UUID。若模板的 `keys`/`ilst` 里还有第二处没换，
+/// iOS 可能读到旧的那个，配对就失败——而 `content_identifier()` 读的是键名之后的第一处，
+/// 看起来是对的。这条计数专门用来抓这种「看起来对、实际没换干净」。
+pub(crate) fn stale_template_uuids(video: &[u8]) -> usize {
+    TEMPLATE_UUIDS
+        .iter()
+        .filter(|old| find(video, old).is_some())
+        .count()
+}
+
+/// 从图片的 MakerNote（ExifIFD 的 `0x927C`）里读出配对标识。
+///
+/// <p>Apple 把它埋在 MakerNote 的私有 IFD 树里，位置随机型变（模板那张在偏移 1132）。
+/// 不按偏移取，而是在整段 MakerNote 里找一个严格的 `8-4-4-4-12` 十六进制 UUID——
+/// 这棵树的其余内容没有这个形状的字符串。
+///
+/// <p>2026-12-02：这张图里的 UUID 才是「原配」，视频那一半丢了标识时应该用它，
+/// 而不是另造一个（另造会导致两边对不上，iPhone 只显示一个文件）。
+pub(crate) fn makernote_identifier(jpeg: &[u8]) -> Option<String> {
+    let (segment_at, body_end) = exif_segment(jpeg)?;
+    let body = jpeg.get(segment_at + 4..body_end)?;
+    if !body.starts_with(b"Exif\x00\x00") {
+        return None;
+    }
+    let tiff = &body[6..];
+    let at = maker_note_offset(tiff)?;
+    let len = maker_note_len(tiff)?;
+    let note = tiff.get(at..at.checked_add(len)?)?;
+    for start in 0..note.len().saturating_sub(35) {
+        if let Some(text) = uuid_at(&note[start..]) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+pub(crate) fn content_identifier(video: &[u8]) -> Option<String> {
     const KEY: &[u8] = b"com.apple.quicktime.content.identifier";
     let at = find(video, KEY)?;
     // 值在键名之后；文件名等其它字符串也在附近，所以只认严格 UUID 形状。
@@ -1400,25 +1374,18 @@ mod tests {
         assert!(with_identifier(&video, "58485A87-1AEA-41A5-B94D-630384319DA5").is_some());
     }
 
-    /// 相机拍的图没有 MakerNote：补一份，而且里面的 UUID 必须是本次配对的那一个。
+    /// 没有 EXIF 的图：**不造**。
+    ///
+    /// <p>旧行为是套一段 12 KB 的模板 EXIF，代价是把用户照片的机型、镜头、GPS 全换成
+    /// 别人的（2026-12-02 实测反馈「机型被改了、镜头和地址没了」）。现在宁可这次发不成
+    /// 实况，也不改他照片里的拍摄信息。
     #[test]
-    fn adds_a_makernote_when_the_picture_has_none() {
-        let uuid = "58485A87-1AEA-41A5-B94D-630384319DA5";
+    fn refuses_to_fabricate_exif() {
         let jpeg = b"\xFF\xD8\xFF\xDA\x00\x02\x01\xFF\xD9".to_vec();
-        let out = with_makernote(&jpeg, uuid).expect("a plain picture gets one");
-        assert!(find(&out, b"Apple iOS").is_some(), "模板被写进去了");
-        assert!(find(&out, uuid.as_bytes()).is_some(), "UUID 换成了这一次的");
-        assert!(
-            find(&out, TEMPLATE_UUID).is_none(),
-            "模板自带的旧 UUID 不能留着"
-        );
-        // 段长要自洽：FF E1 之后是两个字节的长度。
-        assert_eq!(&out[2..4], &[0xFF, 0xE1]);
-        let length = ((out[4] as usize) << 8) | out[5] as usize;
-        assert_eq!(length, EXIF_TEMPLATE.len() + 2);
+        assert!(with_makernote(&jpeg, "58485A87-1AEA-41A5-B94D-630384319DA5").is_none());
     }
 
-    /// 转发场景：图片自己带着 Apple 的 EXIF，那份比模板准，不许覆盖。
+    /// 转发场景：图片自己带着 Apple 的 MakerNote，原样不动。
     #[test]
     fn leaves_a_picture_that_already_has_one() {
         let mut jpeg = b"\xFF\xD8".to_vec();
@@ -1426,34 +1393,14 @@ mod tests {
         assert!(with_makernote(&jpeg, "58485A87-1AEA-41A5-B94D-630384319DA5").is_none());
     }
 
-    /// 相机实况：像素已经摆正（`Orientation=1`、3072×4096），模板却是 iPhone 竖拍
-    /// （`Orientation=6`、4032×3024）。整段换上去，iPhone 会照着模板再转 90°——接收侧
-    /// 早就踩过这个坑（"模板固定 Orientation 会让封面横竖颠倒"），发送侧不能重演。
+    /// 有 EXIF、但没有 ExifIFD（极端简化图）：同样不造。
+    ///
+    /// <p>补一条 `0x927C` 需要把 ExifIFD 搬到末尾，连 ExifIFD 都建不出来的时候，
+    /// 能给的只有「一段别人的 EXIF」——那条路已经删掉了。
     #[test]
-    fn keeps_the_source_orientation_and_size() {
+    fn refuses_when_there_is_no_exif_ifd_to_extend() {
         let source = camera_picture();
-        let before = frame(&source).expect("样本自己得先读对");
-        assert_eq!(
-            (before.orientation, before.width, before.height),
-            (1, 3072, 4096)
-        );
-        let out = with_makernote(&source, "58485A87-1AEA-41A5-B94D-630384319DA5")
-            .expect("相机图没有 MakerNote，要补");
-        let read = frame(&out).expect("补完还得是一张能读出尺寸的图");
-        assert_eq!(read.orientation, 1, "方向必须继承源图，模板的 6 不能用");
-        assert_eq!((read.width, read.height), (3072, 4096), "尺寸也要跟着源图");
-        // ExifIFD 那两条是 iPhone 排版时看的，同样要改。
-        let tiff = &out[12..];
-        let (big, ifd0) = tiff_head(tiff).expect("模板自己的 TIFF 头");
-        let (_, exif) = entry(tiff, ifd0, big, 0x8769).expect("ExifIFD 指针");
-        assert_eq!(
-            entry(tiff, exif as usize, big, 0xA002).map(|(_, v)| v),
-            Some(3072)
-        );
-        assert_eq!(
-            entry(tiff, exif as usize, big, 0xA003).map(|(_, v)| v),
-            Some(4096)
-        );
+        assert!(with_makernote(&source, "58485A87-1AEA-41A5-B94D-630384319DA5").is_none());
     }
 
     /// 一张和相机输出同形的图：EXIF 里只有 `Orientation=1`，SOF0 里 3072×4096。
@@ -1485,6 +1432,27 @@ mod tests {
     ///
     /// 只在设了环境变量时跑，平时是一条被跳过的用例。
     #[test]
+    /// 相机实况拆出来的视频**必须带上三条 mebx 轨**（2026-12-02 白屏排查用）。
+    ///
+    /// <p>`OPAIRDROP_LIVE_IN` 指向一张相机拍的实况；没设就跳过。
+    #[test]
+    fn camera_video_gets_the_mebx_tracks() {
+        let Ok(src) = std::env::var("OPAIRDROP_LIVE_IN") else {
+            return;
+        };
+        let bytes = std::fs::read(&src).expect("read the source");
+        let live = split(&bytes).expect("it is a motion photo");
+        assert!(
+            live.video.windows(4).any(|w| w == b"mebx"),
+            "没有 mebx 轨：iPhone 会当成普通视频（白屏）"
+        );
+        let tail = &live.video[live.video.len().saturating_sub(5000)..];
+        assert!(
+            tail.windows(4).any(|w| w == b"moov"),
+            "moov 不在文件末尾"
+        );
+    }
+
     fn dump_synthesis_for_comparison() {
         let (Ok(src), Ok(dst)) = (
             std::env::var("OPAIRDROP_LIVE_IN"),
