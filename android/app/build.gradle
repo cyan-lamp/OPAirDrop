@@ -117,6 +117,17 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 用 release 签名（2026-12-02 用户要求）。
+            //
+            // 两个理由：设备上装的一直是 release 版，debug 签名（CN=Android Debug）
+            // 覆盖安装必报 INSTALL_FAILED_UPDATE_INCOMPATIBLE，而卸载重装会让 uid 漂移——
+            // hans 放行规则按 uid 写、root 授权、LSPosed 勾选全要重来。用同一把钥匙就没这问题。
+            // 同时 debug 版仍是 debuggable、不混淆，排查真机问题时这些都要。
+            if (signingPropertiesFile.isFile()) {
+                signingConfig signingConfigs.release
+            }
+        }
         release {
             // 交付版开 R8 混淆与裁剪。JNI 入口靠 @Keep 保住（Native/Rust 名字是
             // 跨语言契约），其余类可自由改名。
