@@ -889,6 +889,20 @@ mod tests {
         );
     }
 
+    /// 对端发完正文却不发终止块时，正文仍然是完整的（2026-12-02）。
+    ///
+    /// iPhone 就是这样：最后一个 chunk 写完就转去等我们的 200。EOF 落在 chunk 边界上，
+    /// 每个 chunk 都完整，不该报 `chunk data truncated`——那句话会把人引向「数据被截断」，
+    /// 而实际上一个字节都没少。真正的截断（声明 N 字节只来 m < N）另有断言。
+    #[test]
+    fn chunked_body_without_a_terminal_chunk_is_complete() {
+        let mut input =
+            "POST /Upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc123xyz\r\n"
+                .as_bytes();
+        let request = Request::read(&mut input).unwrap().unwrap();
+        assert_eq!(request.read_body(&mut input, 64).unwrap(), b"abc123xyz");
+    }
+
     /// The limit has to be checked before the buffer grows, or a peer that promises a
     /// gigabyte gets a gigabyte of reservation out of a 32-byte header.
     #[test]

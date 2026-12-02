@@ -581,7 +581,10 @@ fn the_offer_and_the_archive_arrive_on_a_connection_of_their_own() {
 
     let sender = Sender::new("OPPO Find X", "OPPO PJZ110", "1A2B:3C4D");
     let transfer_id = id();
-    let files = [Item::new("a.jpg").with_size(11)];
+    // 声明的总量必须与实际发出去的字节数一致：接收侧现在按 totalbytes 收够就收工
+    // （2026-12-02），声明少了会让它提前结束、把剩下的字节留在流里，收尾就成了 RST。
+    const ARCHIVE: &[u8] = b"07070100000000TRAILER";
+    let files = [Item::new("a.jpg").with_size(ARCHIVE.len() as u64)];
 
     let found = client.discover(&sender).expect("the receiver answers");
     assert_eq!(found.computer_name, "Air");
@@ -596,7 +599,7 @@ fn the_offer_and_the_archive_arrive_on_a_connection_of_their_own() {
     assert_eq!(names.model_name, "OPPO PJZ110");
     client
         .upload(&transfer_id, offered_bytes(&files), |out| {
-            out.write_all(b"07070100000000TRAILER")
+            out.write_all(ARCHIVE)
         })
         .expect("the archive is accepted");
 

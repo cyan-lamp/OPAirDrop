@@ -9,6 +9,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -146,6 +147,14 @@ final class Listener {
     // 才设上。真机断流现场的 recv-debug.txt 是 `the archive could not be read: the reader
     // aborted with -1`，elapsed_ms=18000（10 秒正常传输 + 8 秒超时），就是被这条 8 秒掐断的。
     private static final int REQUEST_TIMEOUT_MS = 60_000;
+
+    /**
+     * 正文阶段的读超时：1 秒回来一次，只为让「收够了没有」这个判断能及时生效。
+     *
+     * <p>它不是结束判据——结束只看 {@code Patient} 里那个总字节数。这条界的意义是
+     * 「一次 read 最多挡 1 秒」，好让判断有机会跑；数据在流时 read 立刻返回，不产生等待。
+     */
+    private static final int BODY_POLL_MS = 1_000;
 
     /**
      * How long a transfer may go without delivering a byte before it is dropped, when the table
@@ -883,12 +892,34 @@ final class Listener {
         }
 
         String configured = directoryOf(screen);
+        // 接收前补一次 hans 放行规则，但**绝不在这条路径上同步做**。
+        //
+        // 2026-12-02 00:36 的故障就是这里：`HansGuard.ensure` 内部是
+        // `ProcessBuilder("su","-c","ip6tables ...")` + `waitFor()`，而它被同步挡在
+        // `serveWatched` 之前。iPhone 连上后要等我们开口，我们却卡在 su 上（Magisk 授权、
+        // iptables 枚举都可能慢），对端等不到就断——日志正是
+        // `broke after 1895 ms: no byte ever landed`。
+        //
+        // 规则本来就在（服务启动时已写、开机脚本也写），这里只是补写，晚几十毫秒没关系；
+        // 挡住握手则一定失败。所以丢到后台线程，接收路径直接往下走。
+        Thread warm = new Thread(() -> HansGuard.ensure("接收前"), "hans-before-receive");
+        warm.setDaemon(true);
+        warm.start();
         // 一次接收，三个表面：本应用的通知、互传那张卡片、以及页面上的进度。它们说的是同一
         // 件事，所以由同一个对象发出去，而不是各自在自己那一层里再算一遍（见 ReceiveHost）。
+        // 正文总量：iPhone 不发 totalbytes 头（请求头是 chunked、没有长度），真正的数在
+        // /Ask 的 plist 里，由解码侧算出来、经 Meter.landed 送到这里。读侧的 Patient
+        // 拿它决定何时收尾。
+        final java.util.concurrent.atomic.AtomicLong declared =
+                new java.util.concurrent.atomic.AtomicLong(-1);
+        // 解码侧说「正文已经完整」（done >= total）。这是唯一可靠的收尾依据：
+        // iPhone 发完正文不一定发 chunked 的终止块，等它就会卡到读超时。
+        final java.util.concurrent.atomic.AtomicBoolean complete =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
         ReceiveHost.Attempt attempt = ReceiveHost.open(context, peer);
         // 谁在看进度。每条连接一个：进度只画在那条连接自己的邀请上，而同一时刻只有一条连接
         // 拿着卡（见 {@link #card}），所以卡上那个数永远只属于一个人。
-        Meter meter = new Meter(attempt);
+        Meter meter = new Meter(attempt, declared, complete);
         // 库里按路径写文件，而公共目录（Pictures、Movies…）在 targetSdk 37 下只能走媒体库，
         // 所以先落到应用自己的暂存目录，收完再由 Publish 搬进公共目录并挂到媒体库上。
         // 暂存目录只属于这一次连接，finally 里无条件删掉。
@@ -911,7 +942,16 @@ final class Listener {
                     systemName(context),
                     // 包一层只为记下「它什么时候开口、第一句是什么」。见 {@link Spoken}：它不改
                     // 字节、不改时机，只是把读到的抄一份。
-                    new Spoken(new Patient(peer.getInputStream()), Explains.where(peer), System.currentTimeMillis()),
+                    //
+                    // BufferedInputStream 是最里面那层，也是最要紧的一层：Rust 侧解析 chunked
+                    // 的块大小是**逐字节**读的（2026-12-02 00:42 的日志里 `want=1` 就是这个），
+                    // 没有缓冲时每一个字节都要跨一次 JNI 落到 socket 上，系统调用次数按字节计。
+                    // 加 64 KiB 缓冲后，一次 `read(1)` 只是内存里搬一个字节，socket 只在缓冲
+                    // 见底时才碰一次。
+                    new Spoken(
+                            new Patient(new java.io.BufferedInputStream(
+                                    peer.getInputStream(), 64 * 1024), peer, complete),
+                            Explains.where(peer), System.currentTimeMillis(), declared),
                     peer.getOutputStream(),
                     summary -> {
                         // The one moment a serving thread can tell a request from a body: the
@@ -920,7 +960,10 @@ final class Listener {
                         // 这一段的上限是表里的「读取超时」：传一个几百兆的视频时，两次读到数据
                         // 之间的空档可以很长，而这条界只该由拿着手机的人来定。
                         try {
-                            peer.setSoTimeout(QUIET_BODY_MS);
+                            // 正文阶段用 1 秒轮询，而不是一条 60 秒的死线。
+                            // 「读完没有」的判据只有一个：解码侧声明的总字节收够了没有
+                            // （见 Patient）。轮询只是为了让这个判断能及时生效。
+                            peer.setSoTimeout(BODY_POLL_MS);
                         } catch (IOException gone) {
                             // The connection died while the offer was being drawn; the read
                             // that follows reports it, and this bound no longer matters.
@@ -1102,6 +1145,7 @@ final class Listener {
             meter.close();
             // 暂存里的东西只有两种下场：搬进公共目录，或者被删掉。走到这里时两种都已经发生
             // 过了，剩下的是空目录和搬失败的那几份——留着它们只是让 app 的数据目录一直长大。
+            keepStaged(context, staged);
             Publish.discard(staged);
             // 卡片那一侧要收尾，而且它还要从「还没结束的接收」那张表里退出去：一条握手失败的
             // 连接从来没对外说过话，但它在表里占着一个位置，不收回来的话这张表只增不减。
@@ -1229,47 +1273,209 @@ final class Listener {
      * <p>读到的字节原样往后传，只是顺手抄一份：不改长度、不改时机、不提前读。一旦它开始参与，
      * 它就不再是证据，而是另一个可能出错的地方。
      */
-    /** 正文阶段多久没有字节就认为对端说完了；与 nekodrop 的 END_MARKER_WAIT_SECONDS 同值。 */
-    private static final int QUIET_BODY_MS = 500;
-
     /**
-     * 把「读超时」翻成「流结束」的那一层。
+     * 正文读层：结束只看一个判据——**声明的总字节收够了没有**（2026-12-02 13:1x）。
      *
-     * <p>iPhone 发完正文后不一定发 chunked 的 0 长度终止块，也不一定发 cpio 的
-     * {@code TRAILER!!!}，然后它等我们的 200、我们等它的下一个字节——两边互等，只能等超时。
-     * 这里把 {@link java.net.SocketTimeoutException} 变成 {@code -1}，让上面那层解码器看到
-     * 「流结束」并交出已经解出的内容；归档是否完整由 cpio 的结束标记判断，缺了照样报错，
-     * 所以不会发出残缺文件。
+     * <p># 为什么是它
      *
-     * <p>只在正文阶段生效：建连与读请求头用的是更长的那条界，那时超时是真失败。
+     * <p>iPhone 发完正文后**不一定**发 chunked 的 0 长度终止块，它转头等我们的 200；
+     * 我们等它的终止块。两边互等，结果就是「进度 100% 卡住、60 秒后读超时失败」
+     * （2026-12-02 13:06 现场：8.4 MiB 全部到达，之后停了 60 秒，SocketTimeoutException）。
+     *
+     * <p>总字节数是唯一**已经到手**的事实：解码侧算出它（来自 /Ask 的 plist），经
+     * {@code Meter.landed(done, total)} 送到这里，进度条显示的就是这个数。进度到 100%
+     * 的那一刻正文一定完整——那就没有理由再等任何东西。
+     *
+     * <p># 怎么落地
+     *
+     * <p>每读完一块检查一次「够没够」；够了就把读超时压到 {@link #DONE_QUIET_MS}。
+     * 对端若接着发终止块，400 毫秒内读到并吞掉；若没有，400 毫秒后读超时，这里返回
+     * {@code -1} 当作 EOF，上层正常收尾。**这不是等待**——依据是字节数，不是静默时长。
+     *
+     * <p>为什么压超时而不是直接返回 {@code -1}：直接返回会在终止块还在路上时就关连接，
+     * 对端看到 RST（2026-12-02 01:0x 在 Rust 里 break 就是这个后果）。等这 400 毫秒，
+     * 缓冲区是空的，关闭是干净的。
+     *
+     * <p># 没有总字节时
+     *
+     * <p>退回原来的行为：读到对端自己结束，或连续 {@link #DEAD_TRIES} 次空转（约 60 秒
+     * 零字节）才当真失败。这条兜底只处理「对端真的没动静」，**不作为「传完了」的判据**。
      */
+    /**
+     * 调试用：把这次收到的**原始文件**留一份到应用自己的目录里。
+     *
+     * <p>2026-12-02：发回 iPhone 仍显示「一个文件」，而我们这一侧的配对标识、mebx 轨、
+     * `metadata.plist` 全都对。要继续查只能拿**苹果自己发的包**和我们的产物逐 box 对比，
+     * 而暂存目录发布完就被删了。debug 构建下把这一份留下来，`adb pull` 即可。
+     *
+     * <p>release 不做这件事——它会随每次接收复制几十 MB。
+     */
+    private static void keepStaged(Context context, File staged) {
+        if (!BuildConfig.DEBUG || context == null || staged == null || !staged.isDirectory()) {
+            return;
+        }
+        try {
+            File root = new File(context.getExternalFilesDir(null), "last-receive");
+            deleteTree(root);
+            copyTree(staged, root);
+            Log.i(TAG, "调试：原始接收文件已留到 " + root);
+        } catch (Throwable failed) {
+            Log.w(TAG, "调试：留副本失败 " + failed);
+        }
+    }
+
+    private static void deleteTree(File target) {
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteTree(child);
+            }
+        }
+        target.delete();
+    }
+
+    private static void copyTree(File from, File to) throws java.io.IOException {
+        if (from.isDirectory()) {
+            if (!to.isDirectory() && !to.mkdirs()) {
+                throw new java.io.IOException("建不了目录 " + to);
+            }
+            File[] children = from.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    copyTree(child, new File(to, child.getName()));
+                }
+            }
+            return;
+        }
+        java.nio.file.Files.copy(from.toPath(), to.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
     private static final class Patient extends FilterInputStream {
-        Patient(InputStream raw) {
+        /** 收够之后留给「对端可能还会发终止块」的窗口。 */
+        private static final int DONE_QUIET_MS = 400;
+        /** 连续多少次空转才算对端死了（每次 {@link #BODY_POLL_MS}，合计约 60 秒）。 */
+        private static final int DEAD_TRIES = 60;
+
+        private final java.net.Socket socket;
+        /** 解码侧说「正文已经完整」。置位之后，下一次读空就是结束，不必再等。 */
+        private final java.util.concurrent.atomic.AtomicBoolean complete;
+        /** 正文已经过手多少字节。只为吞吐播报与日志，不作为结束依据。 */
+        private long body;
+        private long reportedAt = System.currentTimeMillis();
+        private long reportedBody;
+        private int calls;
+        /** 连续读空了几次；读到任何字节就归零。 */
+        private int quiet;
+
+        Patient(InputStream raw, java.net.Socket socket,
+                java.util.concurrent.atomic.AtomicBoolean complete) {
             super(raw);
+            this.socket = socket;
+            this.complete = complete;
         }
 
         @Override
         public int read() throws IOException {
-            try {
-                return super.read();
-            } catch (SocketTimeoutException quiet) {
-                return -1;
+            for (;;) {
+                try {
+                    int got = super.read();
+                    if (got >= 0) {
+                        body++;
+                        settle();
+                    }
+                    return got;
+                } catch (SocketTimeoutException tick) {
+                    if (done()) {
+                        return -1;
+                    }
+                }
             }
         }
 
         @Override
         public int read(byte[] into, int at, int len) throws IOException {
-            try {
-                return super.read(into, at, len);
-            } catch (SocketTimeoutException quiet) {
-                return -1;
+            for (;;) {
+                try {
+                    int got = super.read(into, at, len);
+                    if (got > 0) {
+                        body += got;
+                        observe(got, len);
+                        settle();
+                    }
+                    return got;
+                } catch (SocketTimeoutException tick) {
+                    if (done()) {
+                        return -1;
+                    }
+                }
             }
+        }
+
+        /** 读到字节：清空空转计数；已经收够就把窗口收紧到 400 毫秒。 */
+        private void settle() {
+            quiet = 0;
+            if (!complete.get()) {
+                return;
+            }
+            try {
+                socket.setSoTimeout(DONE_QUIET_MS);
+            } catch (IOException gone) {
+                // 连接已经没了：下一次读会报出来。
+            }
+        }
+
+        /**
+         * 读超时之后：收工、继续等、还是真失败。
+         *
+         * <p>「收工」只由一个条件触发——解码侧说正文完整。别的超时一律继续等，等够
+         * {@link #DEAD_TRIES} 次才当成对端死了抛出去。
+         *
+         * @throws SocketTimeoutException 对端确实没动静了
+         */
+        private boolean done() throws IOException {
+            if (complete.get()) {
+                Log.i(TAG, "正文已收够声明总量，收尾（已过手 " + body + " B）");
+                return true;
+            }
+            if (++quiet >= DEAD_TRIES) {
+                throw new SocketTimeoutException("正文超过 "
+                        + (DEAD_TRIES * BODY_POLL_MS / 1000) + " 秒没有字节，且没收到声明的总字节");
+            }
+            return false;
+        }
+
+        /**
+         * 每 2 秒播报一次真实吞吐。纯观测，不影响读取。
+         *
+         * <p>`avg` 远小于 `want` 说明数据来得慢（链路）；两者接近而总速率低才是我们在拖。
+         * 2026-12-02 加这条就是为了分清这两种情况。
+         */
+        private void observe(int got, int want) {
+            long now = System.currentTimeMillis();
+            calls++;
+            if (now - reportedAt < 2000) {
+                return;
+            }
+            long span = now - reportedAt;
+            long bytes = body - reportedBody;
+            Log.i(TAG, "正文吞吐：" + (bytes * 1000 / Math.max(1, span)) + " B/s"
+                    + "，reads=" + calls + "，want=" + want + "，avg="
+                    + (calls == 0 ? 0 : bytes / calls) + " B，已收 " + body + " B");
+            reportedAt = now;
+            reportedBody = body;
+            calls = 0;
         }
     }
 
     private static final class Spoken extends FilterInputStream {
-        /** 一行请求最多留这么长，够看到方法、路径和版本。 */
-        private static final int CAP = 120;
+        /**
+         * 请求头最多留这么长。
+         *
+         * <p>原来只要 120 字节（够看到方法、路径、版本）。2026-12-02 起还要从这里解出
+         * {@code totalbytes}——它排在哪一行由对端决定，2 KiB 足够装下一次 `/Upload` 的头。
+         */
+        private static final int CAP = 8192;
 
         private final String who;
         /** 握手完成、交给库的那一刻。等的是「它什么时候开口」，不是「它什么时候连上来」。 */
@@ -1280,10 +1486,16 @@ final class Listener {
         /** 已经说过那一行了。一条连接只说第一次，后续是请求体。 */
         private boolean said;
 
-        Spoken(InputStream raw, String who, long readyAt) {
+        /** 对端声明的正文总量，一边读头一边解，交给 {@link Patient} 决定何时收尾。 */
+        private final java.util.concurrent.atomic.AtomicLong total;
+        private boolean totalSeen;
+
+        Spoken(InputStream raw, String who, long readyAt,
+                java.util.concurrent.atomic.AtomicLong total) {
             super(raw);
             this.who = who;
             this.readyAt = readyAt;
+            this.total = total;
         }
 
         /** 单字节读那条路要用的一个格子，省掉每字节一次分配。 */
@@ -1313,8 +1525,70 @@ final class Listener {
             if (room > 0) {
                 head.write(from, offset, Math.min(length, room));
                 tell();
+                scanTotal();
+                reportMissingTotal();
             }
         }
+
+        /**
+         * 从已经读到的那点字节里解 {@code totalbytes}。
+         *
+         * <p>大小写不敏感（头名不该区分大小写）；解不出来就保持 -1，`Patient` 那边会退回
+         * 「一直读到 EOF」的老做法。只解一次，之后每块数据都不再扫。
+         */
+        private void scanTotal() {
+            if (totalSeen || head.size() == 0) {
+                return;
+            }
+            String text = new String(head.toByteArray(), StandardCharsets.ISO_8859_1);
+            int at = text.toLowerCase(java.util.Locale.ROOT).indexOf("totalbytes:");
+            if (at < 0) {
+                return;
+            }
+            int dig = at + "totalbytes:".length();
+            // HTTP 头的形态是 `Name: value`，冒号后面那个空格是规范的一部分。
+            // 2026-12-02 01:11 的日志里 `总量 -1` 就是漏在这里：字符串直接拿冒号后的
+            // 第一个字符当数字，碰到空格就放弃，于是总量永远解不出来，收够了也只能
+            // 干等 5 秒兜底（那次等了 5.2 秒才收工，用户看到的正是「100% 卡住」）。
+            while (dig < text.length() && (text.charAt(dig) == ' ' || text.charAt(dig) == '\t')) {
+                dig++;
+            }
+            int end = dig;
+            while (end < text.length() && Character.isDigit(text.charAt(end))) {
+                end++;
+            }
+            // 数字后面必须是行尾才算数：可能是跨 read 边界读了一半，宁可等下一块。
+            if (end == dig || (end < text.length() && text.charAt(end) != '\r'
+                    && text.charAt(end) != '\n')) {
+                return;
+            }
+            try {
+                long value = Long.parseLong(text.substring(dig, end));
+                if (value > 0) {
+                    total.set(value);
+                    totalSeen = true;
+                    Log.i(TAG, "请求头里拿到了 totalbytes=" + value);
+                }
+            } catch (NumberFormatException notANumber) {
+                // 头里的值不是数字：当作没声明。
+            }
+        }
+
+        /** 头已经读完却仍没解出总量时，把请求头本身打一次。 */
+        private void reportMissingTotal() {
+            if (totalSeen || reported || head.size() == 0) {
+                return;
+            }
+            String text = new String(head.toByteArray(), StandardCharsets.ISO_8859_1);
+            if (!text.contains("\r\n\r\n") && !text.endsWith("\n\n")) {
+                return;
+            }
+            reported = true;
+            Log.i(TAG, "请求头里没有 totalbytes，原文前 600 字节：\n"
+                    + text.substring(0, Math.min(600, text.length())).replace("\r\n", " | "));
+        }
+
+        private boolean reported;
 
         /** 攒到一整行（或者攒满）就说一句；{@code \r} 与 {@code \n} 都算行尾。 */
         private void tell() {

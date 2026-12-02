@@ -168,7 +168,17 @@ impl<R: Read> Read for Body<'_, R> {
 /// Reads the next chunk-size line. Returns `false` after the terminal chunk.
 fn next_chunk<R: Read>(input: &mut R, state: &mut ChunkState) -> Result<bool, Error> {
     if !read_line(input, &mut state.line)? {
-        return Err(Error::TruncatedChunk);
+        // 对端在 chunk 边界直接关了，没有发 0 长度终止块。
+        //
+        // iPhone 就是这样：正文发完就转头等我们的 200，不等我们读完（2026-12-02 多次现场，
+        // 进度到 100% 之后卡住或直接失败）。走到这一步说明**每个 chunk 都读完整了**，
+        // 正文也就是完整的；再报 TruncatedChunk 会把一次好传输判成失败，而且错误文案
+        // 「chunk data truncated」会把人引向「数据被截断」，实际上一个字节都没少。
+        //
+        // 真正的截断是「chunk 声明了 N 字节、只来了 m < N」，那一条仍走上一层的
+        // `state.remaining` 分支报 TruncatedChunk；归档完不完整另有 cpio 的结束标记把关。
+        state.finished = true;
+        return Ok(false);
     }
     let size = {
         // Chunk extensions (`5;foo=bar`) have never been used by anything, but a peer
