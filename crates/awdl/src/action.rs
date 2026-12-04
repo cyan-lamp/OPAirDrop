@@ -53,8 +53,10 @@ pub const AWDL_VERSION: u8 = 0x34;
 /// Device class 1: a phone. The value an iPhone sends.
 pub const DEVICE_CLASS: u8 = 1;
 
-/// The metric a node claims when it has no reason to claim more.
-pub const INIT_METRIC: u32 = 1024;
+/// The metric a node claims when it has no reason to claim more (AWDL-8 standard = 60,
+/// matching owl / nekodrop / owly-awdl so this node cleanly follows Apple peers as Master
+/// instead of creating a split-brain election against an iPhone's ~513-533 metric).
+pub const INIT_METRIC: u32 = 60;
 
 const TLV_SERVICE_PARAMS: u8 = 6;
 const TLV_SYNC_PARAMS: u8 = 4;
@@ -80,20 +82,28 @@ pub struct NodeInfo {
     pub master_channel: u8,
     /// The master this node follows, or itself when it follows nobody.
     pub master: Mac,
+    /// The peer whose clock this node syncs to (one hop toward `master`, or itself).
+    pub sync_source: Mac,
     /// Distance from the master, in hops. Zero when this node is the master.
     pub height: u8,
     /// The metric the master announced.
     pub master_metric: u32,
+    /// The election counter the master announced (echoed in Election V2).
+    pub master_counter: u32,
     /// The metric this node claims for itself.
     pub self_metric: u32,
+    /// Whether to set Wi-Fi 6 HE80 bit (`ext_flags |= 0x0100`) in Data Path State TLV 12.
+    /// Must only be enabled when the underlying radio vdev actually runs at 80 MHz;
+    /// advertising HE80 on a 20 MHz vdev causes newer Wi-Fi 6/7 iPhones to probe 80 MHz
+    /// PPDUs that a 20 MHz receiver cannot decode.
+    pub he80: bool,
 }
 
 impl NodeInfo {
     /// A node that is its own master on `channel`.
     ///
-    /// Height zero and metric `INIT_METRIC` is what an isolated node says, and it is what
-    /// makes the election unambiguous: a peer that hears it either accepts it as master
-    /// or answers with a better metric, and both outcomes leave a working link.
+    /// Height zero and metric `INIT_METRIC` (60) is what an isolated node says, and it
+    /// yields cleanly to any Apple peer (iPhone ~513-533, Mac ~510-1280) per AWDL-8/9.
     pub fn master_of(addr: Mac, name: impl Into<String>, channel: u8) -> Self {
         NodeInfo {
             addr,
@@ -101,26 +111,19 @@ impl NodeInfo {
             channel,
             master_channel: channel,
             master: addr,
+            sync_source: addr,
             height: 0,
             master_metric: INIT_METRIC,
+            master_counter: 0,
             self_metric: INIT_METRIC,
+            he80: false,
         }
     }
 
     /// AWDL-9's ordering, applied to the rank a peer announced.
     ///
     /// Metric first and the higher one wins; a tie falls to the shorter path to the
-    /// root, then to the higher master address. The counter AWDL-9 compares between the
-    /// metric and the height is left out on purpose: it only decides a tie at equal
-    /// metric, and two nodes advertising the same metric are already in the regime where
-    /// the answer changes with the next frame, so waiting one frame is cheaper than
-    /// carrying a number nothing here would keep in step.
-    ///
-    /// This is the same comparison the peer runs on its own side, which is why it is the
-    /// one that decides whether copying the peer's master is a statement or a lie. At
-    /// [`INIT_METRIC`] this node outranks an iPhone (513), so it keeps naming itself —
-    /// and a node that followed anyway would be advertising a follower's frame with a
-    /// winner's rank, which no peer can reconcile.
+    /// root, then to the higher master address.
     pub fn outranks(&self, theirs: &Election) -> bool {
         if self.self_metric != theirs.master_metric {
             return self.self_metric > theirs.master_metric;
@@ -139,10 +142,28 @@ impl NodeInfo {
     /// `hops` is the peer's height plus one: we are one step further from the root than
     /// the node that told us about it. Only the election moves — the channel this node
     /// announces stays its own, because the radio here never leaves it.
-    pub fn follow(&mut self, master: Mac, hops: u8, master_metric: u32) {
+    pub fn follow(
+        &mut self,
+        master: Mac,
+        sync_source: Mac,
+        hops: u8,
+        master_metric: u32,
+        master_counter: u32,
+    ) {
         self.master = master;
+        self.sync_source = sync_source;
         self.height = hops;
         self.master_metric = master_metric;
+        self.master_counter = master_counter;
+    }
+
+    /// Return this node to being its own master when the followed peer departs.
+    pub fn reset_master(&mut self) {
+        self.master = self.addr;
+        self.sync_source = self.addr;
+        self.height = 0;
+        self.master_metric = self.self_metric;
+        self.master_counter = 0;
     }
 }
 
@@ -310,8 +331,8 @@ fn channel_sequence(out: &mut Vec<u8>, schedule: &Schedule) {
 fn election_v2(out: &mut Vec<u8>, node: &NodeInfo) {
     tlv(out, TLV_ELECTION_V2, |v| {
         v.extend_from_slice(node.master.as_slice());
-        v.extend_from_slice(node.master.as_slice()); // sync source
-        v.extend_from_slice(&0u32.to_le_bytes()); // master counter
+        v.extend_from_slice(node.sync_source.as_slice()); // sync source
+        v.extend_from_slice(&node.master_counter.to_le_bytes()); // master counter
         v.extend_from_slice(&u32::from(node.height).to_le_bytes());
         v.extend_from_slice(&node.master_metric.to_le_bytes());
         v.extend_from_slice(&node.self_metric.to_le_bytes());
@@ -438,7 +459,9 @@ fn arpa(out: &mut Vec<u8>, name: &str) {
 }
 
 /// Legacy's flags, the country code `X0`, the social channel served, the address,
-/// and ext_flags (0x0100 = Wi-Fi 6 HE80 capability when flags bit 0x8000 is set).
+/// and ext_flags (0x0100 = Wi-Fi 6 HE80 capability when `node.he80` is enabled on an
+/// 80 MHz radio; 0x0000 on a 20 MHz radio so Wi-Fi 6/7 peers do not probe undecodable
+/// 80 MHz HE PPDUs).
 fn data_path_state(out: &mut Vec<u8>, node: &NodeInfo) {
     tlv(out, TLV_DATA_PATH_STATE, |v| {
         v.extend_from_slice(&0x8f24u16.to_le_bytes());
@@ -450,9 +473,8 @@ fn data_path_state(out: &mut Vec<u8>, node: &NodeInfo) {
         };
         v.extend_from_slice(&social.to_le_bytes());
         v.extend_from_slice(node.addr.as_slice());
-        // ext_flags |= 0x0100 (byte 14 bit 0): advertises Wi-Fi 6 HE80 in AWDL TLV 12
-        // (same bit used by nekodrop / YiHoooong/owly #65).
-        v.extend_from_slice(&0x0100u16.to_le_bytes());
+        let ext_flags: u16 = if node.he80 { 0x0100 } else { 0x0000 };
+        v.extend_from_slice(&ext_flags.to_le_bytes());
     });
 }
 
@@ -605,6 +627,8 @@ pub struct Election {
     pub master: Mac,
     /// The metric that master announced.
     pub master_metric: u32,
+    /// The election counter that master announced (from Election V2, or 0 for V1).
+    pub master_counter: u32,
     /// The sender's distance from the master, in hops.
     pub height: u8,
 }
@@ -623,6 +647,12 @@ pub fn election_of(frame: &[u8]) -> Option<Election> {
         if v2.body.len() >= 24 {
             return Some(Election {
                 master: Mac::from_slice(&v2.body[..6])?,
+                master_counter: u32::from_le_bytes([
+                    v2.body[12],
+                    v2.body[13],
+                    v2.body[14],
+                    v2.body[15],
+                ]),
                 height: u8::try_from(u32::from_le_bytes([
                     v2.body[16],
                     v2.body[17],
@@ -646,6 +676,7 @@ pub fn election_of(frame: &[u8]) -> Option<Election> {
     }
     Some(Election {
         master: Mac::from_slice(&v1.body[5..11])?,
+        master_counter: 0,
         height: v1.body[3],
         master_metric: u32::from_le_bytes([v1.body[11], v1.body[12], v1.body[13], v1.body[14]]),
     })
@@ -775,10 +806,20 @@ mod tests {
         assert!(dp.body.len() >= 15);
         let dp_flags = u16::from_le_bytes([dp.body[0], dp.body[1]]);
         assert_ne!(dp_flags & 0x8000, 0, "ext_flags present bit");
-        assert_ne!(
+        assert_eq!(
             dp.body[14] & 0x01,
             0,
-            "TLV 12 ext_flags |= 0x0100 advertises Wi-Fi 6 HE80"
+            "narrow 20 MHz default keeps TLV 12 HE80 ext_flags off"
+        );
+
+        let mut wide = node();
+        wide.he80 = true;
+        let wide_frame = presence(&wide, &s, 0, 1, true, 36);
+        let wide_dp = subframe(&wide_frame, "path").expect("a Data Path State TLV");
+        assert_ne!(
+            wide_dp.body[14] & 0x01,
+            0,
+            "TLV 12 ext_flags |= 0x0100 advertises Wi-Fi 6 HE80 when enabled"
         );
     }
 
@@ -945,40 +986,72 @@ mod tests {
     fn a_follower_is_one_hop_further_from_the_root() {
         let mut me = node();
         let root = Mac::parse("02:00:00:00:00:99").expect("valid");
-        me.follow(root, 1, 1280);
+        let sync = Mac::parse("02:00:00:00:00:88").expect("valid");
+        me.follow(root, sync, 1, 533, 50976);
 
         assert_eq!(me.master, root);
+        assert_eq!(me.sync_source, sync);
         assert_eq!(me.height, 1);
-        assert_eq!(me.master_metric, 1280);
+        assert_eq!(me.master_metric, 533);
+        assert_eq!(me.master_counter, 50976);
         assert_eq!(
             me.master_channel, 149,
             "the radio does not move with the election"
         );
+
+        let s = Schedule::anchored(0, 149);
+        let frame = presence(&me, &s, 0, 1, false, 36);
+        let read = election_of(&frame).expect("an election");
+        assert_eq!(read.master, root);
+        assert_eq!(read.master_metric, 533);
+        assert_eq!(read.master_counter, 50976);
+        assert_eq!(read.height, 1);
+
+        me.reset_master();
+        assert_eq!(me.master, me.addr);
+        assert_eq!(me.sync_source, me.addr);
+        assert_eq!(me.height, 0);
+        assert_eq!(me.master_metric, INIT_METRIC);
+        assert_eq!(me.master_counter, 0);
     }
 
     #[test]
     fn rank_decides_who_follows_whom() {
         let me = node();
-        let iphone = Election {
+        let weak = Election {
             master: me.addr,
-            master_metric: 513,
+            master_metric: 30,
+            master_counter: 0,
             height: 0,
         };
         assert!(
-            me.outranks(&iphone),
-            "1024 beats the 513 a live iPhone announces"
+            me.outranks(&weak),
+            "INIT_METRIC (60) beats a weaker peer (30)"
+        );
+
+        let iphone = Election {
+            master: me.addr,
+            master_metric: 513,
+            master_counter: 50976,
+            height: 0,
+        };
+        assert!(
+            !me.outranks(&iphone),
+            "AWDL-8 INIT_METRIC (60) yields cleanly to an iPhone (513)"
         );
 
         let laptop = Election {
             master: me.addr,
             master_metric: 1280,
+            master_counter: 0,
             height: 0,
         };
-        assert!(!me.outranks(&laptop), "and loses to a laptop's 1280");
+        assert!(!me.outranks(&laptop), "and yields to a laptop's 1280");
 
         let same_metric_shallower = Election {
             master: me.addr,
             master_metric: INIT_METRIC,
+            master_counter: 0,
             height: 0,
         };
         assert!(
@@ -989,6 +1062,7 @@ mod tests {
         let same_metric_deeper = Election {
             master: me.addr,
             master_metric: INIT_METRIC,
+            master_counter: 0,
             height: 2,
         };
         assert!(me.outranks(&same_metric_deeper), "the shorter path wins");
@@ -996,6 +1070,7 @@ mod tests {
         let names_us_higher = Election {
             master: Mac::parse("ff:00:00:00:00:01").expect("valid"),
             master_metric: INIT_METRIC,
+            master_counter: 0,
             height: 0,
         };
         assert!(

@@ -161,44 +161,26 @@ AWDL_IF=wonder0
 # *VHT* A-MSDU ceiling -- an HT vdev cannot carry it. So they follow the same
 # `$STATE/wide` switch the join and `passthru_ht` follow, and the narrow profile
 # stays byte-identical to the 3.24 MB/s baseline it was measured on.
-if [ -f "$STATE/wide" ]; then
-    # Wide: 80 MHz join, VHT preamble, VHT A-MSDU ceiling.
-    AWDL_PHY_DEF=3
-    AWDL_MCS_DEF=9
-    # Overridable because the two numbers are a *build* property, not a profile
-    # one: `passthru_awdl_amsdu_bytes` is range-checked by the module itself and
-    # its ceiling is `OPAIRSHARE_AMSDU_BYTES_MAX`. The overlay source raised that
-    # to 11454, but the shipped bytes in `kernel/*.ko.gz.bak` still carry
-    # the 7935 HT ceiling, and passing 11454 to them fails `insmod` outright
-    # (`failed to load …: Invalid argument`, rc=12 at `driver-swap`).
-    # So a wide-join test on shipped bytes must pin these two to the values the
-    # module accepts: `AMSDU_MAX=5 AMSDU_BYTES=7935 … awdl-stack.sh boot`.
+# Wide (EHT80 / 80 MHz) is the default profile unless `$STATE/narrow` exists or
+# `WIDE=0` is explicitly requested: `passthru_ht=0 passthru_chan_11ac=1` brings
+# up `chanmode 26 (11BE_EHT80), center_chan 5775, tx_ss=2, rx_ss=2`, while
+# keeping discovery TX conservative (HT20 1SS MCS7) until `ratewatch` widens to
+# VHT80 2SS MCS9 once data moves.
+#
+# CRITICAL: `AWDL_PHY_DEF` MUST stay `2` (HT) even in the wide profile --
+# passing `passthru_awdl_phy=3` on an 80 MHz vdev triggers firmware hang
+# (`mhi cause=7003`) and phone reboot. `AWDL_PHY=2 AWDL_MCS=7` is proven stable
+# on the EHT80 vdev while `wonder-ven rate` drives VHT80 during transfer.
+WIDE_PROFILE=1
+if [ -f "$STATE/narrow" ] || [ "${WIDE:-1}" = 0 ]; then
+    WIDE_PROFILE=0
+fi
+if [ "$WIDE_PROFILE" = 1 ]; then
+    # Wide: 80 MHz EHT80 join, safe HT data-bridge preamble, VHT A-MSDU ceiling.
+    AWDL_PHY_DEF=2
+    AWDL_MCS_DEF=7
     AMSDU_MAX=${AMSDU_MAX:-8}
     AMSDU_BYTES=${AMSDU_BYTES:-11454}
-    # The vdev's FIXED TX RATE stays HT20 / 1 SS / MCS7 in the wide profile too,
-    # and that is not an oversight -- it is the only shape a peer in its
-    # non-transfer state can decode.
-    #
-    # 2026-11-22 05:30 measured the alternative. With this line at 2/2/1/2/9
-    # (VHT80 / 2 SS / MCS9) the two phones stopped seeing each other entirely:
-    # the daemon logged rx=0p/0B while `psf`, `peer_map` and `other` kept
-    # climbing, i.e. the receive path still heard the iPhone's presence frames
-    # but the iPhone could not decode a single one of ours. Its slot map at that
-    # moment was 8 slots on 149 and 1 on 6 -- the non-transfer shape -- and a
-    # receiver holding 20 MHz cannot demodulate an 80 MHz PPDU.
-    #
-    # This also explains why the 4.25 MB/s baseline ever worked: `wonder-ven feed`
-    # hardcoded 1/0/1/1/7 and nothing overrode it, so `wmi_vdev_param_chwidth`
-    # quietly clamped the "80 MHz" vdev back to 20 MHz at start-up. That bug was
-    # load bearing. Fixing it without this line is what made us disappear.
-    #
-    # So the width has to be re-introduced the way AWDL itself does it: stay at
-    # 20 MHz while discovering, widen once the peer enters its transfer state
-    # (slot map ~15x149 + 1x6). Until that two-phase switch exists in the driver,
-    # the wide profile buys only the A-MSDU ceiling, not the radio width.
-    #
-    # Override per-run to retest a wider rate: `VEN_PRE=2 VEN_BW=2 VEN_NSS=2
-    # VEN_MCS=9 tools/awdl-stack.sh boot`.
     VEN_PRE_DEF=1; VEN_BW_DEF=0; VEN_GI_DEF=1; VEN_NSS_DEF=1; VEN_MCS_DEF=7
 else
     # Narrow: HT20 join, HT preamble, HT A-MSDU ceiling.
@@ -671,7 +653,7 @@ load_stack() {
     # wlan_hdd_wondertap.c), so the bring-up above stays 11be.
     WIDE_CHAN_PARAM=0
     HT_PARAM=1
-    if [ -f "$STATE/wide" ]; then
+    if [ "$WIDE_PROFILE" = 1 ]; then
         WIDE_CHAN_PARAM=1
         HT_PARAM=0
     fi
@@ -1111,7 +1093,7 @@ link_up() {
     # What this buys, measured on the same date: the vdev starts as
     # `chanmode 10 (VHT80), center_chan 5775, Tx SS 2` instead of
     # `chanmode 5 (HT20)` with the wide centre silently dropped.
-    if [ -f "$STATE/wide" ]; then
+    if [ "$WIDE_PROFILE" = 1 ]; then
         "$BASE/wonder-ven" "$AWDL_IF" freq "$freq" 2 >/dev/null \
             || { say 'wide: freq 80 refused'; return 1; }
         say 'wide: cached 80 MHz before first up'
@@ -1207,7 +1189,7 @@ link_up() {
         # of the beacons' HT/VHT IEs. HT20 was the only option while the vdev
         # was HT; in the wide profile the join asks for 80 MHz so the two agree.
         JOIN_WIDTH=HT20
-        [ -f "$STATE/wide" ] && JOIN_WIDTH=80MHz
+        [ "$WIDE_PROFILE" = 1 ] && JOIN_WIDTH=80MHz
         iw dev "$AWDL_IF" ibss join "$AWDL_SSID" "$freq" "$JOIN_WIDTH" fixed-freq "$AWDL_BSSID" 2>/dev/null \
             || say 'ibss join failed'
         wait_carrier "$AWDL_IF" || say 'carrier still down after 10s'
@@ -1491,6 +1473,7 @@ start_daemon() {
     command -v setsid >/dev/null 2>&1 && launcher=setsid
     (
         if [ -n "$BOOT_NAME_ARG" ]; then set -- --name "$BOOT_NAME_ARG"; else set --; fi
+        if [ "$WIDE_PROFILE" = 1 ]; then set -- "$@" --he80; fi
         exec $launcher "$BASE/awdld" --uid "$uid" "$@" --burst 4 --ctl "$(app_dir)"
     ) > "$STATE/awdld.log" 2>&1 &
 

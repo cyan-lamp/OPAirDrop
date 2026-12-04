@@ -145,6 +145,9 @@ mod device {
         /// Only here to make the two runs of an A/B differ in nothing else. Not a
         /// deployment switch: the default is what fixes the ack latency.
         no_live: bool,
+        /// Advertise Wi-Fi 6 HE80 capability (`ext_flags |= 0x0100`) in AWDL TLV 12.
+        /// Only pass when the underlying radio vdev runs at 80 MHz (`state/wide`).
+        he80: bool,
         quiet: bool,
     }
 
@@ -161,6 +164,7 @@ mod device {
                 burst: None,
                 ctl: None,
                 no_live: false,
+                he80: false,
                 quiet: false,
             }
         }
@@ -177,7 +181,7 @@ mod device {
             Ok(args) => args,
             Err(err) => {
                 eprintln!("awdld: {err}");
-                eprintln!("usage: awdld [--iface NAME] [--tun NAME] [--name HOST] [--channel N] [--rate N] [--uid N] [--burst N] [--ctl DIR] [--no-live] [--quiet]");
+                eprintln!("usage: awdld [--iface NAME] [--tun NAME] [--name HOST] [--channel N] [--rate N] [--uid N] [--burst N] [--ctl DIR] [--no-live] [--he80] [--quiet]");
                 return Err(2);
             }
         };
@@ -273,7 +277,8 @@ mod device {
             );
         }
 
-        let node = NodeInfo::master_of(mac, args.name.clone(), args.channel);
+        let mut node = NodeInfo::master_of(mac, args.name.clone(), args.channel);
+        node.he80 = args.he80;
         let start = now_us();
         let mut link = Link::new(radio, tun, node, start, args.rate);
         if let Some(copies) = args.burst {
@@ -295,7 +300,11 @@ mod device {
         }
         // Printed unconditionally, unlike BURST: a log that does not say which arm of the
         // A/B it came from is a log that cannot be compared against the other arm.
-        println!("LIVE override={}", if args.no_live { "off" } else { "on" });
+        println!(
+            "LIVE override={} he80={}",
+            if args.no_live { "off" } else { "on" },
+            if args.he80 { "on" } else { "off" }
+        );
         let _ = io::stdout().flush();
 
         let radio_fd: RawFd = link.radio().as_raw_fd();
@@ -594,6 +603,7 @@ mod device {
                 }
                 "--quiet" => args.quiet = true,
                 "--no-live" => args.no_live = true,
+                "--he80" => args.he80 = true,
                 "--ctl" => args.ctl = Some(it.next().ok_or("--ctl needs a value")?),
                 "--burst" => {
                     args.burst = Some(
