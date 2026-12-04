@@ -598,10 +598,7 @@ impl Plan {
 fn describe(paths: &[PathBuf]) -> Result<Plan, Failure> {
     // 入口先留一行：`OPAirDropLive` 一条都没有时，至少能分清「没走到这里」和「走了但
     // 没进实况分支」——2026-12-02 排查「iPhone 收到一个文件」时，缺的就是这个区分。
-    crate::debug_log(
-        "OPAirDropLive",
-        &format!("plan {} path(s)", paths.len()),
-    );
+    crate::debug_log("OPAirDropLive", &format!("plan {} path(s)", paths.len()));
     let mut plan = Plan {
         offered: Vec::with_capacity(paths.len()),
         members: Vec::with_capacity(paths.len()),
@@ -1537,4 +1534,3 @@ fn keep_last_send(live: &livephoto::LivePhoto) {
         let _ = std::fs::write(root.join("metadata.plist"), plist.as_bytes());
     }
 }
-

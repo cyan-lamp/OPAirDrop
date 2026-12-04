@@ -170,17 +170,25 @@ final class HansGuard {
                 + " ip6tables -t filter -D OUTPUT -m owner --uid-owner " + uid
                 + " -j RETURN 2>/dev/null; true";
         try {
-            java.lang.Process process = new ProcessBuilder("su", "-c", target).start();
-            BufferedReader out = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
+            java.lang.Process process = new ProcessBuilder("su", "-c", target)
+                    .redirectErrorStream(true)
+                    .start();
             String verdict = null;
-            while ((line = out.readLine()) != null) {
-                if (line.startsWith("PRESENT") || line.startsWith("INSERTED")
-                        || line.equals("FAILED")) {
-                    verdict = line;
+            try (BufferedReader out = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = out.readLine()) != null) {
+                    if (line.startsWith("PRESENT") || line.startsWith("INSERTED")
+                            || line.equals("FAILED")) {
+                        verdict = line;
+                    }
                 }
             }
-            process.waitFor();
+            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                Log.i(TAG, "hans guard: su 超时（" + why + "）");
+                return false;
+            }
             process.destroy();
             if (app != null) {
                 app.getSharedPreferences(PREFS, 0).edit().putInt(KEY_UID, uid).apply();

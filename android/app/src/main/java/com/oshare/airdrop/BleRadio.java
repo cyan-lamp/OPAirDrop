@@ -204,6 +204,14 @@ final class BleRadio {
 
                     @Override
                     public void onStartFailure(int errorCode) {
+                        if (errorCode != AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
+                            synchronized (LOCK) {
+                                if (listener == this) {
+                                    advertiser = null;
+                                    listener = null;
+                                }
+                            }
+                        }
                         settle(errorCode);
                     }
                 };

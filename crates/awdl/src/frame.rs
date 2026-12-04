@@ -283,12 +283,101 @@ pub fn ipv6_at(frame: &[u8]) -> Option<usize> {
 /// arrive is passed on: the kernel's checksum rejects it more precisely than a length test
 /// here could.
 pub fn ipv6_total(frame: &[u8], ip: usize) -> usize {
-    if frame.len() - ip < 40 {
+    if frame.len().saturating_sub(ip) < 40 {
         return 0;
     }
     let payload_len = u16::from_be_bytes([frame[ip + 4], frame[ip + 5]]) as usize;
     let total = 40 + payload_len;
     total.min(frame.len() - ip)
+}
+
+/// A single IPv6 packet unpacked from an 802.11 A-MSDU subframe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmsduSubframe<'a> {
+    /// Source MAC from the A-MSDU subframe header.
+    pub src: Mac,
+    /// Destination MAC from the A-MSDU subframe header.
+    pub dst: Mac,
+    /// The IPv6 packet carried inside this subframe.
+    pub packet: &'a [u8],
+}
+
+/// Unpacks an incoming 802.11 QoS A-MSDU data frame (`qos & 0x0080 != 0`) into its
+/// constituent AWDL IPv6 subframes, invoking `visit` for each valid IPv6 subframe.
+///
+/// Returns `Some((outer_src, count))` if `frame` is a QoS A-MSDU data frame (even when
+/// `count == 0` because subframes carried non-IPv6 traffic), or `None` if `frame` is not
+/// an A-MSDU data frame.
+pub fn visit_amsdu_ipv6<'a>(
+    frame: &'a [u8],
+    mut visit: impl FnMut(AmsduSubframe<'a>),
+) -> Option<(Mac, usize)> {
+    if frame.len() < 4 {
+        return None;
+    }
+    let radiotap_len = u16::from_le_bytes([frame[2], frame[3]]) as usize;
+    if radiotap_len < 4 || radiotap_len > frame.len() || frame.len() - radiotap_len < 26 {
+        return None;
+    }
+    let o = radiotap_len;
+    let fc = u16::from_le_bytes([frame[o], frame[o + 1]]);
+    if (fc >> 2) & 0x3 != 2 {
+        return None;
+    }
+    let subtype = (fc >> 4) & 0xf;
+    if subtype & 0x8 == 0 {
+        return None;
+    }
+    let qos = u16::from_le_bytes([frame[o + 24], frame[o + 25]]);
+    if qos & 0x0080 == 0 {
+        return None;
+    }
+    let outer_src = Mac::from_slice(&frame[o + 10..])?;
+    let mut rest = &frame[o + 26..];
+    let mut count = 0usize;
+    const MAX_SUBFRAMES: usize = 16;
+    while rest.len() >= 14 && count < MAX_SUBFRAMES {
+        let Some(dst) = Mac::from_slice(&rest[0..6]) else {
+            break;
+        };
+        let Some(src) = Mac::from_slice(&rest[6..12]) else {
+            break;
+        };
+        let len = u16::from_be_bytes([rest[12], rest[13]]) as usize;
+        if len < 16 || 14 + len > rest.len() {
+            break;
+        }
+        let body = &rest[14..14 + len];
+        if body.len() >= 16 + 40
+            && body[0] == 0xaa
+            && body[1] == 0xaa
+            && body[3..6] == LLC_SNAP[3..6]
+            && u16::from_le_bytes([body[8], body[9]]) == DATA_HEAD
+            && u16::from_be_bytes([body[14], body[15]]) == ETHERTYPE_IPV6
+            && body[16] >> 4 == 6
+        {
+            let total = ipv6_total(body, 16);
+            if total >= 40 {
+                visit(AmsduSubframe {
+                    src,
+                    dst,
+                    packet: &body[16..16 + total],
+                });
+                count += 1;
+            }
+        }
+        let sub_total = 14 + len;
+        rest = &rest[sub_total..];
+        if rest.len() < 14 {
+            break;
+        }
+        let pad = (4 - (sub_total % 4)) % 4;
+        if rest.len() < pad {
+            break;
+        }
+        rest = &rest[pad..];
+    }
+    Some((outer_src, count))
 }
 
 /// Read a received frame, or `None` when it is not something this layer forwards.
@@ -567,5 +656,50 @@ mod tests {
         // configured channel here would defeat the point of the measurement.
         let frame = radiotap(36);
         assert_eq!(phy_mhz(&frame), None);
+    }
+
+    #[test]
+    fn amsdu_unpacks_multiple_ipv6_subframes_with_padding() {
+        let src = mac("ee:aa:d3:d0:cb:f1");
+        let dst = mac("2a:d8:dc:5d:8c:5a");
+        // Choose odd length (45 bytes) so 14 + 16 + 45 = 75 -> needs 1 byte of 4-byte padding.
+        let p1 = ipv6_stub(45);
+        let p2 = ipv6_stub(60);
+
+        let mut frame = radiotap(36).to_vec();
+        frame.extend_from_slice(&FC_QOS_DATA.to_le_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(dst.as_slice());
+        frame.extend_from_slice(src.as_slice());
+        frame.extend_from_slice(Mac::AWDL_BSSID.as_slice());
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        // QoS control with A-MSDU present bit (0x0080).
+        frame.extend_from_slice(&0x0080u16.to_le_bytes());
+
+        for (idx, pkt) in [p1.as_slice(), p2.as_slice()].iter().enumerate() {
+            let sub_len = (16 + pkt.len()) as u16;
+            frame.extend_from_slice(dst.as_slice());
+            frame.extend_from_slice(src.as_slice());
+            frame.extend_from_slice(&sub_len.to_be_bytes());
+            frame.extend_from_slice(&LLC_SNAP);
+            frame.extend_from_slice(&DATA_HEAD.to_le_bytes());
+            frame.extend_from_slice(&(idx as u16).to_le_bytes());
+            frame.extend_from_slice(&[0, 0]);
+            frame.extend_from_slice(&ETHERTYPE_IPV6.to_be_bytes());
+            frame.extend_from_slice(pkt);
+            if idx == 0 {
+                let pad = (4 - ((14 + sub_len as usize) % 4)) % 4;
+                frame.extend(std::iter::repeat(0u8).take(pad));
+            }
+        }
+
+        let mut got = Vec::new();
+        let res = visit_amsdu_ipv6(&frame, |sub| {
+            assert_eq!(sub.src, src);
+            assert_eq!(sub.dst, dst);
+            got.push(sub.packet.to_vec());
+        });
+        assert_eq!(res, Some((src, 2)));
+        assert_eq!(got, vec![p1, p2]);
     }
 }

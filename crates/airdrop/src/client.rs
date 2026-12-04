@@ -152,6 +152,7 @@ impl<S: Read + Write> Client<S> {
         self.stream
             .write_all(&request.to_bytes(&body))
             .map_err(Error::Io)?;
+        self.stream.flush().map_err(Error::Io)?;
         let answer = self.read_answer()?;
         if !answer.ok() {
             return Err(refused(PATH_DISCOVER, &answer));
@@ -181,6 +182,7 @@ impl<S: Read + Write> Client<S> {
         self.stream
             .write_all(&request.to_bytes(&body))
             .map_err(Error::Io)?;
+        self.stream.flush().map_err(Error::Io)?;
         let answer = self.read_answer()?;
         if !answer.ok() {
             return Err(refused(PATH_ASK, &answer));
@@ -319,10 +321,18 @@ impl<S: Read + Write> Client<S> {
     /// is waiting for a final answer; a reader that swallowed them would leave the peer's
     /// `100` indistinguishable from a missing one for anyone who wanted to look.
     fn read_answer(&mut self) -> Result<Response, Error> {
+        const MAX_INFORMATIONAL: usize = 8;
         let limit = self.limit;
+        let mut informational = 0;
         loop {
             let answer = Response::read(&mut self.stream, limit).map_err(Error::Http)?;
             if answer.is_informational() {
+                informational += 1;
+                if informational > MAX_INFORMATIONAL {
+                    return Err(Error::Http(opairdrop_http::Error::BadStatusLine(
+                        "too many 1xx informational responses".to_string(),
+                    )));
+                }
                 continue;
             }
             if !answer.keeps_alive() {

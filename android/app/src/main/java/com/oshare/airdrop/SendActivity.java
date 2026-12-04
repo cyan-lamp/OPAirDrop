@@ -417,6 +417,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 在 {@code onDestroy} 里延时——传输可能还要跑几分钟，一个恒为真的布尔比一条定时器诚实。
      */
     private volatile boolean pageGone;
+    private volatile boolean started;
 
     /**
      * 卡片上那个「取消」落回这里。
@@ -642,6 +643,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
         if (preview()) {
             return;
         }
@@ -667,21 +669,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
                 != PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-                != PackageManager.PERMISSION_GRANTED
-                // 扫描是「对方隔空投送现在开着吗」的唯一事件驱动判据（见 BleScanProbe）。
-                // 它不在旧的“附近的设备”授权里，必须一起申请——Android 13+ 把 SCAN 单列。
-                || checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{
                     Manifest.permission.BLUETOOTH_ADVERTISE,
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_SCAN}, ASK_BLE);
+                    Manifest.permission.BLUETOOTH_CONNECT}, ASK_BLE);
             return;
         }
         say(Native.bleAdvertise(this));
-        // 判据验证用（2026-11-27）：同时扫一下对端的 BLE nearby-info 广播——它是「对方隔空投送
-        // 现在开着吗」唯一事件驱动的信号。这一步只打日志，不改任何显示逻辑。
-        BleScanProbe.start(this);
     }
 
     @Override
@@ -747,6 +741,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     @Override
     protected void onStop() {
         super.onStop();
+        started = false;
         // 这一页要走了，别再为一个已经没人看的格子排重算。
         if (stage != null) {
             stage.removeCallbacks(settleDue);
@@ -755,9 +750,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             peers.stop();
             peers = null;
         }
-        // 人离开了这一页，就别再叫对端起床：广播一直在，iPhone 会一直把 AWDL 和 AirDrop
-        // 服务供着，那是白花的电，也不是我们的功能。
-        Native.bleStop();
+        // 人离开了这一页，就别再叫对端起床：但若接收服务仍在运行，BLE 广播由接收侧
+        // 共享使用，不得在此误关（否则接收端再也叫不醒 iPhone）。
+        if (!ReceiveService.running()) {
+            Native.bleStop();
+        }
     }
 
     /**
@@ -991,6 +988,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     @Override
     public void onPeers(List<Peers.Peer> peers, String problem) {
+        if (!started || pageGone || isFinishing()) {
+            return;
+        }
         reachable = peers;
         searching = problem != null ? problem : "正在搜索附近设备……";
         long now = System.currentTimeMillis();
@@ -1008,6 +1008,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private void armSettle(long now) {
         stage.removeCallbacks(settleDue);
+        if (!started || pageGone || isFinishing()) {
+            return;
+        }
         long due = Long.MAX_VALUE;
         for (Peers.Peer peer : reachable) {
             if (!peer.connectable() || known(peer) != null) {

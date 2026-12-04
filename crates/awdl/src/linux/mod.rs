@@ -18,6 +18,35 @@ mod tun;
 pub use packet::RawSocket;
 pub use tun::TunDevice;
 
+/// Stack-allocated `poll` for a fixed number of descriptors (avoids per-loop heap allocs).
+pub fn poll_fixed<const N: usize>(fds: [RawFd; N], timeout_ms: i32) -> io::Result<[bool; N]> {
+    let mut pollfds = [libc::pollfd {
+        fd: -1,
+        events: libc::POLLIN,
+        revents: 0,
+    }; N];
+    for (slot, &fd) in pollfds.iter_mut().zip(fds.iter()) {
+        slot.fd = fd;
+    }
+    // SAFETY: `pollfds` is a valid, initialised array of `pollfd` of length `N`.
+    let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), N as libc::nfds_t, timeout_ms) };
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            return Ok([false; N]);
+        }
+        return Err(err);
+    }
+    let mut ready = [false; N];
+    if rc == 0 {
+        return Ok(ready);
+    }
+    for (flag, p) in ready.iter_mut().zip(pollfds.iter()) {
+        *flag = p.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
+    }
+    Ok(ready)
+}
+
 /// Wait up to `timeout_ms` for any of `fds` to become readable.
 ///
 /// Returns one flag per descriptor in the same order. A descriptor that hung up reports

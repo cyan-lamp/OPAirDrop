@@ -155,7 +155,11 @@ impl<'a> Record<'a> {
     pub fn target(&self) -> Result<String, Error> {
         self.require_length(7)?;
         let mut cursor = self.offset + 6;
-        read_name(self.data, &mut cursor)
+        let name = read_name(self.data, &mut cursor)?;
+        if cursor > self.offset + self.length {
+            return Err(Error::NameOverrun);
+        }
+        Ok(name)
     }
 
     /// The port of an SRV record.
@@ -505,6 +509,9 @@ pub fn read_name(data: &[u8], cursor: &mut usize) -> Result<String, Error> {
     let mut at = *cursor;
     let mut guard = 0;
     let mut jumped = false;
+    // RFC 1035 §2.3.4 caps total uncompressed wire name length at 255 octets, blocking
+    // compression-pointer amplification across jumps.
+    let mut wire_len = 0usize;
 
     loop {
         if at >= data.len() {
@@ -538,6 +545,10 @@ pub fn read_name(data: &[u8], cursor: &mut usize) -> Result<String, Error> {
         }
         if at + 1 + len > data.len() {
             return Err(Error::LabelOverrun);
+        }
+        wire_len += 1 + len;
+        if wire_len > 255 {
+            return Err(Error::NameOverrun);
         }
         // 评审 P1-7：mDNS 名字会被 HTTP 头引用（SRV target → `Host:`），带控制字符的
         // label 能把 CRLF 塞进一个头值里（响应拆分）。来源在此拒收，写头的地方就不必

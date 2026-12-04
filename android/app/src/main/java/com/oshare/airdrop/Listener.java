@@ -948,10 +948,8 @@ final class Listener {
                         // 这一段的上限是表里的「读取超时」：传一个几百兆的视频时，两次读到数据
                         // 之间的空档可以很长，而这条界只该由拿着手机的人来定。
                         try {
-                            // 正文阶段用 1 秒轮询，而不是一条 60 秒的死线。
-                            // 「读完没有」的判据只有一个：解码侧声明的总字节收够了没有
-                            // （见 Patient）。轮询只是为了让这个判断能及时生效。
-                            peer.setSoTimeout(REQUEST_TIMEOUT_MS);
+                            peer.setSoTimeout(timeoutOf(
+                                    tuned, "server.read_timeout_ms", TRANSFER_TIMEOUT_MS));
                         } catch (IOException gone) {
                             // The connection died while the offer was being drawn; the read
                             // that follows reports it, and this bound no longer matters.

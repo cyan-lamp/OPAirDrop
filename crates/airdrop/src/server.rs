@@ -276,6 +276,10 @@ impl<R: Receiver + Send> Server<R> {
         input: &mut In,
         output: &mut Out,
     ) -> Result<(), Error> {
+        // Buffer reads in Rust so line-by-line HTTP head and chunk-size parsing does not
+        // cross JNI or issue 1-byte syscalls for every header byte.
+        let mut buffered = io::BufReader::with_capacity(64 * 1024, input);
+        let input = &mut buffered;
         // The offer carried over from `/Ask`, for the `TransferID` promise the upload has
         // to keep. One slot, because one conversation carries one offer before one upload.
         let mut offer: Option<Ask> = None;
@@ -518,10 +522,6 @@ impl<R: Receiver + Send> Server<R> {
             send(output, &Response::new(406).with_keep_alive(false))?;
             return Ok(false);
         }
-        if request.expects_continue() {
-            send_continue(output)?;
-        }
-
         let transfer_id = request.header("transferid").filter(|id| !id.is_empty());
         let matches_offer = match (
             offer.and_then(|ask| ask.transfer_id.as_deref()),
@@ -532,9 +532,13 @@ impl<R: Receiver + Send> Server<R> {
         };
         // 账对不上就别传：TransferID 是 offer 对这次传输的点名，对不上说明这条
         // /Upload 不是 offer 描述的那一笔。旧代码只统计不强制（评审 P0-1 建议 2）。
+        // Check before `100 Continue` so we don't invite the peer to send a body we reject.
         if matches_offer == Some(false) {
             send(output, &Response::new(409).with_keep_alive(false))?;
             return Ok(false);
+        }
+        if request.expects_continue() {
+            send_continue(output)?;
         }
         let upload = Upload {
             content_type,
@@ -573,7 +577,8 @@ impl<R: Receiver + Send> Server<R> {
         let (outcome, answered, output) = decode_behind(request.body(input), |body| {
             let outcome = self.receiver.upload(body, &upload);
             // 写失败不算解码失败：这个 `false` 只是「200 还没发出去」，下面还会再试一次。
-            let answered = outcome.is_ok() && send(output, &Response::new(200)).is_ok();
+            let answered =
+                outcome.is_ok() && send(output, &Response::new(200).with_keep_alive(false)).is_ok();
             (outcome, answered, output)
         });
         match outcome {
@@ -581,23 +586,26 @@ impl<R: Receiver + Send> Server<R> {
             // 就在这里补一次，补上了算成功，补不上也不算这次传输的错——文件在盘上。
             Ok(()) => {
                 if !answered {
-                    let _ = send(output, &Response::new(200));
+                    let _ = send(output, &Response::new(200).with_keep_alive(false));
                 }
                 // Always a close: the archive is the last thing a sender has to say, and a
                 // sender that wants to send another opens another connection.
                 Ok(false)
             }
-            // 到齐了就不再追究它是怎么结束的：缺的只是结束标记，文件一个字节不缺
-            // （cpio 的结构在解码时已经校验过，能走到这里说明归档是完整的）。
-            Err(_) if upload.total_bytes.is_some_and(|total| {
-                total > 0 && self.receiver.landed_bytes() >= total
-            }) =>
+            // 到齐了就不再追究它是怎么结束的：只针对传输层超时/EOF，绝不吞掉越界/超限/坏包。
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof
+                ) && upload
+                    .total_bytes
+                    .is_some_and(|total| total > 0 && self.receiver.landed_bytes() >= total) =>
             {
-                send(output, &Response::new(200))?;
+                send(output, &Response::new(200).with_keep_alive(false))?;
                 Ok(false)
             }
             Err(error) => {
-                send(output, &Response::new(500))?;
+                send(output, &Response::new(500).with_keep_alive(false))?;
                 Err(Error::Io(error))
             }
         }
@@ -659,12 +667,10 @@ fn send<Out: Write>(output: &mut Out, response: &Response) -> Result<(), Error> 
     Ok(())
 }
 
-/// 队列里能压多少块，以及每块多大。
-///
-/// 8 × 1 MiB 的在途余量比任何一次解压或一次 FUSE 写的停顿都长，又小于接收缓冲：读线程
-/// 不会因为下游短暂停顿而停手太久；真停下来时也只是让内核把窗口收回去，比丢掉再重传便宜。
-const AHEAD_BLOCKS: usize = 8;
-const AHEAD_BYTES: usize = 1 << 20;
+/// 队列里能压多少块，以及每块多大（32 × 256 KiB = 8 MiB 在途余量，缓冲区通过回池复用，
+/// 避免每次 `read()` 分配并清零大块 Vec）。
+const AHEAD_BLOCKS: usize = 32;
+const AHEAD_BYTES: usize = 256 << 10;
 
 /// 边读边解：读留在**当前线程**，解码与落盘搬到另一条线程。
 fn decode_behind<R: Read, T: Send>(
@@ -672,11 +678,16 @@ fn decode_behind<R: Read, T: Send>(
     consume: impl FnOnce(&mut (dyn Read + Send)) -> T + Send,
 ) -> T {
     std::thread::scope(|scope| {
-        let (send, recv) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(AHEAD_BLOCKS);
+        let (send, recv) =
+            std::sync::mpsc::sync_channel::<io::Result<(Vec<u8>, usize)>>(AHEAD_BLOCKS);
+        let (recycle_send, recycle_recv) =
+            std::sync::mpsc::sync_channel::<Vec<u8>>(AHEAD_BLOCKS + 2);
         let worker = scope.spawn(move || {
             let mut ahead = Ahead {
                 recv,
+                recycle: recycle_send,
                 block: Vec::new(),
+                len: 0,
                 at: 0,
             };
             consume(&mut ahead)
@@ -684,19 +695,25 @@ fn decode_behind<R: Read, T: Send>(
 
         let mut body = body;
         loop {
-            let mut block = vec![0u8; AHEAD_BYTES];
-            match body.read(&mut block) {
+            let mut block = recycle_recv
+                .try_recv()
+                .unwrap_or_else(|_| vec![0u8; AHEAD_BYTES]);
+            let read = loop {
+                match body.read(&mut block) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    other => break other,
+                }
+            };
+            match read {
                 Ok(0) => {
-                    let _ = send.send(Ok(Vec::new()));
+                    let _ = send.send(Ok((Vec::new(), 0)));
                     break;
                 }
                 Ok(read) => {
-                    block.truncate(read);
-                    if send.send(Ok(block)).is_err() {
+                    if send.send(Ok((block, read))).is_err() {
                         break;
                     }
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     let _ = send.send(Err(error));
                     break;
@@ -713,19 +730,26 @@ fn decode_behind<R: Read, T: Send>(
 
 /// 队列这一侧的那个 `Read`。
 struct Ahead {
-    recv: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    recv: std::sync::mpsc::Receiver<io::Result<(Vec<u8>, usize)>>,
+    recycle: std::sync::mpsc::SyncSender<Vec<u8>>,
     block: Vec<u8>,
+    len: usize,
     at: usize,
 }
 
 impl Read for Ahead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.at >= self.block.len() {
+        if self.at >= self.len {
+            if !self.block.is_empty() {
+                let old = std::mem::take(&mut self.block);
+                let _ = self.recycle.try_send(old);
+            }
             match self.recv.recv() {
-                Ok(Ok(block)) => {
+                Ok(Ok((block, len))) => {
                     self.block = block;
+                    self.len = len;
                     self.at = 0;
-                    if self.block.is_empty() {
+                    if self.len == 0 {
                         return Ok(0);
                     }
                 }
@@ -733,7 +757,7 @@ impl Read for Ahead {
                 Err(_) => return Ok(0),
             }
         }
-        let take = buf.len().min(self.block.len() - self.at);
+        let take = buf.len().min(self.len - self.at);
         buf[..take].copy_from_slice(&self.block[self.at..self.at + take]);
         self.at += take;
         Ok(take)

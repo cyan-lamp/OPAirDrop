@@ -1424,6 +1424,14 @@ impl Radio {
                 start_signature.as_ptr(),
             )
         };
+        if start.is_null() || unsafe { pending(env) } {
+            unsafe { (entry!(table, ExceptionClear))(env) };
+            unsafe { delete_local(env, class) };
+            return Err(
+                "BleRadio has no start(Context,int,byte[],int,int,boolean,int) or stop()"
+                    .to_string(),
+            );
+        }
         // SAFETY: as above.
         let stop = unsafe {
             (entry!(table, GetStaticMethodID))(
@@ -1434,7 +1442,8 @@ impl Radio {
             )
         };
         // SAFETY: `env` is valid.
-        if start.is_null() || stop.is_null() || unsafe { pending(env) } {
+        if stop.is_null() || unsafe { pending(env) } {
+            unsafe { (entry!(table, ExceptionClear))(env) };
             // SAFETY: `class` is a local reference made here.
             unsafe { delete_local(env, class) };
             return Err(
@@ -1574,15 +1583,15 @@ impl Stream {
         }
 
         // SAFETY: a fresh local array of a fixed size.
-        let buffer = unsafe { (entry!(table, NewByteArray))(env, READ_CHUNK as jsize) };
-        if buffer.is_null() || unsafe { pending(env) } {
+        let local_buffer = unsafe { (entry!(table, NewByteArray))(env, READ_CHUNK as jsize) };
+        if local_buffer.is_null() || unsafe { pending(env) } {
             return Err(());
         }
 
         let mut vm: *mut JavaVM = ptr::null_mut();
         // SAFETY: `env` is valid; `vm` is a writable slot.
         if unsafe { (entry!(table, GetJavaVM))(env, &mut vm) } != JNI_OK || vm.is_null() {
-            unsafe { (entry!(table, DeleteLocalRef))(env, buffer) };
+            unsafe { (entry!(table, DeleteLocalRef))(env, local_buffer) };
             return Err(());
         }
         // SAFETY: both are live local references here.
@@ -1590,8 +1599,10 @@ impl Stream {
         let buffer = if stream.is_null() {
             ptr::null_mut()
         } else {
-            unsafe { (entry!(table, NewGlobalRef))(env, buffer) }
+            unsafe { (entry!(table, NewGlobalRef))(env, local_buffer) }
         };
+        // SAFETY: `local_buffer` was created above and is no longer needed once promoted.
+        unsafe { (entry!(table, DeleteLocalRef))(env, local_buffer) };
         if stream.is_null() || buffer.is_null() {
             // SAFETY: null or live global references made just above.
             unsafe {
@@ -1746,15 +1757,15 @@ impl Sink {
         }
 
         // SAFETY: a fresh local array of a fixed size.
-        let buffer = unsafe { (entry!(table, NewByteArray))(env, READ_CHUNK as jsize) };
-        if buffer.is_null() || unsafe { pending(env) } {
+        let local_buffer = unsafe { (entry!(table, NewByteArray))(env, READ_CHUNK as jsize) };
+        if local_buffer.is_null() || unsafe { pending(env) } {
             return Err(());
         }
 
         let mut vm: *mut JavaVM = ptr::null_mut();
         // SAFETY: `env` is valid; `vm` is a writable slot.
         if unsafe { (entry!(table, GetJavaVM))(env, &mut vm) } != JNI_OK || vm.is_null() {
-            unsafe { (entry!(table, DeleteLocalRef))(env, buffer) };
+            unsafe { (entry!(table, DeleteLocalRef))(env, local_buffer) };
             return Err(());
         }
         // SAFETY: both are live local references here.
@@ -1762,8 +1773,10 @@ impl Sink {
         let buffer = if stream.is_null() {
             ptr::null_mut()
         } else {
-            unsafe { (entry!(table, NewGlobalRef))(env, buffer) }
+            unsafe { (entry!(table, NewGlobalRef))(env, local_buffer) }
         };
+        // SAFETY: `local_buffer` was created above and is no longer needed once promoted.
+        unsafe { (entry!(table, DeleteLocalRef))(env, local_buffer) };
         if stream.is_null() || buffer.is_null() {
             // SAFETY: null or live global references made just above.
             unsafe {
@@ -1910,6 +1923,10 @@ impl Gauge {
         // SAFETY: `class` is the live class object made above, both strings outlive the call.
         let report =
             unsafe { (entry!(table, GetMethodID))(env, class, name.as_ptr(), signature.as_ptr()) };
+        if report.is_null() || unsafe { pending(env) } {
+            unsafe { (entry!(table, DeleteLocalRef))(env, class) };
+            return Err(());
+        }
 
         // `name(String)` is optional: a sink written before the peer-name callback existed
         // still works for byte counts. A missing method leaves NoSuchMethodError pending, so
@@ -1928,9 +1945,6 @@ impl Gauge {
 
         // SAFETY: `class` is the local reference made above.
         unsafe { (entry!(table, DeleteLocalRef))(env, class) };
-        if report.is_null() || unsafe { pending(env) } {
-            return Err(());
-        }
 
         Ok(Gauge {
             env,
@@ -2137,6 +2151,11 @@ struct Landing {
     /// is not made again either: one broken listener must not become thousands of
     /// exceptions on a long transfer.
     failed: bool,
+    /// Last byte count reported to Java; used to throttle `AttachCurrentThread` churn on
+    /// the decode thread while still reporting the first chunk, member changes, and completion.
+    last_done: u64,
+    last_members: u32,
+    last_member_total: u32,
 }
 
 impl Landing {
@@ -2201,6 +2220,9 @@ impl Landing {
             landed,
             members,
             failed: false,
+            last_done: 0,
+            last_members: 0,
+            last_member_total: 0,
         })
     }
 }
@@ -2240,6 +2262,18 @@ unsafe extern "C" fn report_landing(
     if landing.failed {
         return;
     }
+    const REPORT_STEP: u64 = 256 * 1024;
+    let members_changed =
+        members != landing.last_members || member_total != landing.last_member_total;
+    let finished = total > 0 && done >= total;
+    let first = landing.last_done == 0 && done > 0;
+    if !first
+        && !finished
+        && !members_changed
+        && done.saturating_sub(landing.last_done) < REPORT_STEP
+    {
+        return;
+    }
     // 环境按线程现取：进度回调跑在解码那条线程上。
     let Some(held) = (unsafe { Attached::acquire(landing.vm) }) else {
         landing.failed = true;
@@ -2268,10 +2302,16 @@ unsafe extern "C" fn report_landing(
     };
     // SAFETY: `env` is valid.
     if unsafe { pending(env) } {
-        // The exception stays pending: it is the Java caller's, and it is the honest report.
+        // On a freshly-attached Rust thread (`held.detach`), an uncleared exception cannot
+        // propagate to the Java caller; clear it before detaching and do not invoke `members`.
         landing.failed = true;
+        if held.detach {
+            unsafe { (entry!(table, ExceptionClear))(env) };
+        }
+        return;
     }
-    if !landing.members.is_null() {
+    landing.last_done = done;
+    if !landing.members.is_null() && members_changed {
         // SAFETY: `members` is `Landing.members(II)V` on the same live object.
         unsafe {
             (entry!(table, CallVoidMethod))(
@@ -2285,7 +2325,13 @@ unsafe extern "C" fn report_landing(
         // SAFETY: `env` is valid.
         if unsafe { pending(env) } {
             landing.failed = true;
+            if held.detach {
+                unsafe { (entry!(table, ExceptionClear))(env) };
+            }
+            return;
         }
+        landing.last_members = members;
+        landing.last_member_total = member_total;
     }
 }
 
@@ -2367,6 +2413,10 @@ impl Link {
         let input = unsafe {
             (entry!(table, GetMethodID))(env, socket, get_input.as_ptr(), input_signature.as_ptr())
         };
+        if input.is_null() || unsafe { pending(env) } {
+            unsafe { (entry!(table, DeleteLocalRef))(env, socket) };
+            return Err(());
+        }
         let get_output = c_str("getOutputStream");
         let output_signature = c_str("()Ljava/io/OutputStream;");
         // SAFETY: as above.
@@ -2380,7 +2430,7 @@ impl Link {
         };
         // SAFETY: `socket` is the local reference made above.
         unsafe { (entry!(table, DeleteLocalRef))(env, socket) };
-        if input.is_null() || output.is_null() || unsafe { pending(env) } {
+        if output.is_null() || unsafe { pending(env) } {
             return Err(());
         }
 
@@ -2413,26 +2463,46 @@ impl Link {
             return Err(());
         }
         // SAFETY: `socket` is a live `java.net.Socket`, and both ids were resolved on that
-        // class.
-        let (input, output) = unsafe {
-            (
-                (entry!(table, CallObjectMethod))(self.env, socket, self.input),
-                (entry!(table, CallObjectMethod))(self.env, socket, self.output),
-            )
-        };
+        // class. Call one at a time so a pending exception from `getInputStream` is never
+        // carried into `getOutputStream`.
+        let input = unsafe { (entry!(table, CallObjectMethod))(self.env, socket, self.input) };
+        if input.is_null() || unsafe { pending(self.env) } {
+            unsafe {
+                if !input.is_null() {
+                    delete_local(self.env, input);
+                }
+                delete_local(self.env, socket);
+            }
+            return Err(());
+        }
+        let output = unsafe { (entry!(table, CallObjectMethod))(self.env, socket, self.output) };
         // The socket object is not held past this point: the two streams keep the
         // connection alive, and closing it belongs to the caller that opened it.
-        if input.is_null() || output.is_null() || unsafe { pending(self.env) } {
+        unsafe { delete_local(self.env, socket) };
+        if output.is_null() || unsafe { pending(self.env) } {
+            unsafe {
+                delete_local(self.env, input);
+                if !output.is_null() {
+                    delete_local(self.env, output);
+                }
+            }
             return Err(());
         }
 
         // SAFETY: both are live streams made by the call above, and `env` outlives them.
         // 评审 P0-3：一次一个，失败即退。
-        let reader = match unsafe { Stream::new(self.env, input) } {
+        let reader = unsafe { Stream::new(self.env, input) };
+        unsafe { delete_local(self.env, input) };
+        let reader = match reader {
             Ok(reader) => reader,
-            Err(_) => return Err(()),
+            Err(_) => {
+                unsafe { delete_local(self.env, output) };
+                return Err(());
+            }
         };
-        let sink = match unsafe { Sink::new(self.env, output) } {
+        let sink = unsafe { Sink::new(self.env, output) };
+        unsafe { delete_local(self.env, output) };
+        let sink = match sink {
             Ok(sink) => sink,
             Err(_) => return Err(()),
         };
@@ -2516,7 +2586,7 @@ unsafe fn read_optional_string(env: *mut JNIEnv, value: jstring) -> Option<Optio
         return Some(None);
     }
     // SAFETY: `value` is a live `java.lang.String` and `env` outlives the call.
-    Some(unsafe { read_string(env, value) })
+    unsafe { read_string(env, value) }.map(Some)
 }
 
 /// 解两个必填串与四个可空串：`host`/`transfer_id` 必填，其余 `None` 即省略。
@@ -2844,12 +2914,29 @@ unsafe fn new_bytes(env: *mut JNIEnv, bytes: &[u8]) -> jbyteArray {
     array
 }
 
-/// Raises `class` with `message`.
-///
-/// `message` is passed through as UTF-8. JNI wants modified UTF-8, which differs only for
-/// a NUL (impossible here, the messages name paths and sizes) and for characters outside
-/// the basic plane, which would come out garbled rather than lost. A diagnostic is worth
-/// more than the rule that would keep it exact.
+/// Encodes a Rust `&str` into NUL-terminated JNI Modified UTF-8 so supplementary-plane
+/// characters (emoji) and embedded NULs never abort ART CheckJNI in `ThrowNew`.
+fn to_modified_utf8(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 1);
+    for unit in text.encode_utf16() {
+        match unit {
+            0x0001..=0x007F => out.push(unit as u8),
+            0x0000 | 0x0080..=0x07FF => {
+                out.push(0xC0 | ((unit >> 6) as u8 & 0x1F));
+                out.push(0x80 | (unit as u8 & 0x3F));
+            }
+            _ => {
+                out.push(0xE0 | ((unit >> 12) as u8 & 0x0F));
+                out.push(0x80 | ((unit >> 6) as u8 & 0x3F));
+                out.push(0x80 | (unit as u8 & 0x3F));
+            }
+        }
+    }
+    out.push(0);
+    out
+}
+
+/// Raises `class` with `message` encoded as JNI Modified UTF-8.
 ///
 /// # Safety
 ///
@@ -2860,15 +2947,14 @@ unsafe fn throw(env: *mut JNIEnv, class: &str, message: &str) {
     // A class the JVM cannot find raises `NoClassDefFoundError` by itself, which is a
     // better diagnosis than returning silently.
     let class = CString::new(class).unwrap_or_else(|_| c_str("java/lang/RuntimeException"));
-    let text = CString::new(message)
-        .unwrap_or_else(|_| c_str("the operation failed, and its message could not be passed"));
+    let text = to_modified_utf8(message);
     // SAFETY: `env` is valid and both strings outlive the call.
     let found = unsafe { (entry!(table, FindClass))(env, class.as_ptr()) };
     if found.is_null() {
         return;
     }
-    // SAFETY: `found` is a live local class reference.
-    unsafe { (entry!(table, ThrowNew))(env, found, text.as_ptr()) };
+    // SAFETY: `found` is a live local class reference and `text` is NUL-terminated Modified UTF-8.
+    unsafe { (entry!(table, ThrowNew))(env, found, text.as_ptr().cast::<std::os::raw::c_char>()) };
     // SAFETY: `found` is the local reference made above, and the throw has taken what it
     // needs from it.
     unsafe { (entry!(table, DeleteLocalRef))(env, found) };

@@ -93,12 +93,13 @@ final class ExifTag {
         byte[] tiff = new byte[size];
         System.arraycopy(jpeg, tiffAt, tiff, 0, size);
         boolean big = tiff[0] == 'M';
-        int ifd0 = (int) u32(tiff, 4, big);
-        if (ifd0 < 8 || ifd0 + 2 > size) {
+        long ifd0Long = u32(tiff, 4, big);
+        if (ifd0Long < 8 || ifd0Long > size - 2) {
             return null;
         }
+        int ifd0 = (int) ifd0Long;
         int count0 = u16(tiff, ifd0, big);
-        if (ifd0 + 2 + count0 * 12 + 4 > size) {
+        if (size - ifd0 < 6 || count0 > (size - ifd0 - 6) / 12) {
             return null;
         }
 
@@ -113,12 +114,13 @@ final class ExifTag {
         if (pointerCell < 0) {
             return null;
         }
-        int sub = (int) u32(tiff, pointerCell + 8, big);
-        if (sub < 8 || sub + 2 > size) {
+        long subLong = u32(tiff, pointerCell + 8, big);
+        if (subLong < 8 || subLong > size - 2) {
             return null;
         }
+        int sub = (int) subLong;
         int count = u16(tiff, sub, big);
-        if (sub + 2 + count * 12 + 4 > size) {
+        if (size - sub < 6 || count > (size - sub - 6) / 12) {
             return null;
         }
 

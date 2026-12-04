@@ -165,6 +165,21 @@ pub struct Stats {
     pub tx_wait_buckets: [u64; 7],
 }
 
+/// Outcome of one non-blocking read step on a radio or tunnel descriptor.
+///
+/// Distinguishes "a packet was read and discarded (echo, beacon, action frame, non-IPv6)"
+/// from "the socket is currently empty (`WouldBlock`)", so a caller draining up to `DRAIN`
+/// frames does not abort the drain on the first echo or beacon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// A frame/packet was read and forwarded (or queued).
+    Forwarded,
+    /// A frame/packet was read and intentionally discarded (echo, beacon, action frame, etc.).
+    Discarded,
+    /// The underlying non-blocking descriptor had no frame available (`WouldBlock`).
+    Empty,
+}
+
 impl fmt::Display for Stats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -381,6 +396,84 @@ fn copies_for(packet_len: usize, burst: u8) -> u8 {
     }
 }
 
+/// Parsed metadata for a pure cumulative IPv6 TCP ACK (no payload, no SYN/FIN/RST/URG,
+/// and no SACK options). A newer cumulative ACK on the same 4-tuple completely supersedes
+/// any older pure ACK still waiting in the transmit queue (including remaining `--burst`
+/// copies), while the newest ACK retains its full burst redundancy for tail/pause safety.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PureTcpAck {
+    src: [u8; 16],
+    dst: [u8; 16],
+    src_port: u16,
+    dst_port: u16,
+    ack_seq: u32,
+    window: u16,
+}
+
+impl PureTcpAck {
+    fn parse(packet: &[u8]) -> Option<Self> {
+        if packet.len() < 60 || packet[0] >> 4 != 6 || packet[6] != 6 {
+            return None;
+        }
+        let payload_len = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+        if payload_len < 20 || 40 + payload_len > packet.len() {
+            return None;
+        }
+        let tcp = &packet[40..40 + payload_len];
+        let hdr_len = ((tcp[12] >> 4) as usize) * 4;
+        if hdr_len < 20 || hdr_len != payload_len {
+            return None;
+        }
+        // Only pure ACK (no FIN/SYN/RST/PSH/URG).
+        if (tcp[13] & 0x3f) != 0x10 {
+            return None;
+        }
+        // Never supersede ACKs carrying SACK blocks (kind 5), which signal packet loss.
+        let mut opt = 20;
+        while opt < hdr_len {
+            match tcp[opt] {
+                0 => break,
+                1 => opt += 1,
+                5 => return None,
+                _ => {
+                    if opt + 1 >= hdr_len {
+                        return None;
+                    }
+                    let olen = tcp[opt + 1] as usize;
+                    if olen < 2 || opt + olen > hdr_len {
+                        return None;
+                    }
+                    opt += olen;
+                }
+            }
+        }
+        let mut src = [0u8; 16];
+        let mut dst = [0u8; 16];
+        src.copy_from_slice(&packet[8..24]);
+        dst.copy_from_slice(&packet[24..40]);
+        Some(PureTcpAck {
+            src,
+            dst,
+            src_port: u16::from_be_bytes([tcp[0], tcp[1]]),
+            dst_port: u16::from_be_bytes([tcp[2], tcp[3]]),
+            ack_seq: u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]),
+            window: u16::from_be_bytes([tcp[14], tcp[15]]),
+        })
+    }
+
+    fn supersedes(self, older: Self) -> bool {
+        if self.src != older.src
+            || self.dst != older.dst
+            || self.src_port != older.src_port
+            || self.dst_port != older.dst_port
+        {
+            return false;
+        }
+        let diff = self.ack_seq.wrapping_sub(older.ack_seq) as i32;
+        diff > 0 || (diff == 0 && self.window > older.window)
+    }
+}
+
 /// A packet waiting for the slot phases that may carry it.
 struct Pending {
     /// The IPv6 packet, still unwrapped.
@@ -395,6 +488,8 @@ struct Pending {
     /// header whose parsing belongs to [`crate::mac`], and one caller already did it.
     dst: Mac,
     group: bool,
+    /// Set when `packet` is a pure cumulative TCP ACK that can be superseded by a newer one.
+    pure_ack: Option<PureTcpAck>,
     /// How many copies this packet was given when it was queued.
     ///
     /// Remembered rather than recomputed, because it is a decision taken at one instant
@@ -578,7 +673,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// <p>返回原始时刻而不是年龄，是因为年龄要一个“现在”，而这条链路上的“现在”由调用方
     /// （`awdld` 的拍子）持有；在这里自己取时钟会和拍子差半个周期。
     pub fn last_presence_us(&self) -> Option<u64> {
-        self.last_presence_us
+        self.peer?;
+        (self.last_anchor_us != 0).then_some(self.last_anchor_us)
     }
 
     /// The node this link announces itself as.
@@ -609,27 +705,37 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// other end of the wait the status line reports, and it is taken here rather than
     /// inside because the caller has already read the clock for the drain — see the
     /// matching argument on [`Link::down`].
-    pub fn up(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
+    /// Wrap one packet from the tunnel and queue it for its slot phase, distinguishing
+    /// "queued", "read and discarded", and "tunnel empty".
+    pub fn up_step(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<Step> {
         let Some(len) = self.tunnel.recv(buf)? else {
-            return Ok(false);
+            return Ok(Step::Empty);
         };
         let packet = &buf[..len];
         if packet.len() < 40 || packet[0] >> 4 != 6 {
             // The tunnel is configured for IPv6 only; anything else is a routing mistake
             // above this layer and there is no frame to build for it.
-            return Ok(false);
+            return Ok(Step::Discarded);
         }
         let mut dst_addr = [0u8; 16];
         dst_addr.copy_from_slice(&packet[24..40]);
         let Some(dst) = Mac::for_ipv6(&dst_addr) else {
-            return Ok(false);
+            return Ok(Step::Discarded);
         };
+        let pure_ack = PureTcpAck::parse(packet);
+        if let Some(newer) = pure_ack {
+            // Drop any older pure cumulative ACK for the same TCP flow (including its
+            // remaining +16/+32/+48 ms burst copies) so reverse ACKs do not flood the
+            // WMI TX bridge during high-rate receive while the latest ACK keeps its burst.
+            self.queue
+                .retain(|entry| !entry.pure_ack.is_some_and(|older| newer.supersedes(older)));
+        }
         if self.queue.len() >= QUEUE_LIMIT {
             // Counted, not silently dropped: a queue that is full while `flush` is running
             // means the window is narrower than the offered load, and the number is the
             // only way to tell that apart from a peer that stopped answering.
             self.stats.tx_dropped += 1;
-            return Ok(true);
+            return Ok(Step::Forwarded);
         }
 
         let copies = self.copies_now(packet);
@@ -637,12 +743,18 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             packet: packet.to_vec(),
             dst,
             group: dst.is_group(),
+            pure_ack,
             copies,
             remaining: copies,
             due_us: 0,
             queued_us: now_us,
         });
-        Ok(true)
+        Ok(Step::Forwarded)
+    }
+
+    /// Convenience wrapper over [`Link::up_step`] returning `true` when a packet was queued.
+    pub fn up(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
+        Ok(matches!(self.up_step(buf, now_us)?, Step::Forwarded))
     }
 
     /// How many copies this packet is worth, given what is already waiting.
@@ -954,9 +1066,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// on. It is passed in rather than sampled here because the caller already reads it
     /// once per drain and a frame stamped twice would be compared against a boundary it
     /// did not arrive at.
-    pub fn down(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
+    pub fn down_step(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<Step> {
         let Some(len) = self.radio.recv(buf)? else {
-            return Ok(false);
+            return Ok(Step::Empty);
         };
         let frame = &buf[..len];
         // Before any parsing that might reject the frame: where it arrived is a fact about
@@ -965,10 +1077,53 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         if let Some(mhz) = frame::phy_mhz(frame) {
             self.phy_mhz = Some(mhz);
         }
+        // 802.11 QoS A-MSDU data frames carry multiple AWDL IPv6 subframes behind one MAC
+        // header (used by iPhone whenever our ADDBA Response advertises A-MSDU Supported).
+        let mut amsdu_forwarded = false;
+        let mut amsdu_seen = false;
+        if let Some((outer_src, _)) = frame::visit_amsdu_ipv6(frame, |sub| {
+            amsdu_seen = true;
+            if sub.src == self.node.addr {
+                self.stats.rx_echo += 1;
+                return;
+            }
+            self.last_data_us = now_us;
+            if self.peer == Some(sub.src) {
+                self.last_anchor_us = now_us;
+                self.anchor_rejects = 0;
+            }
+            if sub.dst != self.node.addr && !sub.dst.is_group() {
+                self.stats.rx_not_ours += 1;
+                return;
+            }
+            match self.tunnel.send(sub.packet) {
+                Ok(()) => {
+                    self.stats.rx_packets += 1;
+                    self.stats.rx_bytes += sub.packet.len() as u64;
+                    amsdu_forwarded = true;
+                }
+                Err(_) => {
+                    self.stats.rx_errors += 1;
+                }
+            }
+        }) {
+            if !amsdu_seen {
+                if outer_src == self.node.addr {
+                    self.stats.rx_echo += 1;
+                } else {
+                    self.stats.rx_other += 1;
+                }
+            }
+            return Ok(if amsdu_forwarded {
+                Step::Forwarded
+            } else {
+                Step::Discarded
+            });
+        }
         match frame::parse(frame) {
             None => {
                 self.stats.rx_malformed += 1;
-                Ok(false)
+                Ok(Step::Discarded)
             }
             Some(Inbound::Other { src, .. }) => {
                 if src == self.node.addr {
@@ -980,12 +1135,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     // it broadcasts into a receiver whose window is somewhere else.
                     self.listen(src, frame, now_us);
                 }
-                Ok(false)
+                Ok(Step::Discarded)
             }
             Some(Inbound::Ipv6 { src, dst, packet }) => {
                 if src == self.node.addr {
                     self.stats.rx_echo += 1;
-                    return Ok(false);
+                    return Ok(Step::Discarded);
                 }
                 // Recorded before the two tests below, and for a reason that only exists
                 // because of them: a frame this node declines — addressed to somebody
@@ -1009,21 +1164,26 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 }
                 if dst != self.node.addr && !dst.is_group() {
                     self.stats.rx_not_ours += 1;
-                    return Ok(false);
+                    return Ok(Step::Discarded);
                 }
                 match self.tunnel.send(packet) {
                     Ok(()) => {
                         self.stats.rx_packets += 1;
                         self.stats.rx_bytes += packet.len() as u64;
-                        Ok(true)
+                        Ok(Step::Forwarded)
                     }
                     Err(_) => {
                         self.stats.rx_errors += 1;
-                        Ok(false)
+                        Ok(Step::Discarded)
                     }
                 }
             }
         }
+    }
+
+    /// Convenience wrapper over [`Link::down_step`] returning `true` when a packet was forwarded.
+    pub fn down(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
+        Ok(matches!(self.down_step(buf, now_us)?, Step::Forwarded))
     }
 
     /// Read what a peer's presence frame says and act on the two separate halves of it.
@@ -1237,7 +1397,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             sent |= self.send_presence(now_us, false);
             self.last_presence_us = Some(now_us);
             // Half a slot past the boundary this PSF just named.
-            let to_boundary = u64::from(SLOT_TU - self.schedule.next_slot_tu(now_us));
+            let to_boundary = u64::from(self.schedule.next_slot_tu(now_us)) % u64::from(SLOT_TU);
             let scheduled = now_us + to_boundary * TU_US + u64::from(SLOT_TU) * TU_US / 2;
             self.next_mif_us = Some(match pending_mif {
                 Some(due) if due < scheduled => due,
@@ -2551,5 +2711,68 @@ mod tests {
         let mut l = Link::new(Failing, Failing, node(), 0, 36);
         assert!(!l.announce(0).expect("swallowed"), "not an error");
         assert_eq!(l.stats.tx_errors, 1);
+    }
+
+    #[test]
+    fn newer_pure_tcp_ack_supersedes_older_burst_copies_while_keeping_tail_burst() {
+        fn pure_ack(dst_mac: Mac, ack_seq: u32, flags: u8, with_sack: bool) -> Vec<u8> {
+            let tcp_len = if with_sack { 32 } else { 20 };
+            let mut pkt = vec![0u8; 40 + tcp_len];
+            pkt[0] = 0x60;
+            pkt[4..6].copy_from_slice(&(tcp_len as u16).to_be_bytes());
+            pkt[6] = 6; // TCP
+            pkt[7] = 64;
+            pkt[8..24].copy_from_slice(&Mac::parse("aa:bb:cc:dd:ee:ff").unwrap().link_local());
+            pkt[24..40].copy_from_slice(&dst_mac.link_local());
+            // src_port=8770, dst_port=51234
+            pkt[40..42].copy_from_slice(&8770u16.to_be_bytes());
+            pkt[42..44].copy_from_slice(&51234u16.to_be_bytes());
+            pkt[48..52].copy_from_slice(&ack_seq.to_be_bytes());
+            pkt[52] = ((tcp_len / 4) as u8) << 4;
+            pkt[53] = flags;
+            pkt[54..56].copy_from_slice(&4096u16.to_be_bytes());
+            if with_sack {
+                pkt[60] = 1; // NOP
+                pkt[61] = 1; // NOP
+                pkt[62] = 5; // SACK
+                pkt[63] = 10; // len=10
+            }
+            pkt
+        }
+
+        let peer = Mac::parse("22:50:92:d8:5e:eb").unwrap();
+        let a1 = pure_ack(peer, 1000, 0x10, false);
+        let a2 = pure_ack(peer, 2386, 0x10, false);
+        let sack = pure_ack(peer, 2386, 0x10, true);
+        let fin = pure_ack(peer, 3000, 0x11, false);
+
+        let p1 = PureTcpAck::parse(&a1).expect("pure ack");
+        let p2 = PureTcpAck::parse(&a2).expect("pure ack");
+        assert!(p2.supersedes(p1));
+        assert!(!p1.supersedes(p2));
+        assert!(
+            PureTcpAck::parse(&sack).is_none(),
+            "SACK must not be superseded"
+        );
+        assert!(
+            PureTcpAck::parse(&fin).is_none(),
+            "FIN+ACK must not be superseded"
+        );
+
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), 0, 36);
+        let mut buf = [0u8; 2048];
+        // Enqueue ACK #1000, send its 1st of 4 burst copies (3 remain waiting for +16/+32/+48 ms).
+        l.tunnel.inbound.push(a1);
+        assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.flush(10_000), 1);
+        assert_eq!(l.queue.len(), 1);
+        assert_eq!(l.queue[0].remaining, 3);
+
+        // Enqueue newer ACK #2386: cancels ACK #1000's 3 stale copies, keeps 4 copies for #2386.
+        l.tunnel.inbound.push(a2);
+        assert_eq!(l.up_step(&mut buf, 12_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue.len(), 1);
+        assert_eq!(l.queue[0].remaining, 4);
+        assert_eq!(l.queue[0].pure_ack.unwrap().ack_seq, 2386);
     }
 }

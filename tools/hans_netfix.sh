@@ -99,7 +99,7 @@ logi "uid=$UID_NOW"
 wait_chain() {
     i=0
     while [ $i -lt 30 ]; do
-        ip6tables -t filter -S "$1" >/dev/null 2>&1 && return 0
+        ip6tables -w 5 -t filter -S "$1" >/dev/null 2>&1 && return 0
         i=$((i + 1))
         sleep 2
     done
@@ -114,17 +114,17 @@ if wait_chain oplus_fw_INPUT; then IN_CHAIN=oplus_fw_INPUT; else IN_CHAIN=INPUT;
 # 先删同一条再插：开机时通常没有，但手动重跑这个脚本时会有，不删就会堆一串
 # 一模一样的第一条。两个链都清，免得旧版本留在顶层链里。
 
-while ip6tables -t filter -D OUTPUT -m owner --uid-owner "$UID_NOW" -j RETURN 2>/dev/null; do :; done
-while ip6tables -t filter -D oplus_fw_OUTPUT -m owner --uid-owner "$UID_NOW" -j RETURN 2>/dev/null; do :; done
-if ip6tables -t filter -I "$CHAIN" 1 -m owner --uid-owner "$UID_NOW" -j RETURN 2>>"$LOG"; then
+while ip6tables -w 5 -t filter -D OUTPUT -m owner --uid-owner "$UID_NOW" -j RETURN 2>/dev/null; do :; done
+while ip6tables -w 5 -t filter -D oplus_fw_OUTPUT -m owner --uid-owner "$UID_NOW" -j RETURN 2>/dev/null; do :; done
+if ip6tables -w 5 -t filter -I "$CHAIN" 1 -m owner --uid-owner "$UID_NOW" -j RETURN 2>>"$LOG"; then
     logi "已插入 $CHAIN 第 1 条：owner uid $UID_NOW → RETURN"
 else
     logi "插入失败（$CHAIN）—— 见上面 ip6tables 的错误"
 fi
 
-while ip6tables -t filter -D INPUT -i awdltun0 -j RETURN 2>/dev/null; do :; done
-while ip6tables -t filter -D oplus_fw_INPUT -i awdltun0 -j RETURN 2>/dev/null; do :; done
-if ip6tables -t filter -I "$IN_CHAIN" 1 -i awdltun0 -j RETURN 2>>"$LOG"; then
+while ip6tables -w 5 -t filter -D INPUT -i awdltun0 -j RETURN 2>/dev/null; do :; done
+while ip6tables -w 5 -t filter -D oplus_fw_INPUT -i awdltun0 -j RETURN 2>/dev/null; do :; done
+if ip6tables -w 5 -t filter -I "$IN_CHAIN" 1 -i awdltun0 -j RETURN 2>>"$LOG"; then
     logi "已插入 $IN_CHAIN 第 1 条：-i awdltun0 → RETURN"
 else
     logi "插入失败（$IN_CHAIN）—— 见上面 ip6tables 的错误"

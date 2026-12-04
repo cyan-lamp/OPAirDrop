@@ -375,6 +375,8 @@ public final class ReceiveService extends Service {
         // 而且那一格当时还被写成了点不动的 STATE_UNAVAILABLE。
         AirdropTile.refresh(this);
         Listener.of(this).start();
+        // STA 共存的会话因子：监听开（放在 up() 里保证 poke()/bindService 拉起时也通知）。
+        RadioSession.setListening(this, true);
         // 应用层到这里就齐了。内核层（模块、awdld、awdltun0）这里**不建**：建它要关二十五秒
         // Wi-Fi，只有功能页那个按钮该做这件事。看护者只负责在它不在时如实说，理由见 StackKeeper。
         StackKeeper.watch(this);
@@ -400,8 +402,6 @@ public final class ReceiveService extends Service {
             return START_NOT_STICKY;
         }
         up();
-        // STA 共存的会话因子：监听开。射频策略由 RadioSession 按开关与会话状态统一裁决。
-        RadioSession.setListening(this, true);
         // 限时开着的，到点自己收摊：那个期限是我们自己的承诺，不该等某个观察者来兑现。
         long left = remaining(this);
         if (left != 0) {
@@ -433,6 +433,7 @@ public final class ReceiveService extends Service {
         //
         // unwatch 只置一个标志（理由见 StackKeeper#unwatch）：它那条线程除了枚举网卡什么都不做，
         // 一眼就能退出，所以「停」是「下一眼别看」的意思。
+        CLOSER.removeCallbacksAndMessages(null);
         StackKeeper.unwatch();
         Listener.of(this).stop();
         shown = false;

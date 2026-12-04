@@ -177,8 +177,21 @@ impl Watcher {
 /// *which* link, and "which" is the whole point of a link — there is no file to open
 /// afterwards, so the URL is the entire thing being sent. Field five's discipline applies
 /// unchanged: `\x1e` between entries, the line-breaking characters replaced.
+fn sanitize_summary_field(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\t' | '\n' | '\r' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
 fn summary_of(offer: &Ask) -> String {
-    let bytes: u64 = offer.files.iter().filter_map(|file| file.size).sum();
+    let bytes: u64 = offer
+        .files
+        .iter()
+        .filter_map(|file| file.size)
+        .fold(0u64, u64::saturating_add);
     // 2026-11-29 第七字段（机型）：邀请卡第二行要写「「设备名」的「机型」想要共享」，
     // 而前六个字段里只有设备名。机型是 `/Ask` 的 `SenderModelName`，本来就收在
     // `Ask::sender.model_name` 里，只是此前没往卡片那一侧传。
@@ -190,7 +203,7 @@ fn summary_of(offer: &Ask) -> String {
     // 需要清洗的理由与设备名相同：机型是对方发来的任意文本，换行会把这一行撑成两行。
     format!(
         "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-        offer.display_name(),
+        sanitize_summary_field(offer.display_name()),
         offer.files.len(),
         bytes,
         offer.links.len(),
@@ -198,15 +211,7 @@ fn summary_of(offer: &Ask) -> String {
         links_of(&offer.links),
         // 机型是对方发来的任意文本。它不像文件名那样有自己的分隔符可冲突，但它同样不能
         // 带换行（会把这一行撑成两行）和制表符（会切断字段）。只替换这两类即可。
-        offer
-            .sender
-            .model_name
-            .chars()
-            .map(|ch| match ch {
-                '\t' | '\n' | '\r' => ' ',
-                other => other,
-            })
-            .collect::<String>()
+        sanitize_summary_field(&offer.sender.model_name)
     )
 }
 
@@ -408,7 +413,11 @@ impl Receiver for Store {
     fn accept(&mut self, offer: &Ask) -> bool {
         // Kept for the progress hook. A sender that declares no sizes leaves this at zero,
         // and a zero total is a caller's cue to show motion rather than a fraction.
-        self.declared = offer.files.iter().filter_map(|file| file.size).sum();
+        self.declared = offer
+            .files
+            .iter()
+            .filter_map(|file| file.size)
+            .fold(0u64, u64::saturating_add);
         self.members_total = offer.files.len() as u32;
         self.fully_sized =
             !offer.files.is_empty() && offer.files.iter().all(|file| file.size.is_some());
@@ -474,7 +483,7 @@ impl Receiver for Store {
             // 2026-11-27：留证据的上限从 48 MiB 降到 2 MiB。Tap::read 每读一块都要把字节
             // 复制进这个 Vec——8.9 MB 的传输原本要整段复制一遍，纯属给读循环加负载。
             // 证据只需要开头那点（文件头、分帧错位现场），2 MiB 远够。
-            cap: 48 << 20,
+            cap: 2 << 20,
         };
         let outcome = match self.watcher {
             None => inbox::receive_with(&self.directory, self.limits, &mut tapped),

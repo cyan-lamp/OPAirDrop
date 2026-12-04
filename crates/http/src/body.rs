@@ -274,13 +274,17 @@ pub struct ChunkedWriter<'a, W: Write> {
     chunk: usize,
 }
 
+const CHUNK_HEAD_RESERVE: usize = 18;
+
 impl<'a, W: Write> ChunkedWriter<'a, W> {
     /// Starts a chunked body with `chunk` payload bytes per frame.
     pub fn new(inner: &'a mut W, chunk: usize) -> ChunkedWriter<'a, W> {
         let chunk = chunk.max(1);
+        let mut buffer = Vec::with_capacity(CHUNK_HEAD_RESERVE + chunk + 2);
+        buffer.resize(CHUNK_HEAD_RESERVE, 0);
         ChunkedWriter {
             inner,
-            buffer: Vec::with_capacity(chunk),
+            buffer,
             chunk,
         }
     }
@@ -296,19 +300,20 @@ impl<'a, W: Write> ChunkedWriter<'a, W> {
         self.inner.flush()
     }
 
-    /// Writes whatever is buffered as one frame.
+    /// Writes whatever is buffered as one frame in a single `write_all` with zero heap allocs.
     fn emit(&mut self) -> io::Result<()> {
-        if self.buffer.is_empty() {
+        let payload_len = self.buffer.len() - CHUNK_HEAD_RESERVE;
+        if payload_len == 0 {
             return Ok(());
         }
-        let mut head = Vec::with_capacity(18);
-        push_hex(&mut head, self.buffer.len());
-        head.extend_from_slice(b"\r\n");
-        self.inner.write_all(&head)?;
-        self.inner.write_all(&self.buffer)?;
-        self.inner.write_all(b"\r\n")?;
-        self.buffer.clear();
-        Ok(())
+        let mut head = [0u8; CHUNK_HEAD_RESERVE];
+        let head_len = write_hex_crlf(&mut head, payload_len);
+        let start = CHUNK_HEAD_RESERVE - head_len;
+        self.buffer[start..CHUNK_HEAD_RESERVE].copy_from_slice(&head[..head_len]);
+        self.buffer.extend_from_slice(b"\r\n");
+        let result = self.inner.write_all(&self.buffer[start..]);
+        self.buffer.truncate(CHUNK_HEAD_RESERVE);
+        result
     }
 }
 
@@ -321,11 +326,12 @@ impl<W: Write> Write for ChunkedWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut rest = buf;
         while !rest.is_empty() {
-            let room = self.chunk - self.buffer.len();
+            let buffered = self.buffer.len() - CHUNK_HEAD_RESERVE;
+            let room = self.chunk - buffered;
             let take = room.min(rest.len());
             self.buffer.extend_from_slice(&rest[..take]);
             rest = &rest[take..];
-            if self.buffer.len() == self.chunk {
+            if self.buffer.len() - CHUNK_HEAD_RESERVE == self.chunk {
                 self.emit()?;
             }
         }
@@ -362,21 +368,25 @@ pub(crate) fn encode_chunked(body: &[u8], chunk: usize) -> Vec<u8> {
     out
 }
 
-/// Appends `value` in lowercase hexadecimal, without a `0x` and without padding.
-fn push_hex(out: &mut Vec<u8>, value: usize) {
+/// Formats `value` in lowercase hexadecimal followed by `\r\n` into `out`, returning the length.
+fn write_hex_crlf(out: &mut [u8; CHUNK_HEAD_RESERVE], value: usize) -> usize {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut buffer = [0u8; 16];
-    let mut index = buffer.len();
+    let mut digits = [0u8; 16];
+    let mut index = digits.len();
     let mut rest = value;
     loop {
         index -= 1;
-        buffer[index] = DIGITS[rest & 0xf];
+        digits[index] = DIGITS[rest & 0xf];
         rest >>= 4;
         if rest == 0 {
             break;
         }
     }
-    out.extend_from_slice(&buffer[index..]);
+    let len = digits.len() - index;
+    out[..len].copy_from_slice(&digits[index..]);
+    out[len] = b'\r';
+    out[len + 1] = b'\n';
+    len + 2
 }
 
 #[cfg(test)]

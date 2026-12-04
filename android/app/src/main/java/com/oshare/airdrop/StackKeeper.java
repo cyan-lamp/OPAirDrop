@@ -142,7 +142,13 @@ final class StackKeeper {
     /** 看护本体：看链路，链路在就让广播再起一次，不在就如实说。 */
     private static void loop(Context context) {
         try {
-            while (wanted) {
+            while (true) {
+                synchronized (StackKeeper.class) {
+                    if (!wanted) {
+                        worker = null;
+                        return;
+                    }
+                }
                 boolean before = linked;
                 linked = link();
                 if (linked) {
@@ -163,7 +169,7 @@ final class StackKeeper {
                     push(context);
                 }
                 if (!wanted) {
-                    break;
+                    continue;
                 }
                 try {
                     // 链路不在的时候问得勤一些，理由见 {@link #ABSENT_TICK_MS}：那一段是人正
@@ -176,7 +182,11 @@ final class StackKeeper {
                 }
             }
         } finally {
-            worker = null;
+            synchronized (StackKeeper.class) {
+                if (worker == Thread.currentThread()) {
+                    worker = null;
+                }
+            }
         }
     }
 

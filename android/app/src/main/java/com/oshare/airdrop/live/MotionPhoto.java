@@ -202,7 +202,7 @@ public final class MotionPhoto {
                 break;
             }
             int length = ((jpeg[pos + 2] & 0xFF) << 8) | (jpeg[pos + 3] & 0xFF);
-            if (length < 2) {
+            if (length < 2 || length > jpeg.length - pos - 2) {
                 break;
             }
             if (marker == 0xE1 && isExif(jpeg, pos, length) && !exifKept) {
@@ -608,17 +608,23 @@ public final class MotionPhoto {
     private static void walkMoov(byte[] v, int start, int end, long[] out) {
         int i = start;
         while (i + 8 <= end) {
-            int size = ((v[i] & 0xFF) << 24) | ((v[i + 1] & 0xFF) << 16)
-                    | ((v[i + 2] & 0xFF) << 8) | (v[i + 3] & 0xFF);
-            String type = new String(v, i + 4, 4, StandardCharsets.US_ASCII);
-            int body = i + 8;
-            int next = i + size;
-            if (size < 8 || next > end) {
+            long size = u32(v, i);
+            int header = 8;
+            if (size == 1 && i + 16 <= end) {
+                size = u64(v, i + 8);
+                header = 16;
+            } else if (size == 0) {
+                size = end - i;
+            }
+            if (size < header || size > (long) (end - i)) {
                 return;
             }
+            String type = new String(v, i + 4, 4, StandardCharsets.US_ASCII);
+            int body = i + header;
+            int next = i + (int) size;
             if (type.equals("moov")) {
                 walkMoov(v, body, next, out);
-            } else if (type.equals("mvhd")) {
+            } else if (type.equals("mvhd") && body < next) {
                 int version = v[body] & 0xFF;
                 if (version == 0 && body + 20 <= next) {
                     long timescale = u32(v, body + 12);
@@ -656,16 +662,21 @@ public final class MotionPhoto {
         int moovEnd = -1;
         for (int i = 0; i + 8 <= v.length; ) {
             long size = u32(v, i);
-            if (size == 1 && i + 16 <= v.length) {
+            int header = 8;
+            if (size == 1) {
+                if (i + 16 > v.length) {
+                    return null;
+                }
                 size = u64(v, i + 8);
+                header = 16;
             } else if (size == 0) {
                 size = v.length - i;
             }
-            if (size < 8 || i + size > v.length) {
+            if (size < header || size > (long) (v.length - i)) {
                 return null;
             }
             if (u32(v, i + 4) == 0x6D6F6F76L) {
-                moovAt = i + 8;
+                moovAt = i + header;
                 moovEnd = i + (int) size;
                 break;
             }
@@ -676,7 +687,7 @@ public final class MotionPhoto {
         }
         for (int t = moovAt; t + 8 <= moovEnd; ) {
             long size = u32(v, t);
-            if (size < 8 || t + size > moovEnd) {
+            if (size < 8 || size > (long) (moovEnd - t)) {
                 return null;
             }
             int end = t + (int) size;
@@ -686,6 +697,9 @@ public final class MotionPhoto {
                     return null;
                 }
                 int body = k + 8;
+                if (body >= end) {
+                    return null;
+                }
                 int version = v[body] & 0xFF;
                 int matrix = body + (version == 0 ? 40 : version == 1 ? 52 : -1);
                 if (matrix < 0 || matrix + 44 > end) {
@@ -755,7 +769,7 @@ public final class MotionPhoto {
                 int stbl = findBox(video, minf + 8, minf + (int) u32(video, minf), "stbl");
                 if (stbl < 0) return "";
                 int stsd = findBox(video, stbl + 8, stbl + (int) u32(video, stbl), "stsd");
-                if (stsd < 0 || stsd + 20 > video.length) return "";
+                if (stsd < 0 || stsd + 24 > video.length) return "";
                 // stsd：8 字节头 + 4 版本/标志 + 4 条目数，然后第一条目的 4 字节长度 + 4 字节格式。
                 return new String(video, stsd + 20, 4, StandardCharsets.US_ASCII);
             }
@@ -768,12 +782,17 @@ public final class MotionPhoto {
     private static int findBox(byte[] v, int from, int to, String type) {
         for (int i = from; i + 8 <= to; ) {
             long size = u32(v, i);
-            if (size == 1 && i + 16 <= to) {
+            int header = 8;
+            if (size == 1) {
+                if (i + 16 > to) {
+                    return -1;
+                }
                 size = u64(v, i + 8);
+                header = 16;
             } else if (size == 0) {
                 size = to - i;
             }
-            if (size < 8 || i + size > to) {
+            if (size < header || size > (long) (to - i)) {
                 return -1;
             }
             if (type.equals(new String(v, i + 4, 4, StandardCharsets.US_ASCII))) {

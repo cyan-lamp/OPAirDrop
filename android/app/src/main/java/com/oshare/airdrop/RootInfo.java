@@ -60,7 +60,7 @@ final class RootInfo {
         }
     }
 
-    private static Snapshot cached = Snapshot.pending();
+    private static volatile Snapshot cached = Snapshot.pending();
     private static final AtomicBoolean probing = new AtomicBoolean(false);
 
     private RootInfo() {}
@@ -80,10 +80,13 @@ final class RootInfo {
             return;
         }
         new Thread(() -> {
-            boolean granted = suGranted();
-            String[] manager = findManager(context);
-            cached = new Snapshot(true, granted, manager[0], manager[1]);
-            probing.set(false);
+            try {
+                boolean granted = suGranted();
+                String[] manager = findManager(context);
+                cached = new Snapshot(true, granted, manager[0], manager[1]);
+            } finally {
+                probing.set(false);
+            }
             if (done != null) {
                 android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
                 main.post(done);
@@ -97,20 +100,29 @@ final class RootInfo {
         try {
             process = new ProcessBuilder("su", "-c", "id -u")
                     .redirectErrorStream(true).start();
-            String line;
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                line = reader.readLine();
-            }
+            final Process proc = process;
+            final String[] firstLine = new String[1];
+            Thread reader = new Thread(() -> {
+                try (BufferedReader in = new BufferedReader(
+                        new InputStreamReader(proc.getInputStream()))) {
+                    firstLine[0] = in.readLine();
+                } catch (Exception ignored) {
+                    // Process destroyed on timeout or closed stream.
+                }
+            }, "opairdrop-root-read");
+            reader.setDaemon(true);
+            reader.start();
             boolean finished = process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
             if (!finished) {
-                process.destroy();
+                process.destroyForcibly();
                 return false;
             }
-            return process.exitValue() == 0 && line != null && line.trim().startsWith("0");
+            reader.join(500);
+            String line = firstLine[0];
+            return process.exitValue() == 0 && line != null && "0".equals(line.trim());
         } catch (Exception failed) {
             if (process != null) {
-                process.destroy();
+                process.destroyForcibly();
             }
             return false;
         }

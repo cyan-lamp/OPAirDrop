@@ -115,6 +115,7 @@ impl PartialEq for Error {
             (Error::BadChunkSize(a), Error::BadChunkSize(b)) => a == b,
             (Error::BadChunkFrame(a), Error::BadChunkFrame(b)) => a == b,
             (Error::BodyTooLarge { limit: a }, Error::BodyTooLarge { limit: b }) => a == b,
+            (Error::TrailerOverrun, Error::TrailerOverrun) => true,
             _ => false,
         }
     }
