@@ -27,8 +27,8 @@
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37`   |
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
-| 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system` |
-| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），20 MHz、HT20、双空间流 |
+| 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免） |
+| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**真 EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，接收实测峰值 44.23 MB/s（零内核丢帧），发送稳态 ~3.6 MB/s |
 | 蓝牙     | 需要 BLE 广播：iPhone 先要听到这条广播，才会把 AWDL 上的 AirDrop 服务拉起来 |
 
 驱动与射频是硬前提：接收要 `wonder0` 与 `awdltun0` 都在、8770 在听；发送要 `awdltun0` 上的组播出得去（mDNS 走这条隧道，不是 `wonder0`）。首页「环境」给出 root 状态，功能页给出驱动状态（未安装 / 已就绪 / 一半 / 失败），两处都不靠猜。
@@ -47,14 +47,14 @@
 | --- | --- | --- |
 | `qca_cld3_peach_v2` | 开出一条 passthru 通路，把 802.11 帧的收发从固件交回主机 | 符号 CRC 588/588 与原厂逐条相同；新增 12 条依赖全在 KMI 白名单；导出 2 个符号给 provider；62 个 `passthru_*` 参数（原厂 6 个参数，无一 passthru） |
 | `mac80211` | 把 minstrel_ht 编进模块本身 | 原厂 `sun_perf.config` 未开速率控制，`wonder.ko` 因此注册不上（`Failed to select rate control algorithm` / `Ret: -2`）；RC 符号 317→319，导出 136 条不变 |
-| `wonder` | 新模块，`wonder0` 的驱动 | 装载后创建 IBSS `wonder0`：ch149 / 20 MHz / BSSID `00:25:00:ff:94:73` |
+| `wonder` | 新模块，`wonder0` 的驱动 | 装载后创建 IBSS `wonder0`：ch149 / 80 MHz（`11BE_EHT80`，center1 `5775 MHz`，BSSID `00:25:00:ff:94:73`） |
 | `opairshare_wonder_provider` | 新模块，把 qca 导出的两个符号接到 wonder 上 | 缺它 `wonder_probe` 找不到 wiphy，`insmod wonder` 报「registered no wiphy」 |
 
 四颗的 `vermagic` 与原厂逐字符相同（`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`）。顶掉原厂而**不是**替换文件，靠 `insmod` 加符号 CRC 一致：`/vendor` 分毫未动，`rmmod` 或重启即回原厂，这是这条路线唯一的回滚保证。
 
 驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（46 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
 
-吞吐参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 把整组吞吐调优直接拼进 `insmod`，冷启动后第一帧即按这些数字发送；链路起来后再写一遍并逐项读回，覆盖「本 boot 已换过栈」「只跑 `link`」「旧脚本留下的模块」三种路径。读回不符打印 `TUNING_MISMATCH`，而不是安静地跑慢。其中 `nss=2` 是关键项：双流实测 3.2 MB/s，脚本此前从未设过它，更早的实验都在单流上半速空口。
+吞吐参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz` IBSS、`AMSDU_MAX=8`、`AMSDU_BYTES=11454`、`awdld --he80`，并保持安全的 `passthru_awdl_phy=2` 避开 80 MHz 下 `phy=3` 固件崩溃）；发现期 TX 保持 `1 0 1 1 7`（HT20 1SS MCS7），传输期 `ratewatch` 自动切 `1 0 1 2 7`（HT20 2SS MCS7）。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 iPhone → 一加 13 接收峰值 **44.23 MB/s**（`opairshare_native_raw_incomplete=0`），一加 13 → iPhone 发送稳态 **~3.6 MB/s**。
 
 ## 使用入口
 

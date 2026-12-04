@@ -102,6 +102,19 @@ final class KeepAlive {
     /** 抹失败了几次。前三次要留下堆栈，之后静默 —— 这不该成为刷屏源。 */
     private static volatile int restoreFails;
 
+    /** 本应用当前 uid（由 HANS/ProcessRecord 动态记录，供按 uid 拆 socket 的入口比对）。 */
+    private static volatile int ownUid = -1;
+
+    /** HANS 拦截计数（限频日志，避免刷屏）。 */
+    private static volatile int hansBlocked;
+
+    private static Method hansPkgNameGetter;
+    private static java.lang.reflect.Field hansPkgNameField;
+    private static java.lang.reflect.Field hansPkgUidField;
+    private static java.lang.reflect.Field procInfoField;
+    private static java.lang.reflect.Field procUidField;
+    private static java.lang.reflect.Field appInfoPkgField;
+
     /**
      * 调用链深度 + 这条链上跳过几刀。{@code [0]} 深度，{@code [1]} 跳过数。
      *
@@ -224,6 +237,15 @@ final class KeepAlive {
         // 名字以 cancelAll 开头的方法：参数里认出我们的包就跳过这次清理。应用自己很少
         // cancelAll（单条用 notify/cancel），跳过的代价只是「通知没清掉」，方向安全。
         hookNotificationSweeper(module, loader);
+
+        // 第四刀：拦 ColorOS HANS 严格冻结与强拆 socket（2026-12-04）。
+        // 真机实测后台接收慢机视频 20 秒（R stay=17 + M stay=3）时，OplusHansManager 仍会
+        // 进入 F 态（StrictMode-1|LcdOn）并触发 OplusNetd::DestroyAllSocket(uid) 直接用内核
+        // SOCK_DESTROY 切断 TCP（报错 Software caused connection abort），同时写 BPF 限网黑名单
+        // 与代理 BLE/广播/闹钟。cgroup 挪 /system 与 ip6tables 放行都拦不住 SOCK_DESTROY，
+        // 必须在 system_server 内直接对本包豁免 OplusHansManager 与 OAppNetControlService 拆链。
+        hookHansFreezer(module, loader);
+        hookNetControlDestroy(module, loader);
     }
 
     /**
@@ -257,6 +279,283 @@ final class KeepAlive {
             }
         }
         info("划掉不清通知：钩住 " + hooked + " 个 cancelAll*");
+    }
+
+    /**
+     * 钩 ColorOS {@code OplusHansManager}：只对本应用（{@value #PKG}）跳过冻结登记、冻结执行、
+     * 严格防火墙限网与强拆 socket，并声明为受保护/重要应用。别的应用一个字节都不动。
+     */
+    private static void hookHansFreezer(XposedModule module, ClassLoader loader) {
+        final String HANS = "com.android.server.am.OplusHansManager";
+        Class<?> hans;
+        try {
+            hans = Class.forName(HANS, false, loader);
+        } catch (Throwable t) {
+            info("找不到 " + HANS + "（非 ColorOS 或已改名），跳过 HANS 豁免钩子");
+            return;
+        }
+        int hooked = 0;
+        int index = 0;
+        for (Method method : hans.getDeclaredMethods()) {
+            String name = method.getName();
+            final int mode;
+            if ("addHansProcessRecord".equals(name)) {
+                mode = 1; // 跳过登记本应用进程（并顺手记下 ownUid）
+            } else if ("hansFreeze".equals(name)
+                    || "hansFreezeByViaSm".equals(name)
+                    || "destroySocketForProc".equals(name)
+                    || "handleStrictNetDenyForFirewallRule".equals(name)) {
+                mode = 2; // 跳过冻结 / 拆 socket / 严控防火墙（boolean 返 false，void 返 null）
+            } else if ("isProtectApp".equals(name)
+                    || "isLcdOnNonRestrictPkg".equals(name)
+                    || "isImportant".equals(name)) {
+                mode = 3; // 对本应用返 true
+            } else {
+                continue;
+            }
+            try {
+                module.hook(method)
+                        .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                        .setId("opairdrop-keepalive-hans-" + (index++))
+                        .intercept(chain -> onHansCall(chain, method, mode));
+                hooked++;
+            } catch (Throwable t) {
+                warn("钩不上 OplusHansManager." + name + "，该支照常执行", t);
+            }
+        }
+        info("HANS 严格冻结豁免：钩住 " + hooked + " 个 OplusHansManager 方法");
+    }
+
+    /**
+     * 兜底钩 {@code OAppNetControlService} 的按 uid 强拆 socket 入口，防止非 HANS 路径
+     * （例如后台限网策略）在传输中途调 {@code destroyAllSocketForUid}。
+     */
+    private static void hookNetControlDestroy(XposedModule module, ClassLoader loader) {
+        final String NET = "com.android.server.nwpower.OAppNetControlService";
+        Class<?> net;
+        try {
+            net = Class.forName(NET, false, loader);
+        } catch (Throwable t) {
+            info("找不到 " + NET + "，跳过 OAppNetControlService 拆链兜底");
+            return;
+        }
+        int hooked = 0;
+        int index = 0;
+        for (Method method : net.getDeclaredMethods()) {
+            String name = method.getName();
+            if (!"destroySocket".equals(name)
+                    && !"destroySocketForProc".equals(name)
+                    && !"hansDestroySocketForProc".equals(name)
+                    && !"destroySocketForUidCallByBgAppNetControl".equals(name)
+                    && !"destroySocketForUidPidByBgProcNetControl".equals(name)) {
+                continue;
+            }
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length == 0 || params[0] != int.class) {
+                continue;
+            }
+            try {
+                module.hook(method)
+                        .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                        .setId("opairdrop-keepalive-net-" + (index++))
+                        .intercept(chain -> onNetDestroySocket(chain, method));
+                hooked++;
+            } catch (Throwable t) {
+                warn("钩不上 OAppNetControlService." + name, t);
+            }
+        }
+        info("后台拆链兜底：钩住 " + hooked + " 个 OAppNetControlService 方法");
+    }
+
+    private static Object onHansCall(XposedInterface.Chain chain, Method method, int mode)
+            throws Throwable {
+        if (!enabled()) {
+            return chain.proceed();
+        }
+        if (!matchesSelfInHansArgs(chain, method)) {
+            return chain.proceed();
+        }
+        int n = ++hansBlocked;
+        if (n <= 8 || n % 50 == 0) {
+            info("HANS 豁免本应用（第 " + n + " 次）：" + method.getName() + " uid=" + ownUid);
+        }
+        if (mode == 3 && method.getReturnType() == boolean.class) {
+            return Boolean.TRUE;
+        }
+        return defaultValue(method.getReturnType());
+    }
+
+    private static Object onNetDestroySocket(XposedInterface.Chain chain, Method method)
+            throws Throwable {
+        if (!enabled()) {
+            return chain.proceed();
+        }
+        Object arg0 = chain.getArg(0);
+        if (arg0 instanceof Integer uidObj) {
+            int uid = uidObj;
+            int self = resolveOwnUid(chain.getThisObject());
+            if (self > 0 && uid == self) {
+                int n = ++hansBlocked;
+                if (n <= 8 || n % 50 == 0) {
+                    info("后台拆链豁免本应用（第 " + n + " 次）：" + method.getName() + " uid=" + uid);
+                }
+                return defaultValue(method.getReturnType());
+            }
+        }
+        return chain.proceed();
+    }
+
+    /** 检查 HANS 方法参数里是否指向 {@value #PKG}（支持 String / ProcessRecord / OplusHansPackage）。 */
+    private static boolean matchesSelfInHansArgs(XposedInterface.Chain chain, Method method) {
+        Class<?>[] params = method.getParameterTypes();
+        int intUid = -1;
+        boolean matched = false;
+        for (int i = 0; i < params.length; i++) {
+            Object v = chain.getArg(i);
+            if (v == null) {
+                continue;
+            }
+            if (v instanceof Integer iv && intUid < 0) {
+                intUid = iv;
+            } else if (v instanceof String s) {
+                if (PKG.equals(s)) {
+                    matched = true;
+                }
+            } else {
+                String cn = v.getClass().getName();
+                if (cn.endsWith("OplusHansPackage")) {
+                    String pkg = readHansPackageName(v);
+                    if (PKG.equals(pkg)) {
+                        int u = readHansPackageUid(v);
+                        if (u > 0) {
+                            ownUid = u;
+                        }
+                        matched = true;
+                    }
+                } else if (cn.endsWith("ProcessRecord")) {
+                    String pkg = readProcessRecordPkg(v);
+                    if (PKG.equals(pkg)) {
+                        int u = readProcessRecordUid(v);
+                        if (u > 0) {
+                            ownUid = u;
+                        }
+                        matched = true;
+                    }
+                }
+            }
+        }
+        if (matched && intUid > 0) {
+            ownUid = intUid;
+        }
+        return matched;
+    }
+
+    private static String readHansPackageName(Object hp) {
+        try {
+            if (hansPkgNameGetter == null) {
+                Method m = hp.getClass().getMethod("getPkgName");
+                m.setAccessible(true);
+                hansPkgNameGetter = m;
+            }
+            Object r = hansPkgNameGetter.invoke(hp);
+            if (r instanceof String s) {
+                return s;
+            }
+        } catch (Throwable ignored) {
+            // 回退到直接读字段
+        }
+        try {
+            if (hansPkgNameField == null) {
+                java.lang.reflect.Field f = hp.getClass().getDeclaredField("pkgName");
+                f.setAccessible(true);
+                hansPkgNameField = f;
+            }
+            Object r = hansPkgNameField.get(hp);
+            return r instanceof String s ? s : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int readHansPackageUid(Object hp) {
+        try {
+            if (hansPkgUidField == null) {
+                java.lang.reflect.Field f = hp.getClass().getDeclaredField("uid");
+                f.setAccessible(true);
+                hansPkgUidField = f;
+            }
+            return hansPkgUidField.getInt(hp);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static String readProcessRecordPkg(Object pr) {
+        try {
+            if (procInfoField == null) {
+                java.lang.reflect.Field f = pr.getClass().getDeclaredField("info");
+                f.setAccessible(true);
+                procInfoField = f;
+            }
+            Object info = procInfoField.get(pr);
+            if (info == null) {
+                return null;
+            }
+            if (appInfoPkgField == null) {
+                java.lang.reflect.Field f = info.getClass().getField("packageName");
+                f.setAccessible(true);
+                appInfoPkgField = f;
+            }
+            Object r = appInfoPkgField.get(info);
+            return r instanceof String s ? s : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int readProcessRecordUid(Object pr) {
+        try {
+            if (procUidField == null) {
+                java.lang.reflect.Field f = pr.getClass().getDeclaredField("uid");
+                f.setAccessible(true);
+                procUidField = f;
+            }
+            return procUidField.getInt(pr);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static int resolveOwnUid(Object target) {
+        int cached = ownUid;
+        if (cached > 0) {
+            return cached;
+        }
+        if (target == null) {
+            return -1;
+        }
+        try {
+            ClassLoader loader = target.getClass().getClassLoader();
+            Class<?> pmiClass = Class.forName(
+                    "android.content.pm.PackageManagerInternal", false, loader);
+            Class<?> localServices = Class.forName(
+                    "com.android.server.LocalServices", false, loader);
+            Object pmi = localServices.getMethod("getService", Class.class).invoke(null, pmiClass);
+            if (pmi == null) {
+                return -1;
+            }
+            Method m = pmiClass.getMethod("getPackageUid", String.class, long.class, int.class);
+            Object r = m.invoke(pmi, PKG, 0L, 0);
+            if (r instanceof Integer u && u > 0) {
+                ownUid = u;
+                return u;
+            }
+        } catch (Throwable ignored) {
+            // 拿不到就不拦，方向安全。
+        }
+        return -1;
     }
 
     /** 参数里认出我们的包名（String 或 String[]）就跳过这次全量清理；无关的照旧放行。 */
