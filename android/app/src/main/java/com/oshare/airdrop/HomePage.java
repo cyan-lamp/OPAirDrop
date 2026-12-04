@@ -123,8 +123,12 @@ final class HomePage {
                 // 缺的不是一条权限：没有通知，「有人要发东西给你」这句话一个字也送不出去；
                 // 没有蓝牙广播，对端连这台机器在不在都不知道。两条都在这里问，因为缺任何
                 // 一条，这个开关都是假的。
-                Notices.ensure(host);
+                boolean coreReady = Notices.ensure(host);
                 String gap = Notices.gap(host);
+                if (coreReady && !Notices.visualReady(host) && Notices.unseenVisual(host)
+                        && host instanceof MainActivity) {
+                    ((MainActivity) host).showNotificationGuide();
+                }
                 chrome.say(gap == null ? "接收文件已开启（10 分钟自动关闭）" : "接收已开启，但" + gap);
             }
             // 就地刷新胶囊与副标题（这一页此刻不重建），磁贴下次展开会自己按新凭据重画。
@@ -176,9 +180,33 @@ final class HomePage {
     private View envCard() {
         LinearLayout card = chrome.rowCard();
 
+        // 若通知总权限已开，但「流体云显示实时活动」或「横幅通知」仍未开，在环境板块顶部给一条
+        // 一键补开的入口；两项都开齐后自动隐去，不占界面空间。
+        boolean showVisual = Notices.allowed(host) && !Notices.visualReady(host);
+        if (showVisual) {
+            String visualGap = Notices.visualGap(host);
+            String visualPillText = Notices.shortVisualGap(host);
+            TextView visualPill = chrome.statusPill(
+                    visualPillText == null ? "未开启" : visualPillText, S.orange);
+            LinearLayout visualRow = chrome.featureRow(
+                    IconView.SHIELD,
+                    "通知与流体云",
+                    (visualGap == null ? "建议开启流体云与横幅通知" : visualGap) + "，点此开启",
+                    visualPill);
+            chrome.addRow(card, visualRow, chrome.rowHeight());
+            chrome.setRowAction(visualRow, true, Scheme.CORNERS_TOP, () -> {
+                if (host instanceof MainActivity) {
+                    ((MainActivity) host).showNotificationGuide();
+                } else {
+                    Notices.openNotificationDisplay(host);
+                }
+            });
+            card.addView(chrome.divider(), chrome.insetDivider());
+        }
+
         // LSPosed 框架一行：流体云那一刀跑在 SystemUI 进程里，它的作用域勾没勾全直接
         // 决定卡片听不听话——这是环境的一部分，和 root 排在一起。
-        chrome.addRow(card, lspRow(), chrome.rowHeight());
+        chrome.addRow(card, lspRow(!showVisual), chrome.rowHeight());
         card.addView(chrome.divider(), chrome.insetDivider());
 
         RootInfo.Snapshot root = RootInfo.get();
@@ -231,7 +259,7 @@ final class HomePage {
      *       连不上就说明框架没装、模块没启用，或者框架还没下发凭据。</li>
      *   </ul>
      */
-    private View lspRow() {
+    private View lspRow(boolean top) {
         boolean ready = Lsp.framework() && Lsp.scoped();
         String pill;
         int pillColor;
@@ -258,7 +286,7 @@ final class HomePage {
         // 三态都可点（2026-11-25 用户要求：已生效也要有涟漪）——未齐走申请，已生效重读
         // 一次作用域并确认，未连接只是说一声。没有点击动作的行挂着涟漪才会让人误会，
         // 反过来，有意义的行就该有反馈。
-        chrome.setRowAction(row, true, Scheme.CORNERS_TOP, () -> {
+        chrome.setRowAction(row, true, top ? Scheme.CORNERS_TOP : null, () -> {
             if (Lsp.framework()) {
                 if (Lsp.scoped()) {
                     Lsp.refresh();

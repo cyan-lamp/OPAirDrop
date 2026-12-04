@@ -2,13 +2,19 @@ package com.oshare.airdrop;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.PowerManager;
+import android.os.Process;
 import android.provider.Settings;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -107,6 +113,15 @@ final class Notices {
      */
     private static final String ASKED_AWAKE = "notice.asked.awake";
 
+    /**
+     * 问过「流体云显示实时活动」与「横幅通知」没有。
+     *
+     * <p>这两项在 Android 16/17 与 ColorOS 上都不是标准运行时权限（系统没有原生「允许/拒绝」框），
+     * 只能通过应用内引导弹窗带用户直达系统「通知管理 → OPAirDrop」页手动拨开。记一个布尔，保证
+     * 首次启动最多自动引导一次；用户点「稍后再说」后不再每次启动反复弹窗，缺口改由首页提示行承接。
+     */
+    private static final String ASKED_VISUAL = "notice.asked.visual";
+
     /** 请求码。只有一处请求点，但也只该有一个号。 */
     static final int REQUEST = 0x0C01;
 
@@ -162,6 +177,205 @@ final class Notices {
     /** 三条都在：接收开关此刻说的话才是真的。 */
     static boolean ready(Context context) {
         return allowed(context) && radio(context) && awake(context);
+    }
+
+    /**
+     * 是否已允许「流体云显示实时活动」（Android 16+ 实时通知提升）。
+     *
+     * <p>API 36 之前平台没有这条开关，返回 {@code true} 避免误提示。
+     */
+    static boolean promoted(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return true;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        return manager == null || manager.canPostPromotedNotifications();
+    }
+
+    /**
+     * 是否已开启「横幅通知」。
+     *
+     * <p>ColorOS 对非云控白名单的第三方应用默认关闭应用级横幅开关（{@code app_banner}），
+     * 即使渠道声明了 {@code IMPORTANCE_HIGH}，渠道上的 {@code mShowBanner} 也会被压成 {@code false}。
+     * 优先读 {@code OplusNotificationManager#getAppBanner}；若受限或非 ColorOS 机型，则退回到读本应用
+     * 高重要性渠道的 {@code canShowBanner()} / {@code toString()} 里的 {@code mShowBanner=...}。
+     * 在原生 AOSP 等不存在该开关的机型上返回 {@code true}，避免误报。
+     */
+    static boolean banner(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return true;
+        }
+        LiveCard.prepareChannels(context);
+        Boolean appBanner = oplusAppBanner(context);
+        if (appBanner != null) {
+            return appBanner;
+        }
+        Boolean alertBanner = channelBanner(manager.getNotificationChannel(LiveCard.ALERT_CHANNEL));
+        Boolean liveBanner = channelBanner(manager.getNotificationChannel(LiveCard.CHANNEL));
+        if (alertBanner != null || liveBanner != null) {
+            return (alertBanner == null || alertBanner) && (liveBanner == null || liveBanner);
+        }
+        return true;
+    }
+
+    /** 流体云实时活动与横幅通知两项是否都已就绪。 */
+    static boolean visualReady(Context context) {
+        return promoted(context) && banner(context);
+    }
+
+    /** 首次启动是否还应该弹出「流体云与横幅通知」引导框。 */
+    static boolean unseenVisual(Context context) {
+        if (visualReady(context)) {
+            return false;
+        }
+        return !context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean(ASKED_VISUAL, false);
+    }
+
+    /** 记下已经向用户引导过「流体云显示实时活动」与「横幅通知」。 */
+    static void markVisualAsked(Context context) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .edit().putBoolean(ASKED_VISUAL, true).apply();
+    }
+
+    /** 「流体云显示实时活动」和「横幅通知」的缺口说明；两项都开着返回 {@code null}。 */
+    static String visualGap(Context context) {
+        return formatVisualGap(promoted(context), banner(context));
+    }
+
+    /** 短标签，给首页环境行右侧胶囊用；两项都开着返回 {@code null}。 */
+    static String shortVisualGap(Context context) {
+        boolean hasPromoted = promoted(context);
+        boolean hasBanner = banner(context);
+        if (!hasPromoted && !hasBanner) {
+            return "未开启";
+        }
+        if (!hasPromoted) {
+            return "未开流体云";
+        }
+        return hasBanner ? null : "未开横幅";
+    }
+
+    static String formatVisualGap(boolean hasPromoted, boolean hasBanner) {
+        if (!hasPromoted && !hasBanner) {
+            return "流体云显示实时活动与横幅通知未开启";
+        }
+        if (!hasPromoted) {
+            return "流体云显示实时活动未开启";
+        }
+        return hasBanner ? null : "横幅通知未开启";
+    }
+
+    /**
+     * 跳转到系统「通知管理 → OPAirDrop」。
+     *
+     * <p>ColorOS 17 上实测 {@code ACTION_APP_NOTIFICATION_SETTINGS} 与
+     * {@code ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS} 解析到同一个页面
+     * （{@code AppNotificationSettingsActivity}），该页同时包含「流体云显示实时活动」与
+     * 「横幅通知」两个开关，用户跳转一次即可全部开启。非 ColorOS 机型若仅缺实时通知，优先走
+     * {@code ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS}。
+     */
+    static boolean openNotificationDisplay(Context context) {
+        LiveCard.prepareChannels(context);
+        markVisualAsked(context);
+        boolean usePromotionAction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+                && !isColorOs()
+                && !promoted(context)
+                && banner(context);
+        String action = usePromotionAction
+                ? Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS
+                : Settings.ACTION_APP_NOTIFICATION_SETTINGS;
+        Intent intent = new Intent(action)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+        if (!(context instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        try {
+            context.startActivity(intent);
+            Log.i(TAG, "opening notification display settings: " + action);
+            return true;
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "failed to open " + action + ", falling back to app notification settings", unavailable);
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+                if (!(context instanceof Activity)) {
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                }
+                context.startActivity(fallback);
+                return true;
+            } catch (RuntimeException alsoUnavailable) {
+                open(context);
+                return false;
+            }
+        }
+    }
+
+    private static Boolean oplusAppBanner(Context context) {
+        try {
+            Class<?> cls = Class.forName("android.app.OplusNotificationManager");
+            Object mgr = cls.getDeclaredConstructor().newInstance();
+            Method getAppBanner = cls.getMethod("getAppBanner", String.class, int.class);
+            Object result = getAppBanner.invoke(mgr, context.getPackageName(), Process.myUid());
+            if (result instanceof Boolean) {
+                return (Boolean) result;
+            }
+        } catch (Throwable ignored) {
+            // 非 ColorOS 或受隐藏 API / 权限限制时回退到渠道状态读取。
+        }
+        return null;
+    }
+
+    private static Boolean channelBanner(NotificationChannel channel) {
+        if (channel == null) {
+            return null;
+        }
+        try {
+            Field extField = NotificationChannel.class.getDeclaredField("mOplusNotificationChannelExt");
+            extField.setAccessible(true);
+            Object ext = extField.get(channel);
+            if (ext != null) {
+                Method canShowBanner = ext.getClass().getMethod("canShowBanner");
+                Object result = canShowBanner.invoke(ext);
+                if (result instanceof Boolean) {
+                    return (Boolean) result;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 回退到公开的 toString() 解析，不依赖隐藏 API 反射。
+        }
+        return parseShowBanner(channel.toString());
+    }
+
+    /** 从 ColorOS {@link NotificationChannel#toString()} 解析 {@code mShowBanner=...}。 */
+    static Boolean parseShowBanner(String channelDump) {
+        if (channelDump == null || channelDump.isEmpty()) {
+            return null;
+        }
+        int idx = channelDump.indexOf("mShowBanner=");
+        if (idx < 0) {
+            return null;
+        }
+        int start = idx + "mShowBanner=".length();
+        if (channelDump.startsWith("true", start)) {
+            return Boolean.TRUE;
+        }
+        if (channelDump.startsWith("false", start)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static boolean isColorOs() {
+        try {
+            Class<?> props = Class.forName("android.os.SystemProperties");
+            String ver = (String) props.getMethod("get", String.class)
+                    .invoke(null, "ro.build.version.oplusrom");
+            return ver != null && !ver.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**

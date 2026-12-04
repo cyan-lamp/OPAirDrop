@@ -2,6 +2,7 @@ package com.oshare.airdrop;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Outline;
@@ -153,6 +154,12 @@ public final class MainActivity extends Activity {
      */
     private boolean askedOnOpen;
 
+    /** 当前正在展示的「流体云与横幅通知」引导弹窗，防止多次聚焦或切回时叠出第二张。 */
+    private Dialog visualDialog;
+
+    /** 刚从「前往开启」跳去系统通知管理页，回到本页时给出一次明确回执。 */
+    private boolean returningFromVisualSettings;
+
     private final Runnable noticeHide = this::hideNotice;
 
     @Override
@@ -248,7 +255,11 @@ public final class MainActivity extends Activity {
      * 一个他还没问的问题。
      */
     private void openPermissions() {
+        if (Notices.allowed(this)) {
+            LiveCard.prepareChannels(this);
+        }
         if (Notices.ready(this)) {
+            maybeAskVisual(false);
             return;
         }
         // 这一下是被控制中心那块磁贴叫来的吗？叫来的意思是：他刚点了「开」，明确要能被发现，
@@ -283,7 +294,57 @@ public final class MainActivity extends Activity {
         // 是同一类冒犯。
         if (insisted || (collecting && Notices.unseenAwake(this))) {
             Notices.wake(this);
+            return;
         }
+        maybeAskVisual(false);
+    }
+
+    /**
+     * 首次启动引导开启「流体云显示实时活动」与「横幅通知」。
+     *
+     * <p>{@code force=false} 时只在两项任一未开、通知总开关已放行且此前从未引导过时弹出；
+     * {@code force=true} 用于用户主动点击首页提示行时立刻弹出。
+     */
+    void showNotificationGuide() {
+        maybeAskVisual(true);
+    }
+
+    private void maybeAskVisual(boolean force) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!Notices.allowed(this)) {
+            return;
+        }
+        LiveCard.prepareChannels(this);
+        if (Notices.visualReady(this)) {
+            return;
+        }
+        if (!force && !Notices.unseenVisual(this)) {
+            return;
+        }
+        if (visualDialog != null && visualDialog.isShowing()) {
+            return;
+        }
+        boolean hasPromoted = Notices.promoted(this);
+        boolean hasBanner = Notices.banner(this);
+        Log.i("OPAirDrop", "showing notification display guide (promoted=" + hasPromoted
+                + ", banner=" + hasBanner + ", force=" + force + ")");
+        visualDialog = NotificationGuideDialog.show(
+                this,
+                chrome,
+                hasPromoted,
+                hasBanner,
+                () -> {
+                    Notices.markVisualAsked(this);
+                    visualDialog = null;
+                    refreshHome();
+                },
+                () -> {
+                    visualDialog = null;
+                    returningFromVisualSettings = true;
+                    Notices.openNotificationDisplay(this);
+                });
     }
 
     @Override
@@ -306,6 +367,16 @@ public final class MainActivity extends Activity {
         // 而接收端启动时敲的那次广播门已经落空了——回到这一页是唯一能补上的时机。内部有两
         // 道闸（没在跑、已经发出去），所以每次进来都调是安全的。
         Listener.of(this).reannounce();
+        if (returningFromVisualSettings) {
+            returningFromVisualSettings = false;
+            String visualGap = Notices.visualGap(this);
+            showNotice(visualGap == null ? "流体云与横幅通知已开启" : visualGap,
+                    visualGap == null ? S.green : S.orange);
+        } else if (askedOnOpen && Notices.allowed(this) && Notices.radio(this)
+                && !Notices.unseenAwake(this) && Notices.unseenVisual(this)) {
+            // 刚从「允许后台运行」系统框回到应用，接着引导开启流体云实时活动与横幅通知。
+            maybeAskVisual(false);
+        }
         refresh();
     }
 
@@ -366,11 +437,17 @@ public final class MainActivity extends Activity {
         // 不说「可以收到邀请了」（那要有东西在听才成立），说一句两边都站得住的。
         showNotice(gap == null ? "权限齐了，可以开始互传了" : gap,
                 gap == null ? S.green : S.orange);
+        if (Notices.allowed(this)) {
+            LiveCard.prepareChannels(this);
+        }
         // 权限框刚走完，人是主动的，这时候接上「允许后台运行」最顺——那一串框本来就是同一个
         // 动作：「让它真的收得到东西」。缺这一步，人刚点完两个允许，屏幕上剩下的仍是
         // 「后台被限网，点接收会断开」，而他下一步不知道该点哪儿。
         if (!Notices.ready(this) && Notices.allowed(this) && Notices.radio(this)) {
             Notices.wake(this);
+        } else if (Notices.ready(this)) {
+            // 后台白名单已经在了，直接接上「流体云显示实时活动」与「横幅通知」引导。
+            maybeAskVisual(false);
         }
         // 接收端已经在跑，而蓝牙广播是它启动那一刻敲的一次门——那次敲在权限到手之前，必然
         // 落空。补这一下，人才不必为了「刚点过允许」再把开关拨一次。
@@ -382,6 +459,12 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (visualDialog != null) {
+            if (visualDialog.isShowing()) {
+                visualDialog.dismiss();
+            }
+            visualDialog = null;
+        }
         // 走的是这一页，不是接收端。人按下返回就停掉的接收端，会在离开屏幕的那一刻丢下一次
         // 传输，而 AirDrop 的全部意义就是没人看着它也在应答。解挂只是不再重画这一页。
         listener.unwatch();
