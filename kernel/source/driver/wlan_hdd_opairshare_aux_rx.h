@@ -175,6 +175,70 @@ static struct packet_type opairshare_aux_tap;
 
 #include "wlan_hdd_opairshare_rx_ring_switch.h"
 
+static void opairshare_aux_dbs_resync_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(opairshare_aux_dbs_work, opairshare_aux_dbs_resync_fn);
+static atomic_t opairshare_aux_dbs_sta_2g = ATOMIC_INIT(0);
+
+void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq)
+{
+	int want_2g = (sta_freq >= 2412 && sta_freq <= 2484) ? 1 : 0;
+	int prev_2g;
+
+	if (!READ_ONCE(opairshare_aux_flags_owned) ||
+	    !READ_ONCE(opairshare_aux_forward_enabled))
+		return;
+	prev_2g = atomic_xchg(&opairshare_aux_dbs_sta_2g, want_2g);
+	if (!want_2g && !prev_2g)
+		return;
+	mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
+			 msecs_to_jiffies(300));
+}
+
+static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
+{
+	struct hdd_adapter *mon;
+	struct hdd_monitor_ctx *ctx;
+	struct osif_vdev_sync *sync;
+	void *soc;
+	int ret;
+
+	(void)work;
+	if (!READ_ONCE(opairshare_aux_flags_owned) ||
+	    !READ_ONCE(opairshare_aux_forward_enabled))
+		return;
+	if (!rtnl_trylock()) {
+		if (READ_ONCE(opairshare_aux_forward_enabled))
+			mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
+					 msecs_to_jiffies(100));
+		return;
+	}
+	mon = opairshare_aux_adapter;
+	if (!mon || !opairshare_aux_target ||
+	    !READ_ONCE(opairshare_aux_forward_enabled)) {
+		rtnl_unlock();
+		return;
+	}
+	ret = osif_vdev_sync_trans_start(mon->dev, &sync);
+	if (!ret) {
+		ctx = WLAN_HDD_GET_MONITOR_CTX_PTR(mon->deflink);
+		ctx->freq = 0;
+		wlan_hdd_set_mon_chan(mon);
+		ctx->freq = 5745;
+		ret = wlan_hdd_set_mon_chan(mon);
+		osif_vdev_sync_trans_stop(sync);
+		pr_info("OPAIRSHAREAUXDBS: retune mon_vdev=%u freq=5745 rc=%d sta_2g=%d\n",
+			mon->deflink->vdev_id, ret,
+			atomic_read(&opairshare_aux_dbs_sta_2g));
+		soc = cds_get_context(QDF_MODULE_ID_SOC);
+		if (!ret && soc) {
+			opairshare_coexist_sync_lmac(soc, 0xff, false);
+			if (opairshare_aux_native_ring_active())
+				opairshare_coexist_rx_probe(soc, 1);
+		}
+	}
+	rtnl_unlock();
+}
+
 static int opairshare_aux_count_get(char *buf, const struct kernel_param *kp)
 {
 	return scnprintf(buf, 32, "%lld\n",
@@ -234,6 +298,7 @@ static void opairshare_aux_route_stop_locked(void)
 {
 	WRITE_ONCE(passthru_awdl_rx_ring_select, 0);
 	WRITE_ONCE(opairshare_aux_forward_enabled, false);
+	cancel_delayed_work(&opairshare_aux_dbs_work);
 	if (opairshare_aux_tap_registered) {
 		dev_remove_pack(&opairshare_aux_tap); /* synchronize_net drains callbacks */
 		opairshare_aux_tap_registered = false;
@@ -389,15 +454,10 @@ static int opairshare_aux_start(struct hdd_context *hdd_ctx,
 	osif_vdev_sync_trans_stop(sync);
 	if (ret)
 		goto fail;
-	if (policy_mgr_opairshare_sta_coexist_enabled()) {
-		uint8_t pas_mac = 0;
-
-		if (policy_mgr_get_mac_id_by_session_id(hdd_ctx->psoc,
-				parent->deflink->vdev_id, &pas_mac) == QDF_STATUS_SUCCESS)
-			opairshare_coexist_sync_lmac(
-				cds_get_context(QDF_MODULE_ID_SOC),
-				pas_mac, false);
-	}
+	if (policy_mgr_opairshare_sta_coexist_enabled())
+		opairshare_coexist_sync_lmac(
+			cds_get_context(QDF_MODULE_ID_SOC),
+			0xff, false);
 	ret = opairshare_aux_rx_probe("after-channel", 0);
 	if (ret)
 		goto fail;
@@ -452,6 +512,7 @@ bool opairshare_aux_monitor_action_rx(void) { return false; }
 bool opairshare_pas_discovery_actions(void) { return false; }
 bool opairshare_aux_monitor_coexist_owned(void) { return false; }
 bool opairshare_aux_native_ring_active(void) { return false; }
+void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq) { (void)sta_freq; }
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter) { }
 static int opairshare_aux_start(struct hdd_context *hdd_ctx, struct hdd_adapter *parent, uint32_t freq) { return 0; }
 static int opairshare_aux_stop(struct hdd_context *hdd_ctx) { return 0; }

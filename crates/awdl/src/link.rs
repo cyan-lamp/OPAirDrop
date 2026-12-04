@@ -330,7 +330,7 @@ const WINDOW_LAST_TU: u8 = 56;
 /// is a stream of acknowledgements instead: about 280 a second, against one window every
 /// slot (65.5 ms) — sixteen windows a second, so sixteen frames each is 245 and short of
 /// what arrives. Thirty-two leaves the room the acknowledgements need.
-const WINDOW_FRAMES: usize = 32;
+const WINDOW_FRAMES: usize = 256;
 
 /// How many availability windows of one slot a small packet is repeated into.
 ///
@@ -370,7 +370,7 @@ const BURST_LIMIT: u8 = SLOT_TU / AW_PERIOD_TU;
 /// Bounded because the far side of this queue is a TCP stream that will retransmit
 /// anything lost: a deeper queue buys delay, not throughput, and on a link that stalls for
 /// a slot at a time it buys a stall's worth of stale data.
-const QUEUE_LIMIT: usize = 64;
+const QUEUE_LIMIT: usize = 512;
 
 /// The edges of the queue-wait histogram, in microseconds.
 ///
@@ -1106,7 +1106,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     }
                     self.stats.tx_frames += 1;
                     let start = at;
-                    at += Self::air_time_us(self.rate_mbps, frame.len());
+                    at += if self.node.he80 {
+                        (frame.len() as u64 * 8) / 400 + 20
+                    } else {
+                        Self::air_time_us(self.rate_mbps, frame.len())
+                    };
                     head.remaining -= 1;
                     if head.remaining == 0 {
                         self.queue.pop_front();
@@ -1124,6 +1128,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         // by the peer's own stack.
                         self.queue.rotate_left(1);
                     }
+                }
+                Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    // Socket send buffer / qdisc is temporarily full: leave the packet at the
+                    // head of the queue to retry on the next tick instead of creating a silent
+                    // burst loss that halves TCP cwnd.
+                    self.seq = self.seq.wrapping_sub(1);
+                    self.awdl_seq = self.awdl_seq.wrapping_sub(1);
+                    break;
                 }
                 Err(_) => {
                     self.stats.tx_errors += 1;
@@ -1171,9 +1183,17 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             {
                 return true;
             }
-            // If we just received payload from the peer within PEER_LIVE_US, it is actively
-            // on our channel right now: do not freeze reverse unicast TCP ACKs on an edge.
-            return !group && self.live_override && self.peer_live(now_us);
+            // Never override the tail guard right before an off-channel slot: hardware TQM
+            // needs those 8 TU to drain queued A-MSDUs before the peer tunes away (e.g. ch 6),
+            // otherwise all in-flight A-MSDUs exhaust 20 hardware retries and trigger a TCP RTO.
+            if need_end_guard && pos >= WINDOW_LAST_TU {
+                return false;
+            }
+            // Start guard only: if the peer already sent payload inside this slot, reply now.
+            return !group
+                && self.live_override
+                && self.peer_live(now_us)
+                && self.schedule.slot_index(self.last_data_us) == self.schedule.slot_index(now_us);
         }
         if !self.live_override || !self.peer_live(now_us) {
             return false;
@@ -1191,7 +1211,18 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// not been running for [`PEER_LIVE_US`] yet would otherwise read as fresh evidence at
     /// start-up.
     fn peer_live(&self, now_us: u64) -> bool {
-        self.last_data_us != 0 && now_us.saturating_sub(self.last_data_us) <= PEER_LIVE_US
+        if self.last_data_us == 0 || now_us.saturating_sub(self.last_data_us) > PEER_LIVE_US {
+            return false;
+        }
+        // Evidence heard in an owned slot (e.g. a TCP ACK at the end of slot 7) does NOT
+        // prove the peer stayed on our channel after crossing into an unowned slot (e.g.
+        // channel-6 slot 8). Only payload received *inside* the current unowned slot opens it.
+        if !self.schedule.owns_now(now_us)
+            && self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us)
+        {
+            return false;
+        }
+        true
     }
 
     /// How far into the slot this instant sits, in time units from the boundary.

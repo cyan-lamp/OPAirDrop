@@ -683,7 +683,8 @@ MODULE_PARM_DESC(passthru_ndi_peer, "Diagnostic PAS/NDI DEFAULT firmware self pe
 
 static bool opairshare_pas_ndi_peer(struct wlan_objmgr_vdev *vdev, uint32_t type)
 {
-	return passthru_ndi_peer && vdev && type == WMI_VDEV_TYPE_NDI &&
+	return passthru_ndi_peer && vdev &&
+	       (type == WMI_VDEV_TYPE_NDI || type == WMI_VDEV_TYPE_AP) &&
 	       wlan_vdev_mlme_get_opmode(vdev) == QDF_PASSTHRU_MODE;
 }
 

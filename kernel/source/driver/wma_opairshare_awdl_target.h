@@ -2,6 +2,13 @@
 /* Create runs in the ordered bridge worker; stop drains it before delete. */
 #include <linux/etherdevice.h>
 
+static inline bool opairshare_pas_fwtype_ok(uint32_t type)
+{
+	return type == WMI_VDEV_TYPE_NDI ||
+	       type == WMI_VDEV_TYPE_AP ||
+	       type == WMI_VDEV_TYPE_WIFI_PASSTHRU;
+}
+
 static char *passthru_awdl_target_mac;
 module_param(passthru_awdl_target_mac, charp, 0444);
 /* Diagnostic: override the target peer type created by opairshare_target_ensure().
@@ -28,10 +35,10 @@ static bool passthru_awdl_target_auto;
 module_param(passthru_awdl_target_auto, bool, 0444);
 MODULE_PARM_DESC(passthru_awdl_target_auto,
 	"With an empty passthru_awdl_target_mac, learn up to eight owned NDI peers from unicast TCP or directed ADDBA per radio session");
-static bool passthru_awdl_dp_tx;
-module_param(passthru_awdl_dp_tx, bool, 0644);
+static unsigned int passthru_awdl_dp_tx;
+module_param(passthru_awdl_dp_tx, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_dp_tx,
-	"Opt-in hardware DP TX (TCL/TQM A-MPDU) for unicast AWDL QoS Data once remote peer is mapped");
+	"PASSTHRU DP TX mode (0=WMI mgmt, 1=direct single-MSDU DP TX, 2=A-MSDU-packed DP TX)");
 static bool passthru_awdl_target_assoc = true;
 module_param(passthru_awdl_target_assoc, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_target_assoc,
@@ -419,7 +426,7 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 	if (passthru_awdl_raw_rx) {
 		if (!opairshare_pas_native_rx_enabled() ||
 		    wlan_vdev_mlme_get_opmode(vdev) != QDF_PASSTHRU_MODE ||
-		    wma->interfaces[id].type != WMI_VDEV_TYPE_NDI)
+		    !opairshare_pas_fwtype_ok(wma->interfaces[id].type))
 			return -EOPNOTSUPP;
 		/* Native per-vdev RX format command, not a global PDEV setting.
 		 * Queue it before CREATE so the target peer inherits RAW instead
@@ -439,7 +446,8 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 	}
 	status = wma_create_peer(wma, t->mac, NULL,
 				 (READ_ONCE(passthru_awdl_target_peer_type) < 0 ?
-				  WMI_PEER_TYPE_NAN_DATA :
+				  (wma->interfaces[id].type == WMI_VDEV_TYPE_NDI ?
+				   WMI_PEER_TYPE_NAN_DATA : WMI_PEER_TYPE_DEFAULT) :
 				  (enum wmi_peer_type)READ_ONCE(passthru_awdl_target_peer_type)),
 				 id, NULL, false);
 	pr_info("OPAIRSHARETARGET: create vdev=%u mac=%pM status=%u\n", id, t->mac, status);
@@ -495,7 +503,7 @@ static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id, struct opairsha
 		return -EIO;
 	if (!READ_ONCE(t->created)) return 0;
 	if (!wma || id != READ_ONCE(opairshare_target_id) || id >= wma->max_bssid ||
-	    wma->interfaces[id].type != WMI_VDEV_TYPE_NDI)
+	    !opairshare_pas_fwtype_ok(wma->interfaces[id].type))
 		return -EINVAL;
 	sync_delete = wmi_service_enabled(wma->wmi_handle, wmi_service_sync_delete_cmds);
 	spin_lock_irqsave(&opairshare_target_lock, flags);
@@ -524,6 +532,220 @@ static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id, struct opairsha
 	return 0;
 }
 
+
+static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int slot = 0;
+	unsigned long flags;
+	u8 id, mac[ETH_ALEN];
+	bool ok = false;
+	tp_wma_handle wma;
+	struct addba_send_params addba = {0};
+	QDF_STATUS st;
+
+	(void)kp;
+	if (kstrtouint(val, 0, &slot) || slot >= OPAIRSHARE_TARGET_SLOTS)
+		return -EINVAL;
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma || !wma->wmi_handle)
+		return -ENODEV;
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	id = opairshare_target_id;
+	if (opairshare_target_armed && !opairshare_target_fault &&
+	    id < wma->max_bssid && opairshare_targets[slot].used &&
+	    opairshare_targets[slot].created && opairshare_targets[slot].mapped &&
+	    !opairshare_targets[slot].deleting) {
+		ether_addr_copy(mac, opairshare_targets[slot].mac);
+		ok = true;
+	}
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (!ok)
+		return -ENOENT;
+	addba.vdev_id = id;
+	addba.tidno = 0;
+	addba.buffersize = 64;
+	st = wmi_unified_addba_send_cmd_send(wma->wmi_handle, mac, &addba);
+	pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=0 buf=64 status=%u\n",
+		id, slot, mac, st);
+	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
+}
+
+static const struct kernel_param_ops opairshare_fw_addba_trigger_ops = {
+	.set = opairshare_fw_addba_trigger_set,
+};
+module_param_cb(passthru_awdl_fw_addba_trigger, &opairshare_fw_addba_trigger_ops, NULL, 0200);
+MODULE_PARM_DESC(passthru_awdl_fw_addba_trigger,
+	"Diagnostic: write peer slot (0..7) to send WMI_ADDBA_SEND_CMDID(tid=0, buf=64)");
+
+static int opairshare_tid_addba_install_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int slot = 0;
+	unsigned long flags;
+	u8 id, mac[ETH_ALEN];
+	bool ok = false;
+	tp_wma_handle wma;
+	wmi_buf_t buf;
+	wmi_peer_tid_addba_cmd_fixed_param *cmd;
+	QDF_STATUS st;
+
+	(void)kp;
+	if (kstrtouint(val, 0, &slot) || slot >= OPAIRSHARE_TARGET_SLOTS)
+		return -EINVAL;
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma || !wma->wmi_handle)
+		return -ENODEV;
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	id = opairshare_target_id;
+	if (opairshare_target_armed && !opairshare_target_fault &&
+	    id < wma->max_bssid && opairshare_targets[slot].used &&
+	    opairshare_targets[slot].created && opairshare_targets[slot].mapped &&
+	    !opairshare_targets[slot].deleting) {
+		ether_addr_copy(mac, opairshare_targets[slot].mac);
+		ok = true;
+	}
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (!ok)
+		return -ENOENT;
+	buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
+	if (!buf)
+		return -ENOMEM;
+	cmd = (wmi_peer_tid_addba_cmd_fixed_param *)wmi_buf_data(buf);
+	qdf_mem_zero(cmd, sizeof(*cmd));
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_peer_tid_addba_cmd_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_peer_tid_addba_cmd_fixed_param));
+	WMI_CHAR_ARRAY_TO_MAC_ADDR(mac, &cmd->peer_macaddr);
+	cmd->vdev_id = id;
+	cmd->tid = 0;
+	cmd->initiator = 1;
+	cmd->window_size = 64;
+	cmd->ssn = 0;
+	cmd->timeout = 0;
+	cmd->policy = 0;
+	st = wmi_unified_cmd_send(wma->wmi_handle, buf, sizeof(*cmd),
+				  WMI_PEER_TID_ADDBA_CMDID);
+	if (QDF_IS_STATUS_ERROR(st))
+		wmi_buf_free(buf);
+	pr_info("OPAIRSHARETIDADDBA: vdev=%u slot=%u mac=%pM tid=0 init=1 win=64 ssn=0 status=%u\n",
+		id, slot, mac, st);
+	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
+}
+
+static const struct kernel_param_ops opairshare_tid_addba_install_ops = {
+	.set = opairshare_tid_addba_install_set,
+};
+module_param_cb(passthru_awdl_tid_addba_install, &opairshare_tid_addba_install_ops, NULL, 0200);
+MODULE_PARM_DESC(passthru_awdl_tid_addba_install,
+	"Diagnostic: write peer slot (0..7) to send WMI_PEER_TID_ADDBA_CMDID(tid=0, win=64)");
+
+static int opairshare_raw_vdev_param_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int pid = 0, pval = 0;
+	unsigned long flags;
+	u8 id;
+	bool ok = false;
+	tp_wma_handle wma;
+	wmi_buf_t buf;
+	wmi_vdev_set_param_cmd_fixed_param *cmd;
+	QDF_STATUS st;
+
+	(void)kp;
+	if (sscanf(val, "%i %i", (int *)&pid, (int *)&pval) != 2)
+		return -EINVAL;
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma || !wma->wmi_handle)
+		return -ENODEV;
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	id = opairshare_target_id;
+	if (opairshare_target_armed && id < wma->max_bssid)
+		ok = true;
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (!ok)
+		return -ENOENT;
+	buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
+	if (!buf)
+		return -ENOMEM;
+	cmd = (wmi_vdev_set_param_cmd_fixed_param *)wmi_buf_data(buf);
+	qdf_mem_zero(cmd, sizeof(*cmd));
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_vdev_set_param_cmd_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_vdev_set_param_cmd_fixed_param));
+	cmd->vdev_id = id;
+	cmd->param_id = pid;
+	cmd->param_value = pval;
+	st = wmi_unified_cmd_send(wma->wmi_handle, buf, sizeof(*cmd),
+				  WMI_VDEV_SET_PARAM_CMDID);
+	if (QDF_IS_STATUS_ERROR(st))
+		wmi_buf_free(buf);
+	pr_info("OPAIRSHAREVDEVPARAM: vdev=%u param=0x%x val=0x%x status=%u\n",
+		id, pid, pval, st);
+	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
+}
+
+static const struct kernel_param_ops opairshare_raw_vdev_param_ops = {
+	.set = opairshare_raw_vdev_param_set,
+};
+module_param_cb(passthru_awdl_vdev_param, &opairshare_raw_vdev_param_ops, NULL, 0200);
+MODULE_PARM_DESC(passthru_awdl_vdev_param,
+	"Diagnostic: write '<param_id> <val>' to send WMI_VDEV_SET_PARAM_CMDID on PAS vdev");
+
+static int opairshare_raw_peer_param_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int slot = 0, pid = 0, pval = 0;
+	unsigned long flags;
+	u8 id, mac[ETH_ALEN];
+	bool ok = false;
+	tp_wma_handle wma;
+	wmi_buf_t buf;
+	wmi_peer_set_param_cmd_fixed_param *cmd;
+	QDF_STATUS st;
+
+	(void)kp;
+	if (sscanf(val, "%u %i %i", &slot, (int *)&pid, (int *)&pval) != 3 ||
+	    slot >= OPAIRSHARE_TARGET_SLOTS)
+		return -EINVAL;
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma || !wma->wmi_handle)
+		return -ENODEV;
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	id = opairshare_target_id;
+	if (opairshare_target_armed && !opairshare_target_fault &&
+	    id < wma->max_bssid && opairshare_targets[slot].used &&
+	    opairshare_targets[slot].created && opairshare_targets[slot].mapped &&
+	    !opairshare_targets[slot].deleting) {
+		ether_addr_copy(mac, opairshare_targets[slot].mac);
+		ok = true;
+	}
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (!ok)
+		return -ENOENT;
+	buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
+	if (!buf)
+		return -ENOMEM;
+	cmd = (wmi_peer_set_param_cmd_fixed_param *)wmi_buf_data(buf);
+	qdf_mem_zero(cmd, sizeof(*cmd));
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_peer_set_param_cmd_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_peer_set_param_cmd_fixed_param));
+	cmd->vdev_id = id;
+	WMI_CHAR_ARRAY_TO_MAC_ADDR(mac, &cmd->peer_macaddr);
+	cmd->param_id = pid;
+	cmd->param_value = pval;
+	st = wmi_unified_cmd_send(wma->wmi_handle, buf, sizeof(*cmd),
+				  WMI_PEER_SET_PARAM_CMDID);
+	if (QDF_IS_STATUS_ERROR(st))
+		wmi_buf_free(buf);
+	pr_info("OPAIRSHAREPEERPARAM: vdev=%u slot=%u mac=%pM param=0x%x val=0x%x status=%u\n",
+		id, slot, mac, pid, pval, st);
+	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
+}
+
+static const struct kernel_param_ops opairshare_raw_peer_param_ops = {
+	.set = opairshare_raw_peer_param_set,
+};
+module_param_cb(passthru_awdl_peer_param, &opairshare_raw_peer_param_ops, NULL, 0200);
+MODULE_PARM_DESC(passthru_awdl_peer_param,
+	"Diagnostic: write '<slot> <param_id> <val>' to send WMI_PEER_SET_PARAM_CMDID");
 
 static int opairshare_target_stop(tp_wma_handle wma, u8 id)
 {

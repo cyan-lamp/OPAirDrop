@@ -1249,7 +1249,7 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		id = wlan_vdev_get_id(item->vdev);
 		if (!accepting || !wma || id >= wma->max_bssid ||
 		    wma->interfaces[id].vdev != item->vdev ||
-		    wma->interfaces[id].type != WMI_VDEV_TYPE_NDI ||
+		    !opairshare_pas_fwtype_ok(wma->interfaces[id].type) ||
 		    cds_is_driver_recovering() ||
 		    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
 			goto drop;
@@ -1339,6 +1339,55 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		    opairshare_target_ensure(wma, item->vdev, id, data + 4)) {
 			cds_packet_free(buf);
 			goto drop;
+		}
+		if (READ_ONCE(passthru_awdl_dp_tx) == 2 &&
+		    data[0] == 0x88 && data[1] == 0 && !(data[4] & 1) &&
+		    opairshare_awdl_target_dp_ready(id, data + 4)) {
+			extern qdf_nbuf_t dp_tx_send_passthru(
+				struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+				qdf_nbuf_t nbuf);
+			static const uint8_t min_rt[8] = {0, 0, 8, 0, 0, 0, 0, 0};
+			void *dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
+			qdf_nbuf_t dp_skb = dp_soc ?
+				qdf_nbuf_alloc(NULL, len + 8, 64, 4, false) : NULL;
+			uint8_t *dst;
+
+			if (!dp_skb) {
+				cds_packet_free(buf);
+				goto drop;
+			}
+			dst = qdf_nbuf_put_tail(dp_skb, len + 8);
+			if (!dst) {
+				qdf_nbuf_free(dp_skb);
+				cds_packet_free(buf);
+				goto drop;
+			}
+			memcpy(dst, min_rt, 8);
+			memcpy(dst + 8, data, len);
+			cds_packet_free(buf);
+			local_bh_disable();
+			dp_skb = dp_tx_send_passthru(dp_soc, id, dp_skb);
+			local_bh_enable();
+			if (dp_skb) {
+				qdf_nbuf_free(dp_skb);
+				goto drop;
+			}
+			if (pack_bulk) {
+				atomic64_inc(&opairshare_bulk_packs[min_t(unsigned int, nfol + 1,
+									 OPAIRSHARE_AGG_HARD_MAX)]);
+			}
+			if (nfol) {
+				atomic64_inc(&opairshare_agg_frames);
+				atomic64_add(nfol + 1, &opairshare_agg_msdus);
+				atomic64_add(len, &opairshare_agg_bytes);
+				opairshare_agg_settle(fol, nfol, true);
+				nfol = 0;
+			}
+			consume_skb(item->skb);
+			wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
+			kfree(item);
+			opairshare_bridge_done();
+			continue;
 		}
 		/* Pin the self peer of this PAS instance, rather than letting a
 		 * global destination lookup select a peer on another STA vdev.
@@ -1552,7 +1601,7 @@ int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev,
 		 * Management frames, multicast, and the initial peer-learning
 		 * frame stay on the WMI bridge.
 		 */
-		if (READ_ONCE(passthru_awdl_dp_tx) && trace_eligible && vdev &&
+		if (READ_ONCE(passthru_awdl_dp_tx) == 1 && trace_eligible && vdev &&
 		    opairshare_awdl_target_dp_ready(wlan_vdev_get_id(vdev),
 						    seqhdr + 4))
 			return false;
@@ -1660,7 +1709,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 		return 0;
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	id = wlan_vdev_get_id(vdev);
-	if (!wma || id >= wma->max_bssid || wma->interfaces[id].type != WMI_VDEV_TYPE_NDI ||
+	if (!wma || id >= wma->max_bssid || !opairshare_pas_fwtype_ok(wma->interfaces[id].type) ||
 	    wlan_vdev_mlme_get_opmode(vdev) != QDF_PASSTHRU_MODE ||
 	    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
 		return -EOPNOTSUPP;

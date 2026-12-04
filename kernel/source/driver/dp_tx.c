@@ -8578,12 +8578,30 @@ static uint32_t opairshare_dp_last_bw;
 static uint32_t opairshare_dp_last_mcs;
 static uint32_t opairshare_dp_last_sgi;
 static uint32_t opairshare_dp_last_tx_cnt;
+static uint64_t opairshare_dp_u_comp;
+static uint64_t opairshare_dp_u_ack;
+static uint64_t opairshare_dp_u_drop;
+static uint64_t opairshare_dp_u_ppdus;
+static uint64_t opairshare_dp_u_aggr_ppdus;
+static uint64_t opairshare_dp_u_aggr_mpdus;
+static uint32_t opairshare_dp_u_last_ppdu_id;
+static uint32_t opairshare_dp_u_cur_ppdu_mpdus;
+static uint32_t opairshare_dp_u_max_mpdu;
+static uint32_t opairshare_dp_u_last_status;
+static uint32_t opairshare_dp_u_last_peer;
+static uint32_t opairshare_dp_u_last_tid;
+static uint32_t opairshare_dp_u_last_tx_cnt;
+static uint32_t opairshare_dp_u_last_mcs;
+static uint32_t opairshare_dp_u_last_bw;
+static uint32_t opairshare_dp_u_last_pt;
 
 static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 {
 	unsigned long flags;
 	uint64_t ppdus, aggr_ppdus, aggr_mpdus;
+	uint64_t u_comp, u_ack, u_drop, u_ppdus, u_aggr_ppdus, u_aggr_mpdus;
 	uint32_t max_mpdu, st, pid, tid, ptype, bw, mcs, sgi, txcnt;
+	uint32_t u_max, u_st, u_pid, u_tid, u_txcnt, u_mcs, u_bw, u_pt;
 
 	(void)kp;
 	spin_lock_irqsave(&opairshare_dp_tx_stat_lock, flags);
@@ -8599,13 +8617,29 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 	mcs = opairshare_dp_last_mcs;
 	sgi = opairshare_dp_last_sgi;
 	txcnt = opairshare_dp_last_tx_cnt;
+	u_comp = opairshare_dp_u_comp;
+	u_ack = opairshare_dp_u_ack;
+	u_drop = opairshare_dp_u_drop;
+	u_ppdus = opairshare_dp_u_ppdus;
+	u_aggr_ppdus = opairshare_dp_u_aggr_ppdus;
+	u_aggr_mpdus = opairshare_dp_u_aggr_mpdus;
+	u_max = opairshare_dp_u_max_mpdu;
+	u_st = opairshare_dp_u_last_status;
+	u_pid = opairshare_dp_u_last_peer;
+	u_tid = opairshare_dp_u_last_tid;
+	u_txcnt = opairshare_dp_u_last_tx_cnt;
+	u_mcs = opairshare_dp_u_last_mcs;
+	u_bw = opairshare_dp_u_last_bw;
+	u_pt = opairshare_dp_u_last_pt;
 	spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
 
 	return scnprintf(buf, PAGE_SIZE,
 			 "enq=%lld enq_fail=%lld remote_ast=%lld self_ast=%lld "
 			 "comp=%lld acked=%lld drop=%lld "
 			 "ppdus=%llu aggr_ppdus=%llu aggr_mpdus=%llu max_mpdu=%u "
-			 "last_status=%u peer=%u tid=%u pkt_type=%u bw=%u mcs=%u sgi=%u tx_cnt=%u\n",
+			 "last_status=%u peer=%u tid=%u pkt_type=%u bw=%u mcs=%u sgi=%u tx_cnt=%u | "
+			 "u_comp=%llu u_ack=%llu u_drop=%llu u_ppdus=%llu u_aggr_ppdus=%llu u_aggr_mpdus=%llu "
+			 "u_max=%u u_st=%u u_peer=%u u_tid=%u u_txcnt=%u u_pt=%u u_bw=%u u_mcs=%u\n",
 			 (long long)atomic64_read(&opairshare_dp_tx_enq),
 			 (long long)atomic64_read(&opairshare_dp_tx_enq_fail),
 			 (long long)atomic64_read(&opairshare_dp_tx_remote_ast),
@@ -8616,7 +8650,14 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 			 (unsigned long long)ppdus,
 			 (unsigned long long)aggr_ppdus,
 			 (unsigned long long)aggr_mpdus,
-			 max_mpdu, st, pid, tid, ptype, bw, mcs, sgi, txcnt);
+			 max_mpdu, st, pid, tid, ptype, bw, mcs, sgi, txcnt,
+			 (unsigned long long)u_comp,
+			 (unsigned long long)u_ack,
+			 (unsigned long long)u_drop,
+			 (unsigned long long)u_ppdus,
+			 (unsigned long long)u_aggr_ppdus,
+			 (unsigned long long)u_aggr_mpdus,
+			 u_max, u_st, u_pid, u_tid, u_txcnt, u_pt, u_bw, u_mcs);
 }
 
 static const struct kernel_param_ops opairshare_dp_tx_stats_ops = {
@@ -8821,6 +8862,40 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 			opairshare_dp_last_sgi = ts->sgi;
 		}
 		opairshare_dp_last_tx_cnt = ts->transmit_cnt;
+		if (ts->tid != 16) {
+			opairshare_dp_u_comp++;
+			if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED)
+				opairshare_dp_u_ack++;
+			else
+				opairshare_dp_u_drop++;
+			if (ts->ppdu_id != opairshare_dp_u_last_ppdu_id ||
+			    !opairshare_dp_u_cur_ppdu_mpdus) {
+				opairshare_dp_u_last_ppdu_id = ts->ppdu_id;
+				opairshare_dp_u_cur_ppdu_mpdus = 1;
+				opairshare_dp_u_ppdus++;
+			} else {
+				opairshare_dp_u_cur_ppdu_mpdus++;
+				if (opairshare_dp_u_cur_ppdu_mpdus == 2) {
+					opairshare_dp_u_aggr_ppdus++;
+					opairshare_dp_u_aggr_mpdus += 2;
+				} else {
+					opairshare_dp_u_aggr_mpdus++;
+				}
+				if (opairshare_dp_u_cur_ppdu_mpdus >
+				    opairshare_dp_u_max_mpdu)
+					opairshare_dp_u_max_mpdu =
+						opairshare_dp_u_cur_ppdu_mpdus;
+			}
+			opairshare_dp_u_last_status = ts->status;
+			opairshare_dp_u_last_peer = ts->peer_id;
+			opairshare_dp_u_last_tid = ts->tid;
+			opairshare_dp_u_last_tx_cnt = ts->transmit_cnt;
+			if (ts->valid) {
+				opairshare_dp_u_last_pt = ts->pkt_type;
+				opairshare_dp_u_last_bw = ts->bw;
+				opairshare_dp_u_last_mcs = ts->mcs;
+			}
+		}
 		spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
 	}
 

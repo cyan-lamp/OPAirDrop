@@ -1526,9 +1526,9 @@ bool mlme_get_single_link_mlo_roaming(struct wlan_objmgr_vdev *vdev)
  * Set `passthru_fwtype=9` to get the reference-platform mapping back.
  */
 static uint passthru_fwtype = WLAN_VDEV_MLME_TYPE_NDI;
-module_param(passthru_fwtype, uint, 0444);
+module_param(passthru_fwtype, uint, 0644);
 MODULE_PARM_DESC(passthru_fwtype,
-	"Firmware vdev type for QDF_PASSTHRU_MODE (7 = NDI, 9 = native PAS)");
+	"Firmware vdev type for QDF_PASSTHRU_MODE (7 = NDI, 1 = AP, 9 = native PAS)");
 
 /**
  * mlme_get_vdev_types() - get vdev type and subtype from its operation mode

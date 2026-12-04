@@ -12,7 +12,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 062 304 | 5 288 606 | `d6ccaa5043386ff256a6657287ac8dcec27c8aea598055c485967bf106b180c0` | qcacld-3.0，**自建全频段共存（含 2.4G DBS 动态 LMAC 迁移与 EAPOL 保护）+ DP TX 基础设施版（现役，2026-12-04）**。在 `1b36a939`（5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 硬件通道，零丢包 44.23 MB/s RX）之上新增：`dp_mon_filter.c`（`dp_mon_opairshare_find_mvdev` + `opairshare_coexist_sync_lmac`，仅在 LMAC 真实迁移时重绑并在 `opairshare_aux_native_ring_active()` 激活时自动恢复 `dp_rxdma_ring_sel_cfg` 保护 STA 四次握手）、`wlan_policy_mgr_core.c`（`hw_mode` 切换同步 `opairsharerx0` + `OPAIRSHARECOEXCONN` 诊断）、`wlan_policy_mgr_action.c` 与 `wlan_hdd_opairshare_aux_rx.h`。`__versions` 600/600 零差异、导出 2/2 零差异。gz sha256 `a088c9ebdebb1b63a8dcb01bb9901f01da8633b7ee2159c2017d8b76ac503f97` |
+| `qca_cld3_peach_v2.ko.gz` | 20 080 648 | 5 291 798 | `bd7949500147f78e8928d22a860d4003dfd912ef6ac50efb659c3cacb930ccb3` | qcacld-3.0，**自建 2.4G 真双频 DBS + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX 版（现役，2026-12-05）**。在 `d6ccaa50` 之上新增：① `dp_rx_mon_dest_1.0.c` 修复 Peach v2 单 `rxdma_err_dst_ring[0]` 共享环下 `mac=0` 误丢 `src_link_id=1` 5 GHz AWDL 帧的根因；② `dp_mon_filter.c` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_policy_mgr_core.c` 补齐 `opairshare_mon_armed_lmac` 精确追踪与无锁异步 `opairshare_aux_dbs_work`（先清频再重调 `5745` 消除 `-EINVAL`）；③ `wma_utils.c` 在 `WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `DISABLE_CABQ (0x86=1)` 及防休眠/keepalive 参数消除 30 s CABQ 停顿；④ `wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c` 落地 `passthru_awdl_dp_tx=2` 8 子帧 11.4 KB A-MSDU 直送 `dp_tx_send_passthru` 与单播 DP TX 统计（实测 50+ MB/s RX、7.10 MB/s 均速 / 8.45 MB/s 峰值 TX、99.86% ACK）。`__versions` 600/600 零差异（+1 KMI `mod_delayed_work_on`）、导出 2/2 零差异。gz sha256 `fdfe3d6b19c0cd21ae1335313ea5ead1235f3ded113d0cde70eeed0eca930bf0` |
 | `mac80211.ko.gz` | 17 659 760 | 5 932 779 | `5fb77cc711c94b344be691a5f06d8dc0d382df7aff9b37d42beb024382da9645` | mac80211，将 minstrel_ht 编入模块本身 |
 | `wonder.ko.gz` | 78 432 | 21 694 | `f06bf8f1db32226a6f7be79af035c097cdace372bf77097daef7a03de8a6184f` | `wonder0` 的驱动，一个 mac80211 驱动 |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
@@ -25,9 +25,9 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 原厂模块取自设备 `/vendor/lib/modules`。随包四颗的 `vermagic` 逐字符相同：`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`，因此与原厂比较的是内容而非版本。
 
-**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 062 304 B）
+**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 080 648 B）
 
-版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`）→ 自建 20 042 032 B（`48623ef9…`，修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）→ 自建 20 042 248 B（`e56ae395…`，补修 `dp_be_rx.c` RAW scatter 首包 `len==0` 与 NAPI 末尾切裂丢包）→ 自建 20 056 704 B（`1b36a939…`，补全 5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 基础设施）→ **现役自建 20 062 304 B（`d6ccaa50…`，2026-12-04 补全 2.4 GHz DBS `opairsharerx0` 动态 LMAC 迁移及 `dp_rxdma_ring_sel_cfg` EAPOL 保护）**，与载荷表第一行一致。
+版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`）→ 自建 20 042 032 B（`48623ef9…`，修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）→ 自建 20 042 248 B（`e56ae395…`，补修 `dp_be_rx.c` RAW scatter 首包 `len==0` 与 NAPI 末尾切裂丢包）→ 自建 20 056 704 B（`1b36a939…`，补全 5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 基础设施）→ 自建 20 062 304 B（`d6ccaa50…`，2.4 GHz DBS `opairsharerx0` 动态 LMAC 迁移及 `dp_rxdma_ring_sel_cfg` EAPOL 保护）→ **现役自建 20 080 648 B（`bd794950…`，2026-12-05 修复 Peach v2 2.4G DBS 共享 RXDMA 环 `src_link_id` 误丢、AP `DISABLE_CABQ` 30s 防停顿与 `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX）**，与载荷表第一行一致。
 
 - 符号 CRC：`__versions` 600 条，其中 588 条与原厂逐条相同，0 条不一致，0 条只存在于原厂，其余 12 条为新增依赖。这是本模块可 `insmod` 的根本原因：`MODVERSIONS=y` 时 `same_magic()` 只比较第一段之后的部分，release 串不同也照装，真正的门槛是符号 CRC。
 - 新增 12 条依赖：`cnss_set_vendor_wonder_priv_data`、`dev_add_pack`、`dev_close`、`dev_open`、`dev_remove_pack`、`get_random_u32`、`kstrtobool`、`module_put`、`param_get_bool`、`param_get_uint`、`schedule_timeout`、`try_module_get`，均为标准 KMI 导出。
@@ -127,10 +127,11 @@ python3 kernel/check-map.py
 
 - **未打补丁的基线已复现**：官方源码树可完整构建，产物能在真机 `insmod` 并正常起 Wi‑Fi。
 - **打过补丁的也已逐字节复现（113/115）**：pristine HEAD + 覆盖层 + 11 个补丁与实际构建树比较，115 个改动文件中 113 个逐字节一致、0 个不同、0 个缺失，其余 2 个为 `source/driver/legacy/` 的预期缺失死文件。
-- **REO RAW A-MSDU + Scatter 续读修复已合入并重新打包（2026-12-04）**：
-  1. `source/driver/dp_rx.c`：修复 `opairshare_pas_raw_admit`（放行 `chfrag_cont=1` 且总长 ≤ 12288 B）、`dp_rx_sg_create`（同步 `mpdu_len==0` + 保存 `l3_hdr_pad_offset`）与 `dp_rx_deliver_raw_passthru`（`skb_linearize` + `pskb_expand_head` + 移除热路径 `pr_err_ratelimited`）。
-  2. `source/driver/dp_be_rx.c`：修复高通 BE 对 RAW A-MSDU 首缓冲 `len==0` 错算 `bufs_needed=1` 导致跨 NAPI 切裂 SG 链产生 `why=lin_len len=3006 cap=1664` 孤儿尾缓冲的问题（强制 `bufs_needed >= 2`、校验 `num_entries_avail + 1`、`chfrag_cont=1` 有界续读并防 `quota` 下溢）。
-  3. 现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `e56ae395…`，gz sha `0f281102…`）实机真 EHT80（80 MHz）接收累计 63,766 帧 **`incomplete=0`（0.000%）**，峰值吞吐 **`44.23 MB/s`**。
+- **2.4 GHz 真双频 DBS 彻底打通 + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX 上线（2026-12-05）**：
+  1. `source/driver/dp_rx_mon_dest_1.0.c`：修复 Peach v2（`!rxdma1_enable`）双 MAC 共享 `rxdma_err_dst_ring[0]` 时，`mac=0` 将 `src_link_id=1`（5 GHz AWDL）帧全部提前丢弃的上游缺陷；先读 `src_link_id`，若归属另一已激活 monitor LMAC 则直接 `QDF_STATUS_E_INVAL` 放行。
+  2. `source/driver/dp_mon_filter.c` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_policy_mgr_core.c`：精确追踪 `opairshare_mon_armed_lmac`，2.4G ↔ 5G 切换时经无锁 `opairshare_aux_dbs_work` 先清频再重设 `5745 MHz`（修复 `-EINVAL`），并在 STA RXDMA 切回时守护 4 次握手 EAPOL。
+  3. `source/driver/wma_utils.c`：`WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `WMI_VDEV_PARAM_DISABLE_CABQ (0x86=1)`、`0x43=0` 与 keepalive/sleep 参数，根治 30 秒 CABQ 堆积导致 `Descriptor freelist empty`。
+  4. `source/driver/wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c`：落地 `passthru_awdl_dp_tx=2`（将 7–8 个 TCP 段拼成单帧 ≤11,454 B QoS A-MSDU 直送 `dp_tx_send_passthru`）与单播 DP TX 统计。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `bd794950…`，gz sha `fdfe3d6b…`）实机验证 **RX 峰值 50+ MB/s**、**TX 496 MB 均速 7.10 MB/s / 峰值 8.45 MB/s（99.86% ACK）**、**2.4G DBS 稳态互见不断网**。
 
 ## 新环境一键复现与打包流程
 

@@ -51,7 +51,13 @@ final class SendPipeline {
      * <p>取小是为了**少抢跑**：见下面那段「24 MB 的视频在 50 ms 内报已写 1.06 MB」——
      * 那个现场说明队列里堆着的字节最终会变成屏幕上骗人的进度，而不是更快的传输。
      */
-    static final int SEND_BUFFER = 64 * 1024;
+    /**
+     * 1 MiB（内核翻倍至 2 MiB）：原 64 KiB（内核翻倍 128 KiB 且锁定 SOCK_SNDBUF_LOCK）
+     * 在硬件 DP TX + 8 子帧 A-MSDU + VHT80 MCS9 链路下会把在途字节死锁在 ~100 KiB
+     * （实测 sndbuf_limited=26.6%、吞吐硬顶 6.7 MB/s，而链路 delivery_rate 已达 105 Mbps）。
+     * 提到 1 MiB 后既能喂饱 10–30 MB/s 的宽管道，在高速下排空延迟也仅 ~50–100 ms。
+     */
+    static final int SEND_BUFFER = 1024 * 1024;
 
     /**
      * 实际用的发送缓冲，允许设置表覆盖（`transfer.send_buffer_kb`）。

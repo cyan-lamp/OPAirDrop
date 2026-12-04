@@ -140,7 +140,7 @@ static int opairshare_rx_filter_set(const char *value, const struct kernel_param
 	}
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!passthru_mgmt_bridge || !opairshare_bridge_wq || !wma ||
-	    id >= wma->max_bssid || wma->interfaces[id].type != WMI_VDEV_TYPE_NDI ||
+	    id >= wma->max_bssid || !opairshare_pas_fwtype_ok(wma->interfaces[id].type) ||
 	    !(vdev = wma->interfaces[id].vdev) ||
 	    wlan_vdev_mlme_get_opmode(vdev) != QDF_PASSTHRU_MODE ||
 	    opairshare_bridge_freq != 5745 || !opairshare_bridge_accepting ||

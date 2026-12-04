@@ -548,6 +548,11 @@ void policy_mgr_update_conc_list(struct wlan_objmgr_psoc *psoc,
 		qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
 		pr_info("OPAIRSHARECOEXCONN: mode=%u vdev=%u mac=%u freq=%u pas_mac=%u\n",
 			mode, vdev_id, mac, ch_freq, pas_mac);
+		if (mode == PM_STA_MODE && ch_freq) {
+			extern void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq);
+
+			opairshare_aux_schedule_dbs_resync(ch_freq);
+		}
 	}
 #endif
 
@@ -1025,7 +1030,7 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 			if (pas_mac < 2)
 				opairshare_coexist_sync_lmac(
 					wlan_psoc_get_dp_handle(psoc),
-					pas_mac, false);
+					0xff, false);
 		}
 	}
 #endif
