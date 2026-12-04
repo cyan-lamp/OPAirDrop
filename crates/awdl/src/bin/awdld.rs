@@ -57,11 +57,13 @@ mod device {
     use std::os::fd::{AsRawFd, RawFd};
     use std::process::Command;
 
-    use opairdrop_awdl::linux::{poll_readable, RawSocket, TunDevice};
+    use opairdrop_awdl::link::Step;
+    use opairdrop_awdl::linux::{poll_fixed, RawSocket, TunDevice};
     use opairdrop_awdl::{Link, Mac, NodeInfo, SOCIAL_CHANNEL};
 
-    /// The largest frame this link will ever see: a full-size 802.11 frame with radiotap.
-    const FRAME_BUF: usize = 4096;
+    /// The largest frame this link will ever see: a full-size 802.11 A-MSDU (up to 11,454 B)
+    /// plus MAC header and radiotap.
+    const FRAME_BUF: usize = 12288;
     /// The largest packet the tunnel will hand up: an IPv6 packet at the link's MTU.
     const PACKET_BUF: usize = 2048;
     /// The tunnel's MTU: the largest IPv6 packet the air actually carries.
@@ -338,8 +340,14 @@ mod device {
             // answers zero to "when may a frame go" and a zero here would mean "wake
             // immediately" — see `Link::wake_in`.
             let due = link.wake_in(now_us());
-            let wait = due.min(100_000) as i32 / 1000;
-            let ready = match poll_readable(&[radio_fd, tun_fd], wait.clamp(0, 1000)) {
+            // Round sub-millisecond waits up to 1 ms so `poll(..., 0)` does not spin at
+            // 100% CPU for the final millisecond before every PSF/MIF/burst timer.
+            let wait = if due == 0 {
+                0
+            } else {
+                ((due.min(100_000) + 999) / 1000) as i32
+            };
+            let ready = match poll_fixed([radio_fd, tun_fd], wait.clamp(0, 1000)) {
                 Ok(ready) => ready,
                 Err(err) => {
                     if survivable(&err) {
@@ -367,9 +375,9 @@ mod device {
                 // arrived before.
                 let stamp = now_us();
                 for _ in 0..DRAIN {
-                    match link.down(&mut frame_buf, stamp) {
-                        Ok(true) => {}
-                        Ok(false) => break,
+                    match link.down_step(&mut frame_buf, stamp) {
+                        Ok(Step::Forwarded | Step::Discarded) => {}
+                        Ok(Step::Empty) => break,
                         Err(err) => {
                             if survivable(&err) {
                                 eprintln!("awdld: radio read survived: {err}");
@@ -396,9 +404,9 @@ mod device {
                 // one at a time would charge the later ones for the earlier ones' copies.
                 let stamp = now_us();
                 for _ in 0..DRAIN {
-                    match link.up(&mut packet_buf, stamp) {
-                        Ok(true) => {}
-                        Ok(false) => break,
+                    match link.up_step(&mut packet_buf, stamp) {
+                        Ok(Step::Forwarded | Step::Discarded) => {}
+                        Ok(Step::Empty) => break,
                         Err(err) => {
                             if survivable(&err) {
                                 eprintln!("awdld: tunnel read survived: {err}");

@@ -1272,14 +1272,17 @@ final class LiveCard {
      * 有 141KB 是 ID3（含一张 36KB 封面），真正的音频只占 10KB；而且原音峰值只有 -16dBFS，
      * 太轻，{@code setVolume} 又只能往下调，所以放大在转码时一次性做掉（+14.8dB，峰值 0.85）。
      */
+    private static final Object CHIME_LOCK = new Object();
+
     private static void playChimeSound(Context context) {
+        MediaPlayer player = null;
         try {
             stopChimeSound();
             // 不能图省事用 MediaPlayer.create()：它在返回之前就已经 prepare 了，
             // 之后调 setAudioAttributes 会被底层忽略，实测 attributes 落成 USAGE_UNKNOWN，
             // 声音于是走 STREAM_MUSIC——媒体音量、静音模式管不着它，等于把上面那三道闸全废了。
             // 所以老老实实「先设属性、再给数据源、最后 prepare」。
-            MediaPlayer player = new MediaPlayer();
+            player = new MediaPlayer();
             player.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -1287,24 +1290,48 @@ final class LiveCard {
             player.setDataSource(context,
                     Uri.parse("android.resource://" + context.getPackageName()
                             + "/" + R.raw.chime_airdrop));
-            player.setOnCompletionListener(mp -> {
-                mp.release();
-                if (sChimePlayer == mp) {
-                    sChimePlayer = null;
-                }
+            player.setOnCompletionListener(LiveCard::releaseChimeIfCurrent);
+            player.setOnErrorListener((mp, what, extra) -> {
+                releaseChimeIfCurrent(mp);
+                return true;
             });
             player.prepare();
-            sChimePlayer = player;
+            synchronized (CHIME_LOCK) {
+                sChimePlayer = player;
+            }
             player.start();
         } catch (Throwable t) {
+            if (player != null) {
+                try {
+                    player.release();
+                } catch (Throwable ignored) {
+                    // Already released.
+                }
+            }
             Log.w(TAG, "chime 播放失败：" + t);
+        }
+    }
+
+    private static void releaseChimeIfCurrent(MediaPlayer mp) {
+        synchronized (CHIME_LOCK) {
+            if (sChimePlayer == mp) {
+                sChimePlayer = null;
+            }
+        }
+        try {
+            mp.release();
+        } catch (Throwable ignored) {
+            // Already released.
         }
     }
 
     /** 掐掉上一次还没播完的那一声，没有就什么都不做。 */
     private static void stopChimeSound() {
-        MediaPlayer old = sChimePlayer;
-        sChimePlayer = null;
+        MediaPlayer old;
+        synchronized (CHIME_LOCK) {
+            old = sChimePlayer;
+            sChimePlayer = null;
+        }
         if (old == null) {
             return;
         }

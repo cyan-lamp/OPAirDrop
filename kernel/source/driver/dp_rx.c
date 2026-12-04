@@ -1271,16 +1271,40 @@ bool opairshare_pas_raw_admit(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	if (qdf_nbuf_is_frag(nbuf) || qdf_nbuf_is_nonlinear(nbuf) ||
 	    (!qdf_nbuf_is_rx_chfrag_start(nbuf) &&
 	     !qdf_nbuf_is_rx_chfrag_cont(nbuf))) {
+		pr_info_ratelimited("OPAIRSHARERAWDROP: why=flags start=%u end=%u cont=%u frag=%u nl=%u len=%u\n",
+				    qdf_nbuf_is_rx_chfrag_start(nbuf),
+				    qdf_nbuf_is_rx_chfrag_end(nbuf),
+				    qdf_nbuf_is_rx_chfrag_cont(nbuf),
+				    qdf_nbuf_is_frag(nbuf),
+				    qdf_nbuf_is_nonlinear(nbuf),
+				    QDF_NBUF_CB_RX_PKT_LEN(nbuf));
 		atomic64_inc(&opairshare_native_raw_incomplete);
 		return false;
 	}
 	/* Fresh RX buffers have skb->len == 0 until the normal loop sets
-	 * pktlen. Bound against linear capacity AND the mapped RX buffer.
+	 * pktlen. Bound single-buffer frames against linear capacity; for
+	 * scattered RAW A-MSDU chains (chfrag_cont=1, stitched by
+	 * dp_rx_sg_create into a single skb), QDF_NBUF_CB_RX_PKT_LEN carries
+	 * the full MPDU length (up to 11454 B + header) or 0 on the head.
 	 */
 	capacity = min_t(unsigned int, qdf_nbuf_len(nbuf) + qdf_nbuf_tailroom(nbuf),
 			wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx));
-	if (capacity < soc->rx_pkt_tlv_size + 7 ||
-	    QDF_NBUF_CB_RX_PKT_LEN(nbuf) > capacity - soc->rx_pkt_tlv_size - 7) {
+	if (capacity < soc->rx_pkt_tlv_size + 7) {
+		atomic64_inc(&opairshare_native_raw_incomplete);
+		return false;
+	}
+	if (qdf_nbuf_is_rx_chfrag_cont(nbuf)) {
+		if (QDF_NBUF_CB_RX_PKT_LEN(nbuf) > 12288) {
+			pr_info_ratelimited("OPAIRSHARERAWDROP: why=cont_len len=%u cap=%u\n",
+					    QDF_NBUF_CB_RX_PKT_LEN(nbuf), capacity);
+			atomic64_inc(&opairshare_native_raw_incomplete);
+			return false;
+		}
+	} else if (QDF_NBUF_CB_RX_PKT_LEN(nbuf) > capacity - soc->rx_pkt_tlv_size - 7) {
+		pr_info_ratelimited("OPAIRSHARERAWDROP: why=lin_len start=%u end=%u len=%u cap=%u\n",
+				    qdf_nbuf_is_rx_chfrag_start(nbuf),
+				    qdf_nbuf_is_rx_chfrag_end(nbuf),
+				    QDF_NBUF_CB_RX_PKT_LEN(nbuf), capacity);
 		atomic64_inc(&opairshare_native_raw_incomplete);
 		return false;
 	}
@@ -1311,14 +1335,19 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 	struct mon_rx_status rx_status = {0};
 	uint8_t l3_pad = QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf);
 
-	pr_err_ratelimited("OPAIRSHARERX: passthru deliver vdev=%u len=%lu\n",
-	       vdev->vdev_id, (unsigned long)qdf_nbuf_len(nbuf));
-
 	if (passthru_native_data_rx &&
 	    (qdf_nbuf_headroom(nbuf) < l3_pad + soc->rx_pkt_tlv_size ||
-	     qdf_nbuf_is_nonlinear(nbuf) || qdf_nbuf_is_frag(nbuf) ||
-	     qdf_nbuf_is_rx_chfrag_cont(nbuf) ||
-	     !qdf_nbuf_is_rx_chfrag_start(nbuf) || !qdf_nbuf_is_rx_chfrag_end(nbuf))) {
+	     qdf_nbuf_is_frag(nbuf) ||
+	     !qdf_nbuf_is_rx_chfrag_start(nbuf))) {
+		pr_info_ratelimited("OPAIRSHARERAWBAD: hr=%u need=%u frag=%u nl=%u start=%u cont=%u end=%u len=%lu\n",
+				    qdf_nbuf_headroom(nbuf),
+				    l3_pad + soc->rx_pkt_tlv_size,
+				    qdf_nbuf_is_frag(nbuf),
+				    qdf_nbuf_is_nonlinear(nbuf),
+				    qdf_nbuf_is_rx_chfrag_start(nbuf),
+				    qdf_nbuf_is_rx_chfrag_cont(nbuf),
+				    qdf_nbuf_is_rx_chfrag_end(nbuf),
+				    (unsigned long)qdf_nbuf_len(nbuf));
 		atomic64_inc(&opairshare_native_raw_bad_headroom);
 		qdf_nbuf_free(nbuf);
 		return 0;
@@ -1344,6 +1373,22 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 		rx_status.ofdm_flag = 1;
 	else
 		rx_status.cck_flag = 1;
+
+	/* Multi-buffer RAW A-MSDU stitched by dp_rx_sg_create arrives with a
+	 * frag_list. Linearize after reading RX TLVs so wonder/AF_PACKET sees
+	 * one contiguous 802.11 A-MSDU frame with room for the radiotap head.
+	 */
+	if (qdf_nbuf_is_nonlinear(nbuf) && skb_linearize(nbuf)) {
+		atomic64_inc(&opairshare_native_raw_bad_headroom);
+		qdf_nbuf_free(nbuf);
+		return 0;
+	}
+	if (qdf_nbuf_headroom(nbuf) < 64 &&
+	    pskb_expand_head(nbuf, 64 - qdf_nbuf_headroom(nbuf), 0, GFP_ATOMIC)) {
+		atomic64_inc(&opairshare_native_raw_bad_headroom);
+		qdf_nbuf_free(nbuf);
+		return 0;
+	}
 
 	if (!qdf_nbuf_update_radiotap(&rx_status, nbuf, qdf_nbuf_headroom(nbuf))) {
 		qdf_nbuf_free(nbuf);
@@ -2136,9 +2181,10 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 		while (frag_tail && qdf_nbuf_is_rx_chfrag_cont(frag_tail))
 			frag_tail = frag_tail->next;
 
-		if (frag_tail)
-			QDF_NBUF_CB_RX_PKT_LEN(nbuf) =
-			    QDF_NBUF_CB_RX_PKT_LEN(frag_tail);
+		if (frag_tail) {
+			mpdu_len = QDF_NBUF_CB_RX_PKT_LEN(frag_tail);
+			QDF_NBUF_CB_RX_PKT_LEN(nbuf) = mpdu_len;
+		}
 	}
 	/*
 	 * this is a case where the complete msdu fits in one single nbuf.
@@ -2185,8 +2231,9 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	 *
 	 * Increment error stats and avoid SG list creation
 	 */
-	if (last_nbuf) {
+	if (last_nbuf || !nbuf) {
 		DP_STATS_INC(soc, rx.err.msdu_continuation_err, 1);
+		QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(parent) = l3_hdr_pad_offset;
 		qdf_nbuf_pull_head(parent,
 				   soc->rx_pkt_tlv_size + l3_hdr_pad_offset);
 		return parent;
@@ -2218,6 +2265,7 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	qdf_nbuf_append_ext_list(parent, frag_list, frag_list_len);
 	parent->next = next;
 
+	QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(parent) = l3_hdr_pad_offset;
 	qdf_nbuf_pull_head(parent,
 			   soc->rx_pkt_tlv_size + l3_hdr_pad_offset);
 	return parent;

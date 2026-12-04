@@ -196,12 +196,12 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     //    苹果自己的视频是一条干净链，这里也对齐成那样。
     let clean_len = chain_end(video).unwrap_or(video.len());
     let samples_at = clean_len + 8; // mdat 的 8 字节头之后
-    // **轨号必须重排，mvhd.next_track_ID 必须跟着改**（2026-12-02 白屏的真正原因）。
-    //
-    // 源视频只有 2 条轨、`next_track_ID = 3`；模板里这三条 mebx 轨固定用 3/4/5。直接塞进去，
-    // 文件就出现「next_track_ID = 3，而最大轨号是 5」——规范要求 next_track_ID 大于所有轨号，
-    // AVFoundation 比 ffmpeg 严格得多，遇到这种不一致会把轨丢掉：视频轨没了，画面就是白的。
-    // 这也解释了「只有相机拍的才白屏」——iPhone 来的视频原样不动，不带 mebx，不经过这里。
+                                    // **轨号必须重排，mvhd.next_track_ID 必须跟着改**（2026-12-02 白屏的真正原因）。
+                                    //
+                                    // 源视频只有 2 条轨、`next_track_ID = 3`；模板里这三条 mebx 轨固定用 3/4/5。直接塞进去，
+                                    // 文件就出现「next_track_ID = 3，而最大轨号是 5」——规范要求 next_track_ID 大于所有轨号，
+                                    // AVFoundation 比 ffmpeg 严格得多，遇到这种不一致会把轨丢掉：视频轨没了，画面就是白的。
+                                    // 这也解释了「只有相机拍的才白屏」——iPhone 来的视频原样不动，不带 mebx，不经过这里。
     let base_id = children_max_track_id(&children);
     let mut tracks = Vec::new();
     for (order, track) in template.tracks.iter().enumerate() {
@@ -241,9 +241,11 @@ pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     let fresh_len = 8 + children.len();
     let samples_len = template.samples.len();
     let mdat_len = 8 + samples_len;
+    if clean_len < moov_at + moov_size {
+        return None;
+    }
 
-    let mut out =
-        Vec::with_capacity(clean_len + mdat_len + fresh_len + 8);
+    let mut out = Vec::with_capacity(clean_len + mdat_len + fresh_len + 8);
     // 旧 moov 原地变成等长的 free：后面的字节一个都不动，已有 stco 全部继续有效。
     out.extend_from_slice(&video[..moov_at]);
     out.extend_from_slice(&(moov_size as u32).to_be_bytes());
@@ -271,20 +273,25 @@ fn chain_end(video: &[u8]) -> Option<usize> {
     let mut at = 0usize;
     let mut end = 0usize;
     while at + 8 <= video.len() {
-        let mut size = read_u32(video, at) as usize;
-        if size == 1 {
+        let raw = read_u32(video, at);
+        let (size, min_size) = if raw == 1 {
             // 64 位长度：mdat 超过 4 GiB 时用它。前置那张的 mdat 就是这种。
             if at + 16 > video.len() {
                 break;
             }
             let mut big = [0u8; 8];
             big.copy_from_slice(&video[at + 8..at + 16]);
-            size = usize::try_from(u64::from_be_bytes(big)).ok()?;
-        } else if size == 0 {
+            let Ok(parsed) = usize::try_from(u64::from_be_bytes(big)) else {
+                break;
+            };
+            (parsed, 16)
+        } else if raw == 0 {
             // 到文件尾。
             return Some(video.len());
-        }
-        if size < 8 || at + size > video.len() {
+        } else {
+            (raw as usize, 8)
+        };
+        if size < min_size || at.checked_add(size).map_or(true, |next| next > video.len()) {
             break;
         }
         // **类型必须是四个可打印 ASCII**，否则到此为止（2026-12-02 白屏的真因）。
@@ -294,7 +301,10 @@ fn chain_end(video: &[u8]) -> Option<usize> {
         // 1.2 的浮点字节。只看长度会把这条当成合法 box，于是新 mdat/moov 被接在它后面；
         // AVFoundation 顺序走 box 链，碰到非法类型就停，永远看不到我们追加的 moov
         // ——画面就是白的。ffmpeg 会扫着找，所以我在主机上一直判它「文件没问题」。
-        if !video[at + 4..at + 8].iter().all(|b| (0x20..=0x7E).contains(b)) {
+        if !video[at + 4..at + 8]
+            .iter()
+            .all(|b| (0x20..=0x7E).contains(b))
+        {
             break;
         }
         at += size;
@@ -501,10 +511,7 @@ mod tests {
         // 三条轨与 meta 都要在新 moov 里。
         let (moov_at, moov_size) = crate::livephoto::top_box(&out, b"moov").expect("has moov");
         let moov = &out[moov_at..moov_at + moov_size];
-        let tracks = moov
-            .windows(4)
-            .filter(|window| *window == b"mebx")
-            .count();
+        let tracks = moov.windows(4).filter(|window| *window == b"mebx").count();
         assert_eq!(tracks, 3, "three mebx tracks, found {tracks}");
         assert!(
             moov.windows(36).any(|window| window == uuid.as_bytes()),

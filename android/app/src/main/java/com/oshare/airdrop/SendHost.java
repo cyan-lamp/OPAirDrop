@@ -231,13 +231,8 @@ final class SendHost {
 
     /** 通道断开的旧签名，仍然被调用方用着：这里没有通道，只有一张卡。 */
     static void detach(Object ignored) {
-        synchronized (LOCK) {
-            // 评审 P1-14：页面销毁时把「取消发送」的回调摘掉——{@code canceller} 是静态
-            // 的，页面销毁而不清就等于把一个已销毁的 Activity 永久留在进程里。传输还在
-            // 跑的时候不能清（卡片上那颗【取消发送】必须活着），那一段由 {@code settle()}
-            // 在传输收尾时自己清；这里清的是「销毁时已经没有传输在跑」的常态。
-            canceller = null;
-        }
+        // canceller 的摘除由 SendActivity.onDestroy()（空闲态）与 settle()（传输态收尾）
+        // 各自负责；这里不再无条件清空，避免面板滑走时把进行中传输的【取消发送】弄失效。
     }
 
     static boolean linked() {

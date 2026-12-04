@@ -935,8 +935,12 @@ final class Responder {
                         if (opener != null) {
                             continue;
                         }
+                        // Launch opener directly under lock so a concurrent stop() cannot be
+                        // undone by start() setting running = true outside the lock.
+                        announcedAt = 0L;
+                        trouble = "";
+                        opener = daemon(this::open, "opairdrop-mdns-open");
                     }
-                    start();
                 }
                 synchronized (lock) {
                     retrier = null;

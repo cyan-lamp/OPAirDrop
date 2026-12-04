@@ -700,9 +700,16 @@ final class ReceiveHost {
                 // 文字只留「几件多大」，位置交给系统那一个。
                 String detail = line(done, total);
                 int shown = percent;
+                int card = inviteId();
                 final PendingIntent cancel = cancelAction();
-                main.post(() -> LiveCard.progressReceiving(context, "隔空投送",
-                        "正在接收「" + sender + "」共享的", detail, shown, cancel));
+                main.post(() -> {
+                    if (settled || !cloud) {
+                        return;
+                    }
+                    LiveCard.useCard(card);
+                    LiveCard.progressReceiving(context, "隔空投送",
+                            "正在接收「" + sender + "」共享的", detail, shown, cancel);
+                });
             }
         }
 
@@ -873,6 +880,7 @@ final class ReceiveHost {
                 return false;
             }
             settled = true;
+            BUSY.set(false);
             if (cloud) {
                 // 和文件那一份同样的形状、同样的理由：收完不自己消失，留到人按【完成】——
                 // 人拿到链接之后的下一步是打开它，而这张卡是唯一告诉他「东西在哪」的东西。
@@ -995,6 +1003,9 @@ final class ReceiveHost {
                         Log.i(TAG, "invitation " + session
                                 + " watchdog: peer closed while waiting, abandoning");
                         decision.abandon();
+                        // Fallback notification path (!cloud) blocks in Confirmation.ask(), not
+                        // Decision.await(), so release it too or the peer thread hangs 24 hours.
+                        Confirmation.answer(session, false);
                         return;
                     }
                 }
@@ -1068,8 +1079,10 @@ final class ReceiveHost {
                 // 去掉「已发字节大于 0」这一条。
                 Log.i(TAG, "receive cancelled by the peer after " + percent
                         + "% — 取消提示卡");
+                BUSY.set(false);
                 LiveCard.useCard(inviteId());
                 LiveCard.announceCancelled(context, session);
+                settle();
             } else {
                 // 人按了取消、或者一直没人应答——在这边是同一个收尾：撤卡，不留话。过去这两者
                 // 靠事件里那个 phase 分（{@code "cancelled"} / {@code "failed"}），而那条路

@@ -51,7 +51,12 @@ public final class LivePhoto {
      * @return 合成结果，供调用方填 {@code o_is_live_photo} 等列
      * @throws IOException 合成失败；调用方应保留原图与视频各自落库
      */
+    private static final long MAX_LIVE_COMPONENT_BYTES = 64L << 20;
+
     public static MotionPhoto.Motion fuse(File image, File video) throws IOException {
+        if (image.length() > MAX_LIVE_COMPONENT_BYTES || video.length() > MAX_LIVE_COMPONENT_BYTES) {
+            throw new IOException("实况成员过大，跳过合成以免内存溢出");
+        }
         byte[] original = Files.readAllBytes(image.toPath());
         byte[] videoBytes = Files.readAllBytes(video.toPath());
         byte[] imageBytes = original;

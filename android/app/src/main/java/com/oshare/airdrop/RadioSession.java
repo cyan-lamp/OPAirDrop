@@ -181,9 +181,9 @@ public final class RadioSession {
                 //  - 独占（开关关）：什么都不做——第 7/8 条「无需恢复热点」，
                 //    断开的状态保持到下一次会话（或用户手动连）。
                 //  两种情况下都不主动断开（第 2/4 条：会话外连着就连着）。
+                stopWatchdog();
                 if (want == RadioShare.Want.SHARE) {
                     action("会话外·共享：恢复热点连接");
-                    stopWatchdog();
                     bringUp();
                     RadioShare.ask(dir, RadioShare.Want.SHARE);
                 } else {

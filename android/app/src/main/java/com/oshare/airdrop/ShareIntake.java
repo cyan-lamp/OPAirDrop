@@ -87,7 +87,10 @@ final class ShareIntake {
         }
 
         File directory = new File(context.getCacheDir(), DIRECTORY);
-        clear(directory);
+        // 若当前已有发送在跑，不清空旧暂存目录，避免把正在等待确认或尚未打开的待发文件删掉。
+        if (!SendSession.busy()) {
+            clear(directory);
+        }
         if (!directory.isDirectory() && !directory.mkdirs()) {
             batch.problem = "无法创建临时目录";
             return batch;

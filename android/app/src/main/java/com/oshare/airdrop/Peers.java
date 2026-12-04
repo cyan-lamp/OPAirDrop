@@ -1050,7 +1050,9 @@ private Thread thread;
             Log.w(TAG, "browse stopped: " + problem, failure);
         } finally {
             close();
-            feed.publish(snapshot(), problem);
+            if (running) {
+                feed.publish(snapshot(), problem);
+            }
         }
     }
 
@@ -1111,7 +1113,8 @@ private Thread thread;
             return;
         }
         trace("rebinding: " + (moved
-                ? "link moved to " + nic.getName() + " (" + channel.nicIndex() + " → " + index + ")"
+                ? "link moved to " + (nic == null ? "default" : nic.getName())
+                        + " (" + channel.nicIndex() + " → " + index + ")"
                 : sendFails + " sends in a row went nowhere"));
         sendFails = 0;
         reopen();
@@ -1214,10 +1217,19 @@ private Thread thread;
      *         上——两者必须分开：别的服务的广播会不停地把「收到」置真，而它一次也不该引起重画。
      */
     private boolean receive() {
+        MulticastSocket sock = channel.socket();
+        if (sock == null) {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException stop) {
+                Thread.currentThread().interrupt();
+            }
+            return false;
+        }
         byte[] buffer = new byte[1500];
         DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
         try {
-            channel.socket().receive(packet);
+            sock.receive(packet);
         } catch (java.net.SocketTimeoutException idle) {
             // 超时不再是过期检查的唯一入口，见 {@link #loop}。
             return false;

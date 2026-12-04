@@ -293,12 +293,17 @@ public final class MirrorCover {
             int at = 0;
             while (at + 8 <= video.length) {
                 long size = be32(video, at);
-                if (size == 1 && at + 16 <= video.length) {
+                int header = 8;
+                if (size == 1) {
+                    if (at + 16 > video.length) {
+                        return false;
+                    }
                     size = ((long) be32(video, at + 8) << 32) | be32(video, at + 12);
+                    header = 16;
                 } else if (size == 0) {
                     size = video.length - at;
                 }
-                if (size < 8 || at + size > video.length) {
+                if (size < header || size > (long) (video.length - at)) {
                     return false;
                 }
                 if (matches(video, at + 4, "moov")) {
@@ -720,7 +725,7 @@ public final class MirrorCover {
         if (records > 2) {
             // 第 3 条起是深度图/人像蒙版等辅助图，必须紧接在增益图之后。
             int third = tiff + (int) read32(image, entries + 40, tiff, end);
-            if (third != gain.primaryEnd || third >= image.length
+            if (third != gain.primaryEnd || third < 0 || third + 1 >= image.length
                     || u8(image, third) != 0xFF || u8(image, third + 1) != 0xD8)
                 throw new IOException("MPF 辅助图位置错误");
         } else if (gain.primaryEnd != image.length) {

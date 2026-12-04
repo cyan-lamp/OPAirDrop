@@ -558,6 +558,13 @@ impl<W: Write> Builder<W> {
     }
 
     fn write_head(&mut self, name: &str, mode: u32, size: u64, inode: u32) -> Result<(), Error> {
+        let max_size = match self.format {
+            Format::Newc => u32::MAX as u64,
+            Format::Odc => (1u64 << 33) - 1,
+        };
+        if size > max_size {
+            return Err(Error::OversizedMember);
+        }
         let head = head_bytes(
             self.format,
             name,
@@ -823,7 +830,10 @@ impl<R: Read> Push<R> {
         name: &str,
         count: u64,
     ) -> Result<(), Error> {
-        let mut buffer = vec![0u8; 64 * 1024];
+        if count == 0 {
+            return Ok(());
+        }
+        let mut buffer = vec![0u8; (count as usize).min(64 * 1024)];
         let mut remaining = count;
         while remaining > 0 {
             let want = buffer.len().min(remaining as usize);

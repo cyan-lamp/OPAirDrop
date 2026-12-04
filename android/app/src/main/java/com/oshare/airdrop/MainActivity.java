@@ -140,6 +140,7 @@ public final class MainActivity extends Activity {
      * 会在人正打字的时候发生。
      */
     private SettingsPage settings;
+    private Lsp.Listener lspListener;
 
     private boolean lightMode;
 
@@ -182,11 +183,12 @@ public final class MainActivity extends Activity {
         listener = Listener.open(this, () -> runOnUiThread(this::refreshHome));
         // LSPosed 框架的连接是进程级的（App.onCreate 注册），绑定/作用域变化到这里重画首页：
         // 「LSPosed 框架」行的三态（已生效/作用域未齐/未连接）全部来自这组回调。
-        Lsp.addListener(() -> runOnUiThread(() -> {
-            if (currentTab == 0) {
+        lspListener = () -> runOnUiThread(() -> {
+            if (!isDestroyed() && currentTab == 0) {
                 refreshHome();
             }
-        }));
+        });
+        Lsp.addListener(lspListener);
         setContentView(buildUi());
         // 冷启动的绘制动画（两环由下往上）：只有真冷启动（无保存状态）才放——
         // 热启动/旋转重建不重播。遮罩自绘自拆（见 SplashOverlay），系统 splash
@@ -383,6 +385,10 @@ public final class MainActivity extends Activity {
         // 走的是这一页，不是接收端。人按下返回就停掉的接收端，会在离开屏幕的那一刻丢下一次
         // 传输，而 AirDrop 的全部意义就是没人看着它也在应答。解挂只是不再重画这一页。
         listener.unwatch();
+        if (lspListener != null) {
+            Lsp.removeListener(lspListener);
+            lspListener = null;
+        }
         super.onDestroy();
     }
 

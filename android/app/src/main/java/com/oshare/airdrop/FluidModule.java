@@ -210,9 +210,34 @@ public final class FluidModule extends XposedModule {
                     .setPriority(PRIORITY_DEFAULT)
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                     .setId("opairdrop-remind-type-13")
-                    .intercept(chain -> 13);
-            log(Log.INFO, TAG, "已钩住 " + method.getName() + " → 恒返 13（卡片不缩回）");
+                    .intercept(chain -> {
+                        if (isOwnEntry(chain)) {
+                            return 13;
+                        }
+                        return chain.proceed();
+                    });
+            log(Log.INFO, TAG, "已钩住 " + method.getName() + " → 仅本应用返 13（卡片不缩回）");
         }
+    }
+
+    private boolean isOwnEntry(XposedInterface.Chain chain) {
+        Method getter = sbnGetter;
+        for (Object arg : chain.getArgs()) {
+            if (arg == null) {
+                continue;
+            }
+            try {
+                Method m = getter != null && getter.getDeclaringClass().isInstance(arg)
+                        ? getter : arg.getClass().getMethod("getSbn");
+                Object sbn = m.invoke(arg);
+                if (sbn instanceof StatusBarNotification n && SELF.equals(n.getPackageName())) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+                // Not a NotificationEntry parameter.
+            }
+        }
+        return false;
     }
 
     /**
@@ -518,6 +543,7 @@ public final class FluidModule extends XposedModule {
                 continue;
             }
             if (field.getType() == String.class && !java.lang.reflect.Modifier.isFinal(modifiers)) {
+                field.setAccessible(true);
                 return field;
             }
         }

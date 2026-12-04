@@ -64,6 +64,11 @@ public final class Lsp {
         LISTENERS.add(listener);
     }
 
+    /** 退订状态变化，避免 Activity 销毁后仍被静态列表强引用。 */
+    public static void removeListener(Listener listener) {
+        LISTENERS.remove(listener);
+    }
+
     /** 框架服务连上了没有。连上才有版本号与作用域可谈。 */
     public static boolean framework() {
         return service != null;

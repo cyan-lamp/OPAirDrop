@@ -192,21 +192,34 @@ final class Publish {
                 merged.add(name);
             }
         }
-        // 配对视频并入合成图后不再单独落库（OPPO 格式实测四家全通，图里已含视频）。
-        merged.addAll(livePairs.keySet());
         Log.i(TAG, "实况配对输入：names=" + report.names() + " -> pairs=" + livePairs);
         if (!livePairs.isEmpty()) {
-            Log.i(TAG, "实况照片 " + livePairs.size() + " 组：图与视频分别入库");
+            Log.i(TAG, "实况照片 " + livePairs.size() + " 组：尝试合成为动态照片");
         }
-        // 合成结果（图 stem -> Motion）：入库时带 Oplus 扩展列（o_is_live_photo 等），
-        // MediaProvider 判定层已打通；相册 UI 的显示待其私有逻辑打通后自动生效。
+        // 合成结果（图名 -> Motion）：先于发布循环执行，仅合成成功时才把配对视频加入 merged；
+        // 避免归档里 MOV 排在 JPG 之前时，合成失败却已跳过 MOV 导致视频丢失。
         java.util.Map<String, MotionPhoto.Motion> liveMotion = new java.util.HashMap<>();
+        for (java.util.Map.Entry<String, String> pair : livePairs.entrySet()) {
+            String videoName = pair.getKey();
+            String imageName = pair.getValue();
+            File imageFile = new File(staged, imageName);
+            File videoFile = new File(staged, videoName);
+            if (!imageFile.isFile() || !videoFile.isFile()) {
+                continue;
+            }
+            try {
+                liveMotion.put(imageName, LivePhoto.fuse(imageFile, videoFile));
+                merged.add(videoName);
+            } catch (IOException | RuntimeException failure) {
+                Log.w(TAG, "Motion Photo 合成失败，图与视频分别落库：" + failure);
+            }
+        }
 
         for (String name : report.names()) {
             if (!seen.add(name)) {
                 continue;
             }
-            // Live Photo 包的标记文件（metadata.plist）：不是内容，不落库。
+            // Live Photo 包的标记文件（metadata.plist）或已成功合入主图的配对视频：不单独落库。
             if (merged.contains(name)) {
                 continue;
             }
@@ -216,32 +229,6 @@ final class Publish {
             // 在公共目录里留下一份空文件。
             if (!source.isFile()) {
                 continue;
-            }
-            // 配对图：把视频嵌进图片（Motion Photo），字节写回暂存的同一位——暂存目录
-            // 发布完就删，覆盖无副作用；合成失败保持原图照常落库，视频那一份也照常
-            // 落库（两样东西都不丢）。
-            if (livePairs.containsValue(name)) {
-                try {
-                    String videoName = null;
-                    for (java.util.Map.Entry<String, String> pair : livePairs.entrySet()) {
-                        if (pair.getValue().equals(name)) {
-                            videoName = pair.getKey();
-                        }
-                    }
-                    if (videoName != null) {
-                        // 实况怎么处理全在 com.oshare.airdrop.live：配对判据（MotionPhoto.pairs）、
-                        // 前置拍平（MirrorCover）、视频转置（VideoMirror）、编排（LivePhoto）。
-                        // 这一层只负责「搬进公共目录 + 插媒体库」，不参与实况的任何判断。
-                        liveMotion.put(name, LivePhoto.fuse(source, new File(staged, videoName)));
-                    }
-                } catch (IOException | RuntimeException failure) {
-                    Log.w(TAG, "Motion Photo 合成失败，图按原图落库：" + failure);
-                    for (java.util.Map.Entry<String, String> pair : livePairs.entrySet()) {
-                        if (pair.getValue().equals(name)) {
-                            merged.remove(pair.getKey());
-                        }
-                    }
-                }
             }
             // 实况照片的 Oplus 扩展列：相册的实况判定读 MediaStore 行的 o_is_live_photo
             // 与 o_video_*（2026-11-26 实测：文件 XMP 对齐后相册仍不认，列才是开关）。
@@ -274,9 +261,10 @@ final class Publish {
         if (entries.isEmpty() && !reason.isEmpty()) {
             throw new IOException(reason);
         }
-        // 一次接收结束就把 hans 放行规则补一遍：下一次投递到来之前规则一定在，
-        // 不用等定时器那一拍。2026-12-01 23:41 的断流就是规则在传输中途不存在。
-        HansGuard.ensure("接收完成");
+        // 一次接收结束就把 hans 放行规则异步补一遍：不阻塞 Publish 锁与完成卡发布。
+        Thread hans = new Thread(() -> HansGuard.ensure("接收完成"), "opairdrop-hans-done");
+        hans.setDaemon(true);
+        hans.start();
         // 报的是真正落到公共目录的字节数，不是收到的：有文件没存下时，这两个数不一样，
         // 而通知上那句话说的是「存到」，不该把没存下的算进去。
         return new Result(entries, landed, skipped, reason);

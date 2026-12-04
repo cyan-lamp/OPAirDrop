@@ -214,6 +214,8 @@ impl Member {
     fn open(
         root: &Path,
         name: String,
+        size: u64,
+        seq: u64,
         allowed: u64,
         limit: u64,
         progress: Option<(Progress, u64)>,
@@ -222,13 +224,11 @@ impl Member {
         let parent = target.parent().unwrap_or(root).to_path_buf();
         fs::create_dir_all(&parent).map_err(Error::Io)?;
 
-        let base = target
-            .file_name()
-            .map(|base| base.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let temp = parent.join(format!(".{base}{PARTIAL}"));
-        let file =
-            BufWriter::with_capacity(WRITE_BUFFER_BYTES, File::create(&temp).map_err(Error::Io)?);
+        // Use a short fixed-prefix sibling temp name so valid 240..255-byte filenames
+        // never trip ENAMETOOLONG when the `.opairdrop-part` suffix is appended.
+        let temp = parent.join(format!("{PARTIAL}-{seq}"));
+        let buf_cap = (size as usize).clamp(4096, WRITE_BUFFER_BYTES);
+        let file = BufWriter::with_capacity(buf_cap, File::create(&temp).map_err(Error::Io)?);
 
         Ok(Member {
             name,
@@ -348,6 +348,8 @@ pub struct Inbox {
     failure: Option<Error>,
     /// Where to report landing bytes, if anybody is watching.
     progress: Option<Progress>,
+    /// Monotonic counter for sibling `.opairdrop-part-<seq>` temp files.
+    temp_seq: u64,
 }
 
 impl Inbox {
@@ -381,6 +383,7 @@ impl Inbox {
             discard: io::sink(),
             failure: None,
             progress: None,
+            temp_seq: 0,
         })
     }
 
@@ -466,11 +469,19 @@ impl Inbox {
     /// hostile archive would otherwise reach out through a directory it did not create.
     fn contain(&self, name: &str) -> Result<(), Error> {
         let target = self.root.join(name);
-        let parent = target.parent().unwrap_or(&self.root);
-        let resolved = match fs::canonicalize(parent) {
-            Ok(resolved) => resolved,
-            // The parent does not exist yet, so nothing can redirect through it.
-            Err(_) => return Ok(()),
+        let mut probe = target.parent().unwrap_or(&self.root);
+        let resolved = loop {
+            match fs::canonicalize(probe) {
+                Ok(resolved) => break resolved,
+                Err(_) => match probe.parent() {
+                    Some(up) if !up.as_os_str().is_empty() => probe = up,
+                    _ => {
+                        return Err(Error::Outside {
+                            name: name.to_owned(),
+                        });
+                    }
+                },
+            }
         };
         if resolved == self.resolved || resolved.starts_with(&self.resolved) {
             Ok(())
@@ -483,7 +494,7 @@ impl Inbox {
 }
 
 impl Sink for Inbox {
-    fn open(&mut self, name: &str, _size: u64, mode: u32) -> Option<&mut dyn Write> {
+    fn open(&mut self, name: &str, size: u64, mode: u32) -> Option<&mut dyn Write> {
         // A member still open here was never closed, which means the extractor gave up on
         // it; it must not be published just because another member arrived.
         if let Some(stale) = self.member.take() {
@@ -548,7 +559,16 @@ impl Sink for Inbox {
             .progress
             .as_ref()
             .map(|say| (Arc::clone(say), self.total));
-        match Member::open(&self.root, name.clone(), allowed, self.limit, progress) {
+        self.temp_seq += 1;
+        match Member::open(
+            &self.root,
+            name.clone(),
+            size,
+            self.temp_seq,
+            allowed,
+            self.limit,
+            progress,
+        ) {
             Ok(member) => {
                 self.taken.insert(name);
                 self.member = Some(member);

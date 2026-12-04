@@ -145,42 +145,47 @@ final class MdnsLink {
             group = target;
 
             socket = new MulticastSocket(null);
-            socket.setReuseAddress(true);
-            // 250ms 而不是 1s：一次响应常被拆成 PTR/SRV/TXT 几个包，收包越勤，一台设备凑齐
-            // connectable（地址+端口）越快，开 AirDrop 后显示得越及时。这一档同时是过期检查
-            // 的节奏——每轮循环都查一次过期，2.5 秒的阈值才真正精确到 2.5 秒。
-            socket.setSoTimeout(250);
-            // 绑 IPv4 通配的 socket 收不到 ff02::fb，绑 IPv6 通配的又发不出 224.0.0.251：
-            // 地址族要跟着上面选的组走，而不是跟着习惯走。
-            socket.bind(new InetSocketAddress(
-                    InetAddress.getByName(v6 ? "::" : "0.0.0.0"), PORT));
-            if (nic != null) {
-                socket.setNetworkInterface(nic);
-            }
-            // 0 = 系统默认。写成 0 而不是留着上一次的值：网卡真的没了的时候，下一条有效网卡
-            // 一定与它不同，下一次核网卡就会把我们搬过去。
-            nicIndex = nic == null ? 0 : nic.getIndex();
-            bound = nic == null ? null : nic.getName();
             try {
-                socket.setTimeToLive(255);
-            } catch (Exception ignored) {
-                // IPv6 的跳数是另一个字段，下面那句才是这条链路上起作用的那次设置。
-            }
-            // mDNS 要求跳数 255，iPhone 收到低于这个值的包直接丢——不报错，看起来就是没人应答。
-            boolean hops = MulticastHop.raise(socket, MulticastHop.MDNS);
-            socket.joinGroup(new InetSocketAddress(target, PORT), nic);
+                socket.setReuseAddress(true);
+                // 250ms 而不是 1s：一次响应常被拆成 PTR/SRV/TXT 几个包，收包越勤，一台设备凑齐
+                // connectable（地址+端口）越快，开 AirDrop 后显示得越及时。这一档同时是过期检查
+                // 的节奏——每轮循环都查一次过期，2.5 秒的阈值才真正精确到 2.5 秒。
+                socket.setSoTimeout(250);
+                // 绑 IPv4 通配的 socket 收不到 ff02::fb，绑 IPv6 通配的又发不出 224.0.0.251：
+                // 地址族要跟着上面选的组走，而不是跟着习惯走。
+                socket.bind(new InetSocketAddress(
+                        InetAddress.getByName(v6 ? "::" : "0.0.0.0"), PORT));
+                if (nic != null) {
+                    socket.setNetworkInterface(nic);
+                }
+                // 0 = 系统默认。写成 0 而不是留着上一次的值：网卡真的没了的时候，下一条有效网卡
+                // 一定与它不同，下一次核网卡就会把我们搬过去。
+                nicIndex = nic == null ? 0 : nic.getIndex();
+                bound = nic == null ? null : nic.getName();
+                try {
+                    socket.setTimeToLive(255);
+                } catch (Exception ignored) {
+                    // IPv6 的跳数是另一个字段，下面那句才是这条链路上起作用的那次设置。
+                }
+                // mDNS 要求跳数 255，iPhone 收到低于这个值的包直接丢——不报错，看起来就是没人应答。
+                boolean hops = MulticastHop.raise(socket, MulticastHop.MDNS);
+                socket.joinGroup(new InetSocketAddress(target, PORT), nic);
 
-            // 没有这把锁，屏幕一黑，内核就把组播包丢了：系统的省电策略认为没人要。
-            WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-            if (wifi != null) {
-                lock = wifi.createMulticastLock("opairdrop-browse");
-                lock.setReferenceCounted(false);
-                lock.acquire();
+                // 没有这把锁，屏幕一黑，内核就把组播包丢了：系统的省电策略认为没人要。
+                WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+                if (wifi != null) {
+                    lock = wifi.createMulticastLock("opairdrop-browse");
+                    lock.setReferenceCounted(false);
+                    lock.acquire();
+                }
+                return "joined " + (v6 ? GROUP6 : GROUP4) + ":" + PORT + " on "
+                        + (nic == null ? "the default route" : nic.getName())
+                        + (lock == null ? ", no multicast lock" : ", multicast lock held")
+                        + (hops ? ", hop limit 255" : ", hop limit NOT raised");
+            } catch (Exception failed) {
+                close();
+                throw failed;
             }
-            return "joined " + (v6 ? GROUP6 : GROUP4) + ":" + PORT + " on "
-                    + (nic == null ? "the default route" : nic.getName())
-                    + (lock == null ? ", no multicast lock" : ", multicast lock held")
-                    + (hops ? ", hop limit 255" : ", hop limit NOT raised");
         }
 
         /** 关掉 socket、放掉组播锁。重复调用安全。 */

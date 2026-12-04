@@ -116,6 +116,10 @@ void begin(Identity identity) {
                     tell::say);
             asideProblem = "";
             synchronized (lock) {
+                if (!begun) {
+                    // end() ran while Responder was being built; do not start an orphan.
+                    return;
+                }
                 announcer = announcing;
             }
             announcing.start();

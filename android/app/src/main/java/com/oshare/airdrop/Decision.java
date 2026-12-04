@@ -28,13 +28,18 @@ final class Decision {
     /** 落下来表示「有人答了」；超时那条路不会 countDown，所以它同时是「等到了 / 等空了」。 */
     private final CountDownLatch settled = new CountDownLatch(1);
 
+    private final java.util.concurrent.atomic.AtomicBoolean decided =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean accepted;
     private volatile boolean answered;
     private volatile String from;
     private volatile boolean cancelled;
 
-    /** 人说收，或者说不收。两个表面（通知、卡片）最后都落到这里。 */
+    /** 人说收，或者说不收。两个表面（通知、卡片）最后都落到这里。只接受首次决定。 */
     void answer(boolean yes, String by) {
+        if (!decided.compareAndSet(false, true)) {
+            return;
+        }
         accepted = yes;
         answered = true;
         from = by;

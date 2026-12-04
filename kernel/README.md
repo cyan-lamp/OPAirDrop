@@ -5,14 +5,14 @@
 OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标准 Android Wi‑Fi 驱动不提供 passthru / monitor 混杂收帧、NDI vdev 身份与 AWDL 目标过滤能力。本目录提供一组打过补丁的 WLAN 驱动，由 APK 在设备上用 `insmod` 顶掉原厂同门模块，从而得到可控的 AWDL 数据面。
 
 - **载荷**：下表 5 个文件（4 个 `.ko.gz` + `wonder-ven`）是真正打进 APK、在设备上加载的字节；Gradle 的 `stageKernelAssets` 任务从本目录读取，编译期 gunzip 进 APK 的 `assets/kernel/`。
-- **源码**：`source/` 是上游驱动的覆盖层、编号补丁与构建脚本，可复现构建基线。**现役载荷字节是随包供应商版**，源码中的 aux monitor EHT80 改动待将来重编（见「重建到哪一步了」）。
+- **源码**：`source/` 是上游驱动的覆盖层、编号补丁与构建脚本，可复现构建基线。**现役载荷字节由本仓源码树自建**（含 `dp_rx.c` REO RAW A-MSDU 多段放行与线性化修复及 `passthru_awdl_ba_amsdu`，见「重建到哪一步了」）。
 - **回滚保证**：`/vendor/lib/modules` 下的原厂模块分毫未动，`insmod` 顶替、重启即回原厂；链路起不来时 `tools/awdl-stack.sh stop` 也能恢复。
 
 ## 载荷
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 050 688 | 5 282 983 | `152b93ad51c093be8ea54154121c4070573277f1711bb7d85deeb132b750c7a4` | qcacld-3.0，**随包供应商驱动（现役，2026-11-22 定案回装）**。TX 3.24 MB/s 稳态；RX 309 KB/s 均值 / 3.68 MB/s 峰值（设备期实测，待核），峰值来自 `ratewatch` 两阶段速率切换（VHT80/2SS/MCS9），非驱动本身。曾自建 A-MSDU 实验 ko（裸 sha `eac00ca0…`）已退役：受控 A/B 三轮实测其 RX 仅为随包的 1/12–1/20（待核），自建 ko 的 RX 数字不作数。gz sha256 `d773d67660b0fe74c5224f902a0d35043803c90ff489227ecd4d2fbf515ffd07` |
+| `qca_cld3_peach_v2.ko.gz` | 20 042 032 | 5 281 392 | `48623ef9e27cba96c49bd391437f2b2de92d3cd11bf8fdcb25eb9634c9acf7fb` | qcacld-3.0，**自建 REO RAW A-MSDU 完整修复版（现役，2026-12-04）**。在 `source/` 基线之上修复 `dp_rx.c`：`opairshare_pas_raw_admit()` 放行 `chfrag_cont=1`（`<= 12288 B`）的多段 RAW A-MSDU、`dp_rx_sg_create()` 同步 `mpdu_len==0` 并保存 `l3_hdr_pad_offset`、`dp_rx_deliver_raw_passthru()` 线性化 `frag_list` 并移除热路径 `pr_err_ratelimited`，在丢包分支提供限频 `OPAIRSHARERAWDROP`/`OPAIRSHARERAWBAD` 诊断。`__versions` 600/600 零差异、导出 2/2 零差异。gz sha256 `e4f310d81543e7c73e1c2148d4ecf18c325e750b9dd8db3665208e9fcebf48ab` |
 | `mac80211.ko.gz` | 17 659 760 | 5 932 779 | `5fb77cc711c94b344be691a5f06d8dc0d382df7aff9b37d42beb024382da9645` | mac80211，将 minstrel_ht 编入模块本身 |
 | `wonder.ko.gz` | 78 432 | 21 694 | `f06bf8f1db32226a6f7be79af035c097cdace372bf77097daef7a03de8a6184f` | `wonder0` 的驱动，一个 mac80211 驱动 |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
@@ -25,9 +25,9 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 原厂模块取自设备 `/vendor/lib/modules`。随包四颗的 `vermagic` 逐字符相同：`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`，因此与原厂比较的是内容而非版本。
 
-**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役随包 20 050 688 B）
+**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 042 032 B）
 
-版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B，打通 passthru / AWDL 通路）→ 20 038 648 B（补 `dev_hold` 泄漏的强制归还路径 `opairshare_flow_force_forget_locked()`，SSR 状态下 `Usage count` 可归零，判据见开发机的本地任务书 `Plan.md`（不入库）§3.6.11）→ 20 039 576 B（自建 `passthru_aux_wide`，已退役）。现役为随包供应商版 20 050 688 B，与载荷表第一行一致。
+版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`，二进制比对 18 655 函数中仅 65 处差异，先前自建版变慢实因默认 `ba_amsdu=1` 被 `dp_rx.c` 截断）→ **现役自建 20 042 032 B（`48623ef9…`，2026-12-04 完整修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）**，与载荷表第一行一致。
 
 - 符号 CRC：`__versions` 600 条，其中 588 条与原厂逐条相同，0 条不一致，0 条只存在于原厂，其余 12 条为新增依赖。这是本模块可 `insmod` 的根本原因：`MODVERSIONS=y` 时 `same_magic()` 只比较第一段之后的部分，release 串不同也照装，真正的门槛是符号 CRC。
 - 新增 12 条依赖：`cnss_set_vendor_wonder_priv_data`、`dev_add_pack`、`dev_close`、`dev_open`、`dev_remove_pack`、`get_random_u32`、`kstrtobool`、`module_put`、`param_get_bool`、`param_get_uint`、`schedule_timeout`、`try_module_get`，均为标准 KMI 导出。
@@ -127,7 +127,7 @@ python3 kernel/check-map.py
 
 - **未打补丁的基线已复现**：官方源码树可完整构建，产物能在真机 `insmod` 并正常起 Wi‑Fi。
 - **打过补丁的也已逐字节复现（113/115）**：pristine HEAD + 覆盖层 + 11 个补丁与实际构建树比较，115 个改动文件中 113 个逐字节一致、0 个不同、0 个缺失，其余 2 个为 `source/driver/legacy/` 的预期缺失死文件。
-- **aux monitor EHT80 改动仍在源码中**（`source/driver/wlan_hdd_opairshare_aux_rx.h` 的 `passthru_aux_wide`），待将来重编；现役载荷字节为随包供应商版（2026-11-22 定案回装）。
+- **REO RAW A-MSDU 接收修复已合入并重新打包（2026-12-04）**：`source/driver/dp_rx.c` 完整修复了 `opairshare_pas_raw_admit`（放行 `chfrag_cont=1` 且总长 ≤ 12288 B）、`dp_rx_sg_create`（同步 `mpdu_len==0` + 保存 `l3_hdr_pad_offset`）与 `dp_rx_deliver_raw_passthru`（`skb_linearize` + `pskb_expand_head` + 移除热路径 `pr_err_ratelimited`），连同 `passthru_awdl_ba_amsdu` 与 `passthru_aux_wide` 一并编入现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `48623ef9…`）。
 
 ## 校验清单
 

@@ -134,8 +134,8 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
             // 但此前没有任何调用方——这段代码一直躺在那里没人接。
             //
             // 模板缺失时退回 `with_identifier`：至少标识在，比完全没有强。
-            let rewritten = crate::livephoto_meta::attach(&video, id)
-                .or_else(|| with_identifier(&video, id));
+            let rewritten =
+                crate::livephoto_meta::attach(&video, id).or_else(|| with_identifier(&video, id));
             if let Some(rewritten) = rewritten {
                 video = rewritten;
             }
@@ -240,12 +240,19 @@ fn with_makernote(jpeg: &[u8], uuid: &str) -> Option<Vec<u8>> {
     let offset_at = tag_cell + 8;
     let big = tiff[0] == 0x4D;
     let write = |bytes: &mut [u8], at: usize, value: u32| {
-        let raw = if big { value.to_be_bytes() } else { value.to_le_bytes() };
+        let raw = if big {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
         bytes[at..at + 4].copy_from_slice(&raw);
     };
     write(&mut tiff, count_at, apple.len() as u32);
     write(&mut tiff, offset_at, new_at);
     tiff.extend_from_slice(&apple);
+    if tiff.len() + 8 > u16::MAX as usize {
+        return None;
+    }
 
     let mut out = Vec::with_capacity(jpeg.len() + apple.len());
     out.extend_from_slice(&jpeg[..segment_at]);
@@ -395,9 +402,16 @@ fn exif_segment(jpeg: &[u8]) -> Option<(usize, usize)> {
 /// `0x927C` 标签项在 TIFF 里的位置（含 12 字节项本身）。
 fn maker_note_slot(tiff: &[u8]) -> Option<usize> {
     let (ifd, big) = ifd0(tiff)?;
+    if ifd.checked_add(2).map_or(true, |end| end > tiff.len()) {
+        return None;
+    }
     let read = |at: usize| -> u32 {
         let raw = [tiff[at], tiff[at + 1], tiff[at + 2], tiff[at + 3]];
-        if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) }
+        if big {
+            u32::from_be_bytes(raw)
+        } else {
+            u32::from_le_bytes(raw)
+        }
     };
     let count = if big {
         u16::from_be_bytes([tiff[ifd], tiff[ifd + 1]])
@@ -448,16 +462,34 @@ fn maker_note_slot(tiff: &[u8]) -> Option<usize> {
 fn maker_note_offset(tiff: &[u8]) -> Option<usize> {
     let slot = maker_note_slot(tiff)?;
     let (_, big) = ifd0(tiff)?;
-    let raw = [tiff[slot + 8], tiff[slot + 9], tiff[slot + 10], tiff[slot + 11]];
-    Some(if big as usize > 0 { u32::from_be_bytes(raw) as usize } else { u32::from_le_bytes(raw) as usize })
+    let raw = [
+        tiff[slot + 8],
+        tiff[slot + 9],
+        tiff[slot + 10],
+        tiff[slot + 11],
+    ];
+    Some(if big as usize > 0 {
+        u32::from_be_bytes(raw) as usize
+    } else {
+        u32::from_le_bytes(raw) as usize
+    })
 }
 
 /// 模板里 MakerNote 的字节长度。
 fn maker_note_len(tiff: &[u8]) -> Option<usize> {
     let slot = maker_note_slot(tiff)?;
     let (_, big) = ifd0(tiff)?;
-    let raw = [tiff[slot + 4], tiff[slot + 5], tiff[slot + 6], tiff[slot + 7]];
-    Some(if big as usize > 0 { u32::from_be_bytes(raw) as usize } else { u32::from_le_bytes(raw) as usize })
+    let raw = [
+        tiff[slot + 4],
+        tiff[slot + 5],
+        tiff[slot + 6],
+        tiff[slot + 7],
+    ];
+    Some(if big as usize > 0 {
+        u32::from_be_bytes(raw) as usize
+    } else {
+        u32::from_le_bytes(raw) as usize
+    })
 }
 
 /// TIFF 头的字节序与 IFD0 起点。
@@ -471,7 +503,11 @@ fn ifd0(tiff: &[u8]) -> Option<(usize, bool)> {
         _ => return None,
     };
     let raw = [tiff[4], tiff[5], tiff[6], tiff[7]];
-    let offset = if big { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) };
+    let offset = if big {
+        u32::from_be_bytes(raw)
+    } else {
+        u32::from_le_bytes(raw)
+    };
     Some((offset as usize, big))
 }
 
@@ -676,16 +712,20 @@ fn box_at(bytes: &[u8], at: usize) -> Option<usize> {
     if at + 8 > bytes.len() {
         return None;
     }
-    let mut size = read_u32(bytes, at) as usize;
-    if size == 1 {
+    let raw = read_u32(bytes, at);
+    let (size, min_size) = if raw == 1 {
         if at + 16 > bytes.len() {
             return None;
         }
-        size = ((read_u32(bytes, at + 8) as usize) << 32) | read_u32(bytes, at + 12) as usize;
-    } else if size == 0 {
-        size = bytes.len() - at;
-    }
-    (size >= 8 && at + size <= bytes.len()).then_some(size)
+        let mut big = [0u8; 8];
+        big.copy_from_slice(&bytes[at + 8..at + 16]);
+        (usize::try_from(u64::from_be_bytes(big)).ok()?, 16)
+    } else if raw == 0 {
+        (bytes.len() - at, 8)
+    } else {
+        (raw as usize, 8)
+    };
+    (size >= min_size && at.checked_add(size).is_some_and(|end| end <= bytes.len())).then_some(size)
 }
 
 /// 真机的 `meta` 里的 hdlr：34 字节，组件子类型是 `mdta`（元数据）。
@@ -736,8 +776,8 @@ fn meta_template() -> Option<&'static [u8]> {
         if at + 10 > blob.len() {
             return None;
         }
-        let trak_len = u32::from_be_bytes([blob[at], blob[at + 1], blob[at + 2], blob[at + 3]])
-            as usize;
+        let trak_len =
+            u32::from_be_bytes([blob[at], blob[at + 1], blob[at + 2], blob[at + 3]]) as usize;
         let chunks = u16::from_be_bytes([blob[at + 8], blob[at + 9]]) as usize;
         at += 10 + chunks * 4 + trak_len;
     }
@@ -807,17 +847,21 @@ fn timing(video: &[u8]) -> (u32, u64) {
     fn walk(bytes: &[u8], start: usize, end: usize, out: &mut (u32, u64)) {
         let mut at = start;
         while at + 8 <= end {
-            let size = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-                as usize;
-            if size < 8 || at + size > end {
+            let Some(size) = box_at(&bytes[..end], at) else {
                 return;
-            }
+            };
             let kind = &bytes[at + 4..at + 8];
-            let body = at + 8;
+            let header = if read_u32(bytes, at) == 1 { 16 } else { 8 };
+            let body = at + header;
             if kind == b"moov" {
                 walk(bytes, body, at + size, out);
             } else if kind == b"mvhd" {
-                let version = bytes[body];
+                let Some(&version) = bytes.get(body) else {
+                    return;
+                };
+                if body >= at + size {
+                    return;
+                }
                 if version == 0 && body + 20 <= at + size {
                     let timescale = read_u32(bytes, body + 12);
                     let duration = read_u32(bytes, body + 16) as u64;
@@ -1156,7 +1200,9 @@ mod tests {
         let mdia = boxed(b"mdia", &minf);
         let mut moov = boxed(b"trak", &mdia);
         if with_meta {
-            moov.extend_from_slice(&meta_box("11111111-2222-4333-8444-555555555555").expect("template meta"));
+            moov.extend_from_slice(
+                &meta_box("11111111-2222-4333-8444-555555555555").expect("template meta"),
+            );
         }
         let mut out = boxed(b"ftyp", b"mp42\x00\x00\x00\x00mp42");
         out.extend_from_slice(&boxed(b"moov", &moov));
@@ -1447,10 +1493,7 @@ mod tests {
             "没有 mebx 轨：iPhone 会当成普通视频（白屏）"
         );
         let tail = &live.video[live.video.len().saturating_sub(5000)..];
-        assert!(
-            tail.windows(4).any(|w| w == b"moov"),
-            "moov 不在文件末尾"
-        );
+        assert!(tail.windows(4).any(|w| w == b"moov"), "moov 不在文件末尾");
     }
 
     fn dump_synthesis_for_comparison() {

@@ -244,6 +244,8 @@ struct Reader<'a> {
     /// 剩余可解码节点数。`visiting` 只防环不防 DAG：一份 184 字节、33 层共享引用的
     /// 报文能展开 2^33 个 `Value`（评审 P0-2/P1-3），预算把展开总量钉死。
     budget: usize,
+    /// 剩余可分配载荷字节预算：防止共享大 `Data`/`String` 在 DAG 中被重复引用导致 OOM。
+    byte_budget: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -310,6 +312,10 @@ impl<'a> Reader<'a> {
         }
 
         let visiting = vec![false; offsets.len()];
+        let byte_budget = data
+            .len()
+            .saturating_mul(4)
+            .clamp(64 * 1024, 16 * 1024 * 1024);
         Ok(Reader {
             data,
             offsets,
@@ -317,7 +323,16 @@ impl<'a> Reader<'a> {
             top: top as u32,
             visiting,
             budget: MAX_OBJECTS as usize,
+            byte_budget,
         })
+    }
+
+    fn spend_bytes(&mut self, bytes: usize) -> Result<(), Error> {
+        if bytes > self.byte_budget {
+            return Err(Error::TooManyNodes);
+        }
+        self.byte_budget -= bytes;
+        Ok(())
     }
 
     fn object(&mut self, index: u32, depth: usize) -> Result<Value, Error> {
@@ -400,11 +415,13 @@ impl<'a> Reader<'a> {
             0x4 => {
                 let (start, count) = self.length(offset, info)?;
                 self.need(start, count)?;
+                self.spend_bytes(count)?;
                 Value::Data(self.data[start..start + count].to_vec())
             }
             0x5 => {
                 let (start, count) = self.length(offset, info)?;
                 self.need(start, count)?;
+                self.spend_bytes(count)?;
                 // ISO-8859-1 is byte-for-byte Latin-1, so each byte is a char.
                 Value::String(
                     self.data[start..start + count]
@@ -419,11 +436,13 @@ impl<'a> Reader<'a> {
                 // 回绕后 need 放行、切片拿到空串——比 panic 更难查。
                 let bytes = count.checked_mul(2).ok_or(Error::Truncated)?;
                 self.need(start, bytes)?;
+                self.spend_bytes(bytes)?;
                 Value::String(decode_utf16be(&self.data[start..start + bytes]))
             }
             0x7 => {
                 let (start, count) = self.length(offset, info)?;
                 self.need(start, count)?;
+                self.spend_bytes(count)?;
                 Value::String(
                     String::from_utf8_lossy(&self.data[start..start + count]).into_owned(),
                 )

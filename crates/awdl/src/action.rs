@@ -410,13 +410,12 @@ fn vht_capabilities(out: &mut Vec<u8>) {
         // bf 0c — element 191, length 12. Inside a TLV 17 the value is a bare 802.11
         // element, header included, which is why the element id repeats here.
         v.extend_from_slice(&[0xbf, 0x0c]);
-        // VHT Capabilities Info = 0x30: short GI for 80 MHz and for 160 MHz, nothing else.
-        // Max MPDU length stays 0 (3895 bytes) on purpose: the receive path hands the stack
-        // one buffer per MPDU, and 3895 is what already fits. The captured Apple frame that
-        // also claims a 1 MB A-MPDU window (`30 00 80 03`) is deliberately *not* used here —
-        // that is a promise about our receive buffers, not about the peer's rates, and the
-        // peer would keep it.
-        v.extend_from_slice(&0x0000_0030u32.to_le_bytes());
+        // VHT Capabilities Info = 0x0380_0032 (exact match to live iPhone MIF):
+        //   bits 0..1  = 2 (Max MPDU 11454 B — handled by dp_rx.c SG linearize + FRAME_BUF 12288)
+        //   bit 4      = 1 (RX LDPC)
+        //   bit 5      = 1 (SGI80)
+        //   bits 23..25 = 7 (Max A-MPDU Length Exponent = 7 -> 1 MB A-MPDU window)
+        v.extend_from_slice(&0x0380_0032u32.to_le_bytes());
         // RX MCS map 0xfffa — streams 0 and 1 at MCS 0-9, stream 2 not supported.
         v.extend_from_slice(&0xfffau16.to_le_bytes());
         v.extend_from_slice(&0u16.to_le_bytes()); // RX highest rate: not stated
@@ -438,7 +437,8 @@ fn arpa(out: &mut Vec<u8>, name: &str) {
     });
 }
 
-/// Legacy's flags, the country code `X0`, the social channel served, and the address.
+/// Legacy's flags, the country code `X0`, the social channel served, the address,
+/// and ext_flags (0x0100 = Wi-Fi 6 HE80 capability when flags bit 0x8000 is set).
 fn data_path_state(out: &mut Vec<u8>, node: &NodeInfo) {
     tlv(out, TLV_DATA_PATH_STATE, |v| {
         v.extend_from_slice(&0x8f24u16.to_le_bytes());
@@ -450,7 +450,9 @@ fn data_path_state(out: &mut Vec<u8>, node: &NodeInfo) {
         };
         v.extend_from_slice(&social.to_le_bytes());
         v.extend_from_slice(node.addr.as_slice());
-        v.extend_from_slice(&0u16.to_le_bytes());
+        // ext_flags |= 0x0100 (byte 14 bit 0): advertises Wi-Fi 6 HE80 in AWDL TLV 12
+        // (same bit used by nekodrop / YiHoooong/owly #65).
+        v.extend_from_slice(&0x0100u16.to_le_bytes());
     });
 }
 
@@ -518,7 +520,7 @@ pub fn clock_of(frame: &[u8]) -> Option<(u8, u16)> {
     if sync.body.len() < 4 {
         return None;
     }
-    let next_tu = u16::from_le_bytes([sync.body[1], sync.body[2]]) as u8;
+    let next_tu = u8::try_from(u16::from_le_bytes([sync.body[1], sync.body[2]])).unwrap_or(u8::MAX);
     // The AW counter is the last field before the sequence structure: the next-AW word and
     // the AP alignment word, two bytes each. Derived from the sequence's own offset rather
     // than written out a second time, so a reader of one cannot drift from the other.
@@ -621,8 +623,13 @@ pub fn election_of(frame: &[u8]) -> Option<Election> {
         if v2.body.len() >= 24 {
             return Some(Election {
                 master: Mac::from_slice(&v2.body[..6])?,
-                height: u32::from_le_bytes([v2.body[16], v2.body[17], v2.body[18], v2.body[19]])
-                    as u8,
+                height: u8::try_from(u32::from_le_bytes([
+                    v2.body[16],
+                    v2.body[17],
+                    v2.body[18],
+                    v2.body[19],
+                ]))
+                .unwrap_or(u8::MAX),
                 master_metric: u32::from_le_bytes([
                     v2.body[20],
                     v2.body[21],
@@ -745,7 +752,8 @@ mod tests {
             vht.body,
             &[
                 0xbf, 0x0c, // element 191, twelve bytes
-                0x30, 0x00, 0x00, 0x00, // VHT Capabilities Info: SGI80, SGI160
+                0x32, 0x00, 0x80,
+                0x03, // VHT Capabilities Info: Max MPDU 11454, RX LDPC, SGI80, Max A-MPDU exp=7 (1 MB)
                 0xfa, 0xff, // RX MCS map 0xfffa
                 0x00, 0x00, // RX highest rate
                 0xfa, 0xff, // TX MCS map 0xfffa
@@ -759,8 +767,18 @@ mod tests {
         );
         assert_eq!(
             vht.body[2] & 0x03,
-            0x00,
-            "Max MPDU 3895 stays declared: one receive buffer per MPDU"
+            0x02,
+            "Max MPDU 11454 matches live iPhone VHT cap info (0x0380_0032)"
+        );
+
+        let dp = subframe(&frame, "path").expect("a Data Path State TLV");
+        assert!(dp.body.len() >= 15);
+        let dp_flags = u16::from_le_bytes([dp.body[0], dp.body[1]]);
+        assert_ne!(dp_flags & 0x8000, 0, "ext_flags present bit");
+        assert_ne!(
+            dp.body[14] & 0x01,
+            0,
+            "TLV 12 ext_flags |= 0x0100 advertises Wi-Fi 6 HE80"
         );
     }
 

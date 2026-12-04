@@ -256,6 +256,9 @@ VEN_MCS=${VEN_MCS:-$VEN_MCS_DEF}
 # Claims like this are safe to test because the REO deaggregates in hardware:
 # dp_rx sees an nbuf chain with one MSDU per buffer, not an A-MSDU. Override
 # with `BA_AMSDU=0 tools/awdl-stack.sh boot` to get the old byte-for-byte path.
+if [ -z "${BA_AMSDU:-}" ] && [ -f "$STATE/ba-amsdu" ]; then
+    BA_AMSDU=$(tr -d ' \t\r\n' < "$STATE/ba-amsdu" 2>/dev/null) || true
+fi
 BA_AMSDU=${BA_AMSDU:-1}
 # The frequency to feed the tap and join the IBSS on. It is not a variable: it is
 # always the social channel, and `AWDL_FREQ` can only produce a complaint.
@@ -651,7 +654,7 @@ load_stack() {
         passthru_awdl_retry_budget_ms=500
         passthru_awdl_ba_window=256 passthru_awdl_addba=1 passthru_awdl_ack_policy=0
         passthru_awdl_ba_amsdu=$BA_AMSDU
-        passthru_awdl_ackfilter=0 passthru_awdl_tid=-1 passthru_awdl_host_seq=1
+        passthru_awdl_ackfilter=1 passthru_awdl_tid=-1 passthru_awdl_host_seq=1
         passthru_awdl_rx_order_ms=0"
     # Both `passthru_ht` and `passthru_chan_11ac` are module parameters, so the
     # wide profile has to be decided before insmod, not at retune time.
@@ -852,7 +855,7 @@ wait_sta() {
 # written means the driver clamped it, which is the one thing worth knowing.
 TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=1500 phy=$AWDL_PHY mcs=$AWDL_MCS
     rate_mbps=54 nss=2 capacity=256 lowmark=128 attempts=3 retry=0 retry_max=8
-    retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=0 tid=-1 host_seq=1
+    retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=-1 host_seq=1
     ba_amsdu=$BA_AMSDU rx_order_ms=0"
 
 passthru_dir() { echo /sys/module/qca_cld3_peach_v2/parameters; }
@@ -1367,6 +1370,8 @@ cmd_start() {
 
 cmd_stop() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
+    # Stop awdld before tearing down interfaces / rmmod so it doesn't hold wondertap0 or /dev/tun.
+    stop_daemon || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         ip link set "$AWDL_IF" down 2>/dev/null
         iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null
@@ -2269,9 +2274,13 @@ cmd_exclusive() {
 # Narrow stays the resting state on purpose: 2x2 at MCS9 with a VHT80 descriptor
 # on a 20 MHz tap is a shape the far end has to be able to decode, and there is
 # no reason to ask for it while nothing is being sent.
-RATE_WIDE='2 2 1 2 9'
+RATE_WIDE=${RATE_WIDE:-'2 2 1 2 9'}
+if [ -f "$STATE/rate-wide" ]; then
+    _rw=$(tr -s ' \t' ' ' < "$STATE/rate-wide" 2>/dev/null | sed 's/^ //; s/ $//') || true
+    [ -n "$_rw" ] && RATE_WIDE=$_rw
+fi
 RATE_NARROW='1 0 1 1 7'
-RATE_BUSY_BYTES=65536
+RATE_BUSY_BYTES=${RATE_BUSY_BYTES:-32768}
 
 cmd_ratewatch() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
@@ -2287,18 +2296,22 @@ cmd_ratewatch() {
         # its first sample instead of idling.
         map=$(grep -o 'peer_map=[0-9,]*' "$STATE/awdld.log" 2>/dev/null | tail -1 | cut -d= -f2) || true
         n=$(printf '%s\n' "$map" | tr ',' '\n' | grep -c '^149$') || true
-        # Bytes moved since the previous sample. No tunnel (rebuild, daemon
-        # restart) yields no number at all: that is "nothing moving", not a
-        # stall followed by a burst.
+        # Bytes moved (rx + tx) since the previous sample. No tunnel (rebuild,
+        # daemon restart) yields no number at all: that is "nothing moving",
+        # not a stall followed by a burst.
         moved=0
         dev=$(tun_dev) || dev=''
         if [ -n "$dev" ]; then
-            now=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null) || now=''
-            if [ -n "$now" ] && [ -n "$last" ]; then
-                moved=$((now - last))
-                [ "$moved" -lt 0 ] && moved=0
+            rx=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null) || rx=''
+            tx=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null) || tx=''
+            if [ -n "$rx" ] && [ -n "$tx" ]; then
+                now=$((rx + tx))
+                if [ -n "$last" ]; then
+                    moved=$((now - last))
+                    [ "$moved" -lt 0 ] && moved=0
+                fi
+                last=$now
             fi
-            [ -n "$now" ] && last=$now
         fi
         if [ "$cur" = narrow ] && [ "$moved" -ge "$RATE_BUSY_BYTES" ]; then
             # Retry once: `rc=2` was seen when the tap is mid-rebuild.

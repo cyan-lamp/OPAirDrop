@@ -262,23 +262,55 @@ final class KeepAlive {
     /** 参数里认出我们的包名（String 或 String[]）就跳过这次全量清理；无关的照旧放行。 */
     private static Object onNotificationSweep(XposedInterface.Chain chain, Method method)
             throws Throwable {
+        if (!enabled()) {
+            return chain.proceed();
+        }
         Class<?>[] params = method.getParameterTypes();
         for (int i = 0; i < params.length; i++) {
             Object value = chain.getArg(i);
             if (value instanceof String && PKG.equals(value)) {
                 info("划掉不清通知：跳过 " + method.getName() + " 的本轮清理");
-                return null;
+                return defaultValue(method.getReturnType());
             }
             if (value instanceof String[] packages) {
-                for (String pkg : (String[]) value) {
-                    if (PKG.equals(pkg)) {
-                        info("划掉不清通知：跳过 " + method.getName() + " 的本轮清理");
-                        return null;
+                int keep = 0;
+                for (String pkg : packages) {
+                    if (!PKG.equals(pkg)) {
+                        keep++;
                     }
+                }
+                if (keep < packages.length) {
+                    info("划掉不清通知：从 " + method.getName() + " 批量清理中剔除本应用");
+                    if (keep == 0) {
+                        return defaultValue(method.getReturnType());
+                    }
+                    String[] filtered = new String[keep];
+                    int out = 0;
+                    for (String pkg : packages) {
+                        if (!PKG.equals(pkg)) {
+                            filtered[out++] = pkg;
+                        }
+                    }
+                    Object[] args = chain.getArgs().toArray();
+                    args[i] = filtered;
+                    return chain.proceed(args);
                 }
             }
         }
         return chain.proceed();
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (type == boolean.class) {
+            return Boolean.FALSE;
+        }
+        if (type == int.class) {
+            return 0;
+        }
+        if (type == long.class) {
+            return 0L;
+        }
+        return null;
     }
 
     /**
