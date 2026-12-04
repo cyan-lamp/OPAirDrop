@@ -84,7 +84,7 @@ final class LiveCard {
      * 这台机器上 {@code live} 那条是低重要性建出来的（用来验证「胶囊不展开是不是因为重要性
      * 太低」那一轮），沿用下去就永远抬不起头，所以换一条新的，并把旧的删掉。
      */
-    private static final String CHANNEL = "live_card_2";
+    static final String CHANNEL = "live_card_2";
 
     /**
      * 邀请卡专用的一条渠道：**这条会响、会震**。
@@ -96,7 +96,7 @@ final class LiveCard {
      * <p>渠道的声音和振动一旦建出来就改不动（和重要性一样），所以这条也带版本位；将来要换
      * 提示音就再加一条，别原地改。
      */
-    private static final String ALERT_CHANNEL = "live_card_alert_1";
+    static final String ALERT_CHANNEL = "live_card_alert_1";
 
     /** 历史渠道：留着只会在应用的通知设置里堆一排不再有人发的东西。 */
     private static final String[] LEGACY_CHANNELS = {
@@ -305,6 +305,21 @@ final class LiveCard {
             return false;
         }
         return manager.canPostPromotedNotifications();
+    }
+
+    /**
+     * 提前建好两条高重要性通知渠道（传输进度 / 收到文件）。
+     *
+     * <p>平时两条渠道是第一次发卡时懒建的；但首次启动检查「横幅通知」状态或引导用户去系统通知页时，
+     * 渠道必须已经存在，否则系统设置页里看不到渠道项，我们也读不到渠道上的 {@code mShowBanner} 状态。
+     */
+    static void prepareChannels(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        channel(manager);
+        alertChannel(manager);
     }
 
     /**

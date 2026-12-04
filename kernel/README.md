@@ -130,8 +130,8 @@ python3 kernel/check-map.py
 - **2.4 GHz 真双频 DBS 彻底打通 + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX 上线（2026-12-05）**：
   1. `source/driver/dp_rx_mon_dest_1.0.c`：修复 Peach v2（`!rxdma1_enable`）双 MAC 共享 `rxdma_err_dst_ring[0]` 时，`mac=0` 将 `src_link_id=1`（5 GHz AWDL）帧全部提前丢弃的上游缺陷；先读 `src_link_id`，若归属另一已激活 monitor LMAC 则直接 `QDF_STATUS_E_INVAL` 放行。
   2. `source/driver/dp_mon_filter.c` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_policy_mgr_core.c`：精确追踪 `opairshare_mon_armed_lmac`，2.4G ↔ 5G 切换时经无锁 `opairshare_aux_dbs_work` 先清频再重设 `5745 MHz`（修复 `-EINVAL`），并在 STA RXDMA 切回时守护 4 次握手 EAPOL。
-  3. `source/driver/wma_utils.c`：`WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `WMI_VDEV_PARAM_DISABLE_CABQ (0x86=1)`、`0x43=0` 与 keepalive/sleep 参数，根治 30 秒 CABQ 堆积导致 `Descriptor freelist empty`。
-  4. `source/driver/wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c`：落地 `passthru_awdl_dp_tx=2`（将 7–8 个 TCP 段拼成单帧 ≤11,454 B QoS A-MSDU 直送 `dp_tx_send_passthru`）与单播 DP TX 统计。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `bd794950…`，gz sha `fdfe3d6b…`）实机验证 **RX 峰值 50+ MB/s**、**TX 496 MB 均速 7.10 MB/s / 峰值 8.45 MB/s（99.86% ACK）**、**2.4G DBS 稳态互见不断网**。
+  3. `source/driver/wma_utils.c`：`WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `WMI_VDEV_PARAM_DISABLE_CABQ (0x86=1)` 与 keepalive/sleep 参数，并将 `0x43=0` 收敛为可控开关 `passthru_ap_no_ps`（默认 `0`，允许固件浅休眠），根治 30 秒 CABQ 堆积导致 `Descriptor freelist empty`。
+  4. `source/driver/wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c`：落地 `passthru_awdl_dp_tx=2`（将 7–8 个 TCP 段拼成单帧 ≤11,454 B QoS A-MSDU 直送 `dp_tx_send_passthru`）与单播 DP TX 统计，并清理热路径调试日志。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `862c6d18…`，gz sha `23e8e87c…`）实机验证 **RX 峰值 50+ MB/s**、**TX 2.4G/5G DBS 下 469.5 MB 持续均速 16.93 MB/s / 峰值 24.72 MB/s（5G MCC 场景 7.10–8.45 MB/s，99.86% ACK）**、**2.4G DBS 稳态互见不断网**。
 
 ## 新环境一键复现与打包流程
 
