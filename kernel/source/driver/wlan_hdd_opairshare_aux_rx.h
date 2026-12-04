@@ -90,6 +90,8 @@ module_param(passthru_sta_rx_probe, bool, 0444);
 MODULE_PARM_DESC(passthru_sta_rx_probe,
 	"Diagnostic only: phase pauses and regular RX selection with live monitor");
 extern int opairshare_coexist_rx_probe(void *handle, unsigned int action);
+extern int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
+					bool force_rearm);
 
 static int opairshare_aux_rx_probe(const char *phase, unsigned int action)
 {
@@ -387,6 +389,15 @@ static int opairshare_aux_start(struct hdd_context *hdd_ctx,
 	osif_vdev_sync_trans_stop(sync);
 	if (ret)
 		goto fail;
+	if (policy_mgr_opairshare_sta_coexist_enabled()) {
+		uint8_t pas_mac = 0;
+
+		if (policy_mgr_get_mac_id_by_session_id(hdd_ctx->psoc,
+				parent->deflink->vdev_id, &pas_mac) == QDF_STATUS_SUCCESS)
+			opairshare_coexist_sync_lmac(
+				cds_get_context(QDF_MODULE_ID_SOC),
+				pas_mac, false);
+	}
 	ret = opairshare_aux_rx_probe("after-channel", 0);
 	if (ret)
 		goto fail;

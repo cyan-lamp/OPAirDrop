@@ -85,9 +85,8 @@
 
 ## 已知限制
 
-- **全频段自动 STA 共存与 DFS 注意事项**：驱动已默认启用 `passthru_sta_coexist=3` 并修复 STA+MON 并发及双连接漫游 PCL 限制，2.4 GHz（硬件 DBS）、5 GHz 149（同频 SCC）及 5 GHz 非 DFS（36–48 / 149–165 固件 MCC）均可保持 Wi-Fi 不断开并与 AirDrop 共存，App 功能页已移除手动「STA 共存」开关；5 GHz DFS 信道（52–144）可通过 `passthru_sta_coexist=4` 单独试验。
-- **发送端（一加 13 → iPhone）受原厂固件门控限制**：实机探针 `opairshare_fw_caps` 证实一加 13 原厂 Peach v2 固件（`10097fff`）的 `wire_506_passthru_ampdu=0`（且原生 `type=9` 断言），而在 `type=7`（NDI）上远端 peer 的 DP TX TQM 队列因缺少 NAN NDP 调度保持暂停（`tx_cnt=0`, `HAL_TX_TQM_RR_REM_CMD_AGED`）。因此当前默认发送仍走 WMI 管理帧 + 8-MSDU 软件 A-MSDU 通道（稳态 ~3.6 MB/s）；硬件 DP TX 通道（`passthru_awdl_dp_tx`）与 `awdld --tx-addba` 已就位，待同芯片支持 `wire506=1` 固件或非暂停 vdev 类型验证后即可无缝切换。
-- **iPhone 侧有两件事要做**：控制中心把 AirDrop 设为「所有人」（10 分钟有效），屏幕保持解锁亮着。实测从点开分享面板到本机出现在列表约 1 秒。
+- **全频段自动 STA 共存与 2.4 GHz DBS 动态追踪**：驱动已默认启用 `passthru_sta_coexist=3` + `passthru_sta_force_dbs=1`，修复了 STA+MON 并发、双连接漫游 PCL 以及切换 2.4 GHz Wi-Fi 进入硬件 DBS 后 `opairsharerx0` 辅助监听口动态跟随 5 GHz LMAC（并将 2.4 GHz 原 MAC 恢复为标准 STA RXDMA）的逻辑，2.4 GHz（真双频 DBS，零时分损耗）、5 GHz 149（同频 SCC）及 5 GHz 非 DFS（36–48 / 149–165 固件 MCC）均可保持 Wi-Fi 不断开并与 AirDrop 共存，App 功能页已移除手动「STA 共存」开关；5 GHz DFS 信道（52–144）可通过 `passthru_sta_coexist=4` 单独试验。
+- **发送端（一加 13 → iPhone）受 `WCN7851 V1.0_V2.0_SILICONZ` 固件门控限制**：实机探针 `opairshare_fw_caps` 及多轮实测证实：① 一加 13 原厂（`WLAN.GNG.1.0-03342…153`）及跨厂实机加载验证通过的小米 15 Android 17 固件（`OS4.0.5.0.XOCCNXM` / `OS4.0.8.0.XOCEUXM`，`WLAN.GNG.1.0.c2-00047…92`，同属 `V1.0_V2.0_SILICONZ` / ELF 入口 `0x17eb800`）均未开启 `WMI_SERVICE_WIFI_PASSTHRU (496)` 与 `wire_506_passthru_ampdu (506)`（`ext2_w7=0x00000000`）；而三星 S26 Ultra / 一加 15 / 小米 18 搭载的是 `SM8850` 配套的 `V2_TO_SILICONZ`（`WLAN.GNG.2.0`，入口 `0x180a800`，SRAM 布局不兼容），三星 S24/S25/Fold7 使用的则是 `kiwi`（`WCN7850`）。② 在原厂 `WLAN.GNG.1.0` 固件下，`type=7`（NDI）暂停全部单播 TQM 队列，`type=3`（IBSS）虽可硬件 DP TX（99.90% ACK）但固件拒绝 TX A-MPDU（`aggr_ppdus=0`）且破坏 RX BA 与 `wlan0` 4 次握手。因此当前默认发送稳妥保留 WMI 管理帧 + 8-MSDU 软件 A-MSDU 通道（稳态 **3.6–4.3 MB/s**，完全不损 **20–44 MB/s** 接收成果）；硬件 DP TX 通道、`opairshare_fw_caps` 与 `firmware_class.path` 内存无损热加载方案均已验证就位，后续只要任一 `WLAN.GNG.1.0`（`0x17eb800`）固件启用 `service 496/506` 即可无缝解锁原生高速发送。
 - **每次重启后要重装一次驱动**（约15秒）。应用没有开机自启，重启后需重新打开接收；重装会把随包吞吐参数一并带回来。
 - **证书指纹「相符也照常发」那一支还没在真实 iPhone 上走过。**「不符就拒」已用错误指纹的握手验过，能给出可读原因。
 

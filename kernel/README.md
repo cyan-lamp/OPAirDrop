@@ -12,7 +12,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 056 704 | 5 284 754 | `1b36a939f4ddf1d641501e4b6ec18461a8c922e760911e79537c4b89995e566e` | qcacld-3.0，**自建全频段共存 + DP TX 基础设施版（现役，2026-12-04）**。在 `e56ae395`（`dp_rx.c` + `dp_be_rx.c` REO RAW A-MSDU 与 Scatter 续读修复，零丢包 44.23 MB/s RX）之上新增：① `passthru_sta_coexist=3/4`（5 GHz 非 DFS / 全 5 GHz MCC 放行）+ `policy_mgr_is_sta_mon_concurrency` STA+MON 并发修复 + `wlan_policy_mgr_pcl.c` 双连接漫游 PCL 修复；② 只读 `opairshare_fw_caps`（`wire506` / `ext2` / DBS / SBS 探针）；③ 运行时可切换的 DP TX 硬件通道（`passthru_awdl_dp_tx` 默认 `N`、`dp_tx.c` `AF_PACKET` 直解析与远端 AST 路由、`dp_be_tx.c` AST 覆写、`wma_opairshare_awdl_target.h` 远端 peer `WMI_PEER_ASSOC` + `tx_aggr=64`、`opairshare_dp_tx_stats` 硬件 PPDU 聚合统计）。`__versions` 600/600 零差异、导出 2/2 零差异。gz sha256 `f6722b8147c2b83401c3f872f1d372ebb97bcfe38a1c460cba90ce7157280900` |
+| `qca_cld3_peach_v2.ko.gz` | 20 061 296 | 5 288 160 | `ff060940647a6316f70e4d18a6f8f9dab02f2b6749e83d2046f80df9becc818c` | qcacld-3.0，**自建全频段共存（含 2.4G DBS 动态 LMAC 迁移）+ DP TX 基础设施版（现役，2026-12-04）**。在 `1b36a939`（5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 硬件通道，零丢包 44.23 MB/s RX）之上新增：`dp_mon_filter.c`（`dp_mon_opairshare_find_mvdev` + `opairshare_coexist_sync_lmac`）、`wlan_policy_mgr_core.c`（`hw_mode` 切换同步 `opairsharerx0` 跟随 5G `wonder0` 所在 LMAC）、`wlan_policy_mgr_action.c`（非 offload 模式 2.4G 触发 DBS）与 `wlan_hdd_opairshare_aux_rx.h`（启动即对齐 LMAC），修复手动切到 2.4 GHz Wi-Fi 进入 DBS 后 `opairsharerx0` 滞留 MAC 0（2.4G）导致与 iPhone 互不可见的问题。`__versions` 600/600 零差异、导出 2/2 零差异。gz sha256 `62ddd5eae75d7bd8417a1209f675dd66e8de88fa4ebe2ea7aea12136a9a88642` |
 | `mac80211.ko.gz` | 17 659 760 | 5 932 779 | `5fb77cc711c94b344be691a5f06d8dc0d382df7aff9b37d42beb024382da9645` | mac80211，将 minstrel_ht 编入模块本身 |
 | `wonder.ko.gz` | 78 432 | 21 694 | `f06bf8f1db32226a6f7be79af035c097cdace372bf77097daef7a03de8a6184f` | `wonder0` 的驱动，一个 mac80211 驱动 |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
@@ -25,9 +25,9 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 原厂模块取自设备 `/vendor/lib/modules`。随包四颗的 `vermagic` 逐字符相同：`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`，因此与原厂比较的是内容而非版本。
 
-**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 056 704 B）
+**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 061 296 B）
 
-版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`）→ 自建 20 042 032 B（`48623ef9…`，修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）→ 自建 20 042 248 B（`e56ae395…`，补修 `dp_be_rx.c` RAW scatter 首包 `len==0` 与 NAPI 末尾切裂丢包）→ **现役自建 20 056 704 B（`1b36a939…`，2026-12-04 补全 5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX A-MPDU 基础设施）**，与载荷表第一行一致。
+版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`）→ 自建 20 042 032 B（`48623ef9…`，修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）→ 自建 20 042 248 B（`e56ae395…`，补修 `dp_be_rx.c` RAW scatter 首包 `len==0` 与 NAPI 末尾切裂丢包）→ 自建 20 056 704 B（`1b36a939…`，补全 5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 基础设施）→ **现役自建 20 061 296 B（`ff060940…`，2026-12-04 修复 2.4 GHz DBS 切换时 `opairsharerx0` LMAC 动态跟随与老 MAC 常规 RXDMA 恢复）**，与载荷表第一行一致。
 
 - 符号 CRC：`__versions` 600 条，其中 588 条与原厂逐条相同，0 条不一致，0 条只存在于原厂，其余 12 条为新增依赖。这是本模块可 `insmod` 的根本原因：`MODVERSIONS=y` 时 `same_magic()` 只比较第一段之后的部分，release 串不同也照装，真正的门槛是符号 CRC。
 - 新增 12 条依赖：`cnss_set_vendor_wonder_priv_data`、`dev_add_pack`、`dev_close`、`dev_open`、`dev_remove_pack`、`get_random_u32`、`kstrtobool`、`module_put`、`param_get_bool`、`param_get_uint`、`schedule_timeout`、`try_module_get`，均为标准 KMI 导出。
