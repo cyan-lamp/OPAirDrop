@@ -396,10 +396,17 @@ fn copies_for(packet_len: usize, burst: u8) -> u8 {
     }
 }
 
-/// Parsed metadata for a pure cumulative IPv6 TCP ACK (no payload, no SYN/FIN/RST/URG,
-/// and no SACK options). A newer cumulative ACK on the same 4-tuple completely supersedes
-/// any older pure ACK still waiting in the transmit queue (including remaining `--burst`
-/// copies), while the newest ACK retains its full burst redundancy for tail/pause safety.
+/// Parsed metadata for a pure IPv6 TCP ACK (no payload, no SYN/FIN/RST/URG).
+///
+/// Two sub-kinds:
+/// - **Plain cumulative ACK (`!has_sack`)**: a newer cumulative ACK on the same 4-tuple
+///   completely supersedes any older pure ACK still waiting in the transmit queue (including
+///   remaining `--burst` copies), while the newest ACK retains its tail burst redundancy.
+/// - **SACK ACK (`has_sack`)**: signals packet loss, so its first copy is never dropped by a
+///   newer SACK ACK, *but* it must never amplify 4× across a loss event — 100 SACK ACKs/s × 4
+///   burst copies overflows the 64-slot WMI mgmt TX ring (`errors=720`, aborting transfers at
+///   ~25 s). Therefore a SACK ACK evicts any already-sent repeat copies of older ACKs on the
+///   same flow and caps its own redundancy at 2 copies when idle (1 when the queue is busy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PureTcpAck {
     src: [u8; 16],
@@ -408,6 +415,7 @@ struct PureTcpAck {
     dst_port: u16,
     ack_seq: u32,
     window: u16,
+    has_sack: bool,
 }
 
 impl PureTcpAck {
@@ -428,20 +436,22 @@ impl PureTcpAck {
         if (tcp[13] & 0x3f) != 0x10 {
             return None;
         }
-        // Never supersede ACKs carrying SACK blocks (kind 5), which signal packet loss.
+        let mut has_sack = false;
         let mut opt = 20;
         while opt < hdr_len {
             match tcp[opt] {
                 0 => break,
                 1 => opt += 1,
-                5 => return None,
-                _ => {
+                kind => {
                     if opt + 1 >= hdr_len {
                         return None;
                     }
                     let olen = tcp[opt + 1] as usize;
                     if olen < 2 || opt + olen > hdr_len {
                         return None;
+                    }
+                    if kind == 5 {
+                        has_sack = true;
                     }
                     opt += olen;
                 }
@@ -458,18 +468,26 @@ impl PureTcpAck {
             dst_port: u16::from_be_bytes([tcp[2], tcp[3]]),
             ack_seq: u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]),
             window: u16::from_be_bytes([tcp[14], tcp[15]]),
+            has_sack,
         })
     }
 
+    fn same_flow(self, other: Self) -> bool {
+        self.src == other.src
+            && self.dst == other.dst
+            && self.src_port == other.src_port
+            && self.dst_port == other.dst_port
+    }
+
     fn supersedes(self, older: Self) -> bool {
-        if self.src != older.src
-            || self.dst != older.dst
-            || self.src_port != older.src_port
-            || self.dst_port != older.dst_port
-        {
+        if !self.same_flow(older) || self.has_sack {
             return false;
         }
         let diff = self.ack_seq.wrapping_sub(older.ack_seq) as i32;
+        if older.has_sack {
+            // A plain cumulative ACK strictly past the hole supersedes earlier SACK ACKs.
+            return diff > 0;
+        }
         diff > 0 || (diff == 0 && self.window > older.window)
     }
 }
@@ -724,11 +742,23 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         };
         let pure_ack = PureTcpAck::parse(packet);
         if let Some(newer) = pure_ack {
-            // Drop any older pure cumulative ACK for the same TCP flow (including its
-            // remaining +16/+32/+48 ms burst copies) so reverse ACKs do not flood the
-            // WMI TX bridge during high-rate receive while the latest ACK keeps its burst.
-            self.queue
-                .retain(|entry| !entry.pure_ack.is_some_and(|older| newer.supersedes(older)));
+            // 1. Plain cumulative ACK supersedes older ACKs on the same flow (including
+            //    remaining +16/+32/+48 ms burst copies).
+            // 2. SACK ACK never drops an unsent first copy of another SACK ACK, but DOES
+            //    evict already-sent repeat copies (`remaining < copies`) on the same flow
+            //    so a loss event cannot amplify 4x and overflow the 64-slot WMI TX ring.
+            self.queue.retain(|entry| {
+                let Some(older) = entry.pure_ack else {
+                    return true;
+                };
+                if newer.supersedes(older) {
+                    return false;
+                }
+                if newer.has_sack && newer.same_flow(older) && entry.remaining < entry.copies {
+                    return false;
+                }
+                true
+            });
         }
         if self.queue.len() >= QUEUE_LIMIT {
             // Counted, not silently dropped: a queue that is full while `flush` is running
@@ -738,7 +768,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return Ok(Step::Forwarded);
         }
 
-        let copies = self.copies_now(packet);
+        let copies = if pure_ack.is_some_and(|a| a.has_sack) {
+            if self.queue.is_empty() {
+                self.burst.min(2)
+            } else {
+                1
+            }
+        } else {
+            self.copies_now(packet)
+        };
         self.queue.push_back(Pending {
             packet: packet.to_vec(),
             dst,
@@ -822,19 +860,30 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         if self.window_open(now_us, head.group) {
             return 0;
         }
-        // Outside the window, aim at the next slot this node may use, plus the guard.
-        // Aiming rather than permitting is the whole point: "may send now" is true for
-        // most of a slot, and a frame sent at a random phase of it is heard about a
-        // quarter of the time. `next_owned_us` answers zero when the current slot is
-        // already ours — and also when the map names no slot on this channel at all, in
-        // which case the ordinary next-boundary wait is the right fallback.
+        let guard = guard_tu(head.group);
         let owned = self.schedule.next_owned_us(now_us);
+        if owned == 0 && self.schedule.owns_now(now_us) {
+            // We are inside an owned slot, blocked only by its head or tail guard.
+            // If blocked by the head guard (pos < guard), wait only the remaining 1..guard
+            // TU inside *this* slot — never sleep a full extra 65.5 ms slot!
+            let pos = self.slot_position_tu(now_us);
+            if pos < guard {
+                let elapsed_in_slot =
+                    crate::schedule::SLOT_US.saturating_sub(self.schedule.next_slot_us(now_us));
+                let guard_us = u64::from(guard) * TU_US;
+                return guard_us.saturating_sub(elapsed_in_slot);
+            }
+            // Blocked by the tail guard (pos >= WINDOW_LAST_TU): jump to the next usable
+            // slot after the current one, plus its head guard.
+            let to_next_owned = self.schedule.next_owned_after_current_us(now_us);
+            return to_next_owned + u64::from(guard) * TU_US;
+        }
         let to_slot = if owned == 0 {
             self.schedule.next_slot_us(now_us)
         } else {
             owned
         };
-        to_slot + u64::from(guard_tu(head.group)) * TU_US
+        to_slot + u64::from(guard) * TU_US
     }
 
     /// Release whatever the slot phase allows, oldest first; returns how many frames.
@@ -1021,13 +1070,31 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// on.
     fn window_open(&self, now_us: u64, group: bool) -> bool {
         let pos = self.slot_position_tu(now_us);
-        if pos < guard_tu(group) || pos >= WINDOW_LAST_TU {
+        if self.schedule.owns_now(now_us) {
+            // Unicast traffic only needs a start guard when the peer may have just switched
+            // from another channel, and an end guard when the peer is about to switch away
+            // (same rule as nekodrop/awdl_policy.h and houji-airdrop/owly-awdl). Skipping
+            // interior guards across contiguous same-channel slots eliminates the 11.3 ms
+            // blackout every 65.5 ms during sustained transfers.
+            let need_start_guard = group || !self.schedule.peer_same_prev(now_us);
+            let need_end_guard = group || !self.schedule.peer_same_next(now_us);
+            if (!need_start_guard || pos >= guard_tu(group))
+                && (!need_end_guard || pos < WINDOW_LAST_TU)
+            {
+                return true;
+            }
+            // If we just received payload from the peer within PEER_LIVE_US, it is actively
+            // on our channel right now: do not freeze reverse unicast TCP ACKs on an edge.
+            return !group && self.live_override && self.peer_live(now_us);
+        }
+        if !self.live_override || !self.peer_live(now_us) {
             return false;
         }
-        if self.schedule.owns_now(now_us) {
-            return true;
+        if group {
+            pos >= guard_tu(true) && pos < WINDOW_LAST_TU
+        } else {
+            true
         }
-        self.live_override && self.peer_live(now_us)
     }
 
     /// Whether a station has sent this node payload recently enough to count as present.
@@ -1219,6 +1286,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         if self.peer.is_some() && now_us.saturating_sub(self.last_anchor_us) > PEER_SILENCE_US {
             self.peer = None;
             self.schedule.forget_peer();
+            self.node.reset_master();
             self.anchor_rejects = 0;
             self.stats.anchor_released += 1;
         }
@@ -1252,8 +1320,10 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             if !self.node.outranks(&theirs) {
                 self.node.follow(
                     theirs.master,
+                    src,
                     theirs.height.saturating_add(1),
                     theirs.master_metric,
+                    theirs.master_counter,
                 );
             }
         }
@@ -2008,20 +2078,62 @@ mod tests {
         let mut buf = [0u8; 2048];
         assert!(l.up(&mut buf, 0).expect("up"));
 
-        // Inside the guard a frame that starts here is not heard, so it is not sent —
-        // and the wait it reports is the one `edgeWaitUs` computes: the distance to the
-        // next boundary plus the guard.
+        // Inside the head guard of an owned slot a frame waits only for the remaining
+        // guard time in *this* slot (2 TU here), not a full extra 65.5 ms slot.
         let wait = l.send_due_in(guarded_us());
-        assert_eq!(wait, l.schedule().next_slot_us(guarded_us()) + 3 * TU_US);
+        assert_eq!(wait, 2 * TU_US);
         assert_eq!(l.flush(guarded_us()), 0);
         assert!(l.radio.outbound.is_empty(), "nothing leaves early");
         assert_eq!(l.stats.tx_packets, 0);
 
-        // The same frame, one window later.
+        // The same frame, as soon as the guard ends.
+        assert_eq!(l.send_due_in(guarded_us() + wait), 0);
         assert_eq!(l.send_due_in(open_us()), 0);
         assert_eq!(l.flush(open_us()), 1);
         assert_eq!(l.radio.outbound.len(), 1);
         assert_eq!(l.stats.tx_packets, 1);
+    }
+
+    #[test]
+    fn contiguous_same_channel_slots_skip_interior_guards_for_unicast() {
+        let mut l = single_link();
+        // 15 slots on ch 149 and slot 8 on ch 6 — the real active iPhone transfer map.
+        let mut map = [149u8; SLOTS];
+        map[8] = 6;
+        for _ in 0..3 {
+            l.schedule.offer_map(map, ANCHOR_US);
+        }
+
+        // Interior boundary (slot 2 -> slot 3, both 149): unicast is open at pos=60 AND pos=1.
+        let slot2_tail = ANCHOR_US + 2 * SLOT_US + 60 * TU_US;
+        let slot3_head = ANCHOR_US + 3 * SLOT_US + TU_US;
+        assert!(
+            l.window_open(slot2_tail, false),
+            "149->149 skips tail guard"
+        );
+        assert!(
+            l.window_open(slot3_head, false),
+            "149->149 skips head guard"
+        );
+        // Multicast still honors its guards on interior boundaries.
+        assert!(!l.window_open(slot2_tail, true));
+        assert!(!l.window_open(slot3_head, true));
+
+        // Channel-switch boundaries around slot 8 (ch 6): guards are kept!
+        let slot7_tail = ANCHOR_US + 7 * SLOT_US + 60 * TU_US;
+        let slot9_head = ANCHOR_US + 9 * SLOT_US + TU_US;
+        assert!(!l.window_open(slot7_tail, false), "149->6 keeps tail guard");
+        assert!(!l.window_open(slot9_head, false), "6->149 keeps head guard");
+
+        // Waiting at slot 7 tail jumps straight past slot 8 (ch 6) to slot 9 + 3 TU guard.
+        l.tunnel.inbound.push(ipv6_to(&peer().link_local(), 8));
+        let mut buf = [0u8; 2048];
+        assert!(l.up(&mut buf, slot7_tail).expect("up"));
+        assert_eq!(
+            l.send_due_in(slot7_tail),
+            4 * TU_US + SLOT_US + 3 * TU_US,
+            "tail guard before ch6 jumps straight to slot 9 + guard"
+        );
     }
 
     #[test]
@@ -2447,20 +2559,45 @@ mod tests {
     }
 
     #[test]
-    fn an_iphone_rank_does_not_unseat_us() {
+    fn a_weaker_peer_does_not_unseat_us() {
         let at = 3_000_000u64;
-        let (frame, _) = peer_frame(peer(), at - 20 * TU_US, at);
+        let mut weaker = NodeInfo::master_of(peer(), "Weak", 149);
+        weaker.master_metric = 30;
+        weaker.self_metric = 30;
+        let schedule = Schedule::anchored(at - 20 * TU_US, 149);
+        let frame = action::presence(&weaker, &schedule, at, 1, false, 36);
         let mut l = Link::new(Mock::new(), Mock::new(), node(), at, 36);
 
         l.radio.inbound.push(frame);
         let mut buf = [0u8; 2048];
         l.down(&mut buf, at).expect("down");
 
-        // 1024 beats the 513 a live iPhone announces, so copying its master would be a
-        // follower's frame carrying a winner's rank.
         assert_eq!(l.node().master, node().addr);
         assert_eq!(l.node().height, 0);
         assert_eq!(l.stats().anchored, 1, "the clock is a separate decision");
+    }
+
+    #[test]
+    fn an_iphone_becomes_our_master_and_counter_is_echoed() {
+        let at = 3_000_000u64;
+        let mut iphone = NodeInfo::master_of(peer(), "iPhone", 149);
+        iphone.master_metric = 533;
+        iphone.self_metric = 533;
+        iphone.master_counter = 50976;
+        let schedule = Schedule::anchored(at - 20 * TU_US, 149);
+        let frame = action::presence(&iphone, &schedule, at, 1, false, 36);
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), at, 36);
+
+        l.radio.inbound.push(frame);
+        let mut buf = [0u8; 2048];
+        l.down(&mut buf, at).expect("down");
+
+        assert_eq!(l.node().master, peer());
+        assert_eq!(l.node().sync_source, peer());
+        assert_eq!(l.node().height, 1);
+        assert_eq!(l.node().master_metric, 533);
+        assert_eq!(l.node().master_counter, 50976);
+        assert_eq!(l.stats().anchored, 1);
     }
 
     #[test]
@@ -2471,6 +2608,7 @@ mod tests {
         stronger.master = root;
         stronger.master_metric = 1280;
         stronger.self_metric = 1280;
+        stronger.master_counter = 4242;
         let schedule = Schedule::anchored(at - 20 * TU_US, 149);
         let frame = action::presence(&stronger, &schedule, at, 1, false, 36);
 
@@ -2480,8 +2618,10 @@ mod tests {
         l.down(&mut buf, at).expect("down");
 
         assert_eq!(l.node().master, root);
+        assert_eq!(l.node().sync_source, peer());
         assert_eq!(l.node().height, 1, "one hop further from the root");
         assert_eq!(l.node().master_metric, 1280);
+        assert_eq!(l.node().master_counter, 4242);
     }
 
     #[test]
@@ -2748,15 +2888,19 @@ mod tests {
 
         let p1 = PureTcpAck::parse(&a1).expect("pure ack");
         let p2 = PureTcpAck::parse(&a2).expect("pure ack");
+        let ps = PureTcpAck::parse(&sack).expect("sack ack parsed");
+        assert!(!p1.has_sack);
+        assert!(ps.has_sack);
         assert!(p2.supersedes(p1));
         assert!(!p1.supersedes(p2));
+        assert!(!ps.supersedes(p2), "SACK never drops unsent ACK first copy");
         assert!(
-            PureTcpAck::parse(&sack).is_none(),
-            "SACK must not be superseded"
+            !ps.supersedes(ps),
+            "SACK never drops unsent SACK first copy"
         );
         assert!(
             PureTcpAck::parse(&fin).is_none(),
-            "FIN+ACK must not be superseded"
+            "FIN+ACK must not be parsed as pure ACK"
         );
 
         let mut l = Link::new(Mock::new(), Mock::new(), node(), 0, 36);
@@ -2774,5 +2918,19 @@ mod tests {
         assert_eq!(l.queue.len(), 1);
         assert_eq!(l.queue[0].remaining, 4);
         assert_eq!(l.queue[0].pure_ack.unwrap().ack_seq, 2386);
+
+        // Send 1st copy of ACK #2386, then enqueue SACK #2386: evicts ACK #2386's 3 stale
+        // repeat copies, and caps the SACK ACK at 2 copies when idle (1 when busy).
+        assert_eq!(l.flush(12_000), 1);
+        assert_eq!(l.queue[0].remaining, 3);
+        l.tunnel.inbound.push(sack.clone());
+        assert_eq!(l.up_step(&mut buf, 13_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue.len(), 1);
+        assert_eq!(l.queue[0].copies, 2);
+        // Second back-to-back SACK while first SACK is still queued gets 1 copy, keeping both.
+        l.tunnel.inbound.push(sack);
+        assert_eq!(l.up_step(&mut buf, 13_500).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue.len(), 2);
+        assert_eq!(l.queue[1].copies, 1);
     }
 }

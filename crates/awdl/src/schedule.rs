@@ -335,6 +335,42 @@ impl Schedule {
         self.slots[here] == self.channel && self.peer_on(here)
     }
 
+    /// Whether the slot immediately before `now_us` is also confirmed on this channel by
+    /// the believed peer map. When true, the peer does not switch channels across this
+    /// slot boundary, so no start-of-slot guard pause is needed for unicast traffic.
+    pub fn peer_same_prev(&self, now_us: u64) -> bool {
+        let Some(map) = self.peer.believed else {
+            return false;
+        };
+        let prev = (self.slot_index(now_us) + SLOTS - 1) % SLOTS;
+        self.slots[prev] == self.channel && map[prev] == self.channel
+    }
+
+    /// Whether the slot immediately after `now_us` is also confirmed on this channel by
+    /// the believed peer map. When true, the peer stays on this channel across the next
+    /// slot boundary, so no end-of-slot guard pause is needed for unicast traffic.
+    pub fn peer_same_next(&self, now_us: u64) -> bool {
+        let Some(map) = self.peer.believed else {
+            return false;
+        };
+        let next = (self.slot_index(now_us) + 1) % SLOTS;
+        self.slots[next] == self.channel && map[next] == self.channel
+    }
+
+    /// Microseconds until the start of the next usable slot *strictly after* the current
+    /// slot, or `next_slot_us(now_us)` if no slot is usable.
+    pub fn next_owned_after_current_us(&self, now_us: u64) -> u64 {
+        let here = self.slot_index(now_us);
+        let usable = |i: usize| self.slots[i] == self.channel && self.peer_on(i);
+        let to_next = self.next_slot_us(now_us);
+        for ahead in 1..=SLOTS {
+            if usable((here + ahead) % SLOTS) {
+                return to_next + (ahead as u64 - 1) * SLOT_US;
+            }
+        }
+        to_next
+    }
+
     /// Microseconds until a slot this node may transmit in begins, or zero if the one it
     /// is inside already is.
     ///
