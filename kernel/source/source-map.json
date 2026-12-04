@@ -21,7 +21,7 @@
   },
   "kernel/driver/dp_mon_filter.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c",
-    "sha256": "1330e27f3e77848caca0dc5ef3ee6ecf2ac1a507a3ba84f8557aecef6cb2d3dd"
+    "sha256": "a941e5e7af9624256919718685b7e436b9c26f9c76b9ce7c905c63c8efc6faac"
   },
   "kernel/driver/dp_opairshare_rx_audit.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_opairshare_rx_audit.h",
@@ -90,7 +90,7 @@
   },
   "kernel/driver/wlan_hdd_opairshare_aux_rx.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_aux_rx.h",
-    "sha256": "263538591b8c790f4caf44bcf53dad5d648becba4fcd717c817caf56d3a3ba6b"
+    "sha256": "cca62185ad5454f8ed3323bc0fad8c8d64ff744b654bab97100e7feb9dec5954"
   },
   "kernel/driver/wlan_hdd_opairshare_awdl_rx_dedup.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_awdl_rx_dedup.h",
@@ -128,9 +128,17 @@
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c",
     "sha256": "96f21222493345749593f0d26a64c10fd166f6ca812d78a5cdf9fd72fb51265a"
   },
+  "kernel/driver/wlan_policy_mgr_action.c": {
+    "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_action.c",
+    "sha256": "4d37a0320f247b79a50b095169113d6ba2e1fc567bd1e0e5adf3f6ce5140d01d"
+  },
   "kernel/driver/wlan_policy_mgr_api.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/inc/wlan_policy_mgr_api.h",
     "sha256": "41898d3200e3361b5ce5f38a0d593f6ad9c5f0a12e0e070b7a50bfe35dc48196"
+  },
+  "kernel/driver/wlan_policy_mgr_core.c": {
+    "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_core.c",
+    "sha256": "4c111f2269394a49e061ccf8cef13869b10d39dd59e1abfe2ace30ba20bab796"
   },
   "kernel/driver/wlan_policy_mgr_get_set_utils.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_get_set_utils.c",

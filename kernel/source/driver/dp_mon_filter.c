@@ -378,6 +378,38 @@ dp_mon_opairshare_native_sta_filter(struct dp_soc *soc,
 }
 #endif
 
+#ifdef DRIVER_PASSTHRU_MODE
+static struct dp_vdev *
+dp_mon_opairshare_find_mvdev(struct dp_pdev *pdev, uint8_t *out_mac)
+{
+	uint8_t mac;
+	struct dp_vdev *fallback = NULL;
+	uint8_t fallback_mac = 0;
+
+	if (!pdev || !pdev->monitor_pdev)
+		return NULL;
+	for (mac = 0; mac < MAX_NUM_LMAC_HW; mac++) {
+		struct dp_mon_mac *mon = dp_get_mon_mac(pdev, mac);
+		struct dp_vdev *vdev = mon ? READ_ONCE(mon->mvdev) : NULL;
+
+		if (!vdev)
+			continue;
+		if (mon->mon_chan_band != REG_BAND_UNKNOWN) {
+			if (out_mac)
+				*out_mac = mac;
+			return vdev;
+		}
+		if (!fallback) {
+			fallback = vdev;
+			fallback_mac = mac;
+		}
+	}
+	if (fallback && out_mac)
+		*out_mac = fallback_mac;
+	return fallback;
+}
+#endif
+
 QDF_STATUS
 dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 		       struct dp_pdev *pdev,
@@ -408,12 +440,11 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 #ifdef DRIVER_PASSTHRU_MODE
 	if (opairshare_aux_monitor_coexist_owned() &&
 	    (tlv_filter->enable_fp || tlv_filter->enable_mo || tlv_filter->enable_md)) {
-		struct dp_mon_mac *mon = dp_get_mon_mac(pdev, 0);
 		struct dp_vdev *vdev;
 
-		if (!(soc->mon_flags & QDF_MONITOR_FLAG_OTHER_BSS) || !mon)
+		if (!(soc->mon_flags & QDF_MONITOR_FLAG_OTHER_BSS))
 			return QDF_STATUS_E_FAILURE;
-		vdev = READ_ONCE(mon->mvdev);
+		vdev = dp_mon_opairshare_find_mvdev(pdev, NULL);
 		if (!vdev)
 			return QDF_STATUS_E_FAILURE;
 		opairshare_lmac = READ_ONCE(vdev->lmac_id);
@@ -824,8 +855,8 @@ int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 {
 	struct dp_soc *soc = handle;
 	struct dp_pdev *pdev;
-	struct dp_mon_mac *mon;
 	struct dp_vdev *vdev;
+	uint8_t cur_mac = 0;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	if (!soc || !opairshare_aux_monitor_coexist_owned())
@@ -833,12 +864,11 @@ int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 	pdev = soc->pdev_list[0];
 	if (!pdev)
 		return -ENODEV;
-	mon = dp_get_mon_mac(pdev, 0);
-	vdev = mon ? READ_ONCE(mon->mvdev) : NULL;
+	vdev = dp_mon_opairshare_find_mvdev(pdev, &cur_mac);
 	if (!vdev)
 		return -ENODEV;
-	pr_info("OPAIRSHARECOEXPROBE: action=%u mon_vdev=%u lmac=%u full_mon=%u configured=%u\n",
-		action, vdev->vdev_id, vdev->lmac_id,
+	pr_info("OPAIRSHARECOEXPROBE: action=%u mon_vdev=%u mac=%u lmac=%u full_mon=%u configured=%u\n",
+		action, vdev->vdev_id, cur_mac, vdev->lmac_id,
 		soc->monitor_soc->full_mon_mode, pdev->monitor_pdev->monitor_configured);
 	if (action == 1) {
 		if (!soc->arch_ops.dp_rxdma_ring_sel_cfg)
@@ -853,10 +883,102 @@ int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 		return -EINVAL;
 	}
 	pr_info("OPAIRSHARECOEXPROBE: action=%u host_status=%u mvdev_retained=%u\n",
-		action, status, READ_ONCE(mon->mvdev) == vdev);
-	if (READ_ONCE(mon->mvdev) != vdev)
+		action, status, dp_mon_opairshare_find_mvdev(pdev, NULL) == vdev);
+	if (dp_mon_opairshare_find_mvdev(pdev, NULL) != vdev)
 		return -EIO;
 	return qdf_status_to_os_return(status);
+}
+
+int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
+				 bool force_rearm)
+{
+	struct dp_soc *soc = handle;
+	struct dp_pdev *pdev;
+	struct dp_vdev *vdev;
+	struct dp_mon_mac *m_mon;
+	uint8_t cur_mac = 0, old_lmac, m;
+	enum reg_wifi_band saved_band = REG_BAND_UNKNOWN;
+	qdf_freq_t saved_freq = 0;
+	uint8_t saved_chan = 0;
+	QDF_STATUS st_reset = QDF_STATUS_SUCCESS;
+	QDF_STATUS st_rxdma = QDF_STATUS_SUCCESS;
+	QDF_STATUS st_update = QDF_STATUS_SUCCESS;
+
+	if (!soc || !opairshare_aux_monitor_coexist_owned())
+		return 0;
+	if (target_lmac >= MAX_NUM_LMAC_HW)
+		return -EINVAL;
+	pdev = soc->pdev_list[0];
+	if (!pdev || !pdev->monitor_pdev)
+		return -ENODEV;
+	vdev = dp_mon_opairshare_find_mvdev(pdev, &cur_mac);
+	if (!vdev)
+		return -ENODEV;
+	old_lmac = READ_ONCE(vdev->lmac_id);
+	if (cur_mac == target_lmac && old_lmac == target_lmac && !force_rearm)
+		return 0;
+
+	if (vdev->monitor_vdev) {
+		saved_band = vdev->monitor_vdev->mon_chan_band;
+		saved_freq = vdev->monitor_vdev->mon_chan_freq;
+		saved_chan = vdev->monitor_vdev->mon_chan_num;
+	}
+	m_mon = dp_get_mon_mac(pdev, cur_mac);
+	if (m_mon && saved_band == REG_BAND_UNKNOWN) {
+		saved_band = m_mon->mon_chan_band;
+		saved_freq = m_mon->mon_chan_freq;
+		saved_chan = m_mon->mon_chan_num;
+	}
+	if (saved_band == REG_BAND_UNKNOWN) {
+		saved_band = REG_BAND_5G;
+		saved_freq = 5745;
+		saved_chan = 149;
+	}
+
+	pr_info("OPAIRSHARECOEXLMAC: rebind mon_vdev=%u cur_mac=%u old_lmac=%u -> target_lmac=%u force=%u freq=%u\n",
+		vdev->vdev_id, cur_mac, old_lmac, target_lmac, force_rearm,
+		saved_freq);
+
+	if (cur_mac != target_lmac || old_lmac != target_lmac) {
+		dp_mon_filter_reset_mon_mode(pdev);
+		st_reset = dp_mon_filter_update(pdev);
+		if (soc->arch_ops.dp_rxdma_ring_sel_cfg)
+			st_rxdma = soc->arch_ops.dp_rxdma_ring_sel_cfg(soc);
+	}
+
+	for (m = 0; m < MAX_NUM_LMAC_HW; m++) {
+		if (m == target_lmac)
+			continue;
+		m_mon = dp_get_mon_mac(pdev, m);
+		if (!m_mon)
+			continue;
+		qdf_spin_lock_bh(&m_mon->mon_lock);
+		if (m_mon->mvdev == vdev) {
+			m_mon->mvdev = NULL;
+			m_mon->vdev_id = DP_INVALID_VDEV_ID;
+		}
+		m_mon->mon_chan_band = REG_BAND_UNKNOWN;
+		qdf_spin_unlock_bh(&m_mon->mon_lock);
+	}
+
+	if (vdev->monitor_vdev) {
+		vdev->monitor_vdev->mon_chan_band = saved_band;
+		vdev->monitor_vdev->mon_chan_freq = saved_freq;
+		vdev->monitor_vdev->mon_chan_num = saved_chan;
+	}
+	WRITE_ONCE(vdev->lmac_id, target_lmac);
+	m_mon = dp_get_mon_mac(pdev, target_lmac);
+	if (m_mon) {
+		qdf_spin_lock_bh(&m_mon->mon_lock);
+		dp_monitor_update_mac_vdev_map(vdev);
+		qdf_spin_unlock_bh(&m_mon->mon_lock);
+	}
+
+	dp_mon_filter_setup_mon_mode(pdev);
+	st_update = dp_mon_filter_update(pdev);
+	pr_info("OPAIRSHARECOEXLMAC: done mon_vdev=%u lmac=%u reset=%u rxdma=%u update=%u\n",
+		vdev->vdev_id, target_lmac, st_reset, st_rxdma, st_update);
+	return qdf_status_to_os_return(st_update);
 }
 #endif
 
