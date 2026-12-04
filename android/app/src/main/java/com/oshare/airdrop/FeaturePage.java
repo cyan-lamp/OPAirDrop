@@ -49,13 +49,6 @@ final class FeaturePage {
     private static final String RUNNING_LINE = "正在换驱动并建链，大约半分钟，Wi-Fi 会断。";
 
     /**
-     * 副标题与回执的常驻轮询节拍（2026-11-26 取代原来的 250ms 拨开关专轮询）：一秒一次，
-     * 盘面与 RadioSession 的动作落进来最迟一秒可见。比一秒更密只是白读，更疏则人拨了
-     * 开关要盯着旧话等太久。
-     */
-    private static final int RADIO_POLL_MS = 1000;
-
-    /**
      * 输入浮窗那张卡的圆角，单位 dp。
      *
      * <p>22 不是随便挑的：它就是 {@code Chrome.CARD_RADIUS}，页面里每一张卡的圆角。浮窗是从
@@ -144,13 +137,8 @@ final class FeaturePage {
         body.addView(driverHint);
         body.addView(driverCard(), chrome.margins(0, 8));
 
-        // 接收板块已撤：接收开关在首页「接收文件」那一行，设备名在设置页，这里不再重复。
-        // 开关板块也撤了：同名文件固定加编号、跟随一加互传随脱离互传一起去掉，没有可拨的开关；
-        // 射频这一项是唯一仍要拨的，留在这一页。传输状态也不需要了。
-        // STA 共存：这一板块只回答一个问题——会话期间（发送页开着或监听开着）AP 连不连。
-        // Wi-Fi 总开关两种状态都保持开启（2026-11-25 会话制改造后，脚本与守护都不再关它）。
-        body.addView(chrome.sectionTitle("STA 共存"), chrome.margins(6, 0));
-        body.addView(radioCard(), chrome.margins(0, 8));
+        // STA 共存已由驱动层自动处理（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC，
+        // 不再断开用户 Wi-Fi），功能页无需手动「STA 共存」开关。
 
         // 接收文件保存位置原先在设置页的「接收」里。那一块撤了，但这一项是唯一还在用的接收设置，
         // 于是单独拎出来放在这里：它和驱动/射频一样是「按了就换行为」的东西，留一席之地。
@@ -537,130 +525,6 @@ final class FeaturePage {
     }
 
     /**
-     * 射频：一颗开关，加一行守护进程自己写回来的话。
-     *
-     * <p># 为什么这一颗不在设置表里
-     *
-     * <p>{@code settings.conf} 是这一页其他开关的家，但这一颗不是设置，是对另一个进程的请求：
-     * 守护进程只看 {@code files/radio-share}，{@code awdl-stack.sh} 也只看那一个文件。把它再
-     * 存进设置文件，同一个事实就有两个家，而无线电只认其中一个——于是这一页可以显示「共享中」
-     * 而守护进程正在独占，或者反过来。所以这里读写的就是那两个文件，见 {@link RadioShare}。
-     *
-     * <p># 为什么失败不把开关拨回去
-     *
-     * <p>拨回去等于悄悄把人的偏好改成相反的，下一次 {@code start} 会照那个相反的来做。失败是
-     * 射频没做到，不是人没要求，所以开关留在原处，回执那一行变红并说出原因。要重试就再拨一次。
-     */
-    private View radioCard() {
-        RadioShare.State state = RadioShare.read(filesDir());
-        LinearLayout card = chrome.rowCard();
-
-        Toggle toggle = toggle(state.want() == RadioShare.Want.SHARE);
-        TextView[] sub = new TextView[1];
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "保持 WiFi 开启", state.subtitle(), toggle, sub);
-        // 说明是一句完整的话，两行放不下：定高会把它裁在卡片下沿上。
-        chrome.addWrappingRow(card, row);
-        // 这里不挂 pressableRow。理由和「有开关的行不按」是同一条：这一行没有点击动作，唯一
-        // 能按的东西是右边那颗开关本身。整行泛起的涟漪会把「按这里能拨」指到空白处，而空白处
-        // 按下去什么也不会发生——一处按下去没反应的高亮，比没有高亮更让人以为界面卡了。
-
-        // 回执原文，一行、灰的，失败时红的。人话在上面那句，这一行是不能被人话改写的原始记录：
-        // 落在哪个信道、失败的理由原文，都在这里。
-        TextView record = chrome.caption(state.receipt().present() ? state.receipt().line() : "");
-        record.setTextColor(state.failed() ? S.red : S.textDim);
-        // 左缘 18dp，和上面「WiFi 共享射频」那行文字落在同一条竖线上。原来给的是 74
-        // （= 18 行内边距 + 44 图标砖 + 12 间隙，那是**有图标砖**时文字的左缘），可这一行没有
-        // 砖：74 让它单独往右缩进一大截，看起来像卡片里又套了一块东西，而不是紧跟着上面那句
-        // 话的补充说明。
-        record.setPadding(chrome.dp(18), 0, chrome.dp(18), chrome.dp(12));
-        record.setVisibility(state.receipt().present() ? View.VISIBLE : View.GONE);
-        card.addView(record);
-
-        toggle.setOnChange((button, checked) -> {
-            RadioShare.Want want =
-                    checked ? RadioShare.Want.SHARE : RadioShare.Want.EXCLUSIVE;
-            try {
-                RadioShare.ask(filesDir(), want);
-            } catch (IOException failed) {
-                // 请求没写进去：开关必须自己弹回去，否则它是一句关于射频的假话，而这个假话的
-                // 原因是磁盘，不是射频。
-                button.setChecked(!checked);
-                sub[0].setText("写不进请求文件：" + failed.getMessage());
-                sub[0].setTextColor(S.red);
-                return;
-            }
-            // 会话制：偏好变了就按当前会话状态立即重放（发送页/监听哪个开着，断 AP 或
-            // 恢复都立刻兑现，而不是等下一次页面进出）。副标题与回执由常驻轮询刷新
-            // （pollRadio），拨开关之后的第一拍由 say() 先给个即时反馈。
-            RadioSession.onWantChanged(host);
-        });
-        // 副标题与回执常驻轮询（2026-11-26 用户要求实时及时更新）：这一页活着就每秒
-        // 重读一次状态与回执——RadioSession 断开/恢复热点、守护写回执、会话进出的任何变化，
-        // 最迟一秒落到这两行上。
-        //
-        // 2026-11-27 实测抓到它一直没在跑：卡片是在 build() 里生成的，那一刻视图还没进窗口，
-        // `pollRadio` 第一句 `isAttachedToWindow()` 直接返回，之后再没有人叫它——于是拨开关、
-        // radio-state 都变了，这两行一个字不动。所以启动点改挂在「进入窗口」上；
-        // 同一张卡只允许一条链（进出页面会重新 attach）。
-        Runnable[] tick = new Runnable[1];
-        sub[0].addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View view) {
-                if (tick[0] != null) {
-                    view.removeCallbacks(tick[0]);
-                    tick[0] = null;
-                }
-                pollRadio(sub[0], record, tick);
-            }
-
-            @Override
-            public void onViewDetachedFromWindow(View view) {
-                if (tick[0] != null) {
-                    view.removeCallbacks(tick[0]);
-                    tick[0] = null;
-                }
-            }
-        });
-        return card;
-    }
-
-    /**
-     * 副标题与回执的常驻轮询：这一页活着就每秒把两行重写到最新。
-     *
-     * <p>取代原来的 {@code followAnswer}（拨开关后专跑 20 轮就停）——那个模型在会话制
-     * 下不够了：RadioSession 断开/恢复热点、看门狗按下又断、守护写回执，这些事发生在
-     * 拨开关之后很久，副标题和回执必须一直追着盘面跑（2026-11-26 用户要求实时及时更新）。
-     *
-     * <p>两行的分工不变：副标题说状态的人话（RadioSession 最近一次动作优先——它比回执
-     * 更贴近用户的操作；没有动作时才念回执的语义），回执行是守护的原始记录。先问
-     * {@code isAttachedToWindow}：这一页切走会整页重画，那时这个循环还挂在旧视图上，
-     * 继续拨下去只是在给一堆没人看的 TextView 赋值。
-     */
-    private void pollRadio(TextView sub, TextView record, Runnable[] tick) {
-        if (!sub.isAttachedToWindow()) {
-            tick[0] = null;
-            return;
-        }
-        RadioShare.State state = RadioShare.read(filesDir());
-        String action = RadioSession.lastAction();
-        if (action != null && !action.isEmpty()) {
-            sub.setText(action);
-            sub.setTextColor(S.textDim);
-        } else {
-            sub.setText(state.subtitle());
-            sub.setTextColor(state.failed() ? S.red : S.textDim);
-        }
-        // 每次都照盘面重写这一行，包括「没有回执」那种情况。写成「有就改、没有就不动」会让
-        // 上一轮回执留在屏幕上，而上面那句已经改成「还没有回执」——两句里有一句是假的。
-        record.setText(state.receipt().present() ? state.receipt().line() : "");
-        record.setTextColor(state.failed() ? S.red : S.textDim);
-        record.setVisibility(state.receipt().present() ? View.VISIBLE : View.GONE);
-        tick[0] = () -> pollRadio(sub, record, tick);
-        sub.postDelayed(tick[0], RADIO_POLL_MS);
-    }
-
-    /**
      * 保存位置一行：显示当前生效的目录，点一下弹输入框改。
      *
      * <p>值取自设置表 receive.directory；空的意思是按文件类型分目录保存，这一句写在副标题里，
@@ -979,15 +843,5 @@ final class FeaturePage {
 
     private java.io.File filesDir() {
         return host.getFilesDir();
-    }
-
-    /**
-     * 一颗跟着配色的拨杆。
-     *
-     * <p>不用平台的 {@code Switch}：这个 app 没有 Material 库，拿到的还是 Android 5 那套九宫格
-     * drawable，圆点本来就比轨道大一圈。自己画的那颗见 {@link Toggle}。
-     */
-    private Toggle toggle(boolean on) {
-        return new Toggle(host, S, on);
     }
 }

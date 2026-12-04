@@ -170,44 +170,21 @@ public final class RadioSession {
     private static void apply(Context app) {
         boolean session = sendActive || listening;
         File dir = app.getFilesDir();
-        RadioShare.Want want = RadioShare.read(dir).want();
-        Log.i("OPAirDrop", "射频裁决：session=" + session + " send=" + sendActive
-                + " listen=" + listening + " want=" + want.word());
+        Log.i("OPAirDrop", "射频自动共存：session=" + session + " send=" + sendActive
+                + " listen=" + listening + " (全频段保持 Wi-Fi 不断开)");
 
+        // 全频段自动共存（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC）：
+        // 无论是否处于传输会话，都不再主动断开 wlan0；如果旧版本曾把 wlan0 down 过，
+        // 则将其拉回 UP，同时通知守护保持 share 模式。
+        stopWatchdog();
         try {
-            if (!session) {
-                // 会话外的规则（2026-11-25 按用户的规则表定稿）：
-                //  - 共享（开关开）：恢复 AP 关联——第 9/10 条「会话结束恢复热点」。
-                //  - 独占（开关关）：什么都不做——第 7/8 条「无需恢复热点」，
-                //    断开的状态保持到下一次会话（或用户手动连）。
-                //  两种情况下都不主动断开（第 2/4 条：会话外连着就连着）。
-                stopWatchdog();
-                if (want == RadioShare.Want.SHARE) {
-                    action("会话外·共享：恢复热点连接");
-                    bringUp();
-                    RadioShare.ask(dir, RadioShare.Want.SHARE);
-                } else {
-                    action("会话外·独占：热点保持断开，不做动作");
-                }
-                return;
-            }
-
-            RadioShare.ask(dir, want);
-            if (want == RadioShare.Want.EXCLUSIVE) {
-                // 独占：断开热点并挂看门狗（周期确认 down，见类注释）。
-                action("会话中·独占：断开热点");
-                startWatchdog();
-                return;
-            }
-            // 共享：先恢复关联（独占期间可能断着），等确认后再看 STA 落点——
-            // AP 恰好在 149 就共存，落在别的信道再断开（第 3 条的例外）。
-            action("会话中·共享：恢复热点，等信道判定");
-            stopWatchdog();
-            bringUp();
-            pollShareSettled(0, GENERATION.get());
+            RadioShare.ask(dir, RadioShare.Want.SHARE);
         } catch (java.io.IOException failed) {
-            // 请求写不进去（磁盘/目录）：射频保持原状，下次会话事件会再试。
             Log.w("OPAirDrop", "射频请求写不进去：" + failed);
+        }
+        if (isDown()) {
+            action("自动共存：恢复 Wi-Fi 接口连接");
+            bringUp();
         }
     }
 

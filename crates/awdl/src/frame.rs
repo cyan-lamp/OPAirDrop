@@ -39,6 +39,18 @@ pub const RADIOTAP_LEN: usize = 9;
 /// The frame control word for a QoS data frame. See the module docs for why not `0x0008`.
 pub const FC_QOS_DATA: u16 = 0x0088;
 
+/// The frame control word for an 802.11 Management Action frame.
+pub const FC_ACTION: u16 = 0x00d0;
+
+/// 802.11 Action category: Block Ack (IEEE 802.11-2016 Table 9-51).
+pub const ACTION_CAT_BLOCK_ACK: u8 = 3;
+
+/// Block Ack Action code: ADDBA Request.
+pub const BA_ACTION_ADDBA_REQ: u8 = 0;
+
+/// Block Ack Action code: ADDBA Response.
+pub const BA_ACTION_ADDBA_RESP: u8 = 1;
+
 /// AWDL-13's marker, little endian, the third 16-bit word a receiver checks.
 pub const DATA_HEAD: u16 = 0x0403;
 
@@ -212,6 +224,100 @@ pub fn data_frame(
     out.extend_from_slice(&ETHERTYPE_IPV6.to_be_bytes());
     out.extend_from_slice(packet);
     out
+}
+
+/// Build an 802.11 BlockAck ADDBA Request action frame (TID 0, Immediate BA) so the peer
+/// opens an RX BlockAck scoreboard and accepts hardware A-MPDUs from our DP TX path.
+#[allow(clippy::too_many_arguments)]
+pub fn addba_request_frame(
+    src: Mac,
+    dst: Mac,
+    seq: u16,
+    dialog_token: u8,
+    tid: u8,
+    buffer_size: u16,
+    ssn: u16,
+    amsdu_supported: bool,
+    rate_mbps: u8,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RADIOTAP_LEN + 33);
+    out.extend_from_slice(&radiotap(rate_mbps));
+
+    out.extend_from_slice(&FC_ACTION.to_le_bytes());
+    out.extend_from_slice(&[0, 0]); // duration
+    out.extend_from_slice(dst.as_slice());
+    out.extend_from_slice(src.as_slice());
+    out.extend_from_slice(Mac::AWDL_BSSID.as_slice());
+    out.extend_from_slice(&((seq & 0x0fff) << 4).to_le_bytes());
+
+    // Block Ack ADDBA Request body (9 bytes):
+    // category(1) | action(1) | dialog_token(1) | ba_params(2) | timeout(2) | ba_ssc(2)
+    let params: u16 = ((buffer_size & 0x03ff) << 6)
+        | ((u16::from(tid) & 0x0f) << 2)
+        | (1 << 1) // Immediate BA
+        | u16::from(amsdu_supported);
+    out.push(ACTION_CAT_BLOCK_ACK);
+    out.push(BA_ACTION_ADDBA_REQ);
+    out.push(dialog_token);
+    out.extend_from_slice(&params.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // timeout = 0 (infinite)
+    out.extend_from_slice(&((ssn & 0x0fff) << 4).to_le_bytes());
+    out
+}
+
+/// Decoded 802.11 BlockAck ADDBA Response action frame from a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddbaResponse {
+    /// Responder MAC address (transmitter of the ADDBA Response).
+    pub src: Mac,
+    /// Originator MAC address (intended recipient of the ADDBA Response).
+    pub dst: Mac,
+    /// Dialog token matching the ADDBA Request.
+    pub token: u8,
+    /// 802.11 status code (`0` = success).
+    pub status: u16,
+    /// Traffic identifier (`0..15`).
+    pub tid: u8,
+    /// Negotiated BlockAck buffer size in MPDUs.
+    pub buffer_size: u16,
+    /// Whether A-MSDU inside A-MPDU is supported by the responder.
+    pub amsdu: bool,
+    /// Whether Immediate BlockAck policy was accepted.
+    pub immediate: bool,
+}
+
+/// Parse an 802.11 BlockAck ADDBA Response frame (radiotap + 24-byte header + 9-byte body).
+pub fn parse_addba_response(frame: &[u8]) -> Option<AddbaResponse> {
+    if frame.len() < 8 {
+        return None;
+    }
+    let rt_len = u16::from_le_bytes([frame[2], frame[3]]) as usize;
+    if rt_len < 8 || frame.len() < rt_len + 33 {
+        return None;
+    }
+    let body = &frame[rt_len..];
+    let fc = u16::from_le_bytes([body[0], body[1]]) & !(1 << 11); // ignore retry bit
+    if fc != FC_ACTION {
+        return None;
+    }
+    if body[24] != ACTION_CAT_BLOCK_ACK || body[25] != BA_ACTION_ADDBA_RESP {
+        return None;
+    }
+    let dst = Mac::from_slice(&body[4..10])?;
+    let src = Mac::from_slice(&body[10..16])?;
+    let token = body[26];
+    let status = u16::from_le_bytes([body[27], body[28]]);
+    let params = u16::from_le_bytes([body[29], body[30]]);
+    Some(AddbaResponse {
+        src,
+        dst,
+        token,
+        status,
+        amsdu: (params & 1) != 0,
+        immediate: (params & (1 << 1)) != 0,
+        tid: ((params >> 2) & 0x0f) as u8,
+        buffer_size: (params >> 6) & 0x03ff,
+    })
 }
 
 /// The offset of the IPv6 packet inside a received frame, or `None`.
@@ -701,5 +807,49 @@ mod tests {
         });
         assert_eq!(res, Some((src, 2)));
         assert_eq!(got, vec![p1, p2]);
+    }
+
+    #[test]
+    fn addba_request_and_response_roundtrip() {
+        let src = mac("96:6d:d3:08:99:02");
+        let dst = mac("22:50:92:d8:5e:eb");
+        let req = addba_request_frame(src, dst, 42, 7, 0, 64, 42, true, 6);
+        assert_eq!(req.len(), RADIOTAP_LEN + 33);
+        let body = &req[RADIOTAP_LEN..];
+        assert_eq!(u16::from_le_bytes([body[0], body[1]]), FC_ACTION);
+        assert_eq!(&body[4..10], dst.as_slice());
+        assert_eq!(&body[10..16], src.as_slice());
+        assert_eq!(body[24], ACTION_CAT_BLOCK_ACK);
+        assert_eq!(body[25], BA_ACTION_ADDBA_REQ);
+        assert_eq!(body[26], 7);
+        let params = u16::from_le_bytes([body[27], body[28]]);
+        assert_eq!(params >> 6, 64);
+        assert_eq!((params >> 2) & 0xf, 0);
+        assert_eq!(params & 0x3, 0x3); // Immediate BA + A-MSDU
+
+        // Build matching ADDBA Response from dst -> src.
+        let mut resp = radiotap(6).to_vec();
+        resp.extend_from_slice(&FC_ACTION.to_le_bytes());
+        resp.extend_from_slice(&[0, 0]);
+        resp.extend_from_slice(src.as_slice());
+        resp.extend_from_slice(dst.as_slice());
+        resp.extend_from_slice(Mac::AWDL_BSSID.as_slice());
+        resp.extend_from_slice(&0u16.to_le_bytes());
+        resp.push(ACTION_CAT_BLOCK_ACK);
+        resp.push(BA_ACTION_ADDBA_RESP);
+        resp.push(7); // dialog token
+        resp.extend_from_slice(&0u16.to_le_bytes()); // status = 0 (success)
+        resp.extend_from_slice(&params.to_le_bytes());
+        resp.extend_from_slice(&0u16.to_le_bytes()); // timeout
+
+        let parsed = parse_addba_response(&resp).expect("valid ADDBA response");
+        assert_eq!(parsed.src, dst);
+        assert_eq!(parsed.dst, src);
+        assert_eq!(parsed.token, 7);
+        assert_eq!(parsed.status, 0);
+        assert_eq!(parsed.tid, 0);
+        assert_eq!(parsed.buffer_size, 64);
+        assert!(parsed.amsdu);
+        assert!(parsed.immediate);
     }
 }

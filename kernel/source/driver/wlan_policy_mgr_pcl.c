@@ -1980,6 +1980,12 @@ QDF_STATUS policy_mgr_get_pcl(struct wlan_objmgr_psoc *psoc,
 
 		break;
 	case 2:
+#ifdef DRIVER_PASSTHRU_MODE
+		if (policy_mgr_opairshare_sta_pcl_override(psoc, mode)) {
+			pcl = PM_5G_24G;
+			break;
+		}
+#endif
 		third_index =
 			policy_mgr_get_third_connection_pcl_table_index(psoc);
 		if (PM_MAX_TWO_CONNECTION_MODE == third_index) {

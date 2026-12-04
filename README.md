@@ -28,7 +28,7 @@
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
 | 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免） |
-| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**真 EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，接收实测峰值 44.23 MB/s（零内核丢帧），发送稳态 ~3.6 MB/s |
+| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，接收实测峰值 44.23 MB/s（零内核丢帧），发送稳态 ~3.6 MB/s；默认全频段自动 STA 共存（`passthru_sta_coexist=3`：2.4G DBS + 5G-149 SCC + 5G 非 DFS MCC，不再断开 Wi-Fi） |
 | 蓝牙     | 需要 BLE 广播：iPhone 先要听到这条广播，才会把 AWDL 上的 AirDrop 服务拉起来 |
 
 驱动与射频是硬前提：接收要 `wonder0` 与 `awdltun0` 都在、8770 在听；发送要 `awdltun0` 上的组播出得去（mDNS 走这条隧道，不是 `wonder0`）。首页「环境」给出 root 状态，功能页给出驱动状态（未安装 / 已就绪 / 一半 / 失败），两处都不靠猜。
@@ -52,9 +52,9 @@
 
 四颗的 `vermagic` 与原厂逐字符相同（`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`）。顶掉原厂而**不是**替换文件，靠 `insmod` 加符号 CRC 一致：`/vendor` 分毫未动，`rmmod` 或重启即回原厂，这是这条路线唯一的回滚保证。
 
-驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（46 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
+驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（49 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
 
-吞吐参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz` IBSS、`AMSDU_MAX=8`、`AMSDU_BYTES=11454`、`awdld --he80`，并保持安全的 `passthru_awdl_phy=2` 避开 80 MHz 下 `phy=3` 固件崩溃）；发现期 TX 保持 `1 0 1 1 7`（HT20 1SS MCS7），传输期 `ratewatch` 自动切 `1 0 1 2 7`（HT20 2SS MCS7）。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 iPhone → 一加 13 接收峰值 **44.23 MB/s**（`opairshare_native_raw_incomplete=0`），一加 13 → iPhone 发送稳态 **~3.6 MB/s**。
+吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz` IBSS、`AMSDU_MAX=8`、`AMSDU_BYTES=11454`、`awdld --he80`，并保持安全的 `passthru_awdl_phy=2` 避开 80 MHz 下 `phy=3` 固件崩溃）与自动全频段 STA 共存（`passthru_sta_coexist=3` + STA+MON 并发与漫游 PCL 放行，App 已无需手动「STA 共存」开关）；发现期 TX 保持 `1 0 1 1 7`（HT20 1SS MCS7），传输期 `ratewatch` 自动切 `1 0 1 2 7`（HT20 2SS MCS7）。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 iPhone → 一加 13 接收峰值 **44.23 MB/s**（`opairshare_native_raw_incomplete=0`），一加 13 → iPhone 发送稳态 **~3.6 MB/s**；驱动内已预置运行时可切换的 DP TX 硬件 A-MPDU 通道与观测参数（`passthru_awdl_dp_tx`、`opairshare_dp_tx_stats`、`opairshare_fw_caps`）。
 
 ## 使用入口
 
@@ -85,7 +85,8 @@
 
 ## 已知限制
 
-- **Wi-Fi 共享射频只在 AP 位于 149 信道时能收发。** AWDL 的 tap 被驱动钉在 149（`opairshare_pas_rx_fixed_channel()` 对其他频率直接 `-EOPNOTSUPP`，该数字在驱动里硬编码四处），而 iPhone 的 AWDL 跟随它自己连着的 AP。AP 在别的 5G 信道时两边永远不同频：Wi-Fi 上得去，AirDrop 看不见人。根治需让 tap 跟随 STA 信道，属驱动改动，尚未实现；临时办法是把路由器 5G 定到 149。
+- **全频段自动 STA 共存与 DFS 注意事项**：驱动已默认启用 `passthru_sta_coexist=3` 并修复 STA+MON 并发及双连接漫游 PCL 限制，2.4 GHz（硬件 DBS）、5 GHz 149（同频 SCC）及 5 GHz 非 DFS（36–48 / 149–165 固件 MCC）均可保持 Wi-Fi 不断开并与 AirDrop 共存，App 功能页已移除手动「STA 共存」开关；5 GHz DFS 信道（52–144）可通过 `passthru_sta_coexist=4` 单独试验。
+- **发送端（一加 13 → iPhone）受原厂固件门控限制**：实机探针 `opairshare_fw_caps` 证实一加 13 原厂 Peach v2 固件（`10097fff`）的 `wire_506_passthru_ampdu=0`（且原生 `type=9` 断言），而在 `type=7`（NDI）上远端 peer 的 DP TX TQM 队列因缺少 NAN NDP 调度保持暂停（`tx_cnt=0`, `HAL_TX_TQM_RR_REM_CMD_AGED`）。因此当前默认发送仍走 WMI 管理帧 + 8-MSDU 软件 A-MSDU 通道（稳态 ~3.6 MB/s）；硬件 DP TX 通道（`passthru_awdl_dp_tx`）与 `awdld --tx-addba` 已就位，待同芯片支持 `wire506=1` 固件或非暂停 vdev 类型验证后即可无缝切换。
 - **iPhone 侧有两件事要做**：控制中心把 AirDrop 设为「所有人」（10 分钟有效），屏幕保持解锁亮着。实测从点开分享面板到本机出现在列表约 1 秒。
 - **每次重启后要重装一次驱动**（约15秒）。应用没有开机自启，重启后需重新打开接收；重装会把随包吞吐参数一并带回来。
 - **证书指纹「相符也照常发」那一支还没在真实 iPhone 上走过。**「不符就拒」已用错误指纹的握手验过，能给出可读原因。

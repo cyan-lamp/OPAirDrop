@@ -148,6 +148,9 @@ mod device {
         /// Advertise Wi-Fi 6 HE80 capability (`ext_flags |= 0x0100`) in AWDL TLV 12.
         /// Only pass when the underlying radio vdev runs at 80 MHz (`state/wide`).
         he80: bool,
+        /// Proactively send 802.11 TX ADDBA Request (TID 0, win 64, Immediate BA, A-MSDU)
+        /// to unicast peers so they open RX BlockAck scoreboards for hardware DP TX A-MPDU.
+        tx_addba: bool,
         quiet: bool,
     }
 
@@ -165,6 +168,7 @@ mod device {
                 ctl: None,
                 no_live: false,
                 he80: false,
+                tx_addba: false,
                 quiet: false,
             }
         }
@@ -181,7 +185,7 @@ mod device {
             Ok(args) => args,
             Err(err) => {
                 eprintln!("awdld: {err}");
-                eprintln!("usage: awdld [--iface NAME] [--tun NAME] [--name HOST] [--channel N] [--rate N] [--uid N] [--burst N] [--ctl DIR] [--no-live] [--he80] [--quiet]");
+                eprintln!("usage: awdld [--iface NAME] [--tun NAME] [--name HOST] [--channel N] [--rate N] [--uid N] [--burst N] [--ctl DIR] [--no-live] [--he80] [--tx-addba] [--quiet]");
                 return Err(2);
             }
         };
@@ -287,6 +291,9 @@ mod device {
         if args.no_live {
             link.set_live_override(false);
         }
+        if args.tx_addba {
+            link.set_tx_addba(true);
+        }
         if !args.quiet {
             // Printed because a sweep is read afterwards from logs that all look alike:
             // the run's own statement of how many copies it sent is the only thing that
@@ -301,9 +308,10 @@ mod device {
         // Printed unconditionally, unlike BURST: a log that does not say which arm of the
         // A/B it came from is a log that cannot be compared against the other arm.
         println!(
-            "LIVE override={} he80={}",
+            "LIVE override={} he80={} tx_addba={}",
             if args.no_live { "off" } else { "on" },
-            if args.he80 { "on" } else { "off" }
+            if args.he80 { "on" } else { "off" },
+            if args.tx_addba { "on" } else { "off" }
         );
         let _ = io::stdout().flush();
 
@@ -604,6 +612,7 @@ mod device {
                 "--quiet" => args.quiet = true,
                 "--no-live" => args.no_live = true,
                 "--he80" => args.he80 = true,
+                "--tx-addba" => args.tx_addba = true,
                 "--ctl" => args.ctl = Some(it.next().ok_or("--ctl needs a value")?),
                 "--burst" => {
                     args.burst = Some(
@@ -977,7 +986,7 @@ mod device {
                 let want = std::fs::read_to_string(&req)
                     .ok()
                     .and_then(|text| Want::parse(&text))
-                    .unwrap_or(Want::Exclusive);
+                    .unwrap_or(Want::Share);
                 let mut radio = Radio {
                     req,
                     receipt,

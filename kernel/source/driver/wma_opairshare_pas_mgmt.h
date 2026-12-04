@@ -1546,6 +1546,16 @@ int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev,
 			opairshare_awdl_sequence_scope(rt, fc, seqhdr);
 		trace_eligible = !(seqhdr[4] & 1);
 		have_hdr = true;
+		/* Opt-in hardware DP TX (TCL/TQM A-MPDU): hand unicast QoS
+		 * AWDL data frames for an already-mapped remote NDI peer back
+		 * to hdd_hard_start_xmit_passthru -> ucfg_dp_start_xmit.
+		 * Management frames, multicast, and the initial peer-learning
+		 * frame stay on the WMI bridge.
+		 */
+		if (READ_ONCE(passthru_awdl_dp_tx) && trace_eligible && vdev &&
+		    opairshare_awdl_target_dp_ready(wlan_vdev_get_id(vdev),
+						    seqhdr + 4))
+			return false;
 	}
 	memset(&nm, 0, sizeof(nm));
 	if (have_hdr && (READ_ONCE(passthru_awdl_amsdu) || READ_ONCE(passthru_awdl_ackfilter)))
