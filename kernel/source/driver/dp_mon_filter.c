@@ -411,6 +411,10 @@ dp_mon_opairshare_find_mvdev(struct dp_pdev *pdev, uint8_t *out_mac)
 }
 #endif
 
+#ifdef DRIVER_PASSTHRU_MODE
+static uint8_t opairshare_mon_armed_lmac = 0xff;
+#endif
+
 QDF_STATUS
 dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 		       struct dp_pdev *pdev,
@@ -570,8 +574,17 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 		if (status != QDF_STATUS_SUCCESS)
 			return status;
 		opairshare_configured = true;
+#ifdef DRIVER_PASSTHRU_MODE
+		if (opairshare_lmac >= 0)
+			WRITE_ONCE(opairshare_mon_armed_lmac, (uint8_t)lmac_id);
+#endif
 	}
 
+#ifdef DRIVER_PASSTHRU_MODE
+	if (opairshare_lmac < 0 && opairshare_aux_monitor_coexist_owned() &&
+	    !tlv_filter->enable_fp && !tlv_filter->enable_mo && !tlv_filter->enable_md)
+		WRITE_ONCE(opairshare_mon_armed_lmac, 0xff);
+#endif
 	if (opairshare_lmac >= 0 && !opairshare_configured)
 		return QDF_STATUS_E_FAILURE;
 	return status;
@@ -897,7 +910,7 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 	struct dp_pdev *pdev;
 	struct dp_vdev *vdev;
 	struct dp_mon_mac *m_mon;
-	uint8_t cur_mac = 0, old_lmac, m;
+	uint8_t cur_mac = 0, old_lmac, armed_lmac, m;
 	enum reg_wifi_band saved_band = REG_BAND_UNKNOWN;
 	qdf_freq_t saved_freq = 0;
 	uint8_t saved_chan = 0;
@@ -907,8 +920,6 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 
 	if (!soc || !opairshare_aux_monitor_coexist_owned())
 		return 0;
-	if (target_lmac >= MAX_NUM_LMAC_HW)
-		return -EINVAL;
 	pdev = soc->pdev_list[0];
 	if (!pdev || !pdev->monitor_pdev)
 		return -ENODEV;
@@ -916,7 +927,13 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 	if (!vdev)
 		return -ENODEV;
 	old_lmac = READ_ONCE(vdev->lmac_id);
-	if (cur_mac == target_lmac && old_lmac == target_lmac && !force_rearm)
+	armed_lmac = READ_ONCE(opairshare_mon_armed_lmac);
+	if (target_lmac == 0xff)
+		target_lmac = old_lmac;
+	if (target_lmac >= MAX_NUM_LMAC_HW)
+		return -EINVAL;
+	if (cur_mac == target_lmac && old_lmac == target_lmac &&
+	    armed_lmac == target_lmac && !force_rearm)
 		return 0;
 
 	if (vdev->monitor_vdev) {
@@ -936,11 +953,12 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 		saved_chan = 149;
 	}
 
-	pr_info("OPAIRSHARECOEXLMAC: rebind mon_vdev=%u cur_mac=%u old_lmac=%u -> target_lmac=%u force=%u freq=%u\n",
-		vdev->vdev_id, cur_mac, old_lmac, target_lmac, force_rearm,
-		saved_freq);
+	pr_info("OPAIRSHARECOEXLMAC: rebind mon_vdev=%u cur_mac=%u old_lmac=%u armed=%u -> target_lmac=%u force=%u freq=%u\n",
+		vdev->vdev_id, cur_mac, old_lmac, armed_lmac, target_lmac,
+		force_rearm, saved_freq);
 
-	if (cur_mac != target_lmac || old_lmac != target_lmac) {
+	if (cur_mac != target_lmac || old_lmac != target_lmac ||
+	    armed_lmac != target_lmac) {
 		dp_mon_filter_reset_mon_mode(pdev);
 		st_reset = dp_mon_filter_update(pdev);
 		if (soc->arch_ops.dp_rxdma_ring_sel_cfg)

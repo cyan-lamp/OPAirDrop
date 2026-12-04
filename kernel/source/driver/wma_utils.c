@@ -2627,6 +2627,26 @@ static inline int wma_peer_ps_evt_handler(void *handle, u_int8_t *event,
  *
  * Return: none
  */
+static int opairshare_tx_addba_complete_event_handler(void *handle,
+						      uint8_t *event,
+						      uint32_t len)
+{
+	WMI_TX_ADDBA_COMPLETE_EVENTID_param_tlvs *param_buf;
+	wmi_tx_addba_complete_event_fixed_param *ev;
+	uint8_t mac[QDF_MAC_ADDR_SIZE];
+
+	(void)handle;
+	(void)len;
+	param_buf = (WMI_TX_ADDBA_COMPLETE_EVENTID_param_tlvs *)event;
+	if (!param_buf || !param_buf->fixed_param)
+		return 0;
+	ev = param_buf->fixed_param;
+	WMI_MAC_ADDR_TO_CHAR_ARRAY(&ev->peer_macaddr, mac);
+	pr_info("OPAIRSHARETXADDBACOMP: vdev=%u mac=%pM tid=%u status=%u\n",
+		ev->vdev_id, mac, ev->tid, ev->status);
+	return 0;
+}
+
 void wma_register_ll_stats_event_handler(tp_wma_handle wma_handle)
 {
 	if (wma_validate_handle(wma_handle))
@@ -2655,6 +2675,10 @@ void wma_register_ll_stats_event_handler(tp_wma_handle wma_handle)
 	wmi_unified_register_event_handler(wma_handle->wmi_handle,
 					   wmi_report_stats_event_id,
 					   wma_ll_stats_evt_handler,
+					   WMA_RX_WORK_CTX);
+	wmi_unified_register_event_handler(wma_handle->wmi_handle,
+					   wmi_tx_addba_complete_event_id,
+					   opairshare_tx_addba_complete_event_handler,
 					   WMA_RX_WORK_CTX);
 
 }
@@ -4788,8 +4812,34 @@ QDF_STATUS wma_mon_mlme_vdev_start_continue(struct vdev_mlme_obj *vdev_mlme,
 
 #include <linux/moduleparam.h>
 static bool passthru_ndi_no_up;
-module_param(passthru_ndi_no_up, bool, 0444);
-MODULE_PARM_DESC(passthru_ndi_no_up, "Diagnostic PAS/NDI native host-only UP transition");
+module_param(passthru_ndi_no_up, bool, 0644);
+MODULE_PARM_DESC(passthru_ndi_no_up, "Diagnostic PAS/NDI/AP native host-only UP transition");
+
+static void opairshare_ap_vdev_set_param_raw(tp_wma_handle wma, uint8_t vdev_id,
+					     uint32_t param_id, uint32_t val)
+{
+	wmi_buf_t buf;
+	wmi_vdev_set_param_cmd_fixed_param *cmd;
+	QDF_STATUS st;
+
+	if (!wma || !wma->wmi_handle)
+		return;
+	buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
+	if (!buf)
+		return;
+	cmd = (wmi_vdev_set_param_cmd_fixed_param *)wmi_buf_data(buf);
+	qdf_mem_zero(cmd, sizeof(*cmd));
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_vdev_set_param_cmd_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_vdev_set_param_cmd_fixed_param));
+	cmd->vdev_id = vdev_id;
+	cmd->param_id = param_id;
+	cmd->param_value = val;
+	st = wmi_unified_cmd_send(wma->wmi_handle, buf, sizeof(*cmd),
+				  WMI_VDEV_SET_PARAM_CMDID);
+	if (QDF_IS_STATUS_ERROR(st))
+		wmi_buf_free(buf);
+}
 
 QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 				     uint16_t data_len, void *data)
@@ -4804,17 +4854,33 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 
 	vdev_id = wlan_vdev_get_id(vdev_mlme->vdev);
 	iface = &wma->interfaces[vdev_id];
-	if (passthru_ndi_no_up && iface->type == WMI_VDEV_TYPE_NDI &&
+	if (READ_ONCE(passthru_ndi_no_up) &&
+	    (iface->type == WMI_VDEV_TYPE_NDI || iface->type == WMI_VDEV_TYPE_AP) &&
 	    wlan_vdev_mlme_get_opmode(vdev_mlme->vdev) == QDF_PASSTHRU_MODE) {
 		/* Normal NDI's lim_ap_mlme_vdev_up_send also sends no UP. */
-		pr_err("OPAIRSHARENDIUP: host-only transition vdev=%u; no WMI_VDEV_UP\n", vdev_id);
+		pr_err("OPAIRSHARENDIUP: host-only transition vdev=%u type=%u; no WMI_VDEV_UP\n",
+		       vdev_id, iface->type);
 		return QDF_STATUS_SUCCESS;
 	}
 	vdev_mlme->proto.sta.assoc_id = 0;
 
 	status = vdev_mgr_up_send(vdev_mlme);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
 		wma_err("Failed to send vdev up cmd: vdev %d", vdev_id);
+	} else if (iface->type == WMI_VDEV_TYPE_AP &&
+		   wlan_vdev_mlme_get_opmode(vdev_mlme->vdev) == QDF_PASSTHRU_MODE) {
+		/* Silent beaconless AP (beacon_interval=0) for PASSTHRU/AWDL:
+		 * disable CABQ buffering and AP power-collapse/keepalive sleep
+		 * so broadcast AWDL PSF/MIF and mDNS frames never stall after 30s.
+		 */
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x86, 1);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x43, 0);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x28, 65535);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x29, 65535);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x2a, 65535);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x31, 65535);
+		pr_info("OPAIRSHAREAPUP: vdev=%u disabled CABQ/PS/keepalive\n", vdev_id);
+	}
 
 	return status;
 }

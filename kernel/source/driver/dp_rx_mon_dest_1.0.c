@@ -636,17 +636,31 @@ dp_rx_mon_check_n_drop_mpdu(struct dp_pdev *pdev, uint32_t mac_id,
 	QDF_STATUS status;
 	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, mac_id);
 
-	pr_err_ratelimited("OPAIRSHARERX: mon-dst mpdu mac=%u band=%u\n", mac_id,
-	       mon_mac->mon_chan_band);
-
-	if (mon_mac->mon_chan_band == REG_BAND_UNKNOWN)
-		goto drop_mpdu;
-
 	status = hal_rx_reo_ent_get_src_link_id(soc->hal_soc,
 						rxdma_dst_ring_desc,
 						&src_link_id);
 	if (QDF_IS_STATUS_ERROR(status))
 		return QDF_STATUS_E_INVAL;
+
+	pr_err_ratelimited("OPAIRSHARERX: mon-dst mpdu mac=%u band=%u src=%u\n",
+			   mac_id, mon_mac->mon_chan_band, src_link_id);
+
+	if (mon_mac->mon_chan_band == REG_BAND_UNKNOWN) {
+#ifdef DRIVER_PASSTHRU_MODE
+		/* On single-RXDMA-DST targets (Peach v2 DBS), do not drop
+		 * MPDUs belonging to another MAC that owns an active monitor
+		 * vdev (e.g. mac=1 5G AWDL while mac=0 is 2.4G STA).
+		 */
+		if (src_link_id < MAX_NUM_LMAC_HW && src_link_id != mac_id) {
+			struct dp_mon_mac *other =
+				dp_get_mon_mac(pdev, src_link_id);
+
+			if (other && other->mon_chan_band != REG_BAND_UNKNOWN)
+				return QDF_STATUS_E_INVAL;
+		}
+#endif
+		goto drop_mpdu;
+	}
 
 	if (src_link_id == mon_mac->mac_id)
 		return QDF_STATUS_E_INVAL;

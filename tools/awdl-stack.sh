@@ -629,14 +629,15 @@ load_stack() {
     # below re-asserts them at runtime for the paths that skip the reload.)
     TUNE_INSMOD="
         passthru_awdl_amsdu=2 passthru_awdl_amsdu_max=$AMSDU_MAX passthru_awdl_amsdu_bytes=$AMSDU_BYTES
-        passthru_awdl_collect_us=1500
+        passthru_awdl_collect_us=250
         passthru_awdl_phy=$AWDL_PHY passthru_awdl_mcs=$AWDL_MCS passthru_awdl_rate_mbps=54 passthru_awdl_nss=2
-        passthru_awdl_capacity=256 passthru_awdl_lowmark=128 passthru_awdl_backpressure=1
+        passthru_awdl_capacity=512 passthru_awdl_lowmark=256 passthru_awdl_backpressure=1
         passthru_awdl_attempts=3 passthru_awdl_retry=0 passthru_awdl_retry_max=8
         passthru_awdl_retry_budget_ms=500
         passthru_awdl_ba_window=256 passthru_awdl_addba=1 passthru_awdl_ack_policy=0
         passthru_awdl_ba_amsdu=$BA_AMSDU
-        passthru_awdl_ackfilter=1 passthru_awdl_tid=-1 passthru_awdl_host_seq=1
+        passthru_awdl_ackfilter=1 passthru_awdl_tid=5 passthru_awdl_host_seq=1
+        passthru_awdl_dp_tx=${AWDL_DP_TX:-2}
         passthru_awdl_rx_order_ms=0"
     # Both `passthru_ht` and `passthru_chan_11ac` are module parameters, so the
     # wide profile has to be decided before insmod, not at retune time.
@@ -660,9 +661,9 @@ load_stack() {
     # shellcheck disable=SC2086  # word splitting is the point: one insmod argument per word
     insmod "$BASE/qca_cld3_peach_v2.ko" \
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
-        passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=7 \
+        passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-1} \
         passthru_mon_rings=0 passthru_dry_run=0 passthru_mon_chan_sync=1 passthru_ndi_peer=1 \
-        passthru_ndi_no_up=1 passthru_mgmt_bridge=1 passthru_aux_monitor=${AUX_MON:-1} \
+        passthru_ndi_no_up=${PASSTHRU_NDI_NO_UP:-0} passthru_mgmt_bridge=1 passthru_aux_monitor=${AUX_MON:-1} \
         passthru_aux_wide=${AUX_WIDE:-1} passthru_tx_audit=1 \
         passthru_ndi_fw_authorize=0 passthru_awdl_wmi_raw=1 passthru_awdl_target_mac="" \
         passthru_awdl_target_auto=1 passthru_awdl_target_enable=1 passthru_awdl_target_auth=2 \
@@ -835,10 +836,10 @@ wait_sta() {
 # A refused write is reported, not retried: `backpressure` is compiled in (0444)
 # and everything else is writable. A value that reads back different from what was
 # written means the driver clamped it, which is the one thing worth knowing.
-TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=1500 phy=$AWDL_PHY mcs=$AWDL_MCS
-    rate_mbps=54 nss=2 capacity=256 lowmark=128 attempts=3 retry=0 retry_max=8
-    retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=-1 host_seq=1
-    ba_amsdu=$BA_AMSDU rx_order_ms=0"
+TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=250 phy=$AWDL_PHY mcs=$AWDL_MCS
+    rate_mbps=54 nss=2 capacity=512 lowmark=256 attempts=3 retry=0 retry_max=8
+    retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=5 host_seq=1
+    dp_tx=${AWDL_DP_TX:-2} ba_amsdu=$BA_AMSDU rx_order_ms=0"
 
 passthru_dir() { echo /sys/module/qca_cld3_peach_v2/parameters; }
 
@@ -929,7 +930,12 @@ apply_tuning() {
 # and a qdisc. Neither survives a reboot, and the qdisc does not even survive a
 # daemon restart (the tunnel is recreated), which is why this is re-asserted at
 # every daemon start instead of written once.
-TUNE_CC=bbr
+# 2026-12-05: Switch default CC from bbr -> cubic (with hystart=0): on AWDL
+# with hardware DP TX, min_rtt is ~2.2-2.5 ms while real transfer RTT is
+# 15-45 ms across periodic channel-6 slots. BBR's 2*bw*min_rtt cwnd cap
+# starved the pipe at 72-82 segments (~5 MB/s), whereas cubic + 1 MiB SO_SNDBUF
+# opens cwnd to 350-430+ segments and sustains 7.1-8.45 MB/s TX (50+ MB/s RX).
+TUNE_CC=cubic
 TUNE_QDISC=fq
 
 # The tunnel belongs to `awdld`, so its name is not ours to assume. `awdltun0` is
@@ -957,11 +963,16 @@ tune_tcp() {
         *" $TUNE_CC "*)
             if [ "$cc" != "$TUNE_CC" ]; then
                 # The first value this boot saw, so `stop` can hand it back. Not
-                # overwritten on a second `boot`: that would record `bbr` and
+                # overwritten on a second `boot`: that would record `cubic` and
                 # leave `stop` restoring what it just set.
                 [ -e "$STATE/cc-before" ] || printf '%s\n' "$cc" > "$STATE/cc-before"
                 printf '%s' "$TUNE_CC" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null
                 cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)
+            fi
+            if [ "$cc" = cubic ]; then
+                printf '0' > /sys/module/tcp_cubic/parameters/hystart 2>/dev/null || true
+                printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
+                printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
             fi
             ;;
         *)
@@ -977,8 +988,10 @@ tune_tcp() {
         *)
             # `replace`, not `add`: a tunnel that came back keeps nothing, and a
             # tunnel that never went away already has a root qdisc. Both are the
-            # same command.
-            tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
+            # same command. Raise fq flow_limit from 100p -> 1000p so cubic's
+            # 350-430+ segment cwnd is never dropped inside the TUN qdisc.
+            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 1000 2>/dev/null \
+                || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
             have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
             ;;
     esac
@@ -2260,15 +2273,11 @@ cmd_exclusive() {
 # no reason to ask for it while nothing is being sent.
 # Transfer-phase fixed TX rate.
 #
-# 2026-12-04: On true 11BE_EHT80 (width 80 MHz), `2 2 1 2 9` (VHT80 2SS MCS9)
-# caused a 6-second total blackout every time `ratewatch` switched wide against
-# the newer Wi-Fi 6E/7 iPhone (`ver=0x93`, 5-slot map), dropping throughput
-# from 3.31 MB/s bursts to 408 B/s until `ratewatch` timed out back to narrow
-# 6 s later. Keeping TX on HT20 2SS MCS7 (`1 0 1 2 7`, 144 Mbps -- matching
-# `passthru_awdl_phy=2 / nss=2 / mcs=7`) eliminates the 6 s blackout while
-# preserving full 80 MHz EHT80 RX (0.0% MAC retry) and 2x2 outbound TX.
-# Still overridable via `$STATE/rate-wide` for A/B experiments.
-RATE_WIDE=${RATE_WIDE:-'1 0 1 2 7'}
+# 2026-12-05: With passthru_fwtype=1 (AP RAW) + passthru_awdl_dp_tx=2 (direct
+# hardware DP TX 8-subframe A-MSDU), `2 2 1 2 9` (VHT80 2SS MCS9, 866.7 Mbps)
+# runs at 99.86% ACK with zero blackout and sustains 7.1-8.45 MB/s outbound TX
+# while preserving 50+ MB/s EHT80 RX. Overridable via `$STATE/rate-wide`.
+RATE_WIDE=${RATE_WIDE:-'2 2 1 2 9'}
 if [ -f "$STATE/rate-wide" ]; then
     _rw=$(tr -s ' \t' ' ' < "$STATE/rate-wide" 2>/dev/null | sed 's/^ //; s/ $//') || true
     [ -n "$_rw" ] && RATE_WIDE=$_rw

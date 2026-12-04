@@ -116,6 +116,29 @@ impl RawSocket {
                 )
             };
         }
+        // Mirror the 4 MiB floor on the TX side: Linux's default ~224 KiB wmem holds only
+        // ~80 queued 1512-byte skbs, so a sustained 7+ MB/s TCP burst overflows the AF_PACKET
+        // socket with ENOBUFS/EAGAIN and triggers a 32-packet drop burst that halves cwnd.
+        let forced_tx = unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUFFORCE,
+                &buffer as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if forced_tx < 0 {
+            unsafe {
+                libc::setsockopt(
+                    fd.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    &buffer as *const libc::c_int as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+        }
 
         Ok(RawSocket {
             fd,
