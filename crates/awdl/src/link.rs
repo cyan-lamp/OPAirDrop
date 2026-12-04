@@ -144,6 +144,10 @@ pub struct Stats {
     /// not being reached by the path that was supposed to open it, and that is worth knowing
     /// before the constant is made bigger.
     pub tx_live: u64,
+    /// Outbound TX ADDBA Request action frames sent to open peer RX BlockAck windows.
+    pub tx_addba_req: u64,
+    /// Accepted (status=0) ADDBA Response frames received for our outbound TX BA.
+    pub tx_addba_ok: u64,
     /// Total microseconds between a packet entering the queue and its first copy going
     /// out, summed over packets.
     ///
@@ -618,6 +622,15 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// peer's window is where the repeat assumes it is, is a question only the air
     /// answers, and the cheapest way to ask is to send more of them.
     burst: u8,
+    /// When enabled, proactively send an 802.11 ADDBA Request (TID 0, win 64, Immediate BA,
+    /// A-MSDU supported) to a unicast peer before streaming data so the peer opens its RX
+    /// BlockAck scoreboard for hardware DP TX A-MPDUs.
+    tx_addba_enabled: bool,
+    tx_ba_peer: Option<Mac>,
+    tx_ba_token: u8,
+    tx_ba_active: bool,
+    tx_ba_win: u16,
+    tx_ba_last_req_us: u64,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -646,6 +659,74 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             anchor_rejects: 0,
             queue: VecDeque::new(),
             burst: AW_BURST,
+            tx_addba_enabled: false,
+            tx_ba_peer: None,
+            tx_ba_token: 0,
+            tx_ba_active: false,
+            tx_ba_win: 0,
+            tx_ba_last_req_us: 0,
+        }
+    }
+
+    /// Enable or disable proactive TX ADDBA Request negotiation (TID 0, win 64) for DP TX A-MPDU.
+    pub fn set_tx_addba(&mut self, on: bool) {
+        self.tx_addba_enabled = on;
+    }
+
+    /// Negotiated outbound TX BlockAck window size (`0` if not yet established).
+    pub fn tx_ba_window(&self) -> u16 {
+        if self.tx_ba_active {
+            self.tx_ba_win
+        } else {
+            0
+        }
+    }
+
+    fn maybe_send_tx_addba(&mut self, dst: Mac, now_us: u64) {
+        const ADDBA_RETRY_US: u64 = 2_000_000;
+        if self.tx_ba_peer != Some(dst) {
+            self.tx_ba_peer = Some(dst);
+            self.tx_ba_active = false;
+            self.tx_ba_win = 0;
+            self.tx_ba_last_req_us = 0;
+        }
+        if self.tx_ba_active {
+            return;
+        }
+        if self.tx_ba_last_req_us != 0
+            && now_us.saturating_sub(self.tx_ba_last_req_us) < ADDBA_RETRY_US
+        {
+            return;
+        }
+        self.tx_ba_token = self.tx_ba_token.wrapping_add(1).max(1);
+        let frame = frame::addba_request_frame(
+            self.node.addr,
+            dst,
+            self.seq,
+            self.tx_ba_token,
+            0,  // TID 0
+            64, // window 64
+            self.seq,
+            true, // A-MSDU supported
+            6,    // 6 Mbps OFDM for reliable control handshake
+        );
+        self.seq = self.seq.wrapping_add(1);
+        self.tx_ba_last_req_us = now_us;
+        if self.radio.send(&frame).is_ok() {
+            self.stats.tx_addba_req += 1;
+        }
+    }
+
+    fn handle_addba_response(&mut self, resp: frame::AddbaResponse) {
+        if resp.dst != self.node.addr || resp.tid != 0 {
+            return;
+        }
+        if self.tx_ba_peer == Some(resp.src) && resp.token == self.tx_ba_token {
+            if resp.status == 0 && resp.immediate && resp.buffer_size > 0 {
+                self.tx_ba_active = true;
+                self.tx_ba_win = resp.buffer_size;
+                self.stats.tx_addba_ok += 1;
+            }
         }
     }
 
@@ -986,6 +1067,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // First of its copies, which is when the packet counts as sent rather than the
             // last, so a counter read between two copies still says the packet left.
             let first = remaining == copies;
+            let dst = match self.queue.front() {
+                Some(head) => head.dst,
+                None => break,
+            };
+            if self.tx_addba_enabled && !dst.is_group() {
+                self.maybe_send_tx_addba(dst, at);
+            }
             let Some(head) = self.queue.front_mut() else {
                 break;
             };
@@ -1197,6 +1285,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     self.stats.rx_echo += 1;
                 } else {
                     self.stats.rx_other += 1;
+                    if let Some(resp) = frame::parse_addba_response(frame) {
+                        self.handle_addba_response(resp);
+                    }
                     // Every action frame on the channel is a peer saying where it is in
                     // time. Nothing above this layer reads that, and a link that ignores
                     // it broadcasts into a receiver whose window is somewhere else.

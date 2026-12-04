@@ -13495,6 +13495,13 @@ bool policy_mgr_is_sta_mon_concurrency(struct wlan_objmgr_psoc *psoc)
 {
 	uint32_t conc_mode;
 
+#ifdef DRIVER_PASSTHRU_MODE
+	if (policy_mgr_opairshare_sta_coexist_enabled() &&
+	    policy_mgr_mode_specific_connection_count(psoc, PM_PASSTHRU_MODE,
+						      NULL))
+		return false;
+#endif
+
 	if (wlan_mlme_is_sta_mon_conc_supported(psoc)) {
 		conc_mode = policy_mgr_get_concurrency_mode(psoc);
 		if (conc_mode & QDF_STA_MASK &&

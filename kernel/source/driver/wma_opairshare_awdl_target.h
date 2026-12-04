@@ -28,6 +28,22 @@ static bool passthru_awdl_target_auto;
 module_param(passthru_awdl_target_auto, bool, 0444);
 MODULE_PARM_DESC(passthru_awdl_target_auto,
 	"With an empty passthru_awdl_target_mac, learn up to eight owned NDI peers from unicast TCP or directed ADDBA per radio session");
+static bool passthru_awdl_dp_tx;
+module_param(passthru_awdl_dp_tx, bool, 0644);
+MODULE_PARM_DESC(passthru_awdl_dp_tx,
+	"Opt-in hardware DP TX (TCL/TQM A-MPDU) for unicast AWDL QoS Data once remote peer is mapped");
+static bool passthru_awdl_target_assoc = true;
+module_param(passthru_awdl_target_assoc, bool, 0644);
+MODULE_PARM_DESC(passthru_awdl_target_assoc,
+	"Send WMI_PEER_ASSOC_CMDID + custom A-MPDU size when creating remote NDI AWDL peers");
+static bool passthru_awdl_fw_addba;
+module_param(passthru_awdl_fw_addba, bool, 0644);
+MODULE_PARM_DESC(passthru_awdl_fw_addba,
+	"Opt-in firmware-initiated TX ADDBA (TID 0, win 64) after remote NDI peer assoc");
+static unsigned int passthru_awdl_tx_ampdu_size = 64;
+module_param(passthru_awdl_tx_ampdu_size, uint, 0644);
+MODULE_PARM_DESC(passthru_awdl_tx_ampdu_size,
+	"VDEV custom TX A-MPDU aggregation size (1..64, default 64)");
 static u8 opairshare_target_id = WLAN_INVALID_VDEV_ID;
 static bool opairshare_target_fault, opairshare_target_armed;
 /* Discovery and an actual upload can use different peers concurrently.
@@ -36,9 +52,10 @@ static bool opairshare_target_fault, opairshare_target_armed;
 #define OPAIRSHARE_TARGET_SLOTS 8
 struct opairshare_target_peer {
     u8 mac[ETH_ALEN];
-    bool used, created, mapped, deleting, unmapped, delete_response;
+    bool used, created, mapped, associated, deleting, unmapped, delete_response;
     u16 peer_id;
     int auth_error;
+    int assoc_status;
 };
 static struct opairshare_target_peer opairshare_targets[OPAIRSHARE_TARGET_SLOTS];
 static struct opairshare_target_peer *opairshare_target_find(const u8 *mac)
@@ -66,9 +83,9 @@ static int opairshare_target_state_get(char *out, const struct kernel_param *kp)
         struct opairshare_target_peer *t = &opairshare_targets[i];
         if (!t->used) continue;
         count += scnprintf(out + count, PAGE_SIZE - count,
-            "slot=%u mac=%pM created=%u mapped=%u deleting=%u unmapped=%u reply=%u peer=%u auth_error=%d\n",
-            i, t->mac, t->created, t->mapped, t->deleting, t->unmapped,
-            t->delete_response, t->peer_id, t->auth_error);
+            "slot=%u mac=%pM created=%u mapped=%u assoc=%u assoc_st=%d deleting=%u unmapped=%u reply=%u peer=%u auth_error=%d\n",
+            i, t->mac, t->created, t->mapped, t->associated, t->assoc_status,
+            t->deleting, t->unmapped, t->delete_response, t->peer_id, t->auth_error);
     }
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     return count;
@@ -89,6 +106,24 @@ bool opairshare_awdl_target_match(u8 id, const u8 *mac)
 	match = opairshare_target_armed && id == opairshare_target_id && opairshare_target_find(mac);
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
 	return match;
+}
+
+static bool opairshare_awdl_target_dp_ready(u8 id, const u8 *mac)
+{
+	unsigned long flags;
+	struct opairshare_target_peer *t;
+	bool ready = false;
+
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	if (opairshare_target_armed && !opairshare_target_fault &&
+	    id == opairshare_target_id) {
+		t = opairshare_target_find(mac);
+		if (t && t->created && t->mapped && !t->deleting &&
+		    t->auth_error == 0)
+			ready = true;
+	}
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	return ready;
 }
 
 void opairshare_awdl_target_map(u8 id, const u8 *mac, u16 peer_id)
@@ -267,6 +302,105 @@ static void opairshare_target_learn(tp_wma_handle wma, struct opairshare_bridge_
     opairshare_target_reserve(wma, item->vdev, id, receiver);
 }
 
+static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
+{
+	wmi_vdev_set_custom_aggr_size_cmd_fixed_param *cmd;
+	wmi_buf_t buf;
+	u32 tx_size = READ_ONCE(passthru_awdl_tx_ampdu_size);
+	QDF_STATUS status;
+
+	if (!tx_size || tx_size > 64)
+		tx_size = 64;
+	buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
+	if (!buf)
+		return;
+	cmd = (wmi_vdev_set_custom_aggr_size_cmd_fixed_param *)wmi_buf_data(buf);
+	qdf_mem_zero(cmd, sizeof(*cmd));
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		WMITLV_TAG_STRUC_wmi_vdev_set_custom_aggr_size_cmd_fixed_param,
+		WMITLV_GET_STRUCT_TLVLEN(
+			wmi_vdev_set_custom_aggr_size_cmd_fixed_param));
+	cmd->vdev_id = id;
+	cmd->tx_aggr_size = tx_size;
+	/* Bit 0: disable RX aggr override; aggr_type=0 (A-MPDU). */
+	WMI_VDEV_CUSTOM_AGGR_TYPE_SET(cmd->enable_bitmap,
+				      WMI_VDEV_CUSTOM_AGGR_TYPE_AMPDU);
+	WMI_VDEV_CUSTOM_RX_AGGR_SZ_DIS_SET(cmd->enable_bitmap, 1);
+	status = wmi_unified_cmd_send(wma->wmi_handle, buf, sizeof(*cmd),
+				      WMI_VDEV_SET_CUSTOM_AGGR_SIZE_CMDID);
+	if (QDF_IS_STATUS_ERROR(status))
+		wmi_buf_free(buf);
+	pr_info("OPAIRSHARETXAGGR: vdev=%u ampdu_size=%u status=%u\n",
+		id, tx_size, status);
+}
+
+static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
+					 struct opairshare_target_peer *t)
+{
+	static const u8 legacy_11a[8] = {12, 18, 24, 36, 48, 72, 96, 108};
+	struct peer_assoc_params *assoc;
+	QDF_STATUS status;
+	unsigned int slot_idx = (unsigned int)(t - opairshare_targets);
+	unsigned int i;
+
+	assoc = kzalloc(sizeof(*assoc), GFP_KERNEL);
+	if (!assoc)
+		return;
+	memcpy(assoc->peer_mac, t->mac, ETH_ALEN);
+	assoc->vdev_id = id;
+	assoc->peer_new_assoc = 1;
+	assoc->peer_associd = slot_idx + 1;
+	assoc->peer_caps = 0x0421;
+	assoc->peer_listen_intval = 1;
+	assoc->is_wme_set = 1;
+	assoc->qos_flag = 1;
+	assoc->auth_flag = 1;
+	assoc->ht_flag = 1;
+	assoc->vht_flag = 1;
+	assoc->vht_capable = 1;
+	assoc->bw_40 = 1;
+	assoc->bw_80 = 1;
+	assoc->ldpc_flag = 1;
+	assoc->spatial_mux_flag = 1;
+	assoc->peer_rate_caps = WMI_RC_HT_FLAG | WMI_RC_CW40_FLAG |
+				WMI_RC_SGI_FLAG | WMI_RC_DS_FLAG;
+	assoc->peer_ht_caps = 0x018c | 0x0001 | 0x0002 | 0x0020 | 0x0040;
+	assoc->peer_max_mpdu = 65535U;
+	assoc->peer_mpdu_density = 4;
+	assoc->peer_nss = 2;
+	assoc->peer_phymode = WMI_HOST_MODE_11AC_VHT80;
+	/* VHT: Max MPDU 11454 (2), RX LDPC (0x10), SGI80 (0x20), Max A-MPDU exp=7 (1MB) */
+	assoc->peer_vht_caps = (7U << 23) | 2U | 0x00000010U | 0x00000020U;
+	assoc->rx_max_rate = 867;
+	assoc->rx_mcs_set = 0xfffa;
+	assoc->tx_max_rate = 867;
+	assoc->tx_mcs_set = 0xfffa;
+	assoc->peer_legacy_rates.num_rates = sizeof(legacy_11a);
+	memcpy(assoc->peer_legacy_rates.rates, legacy_11a, sizeof(legacy_11a));
+	assoc->peer_ht_rates.num_rates = 16;
+	for (i = 0; i < 16; i++)
+		assoc->peer_ht_rates.rates[i] = i;
+
+	status = wmi_unified_peer_assoc_send(wma->wmi_handle, assoc);
+	kfree(assoc);
+	t->assoc_status = (int)status;
+	WRITE_ONCE(t->associated, QDF_IS_STATUS_SUCCESS(status));
+	pr_info("OPAIRSHARETARGETASSOC: vdev=%u mac=%pM status=%u\n",
+		id, t->mac, status);
+
+	if (READ_ONCE(passthru_awdl_fw_addba) && QDF_IS_STATUS_SUCCESS(status)) {
+		struct addba_send_params addba = {
+			.vdev_id = id,
+			.tidno = 0,
+			.buffersize = 64,
+		};
+		QDF_STATUS ba_st = wmi_unified_addba_send_cmd_send(
+			wma->wmi_handle, t->mac, &addba);
+		pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM status=%u\n",
+			id, t->mac, ba_st);
+	}
+}
+
 static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *vdev,
 			      u8 id, const u8 *receiver)
 {
@@ -298,6 +432,10 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 			id, htt_cmn_pkt_type_raw, status);
 		if (QDF_IS_STATUS_ERROR(status))
 			return -EIO;
+		status = wma_vdev_set_param(wma->wmi_handle, id,
+			wmi_vdev_param_tx_encap_type, htt_cmn_pkt_type_raw);
+		pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u\n",
+			id, htt_cmn_pkt_type_raw, status);
 	}
 	status = wma_create_peer(wma, t->mac, NULL,
 				 (READ_ONCE(passthru_awdl_target_peer_type) < 0 ?
@@ -340,6 +478,10 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 			WRITE_ONCE(t->auth_error, -EIO);
 			return -EIO;
 		}
+	}
+	if (READ_ONCE(passthru_awdl_target_assoc)) {
+		opairshare_target_set_tx_aggr(wma, id);
+		opairshare_target_send_assoc(wma, id, t);
 	}
 	return 0;
 }

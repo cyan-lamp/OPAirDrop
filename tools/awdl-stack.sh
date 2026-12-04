@@ -668,7 +668,7 @@ load_stack() {
         passthru_awdl_target_auto=1 passthru_awdl_target_enable=1 passthru_awdl_target_auth=2 \
         passthru_native_data_rx=1 passthru_awdl_raw_rx=1 passthru_awdl_rx_dedup=1 \
         passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 \
-        passthru_sta_coexist=2 passthru_sta_regular_rx=1 passthru_sta_action_rx=1 \
+        passthru_sta_coexist=${STA_COEXIST:-3} passthru_sta_regular_rx=1 passthru_sta_action_rx=1 \
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
@@ -1474,6 +1474,7 @@ start_daemon() {
     (
         if [ -n "$BOOT_NAME_ARG" ]; then set -- --name "$BOOT_NAME_ARG"; else set --; fi
         if [ "$WIDE_PROFILE" = 1 ]; then set -- "$@" --he80; fi
+        if [ "${TX_ADDBA:-0}" = 1 ]; then set -- "$@" --tx-addba; fi
         exec $launcher "$BASE/awdld" --uid "$uid" "$@" --burst 4 --ctl "$(app_dir)"
     ) > "$STATE/awdld.log" 2>&1 &
 
@@ -2031,7 +2032,7 @@ radio_want() {
     want=$(cat "$(ctl_req)" 2>/dev/null)
     case "$want" in
         share|exclusive) echo "$want" ;;
-        *) echo exclusive ;;
+        *) echo share ;;
     esac
 }
 

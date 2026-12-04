@@ -54,6 +54,9 @@
 #include "csr_api.h"
 
 #include "wma_internal.h"
+#include "wmi_unified_priv.h"
+#include "wlan_policy_mgr_api.h"
+#include <linux/moduleparam.h>
 
 #include "wma_ocb.h"
 #include "cdp_txrx_cfg.h"
@@ -7378,3 +7381,66 @@ QDF_STATUS wma_send_multi_pdev_vdev_set_params(enum mlme_dev_setparam param_type
 	}
 	return status;
 }
+
+#ifdef DRIVER_PASSTHRU_MODE
+static int opairshare_fw_caps_get(char *buf, const struct kernel_param *kp)
+{
+	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+	target_resource_config *cfg;
+	wmi_unified_t wmi;
+	u32 max_peers = 0, ext2_len = 0, ext2_w7 = 0, i, n = 0;
+	bool wire_506_valid = false;
+	bool create_conf, assoc_conf, sync_del, dbs_cap, sbs_cap;
+
+	(void)kp;
+	if (!wma || !wma->wmi_handle || !wma->psoc)
+		return scnprintf(buf, PAGE_SIZE, "ready=0\n");
+
+	cfg = lmac_get_tgt_res_cfg(wma->psoc);
+	if (cfg)
+		max_peers = cfg->num_peers;
+
+	wmi = wma->wmi_handle;
+	if (wmi->soc && wmi->soc->wmi_ext2_service_bitmap) {
+		ext2_len = wmi->soc->wmi_ext2_service_bitmap_len;
+		wire_506_valid = ext2_len > 7;
+		if (wire_506_valid)
+			ext2_w7 = wmi->soc->wmi_ext2_service_bitmap[7];
+	}
+
+	create_conf = wmi_service_enabled(wmi, wmi_service_peer_create_conf);
+	assoc_conf = wmi_service_enabled(wmi, wmi_service_peer_assoc_conf);
+	sync_del = wmi_service_enabled(wmi, wmi_service_sync_delete_cmds);
+	dbs_cap = policy_mgr_is_hw_dbs_capable(wma->psoc);
+	sbs_cap = policy_mgr_is_hw_sbs_capable(wma->psoc);
+
+	n += scnprintf(buf + n, PAGE_SIZE - n,
+		       "ready=1 wire_506_valid=%u wire_506_passthru_ampdu=%u "
+		       "ext2_len_words=%u ext2_w7=0x%08x "
+		       "peer_create_conf=%u peer_assoc_conf=%u sync_delete=%u "
+		       "max_peers=%u dbs_cap=%u sbs_cap=%u ext2=",
+		       wire_506_valid, !!(ext2_w7 & BIT(26)),
+		       ext2_len, ext2_w7,
+		       create_conf ? 1 : 0, assoc_conf ? 1 : 0,
+		       sync_del ? 1 : 0, max_peers,
+		       dbs_cap ? 1 : 0, sbs_cap ? 1 : 0);
+
+	if (wmi->soc && wmi->soc->wmi_ext2_service_bitmap) {
+		u32 cap = ext2_len < 16 ? ext2_len : 16;
+
+		for (i = 0; i < cap; i++)
+			n += scnprintf(buf + n, PAGE_SIZE - n, "%s0x%08x",
+				       i ? "," : "",
+				       wmi->soc->wmi_ext2_service_bitmap[i]);
+	}
+	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
+	return n;
+}
+
+static const struct kernel_param_ops opairshare_fw_caps_ops = {
+	.get = opairshare_fw_caps_get,
+};
+module_param_cb(opairshare_fw_caps, &opairshare_fw_caps_ops, NULL, 0444);
+MODULE_PARM_DESC(opairshare_fw_caps,
+		 "Read-only firmware service_ready_ext2 (wire506) and concurrency caps");
+#endif
