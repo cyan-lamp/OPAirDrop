@@ -21,7 +21,7 @@
   },
   "kernel/driver/dp_mon_filter.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c",
-    "sha256": "a941e5e7af9624256919718685b7e436b9c26f9c76b9ce7c905c63c8efc6faac"
+    "sha256": "39fdde72ac7dc8bf83f2074a5843c075488883b7562871fc05ae5b81e9f15a59"
   },
   "kernel/driver/dp_opairshare_rx_audit.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_opairshare_rx_audit.h",
@@ -90,7 +90,7 @@
   },
   "kernel/driver/wlan_hdd_opairshare_aux_rx.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_aux_rx.h",
-    "sha256": "cca62185ad5454f8ed3323bc0fad8c8d64ff744b654bab97100e7feb9dec5954"
+    "sha256": "1bf5cc7f1d09c331dca28465780fea32a7c48aea4f9bd1b74071b0ca039e9220"
   },
   "kernel/driver/wlan_hdd_opairshare_awdl_rx_dedup.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_awdl_rx_dedup.h",
@@ -106,7 +106,7 @@
   },
   "kernel/driver/wlan_hdd_opairshare_rx_ring_switch.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_rx_ring_switch.h",
-    "sha256": "a406a982b6ec11ac73cb3b621bdad1420c3ab957642a568841652671a3f89681"
+    "sha256": "205b687d73a1c57a7c9550d407651385bb46c783c5b6d711cb2ddedfe3fd7702"
   },
   "kernel/driver/wlan_hdd_scan.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_scan.c",
@@ -138,7 +138,7 @@
   },
   "kernel/driver/wlan_policy_mgr_core.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_core.c",
-    "sha256": "4c111f2269394a49e061ccf8cef13869b10d39dd59e1abfe2ace30ba20bab796"
+    "sha256": "616809849ab6a0faed97522bc65b92cc35799c1d5550ddb763cb7cc05d58d2db"
   },
   "kernel/driver/wlan_policy_mgr_get_set_utils.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_get_set_utils.c",

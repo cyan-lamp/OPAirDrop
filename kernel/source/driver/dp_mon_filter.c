@@ -314,6 +314,7 @@ extern bool opairshare_aux_monitor_coexist_owned(void);
 extern bool opairshare_aux_monitor_regular_rx(void);
 extern bool opairshare_aux_monitor_action_rx(void);
 extern bool opairshare_pas_discovery_actions(void);
+extern bool opairshare_aux_native_ring_active(void);
 
 /* Peach uses equal regular/monitor TLV sizes. Shared RXDMA buffers must
  * retain the same explicit offsets used by dp_rxdma_ring_sel_cfg_be().
@@ -976,8 +977,12 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 
 	dp_mon_filter_setup_mon_mode(pdev);
 	st_update = dp_mon_filter_update(pdev);
-	pr_info("OPAIRSHARECOEXLMAC: done mon_vdev=%u lmac=%u reset=%u rxdma=%u update=%u\n",
-		vdev->vdev_id, target_lmac, st_reset, st_rxdma, st_update);
+	if (opairshare_aux_native_ring_active() &&
+	    soc->arch_ops.dp_rxdma_ring_sel_cfg)
+		st_rxdma = soc->arch_ops.dp_rxdma_ring_sel_cfg(soc);
+	pr_info("OPAIRSHARECOEXLMAC: done mon_vdev=%u lmac=%u reset=%u rxdma=%u update=%u native=%u\n",
+		vdev->vdev_id, target_lmac, st_reset, st_rxdma, st_update,
+		opairshare_aux_native_ring_active());
 	return qdf_status_to_os_return(st_update);
 }
 #endif

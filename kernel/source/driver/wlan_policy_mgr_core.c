@@ -531,6 +531,25 @@ void policy_mgr_update_conc_list(struct wlan_objmgr_psoc *psoc,
 
 	if (pm_ctx->cdp_cbacks.cdp_update_mac_id)
 		pm_ctx->cdp_cbacks.cdp_update_mac_id(psoc, vdev_id, mac);
+#ifdef DRIVER_PASSTHRU_MODE
+	if (policy_mgr_opairshare_sta_coexist_enabled() &&
+	    (mode == PM_STA_MODE || mode == PM_PASSTHRU_MODE)) {
+		uint8_t pas_mac = 255;
+		uint32_t j;
+
+		qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+		for (j = 0; j < MAX_NUMBER_OF_CONC_CONNECTIONS; j++) {
+			if (pm_conc_connection_list[j].in_use &&
+			    pm_conc_connection_list[j].mode == PM_PASSTHRU_MODE) {
+				pas_mac = pm_conc_connection_list[j].mac;
+				break;
+			}
+		}
+		qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+		pr_info("OPAIRSHARECOEXCONN: mode=%u vdev=%u mac=%u freq=%u pas_mac=%u\n",
+			mode, vdev_id, mac, ch_freq, pas_mac);
+	}
+#endif
 
 	/* IPA only cares about STA or SAP mode */
 	if (mode == PM_STA_MODE || policy_mgr_is_sap_mode(mode)) {
@@ -1006,7 +1025,7 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 			if (pas_mac < 2)
 				opairshare_coexist_sync_lmac(
 					wlan_psoc_get_dp_handle(psoc),
-					pas_mac, true);
+					pas_mac, false);
 		}
 	}
 #endif

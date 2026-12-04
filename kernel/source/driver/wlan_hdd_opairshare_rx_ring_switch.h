@@ -39,6 +39,11 @@ MODULE_PARM_DESC(passthru_awdl_rx_ring_select,
 	"Session-only RX ring probe: 1 regular HOST_BUF selection, 0 monitor filter");
 
 
+bool opairshare_aux_native_ring_active(void)
+{
+	return READ_ONCE(passthru_awdl_rx_ring_select) != 0;
+}
+
 /* Called only by a pending bridge event; teardown drains that event before
  * removing the owned auxiliary adapter. Do not acquire RTNL in this path.
  */

@@ -451,6 +451,7 @@ bool opairshare_aux_monitor_regular_rx(void) { return false; }
 bool opairshare_aux_monitor_action_rx(void) { return false; }
 bool opairshare_pas_discovery_actions(void) { return false; }
 bool opairshare_aux_monitor_coexist_owned(void) { return false; }
+bool opairshare_aux_native_ring_active(void) { return false; }
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter) { }
 static int opairshare_aux_start(struct hdd_context *hdd_ctx, struct hdd_adapter *parent, uint32_t freq) { return 0; }
 static int opairshare_aux_stop(struct hdd_context *hdd_ctx) { return 0; }
