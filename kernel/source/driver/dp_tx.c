@@ -8744,7 +8744,7 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	 * through the self-peer AST.
 	 */
 	if (qdf_nbuf_len(nbuf) >= 24) {
-		const uint8_t *hdr = qdf_nbuf_data(nbuf);
+		uint8_t *hdr = qdf_nbuf_data(nbuf);
 
 		if (!(hdr[4] & 1)) {
 			struct dp_peer *rpeer = dp_peer_find_hash_find(
@@ -8764,6 +8764,18 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 			} else {
 				atomic64_inc(&opairshare_dp_tx_self_ast);
 			}
+		}
+		/* For NATIVE_WIFI TX encap (HAL_TX_ENCAP_TYPE_NWIFI), TCL expects
+		 * a 24-byte non-QoS 802.11 header (QoS control stripped, subtype
+		 * QoS bit cleared) followed directly by the 8-byte LLC/SNAP header.
+		 * Hardware inserts QoS control (using msdu_info.tid), sequence
+		 * number, and TQM A-MPDU aggregation.
+		 */
+		if (vdev->tx_encap_type == htt_cmn_pkt_type_native_wifi &&
+		    qdf_nbuf_len(nbuf) >= 26 && (hdr[0] & 0xfc) == 0x88) {
+			memmove(hdr + 2, hdr, 24);
+			qdf_nbuf_pull_head(nbuf, 2);
+			qdf_nbuf_data(nbuf)[0] &= ~0x80;
 		}
 	}
 

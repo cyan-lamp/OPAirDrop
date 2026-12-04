@@ -663,10 +663,11 @@ load_stack() {
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
         passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-1} \
         passthru_mon_rings=0 passthru_dry_run=0 passthru_mon_chan_sync=1 passthru_ndi_peer=1 \
-        passthru_ndi_no_up=${PASSTHRU_NDI_NO_UP:-0} passthru_mgmt_bridge=1 passthru_aux_monitor=${AUX_MON:-1} \
+        passthru_ndi_no_up=${PASSTHRU_NDI_NO_UP:-0} passthru_ap_no_ps=0 passthru_mgmt_bridge=1 passthru_aux_monitor=${AUX_MON:-1} \
         passthru_aux_wide=${AUX_WIDE:-1} passthru_tx_audit=1 \
         passthru_ndi_fw_authorize=0 passthru_awdl_wmi_raw=1 passthru_awdl_target_mac="" \
         passthru_awdl_target_auto=1 passthru_awdl_target_enable=1 passthru_awdl_target_auth=2 \
+        passthru_awdl_target_assoc=1 \
         passthru_native_data_rx=1 passthru_awdl_raw_rx=1 passthru_awdl_rx_dedup=1 \
         passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 \
         passthru_sta_coexist=${STA_COEXIST:-3} passthru_sta_regular_rx=1 passthru_sta_action_rx=1 \
@@ -839,7 +840,7 @@ wait_sta() {
 TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=250 phy=$AWDL_PHY mcs=$AWDL_MCS
     rate_mbps=54 nss=2 capacity=512 lowmark=256 attempts=3 retry=0 retry_max=8
     retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=5 host_seq=1
-    dp_tx=${AWDL_DP_TX:-2} ba_amsdu=$BA_AMSDU rx_order_ms=0"
+    dp_tx=${AWDL_DP_TX:-2} target_assoc=1 ba_amsdu=$BA_AMSDU rx_order_ms=0"
 
 passthru_dir() { echo /sys/module/qca_cld3_peach_v2/parameters; }
 
@@ -1304,6 +1305,7 @@ cmd_start() {
     # second start means. It was hit in the field twice; both times the way out
     # was `awdl-stack.sh link`, which skips the Wi-Fi bookkeeping this function
     # exists for and so quietly skipped half the recovery.
+    rm -f "$STATE/stack-sleeping"
     if same_boot "$STATE/stack-boot"; then
         # The patched stack is already live in this boot. Any failure from here
         # on is recoverable and must not touch the drivers.
@@ -1342,7 +1344,7 @@ cmd_start() {
     if [ "$rc" != 0 ]; then
         say "DRIVER_SWAP_FAILED rc=$rc"
         restore_drivers || true
-        rm -f "$STATE/stack-boot"
+        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
         return "$rc"
     fi
 
@@ -1391,7 +1393,7 @@ cmd_stop() {
             ;;
     esac
 
-    rm -f "$STATE/stack-boot"
+    rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
     # After the radio is back, so the phone is never left both offline and
     # un-throttled. `freezer_restore` is a no-op when `boot` never had to set
     # it, which is the case for a `start`/`stop` pair that never shared a link.
@@ -1766,6 +1768,10 @@ cmd_guard() {
     quiet=
     revive_n=0
     while :; do
+        if [ -e "$STATE/stack-sleeping" ]; then
+            sleep 5
+            continue
+        fi
         now=$(date +%s)
         if listening; then
             quiet=
@@ -1907,6 +1913,7 @@ cmd_boot() {
     # caller is schedulable for the whole call, not once it is over.
     start_guard || true
 
+    rm -f "$STATE/stack-sleeping"
     if same_boot "$STATE/stack-boot"; then
         # Already swapped in this boot. Same rule as `start`: from here on a
         # failure is above the drivers and must not touch them.
@@ -1955,7 +1962,7 @@ cmd_boot() {
     stop_daemon || true
     svc wifi disable
     wifi_wait 0 || {
-        rm -f "$STATE/stack-boot"
+        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
         # No share session is starting, so the phone gets its freezer policy
         # back the same way it gets its Wi-Fi back.
         freezer_restore || true
@@ -1970,7 +1977,7 @@ cmd_boot() {
     if [ "$rc" != 0 ]; then
         say "DRIVER_SWAP_FAILED rc=$rc"
         restore_drivers || true
-        rm -f "$STATE/stack-boot"
+        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
         freezer_restore || true
         boot_receipt "$rc" driver-swap "the driver swap failed at rc=$rc"
         return "$rc"
@@ -2339,6 +2346,57 @@ cmd_ratewatch() {
     say 'RATEWATCH_STOP link gone'
 }
 
+# ---------------------------------------------------------------------------
+# Lightweight power sleep / wake (no rmmod/insmod, zero Wi-Fi blink)
+#
+# Tears down only awdld + ratewatch + guard + wonder0 + opairsharerx0 so the
+# driver releases both `wlan_passthrough` (+ PCIe runtime PM lock) and
+# `monitor_mode_wakelock`, allowing full SoC deep sleep while keeping the
+# patched qca_cld3_peach_v2.ko loaded and wlan0 untouched. `wake` brings the
+# link back in ~1 s.
+# ---------------------------------------------------------------------------
+cmd_sleep() {
+    [ "$(id -u)" = 0 ] || die 'must run as root'
+    mkdir -p "$STATE"
+    date +%s > "$STATE/stack-sleeping"
+    stop_guard || true
+    pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
+    stop_daemon || true
+    if [ -e "$PCI/$AWDL_IF" ]; then
+        ip link set "$AWDL_IF" down 2>/dev/null || true
+        iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
+    fi
+    if [ -e "$PCI/opairsharerx0" ]; then
+        ip link set opairsharerx0 down 2>/dev/null || true
+    fi
+    say 'STACK_SLEEPING wakelocks released'
+}
+
+cmd_wake() {
+    [ "$(id -u)" = 0 ] || die 'must run as root'
+    mkdir -p "$STATE"
+    if ! find_wonder_phy >/dev/null 2>&1; then
+        say 'WAKE_SKIPPED driver not loaded'
+        return 0
+    fi
+    if [ ! -e "$STATE/stack-sleeping" ] && [ -e "$PCI/$AWDL_IF" ] && \
+       ctl_daemon >/dev/null 2>&1 && tun_dev >/dev/null 2>&1; then
+        say 'WAKE_ALREADY_UP'
+        return 0
+    fi
+    rm -f "$STATE/stack-sleeping"
+    BOOT_NAME=${2:-}
+    link_up || { say 'WAKE_FAILED link_up'; return 1; }
+    DAEMON_PID=
+    DAEMON_TUN=absent
+    start_daemon "$BOOT_NAME" || { say 'WAKE_FAILED start_daemon'; return 1; }
+    boot_receipt 0
+    if listening; then
+        start_guard || true
+    fi
+    say "STACK_AWAKE pid=$DAEMON_PID tun=$DAEMON_TUN"
+}
+
 case "${1:-status}" in
     start) cmd_start ;;
     # The arguments are passed on: `cmd_boot` reads `$2` as the name the app wants
@@ -2346,6 +2404,8 @@ case "${1:-status}" in
     # which is how `boot 'Air'` used to start a daemon called `OPAirDrop`.
     boot) cmd_boot "$@" ;;
     stop) cmd_stop ;;
+    sleep) cmd_sleep ;;
+    wake) cmd_wake "$@" ;;
     # `tune_tcp` after the link rather than inside `link_up`: `link` is the entry
     # point that runs with a daemon already up, and it is the one path that never
     # passes through `start_daemon` -- so it is also the one path where the qdisc
@@ -2358,7 +2418,7 @@ case "${1:-status}" in
     ratewatch) cmd_ratewatch ;;
     watch) cmd_watch ;;
     *)
-        echo 'Usage: awdl-stack.sh start|boot|stop|link|share|exclusive|status|guard|watch'
+        echo 'Usage: awdl-stack.sh start|boot|stop|sleep|wake|link|share|exclusive|status|guard|watch'
         exit 2
         ;;
 esac

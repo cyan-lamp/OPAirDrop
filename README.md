@@ -12,7 +12,7 @@
 
 - **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。面板列出附近 Apple 设备，点一下即发；对方确认后进度环按真实字节走，卡上那颗【取消发送】按下即断，页面上有同一颗。
 - **接收文件**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后进度卡上那颗键变成【取消接收】。
-- **控制中心磁贴**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」那一行同一份状态。开则服务在跑、端口在听、广播在发；关则三样一起停，没有到期时间。
+- **控制中心磁贴与按需省电**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关）。息屏且无活跃传输 1.5 秒后，自动执行轻量 `sleep`（耗时 ~0.5 s，不卸载内核模块、不断 Wi-Fi），释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 两把内核永久唤醒锁并停掉 BLE 广播让手机进入正常深度休眠；满足「亮屏且 AirDrop 开关开启」或「打开发送面板」任一条件时，约 2 秒内自动秒恢复 AWDL 链路并重绑 mDNS/BLE 广播。
 - **实时通知**：Android 16 起引入的实时通知跟着真实字节走，ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录），失败停在真实百分比而不是拉到满格，邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台也不会消失。
 - **内核驱动随包**：APK 自带四个内核模块、`wonder-ven` 与拉起脚本，功能页一键安装／卸载；装载前逐个校验 SHA-256，装完把脚本回执写在卡片上，卸载即恢复原厂驱动与网络环境。
 - **按类型落盘**：照片与视频进 `DCIM/AirDrop`（相册直接扫得到），其余进 `Download/AirDrop`；也可指定单一目录。同名不覆盖，默认加编号另存。
@@ -86,8 +86,8 @@
 ## 已知限制
 
 - **全频段自动 STA 共存与 2.4 GHz 真双频 DBS**：驱动默认启用 `passthru_sta_coexist=3` 与 `passthru_fwtype=1`（AP vdev 原生支持固件自动在 `mac=0/1` 间迁移），并修复了 Peach v2 单 `rxdma_err_dst_ring[0]` 模式下 `mac=0` 误丢 `src_link_id=1` 5 GHz AWDL 帧的上游缺陷、`opairsharerx0` 动态 LMAC 重调与 2.4G STA RXDMA EAPOL 保护。实机验证 2.4 GHz ↔ 5 GHz 反复切换互不失联，2.4 GHz DBS 接收稳态 21.5–29.4 MB/s、零丢包不断网；5 GHz DFS 信道（52–144）可通过 `passthru_sta_coexist=4` 单独试验。
-- **发送端（一加 13 → iPhone）已突破 WMI 210 pps 上限，但仍受固件 RAW TX A-MPDU 门控**：实机探针 `opairshare_fw_caps` 及多轮实测证实：① 一加 13 原厂（`WLAN.GNG.1.0-03342…153`）及同平台小米 15 Android 17 固件均未开启 `WMI_SERVICE_WIFI_PASSTHRU (496)` / `wire_506_passthru_ampdu (506)`，即使在 `WMI_VDEV_TYPE_AP` 下安装 `WMI_PEER_AMPDU=1` 与 `WMI_PEER_TID_ADDBA_CMDID`，`amss20.bin` 在 `TX_ENCAP_TYPE=RAW (0)` 模式下仍锁定单 MPDU 发包（`u_aggr_ppdus=0`，硬件 TQM 物理极速 ~885–975 PPDUs/s）。② 通过切换到静默 AP RAW 硬件 DP TX（`passthru_fwtype=1` + `passthru_awdl_dp_tx=2`）将 7–8 个 TCP 段打包为单帧 ≤11,454 B A-MSDU、配合 VHT80 2SS MCS9（866.7 Mbps）、`AC_VI (tid=5)`、TCP `cubic`、1 MiB `SO_SNDBUF` 及 `awdld` 4 MiB 发送缓冲与跨槽位尾保护修复，已将发送速度从 3.6 MB/s 翻倍提升至 **7.10 MB/s 均速 / 8.45 MB/s 峰值**（99.86% ACK），同时 **接收峰值进一步达到 50+ MB/s**。
-- **待机唤醒锁与省电优化（规划中）**：当前 AWDL 链路常驻期间，`opairsharerx0`（`monitor_mode_wakelock`）与 `wonder0`（`wlan_passthrough`）会持续持有内核唤醒锁导致息屏无法进入深度休眠；下一阶段将落地「10 分钟接收自动关闭 + 息屏无传输自动暂停 AWDL 释放内核锁、亮屏/发件秒恢复」的联动省电机制。
+- **发送端（一加 13 → iPhone）已达当前固件 RAW 物理最优**：实机探针 `opairshare_fw_caps` 及多轮实测证实：① 一加 13 原厂（`WLAN.GNG.1.0-03342…153`）及同平台小米 15 Android 17 固件均未开启 `WMI_SERVICE_WIFI_PASSTHRU (496)` / `wire_506_passthru_ampdu (506)`，在 `TX_ENCAP_TYPE=RAW (0)` 下锁定单 MPDU（`u_aggr_ppdus=0`，硬件 TQM 极速 ~885–975 PPDUs/s）；而实测 `TX_ENCAP_TYPE=NATIVE_WIFI (1)` 虽能下发 TCL 硬件发出并获 iPhone MAC ACK（833/951），但 AP 硬件强制改写 802.11 帧头（`FromDS=1` / BSSID），iPhone AWDL 协议层全部拒收。② 因此默认静默 AP RAW + `passthru_awdl_dp_tx=2`（8 子帧 11.4 KB A-MSDU）+ VHT80 2SS MCS9 + `AC_VI (tid=5)` + `cubic` + 1 MiB `SO_SNDBUF`（实测 **7.10 MB/s 均速 / 8.45 MB/s 峰值**、99.86% ACK、**接收峰值 50+ MB/s**）已是当前固件下的物理天花板最优解。
+- **按需休眠唤醒与省电已落地**：`AwdlPower` + `awdl-stack.sh sleep/wake` 已默认启用「10 分钟接收自动关闭（传输中顺延）+ 息屏无传输 1.5 s 自动休眠释放 `wlan_passthrough` 与 `monitor_mode_wakelock`、亮屏或开发送页 ~2.5 s 自动无感恢复且不断 Wi-Fi」；内核同步开启 `passthru_ap_no_ps=0` 允许固件浅休眠并移除热路径调试日志。
 - **每次重启后要重装一次驱动**（约15秒）。应用没有开机自启，重启后需重新打开接收；重装会把随包吞吐参数一并带回来。
 - **证书指纹「相符也照常发」那一支还没在真实 iPhone 上走过。**「不符就拒」已用错误指纹的握手验过，能给出可读原因。
 

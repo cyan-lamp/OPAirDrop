@@ -378,6 +378,12 @@ final class Listener {
         return shared;
     }
 
+    /** 此刻是否有正在接待/传输中的入站连接。给 {@link AwdlPower} 与 {@link ReceiveService} 用。 */
+    static boolean busy() {
+        Listener cur = shared;
+        return cur != null && cur.serving.get() > 0;
+    }
+
     /** Detaches the page. The receiver keeps running; there is simply nobody to tell. */
     void unwatch() {
         watcher = null;
@@ -451,6 +457,25 @@ final class Listener {
         }
         if (listening && who != null) {
             announcer.retry(who);
+        }
+    }
+
+    /** 休眠 AWDL 时同步停掉 mDNS 与 BLE 广播（省电且避免旧 awdltun0 ifindex 悬空）。 */
+    void pauseAnnouncing() {
+        announcer.end();
+    }
+
+    /** AWDL 唤醒后重建了新 awdltun0（新 ifindex 与新链路本地 IPv6），强制重绑 mDNS 与 BLE 广播。 */
+    void rebindAnnouncing() {
+        boolean listening;
+        Identity who;
+        synchronized (lock) {
+            listening = !(worker == null || stopping);
+            who = identity;
+        }
+        if (listening && who != null) {
+            announcer.end();
+            announcer.begin(who);
         }
     }
 
@@ -687,11 +712,14 @@ final class Listener {
             return;
         }
         serving.incrementAndGet();
+        AwdlPower.evaluate(context);
         Thread thread = new Thread(() -> {
             try {
                 handle(peer);
             } finally {
-                serving.decrementAndGet();
+                if (serving.decrementAndGet() == 0) {
+                    ReceiveService.onTransferEnded(context);
+                }
             }
         }, "opairdrop-peer");
         thread.setDaemon(true);

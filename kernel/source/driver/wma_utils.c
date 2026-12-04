@@ -4815,6 +4815,11 @@ static bool passthru_ndi_no_up;
 module_param(passthru_ndi_no_up, bool, 0644);
 MODULE_PARM_DESC(passthru_ndi_no_up, "Diagnostic PAS/NDI/AP native host-only UP transition");
 
+static bool passthru_ap_no_ps = true;
+module_param(passthru_ap_no_ps, bool, 0644);
+MODULE_PARM_DESC(passthru_ap_no_ps,
+	"Disable AP vdev power collapse (0x43=0) on passthru AP vdev_up");
+
 static void opairshare_ap_vdev_set_param_raw(tp_wma_handle wma, uint8_t vdev_id,
 					     uint32_t param_id, uint32_t val)
 {
@@ -4874,12 +4879,14 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 		 * so broadcast AWDL PSF/MIF and mDNS frames never stall after 30s.
 		 */
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x86, 1);
-		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x43, 0);
+		if (READ_ONCE(passthru_ap_no_ps))
+			opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x43, 0);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x28, 65535);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x29, 65535);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x2a, 65535);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x31, 65535);
-		pr_info("OPAIRSHAREAPUP: vdev=%u disabled CABQ/PS/keepalive\n", vdev_id);
+		pr_info("OPAIRSHAREAPUP: vdev=%u disabled CABQ/keepalive no_ps=%u\n",
+			vdev_id, READ_ONCE(passthru_ap_no_ps));
 	}
 
 	return status;

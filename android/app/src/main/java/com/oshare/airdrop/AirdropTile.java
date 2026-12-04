@@ -99,7 +99,7 @@ public final class AirdropTile extends TileService {
         //   开着、在听、但链路不在  → 去功能页（这里不建链，见下面的注释）
         boolean wanted = ReceiveService.listening(this);
         if (wanted && ReceiveService.running()) {
-            if (!StackKeeper.linked()) {
+            if (!StackKeeper.linked() && !AwdlPower.sleeping() && !AwdlPower.waking()) {
                 // 开着，8770 在听，蓝牙也在喊——但没有 awdltun0 就没有一条 mDNS 广播发得出去，
                 // 对面手机上什么都不会出现。这里**不**偷偷 insmod：那要关二十五秒 Wi-Fi，
                 // 中途被打断还会把 Wi-Fi 弄丢（理由见 StackKeeper 的类注释）。所以把人送到
@@ -110,10 +110,8 @@ public final class AirdropTile extends TileService {
             ReceiveService.setManual(this, false);
             ReceiveService.apply(this);
         } else {
-            // 就是一个开关：打开就一直收，关掉就停。没有十分钟的窗口，也没有第二处设置——
-            // 一个开关只该有一个含义（见 2026-11-16 15:10 那条：别人的十分钟窗口正是"又收不到
-            // 了"的来源）。
-            ReceiveService.enable(this, 0);
+            // 默认开启 10 分钟（到期时若有活跃传输会顺延至传完再自动关闭），并同步唤醒 AWDL 链路。
+            ReceiveService.enable(this, ReceiveService.DEFAULT_WINDOW_MINUTES);
             askedAt = SystemClock.uptimeMillis();
             // 再敲一次门，用绑定而不是 startForegroundService：应用在后台时后者会被系统
             // 「接受但不执行」（真机上量到过 app=null、startForegroundCount=0），于是开关
@@ -220,29 +218,30 @@ public final class AirdropTile extends TileService {
         boolean wanted = ReceiveService.listening(this);
         boolean live = wanted && ReceiveService.running();
         boolean linked = StackKeeper.linked();
+        boolean waking = AwdlPower.waking();
+        boolean sleeping = AwdlPower.sleeping();
+        boolean effectiveLinked = linked || waking || sleeping;
         // 刚点过「开」的两秒里，服务还可能在那次异步绑定的路上。这一段不该被说成失败。
         boolean settling = SystemClock.uptimeMillis() - askedAt < 1_500;
         Log.i(TAG, "tile| wanted=" + wanted + " live=" + live + " linked=" + linked
-                + " settling=" + settling);
+                + " waking=" + waking + " sleeping=" + sleeping + " settling=" + settling);
 
-        if (wanted && !live) {
-            // 开关拨上去了，服务却没起来。这一格必须说这件事，而且点它有救：下一次点击会再
-            // 叫一次。**所以这里不能用 STATE_UNAVAILABLE**——那个状态在 AOSP 里就是「不可用」，
-            // {@code Tile.click()} 见到它直接 return，点击根本到不了 onClick。旧版正是这样：
-            // 说「点一下重试」，同时把这一格变成点不动的灰块，于是那句重试永远等不到人。
-            //
-            // 剩下的两种状态都可点，选灰的那个：ACTIVE 会是一盏假绿灯（服务没起来，却亮着）。
-            tile.setState(TileState.stateOf(wanted, live, linked));
-            tile.setSubtitle(TileState.subtitleOf(wanted, live, linked, settling, StackKeeper.note()));
-        } else if (live && !linked) {
-            // 在听，但没有 awdltun0：mDNS 没有网卡可发。「亮着 = 能被发现」在这台机器上曾经
-            // 是假的，所以这里不点绿灯；点它会去功能页，那里才有建链按钮。同样必须是可点的
-            // 状态——不可用的一格会把「点这里建链」也一起废掉。
-            tile.setState(TileState.stateOf(wanted, live, linked));
-            tile.setSubtitle(TileState.subtitleOf(wanted, live, linked, settling, StackKeeper.note()));
+        tile.setState(TileState.stateOf(wanted, live, effectiveLinked));
+        if (live && !linked && waking) {
+            tile.setSubtitle("正在唤醒链路…");
+        } else if (live && !linked && sleeping) {
+            tile.setSubtitle("省电休眠中");
+        } else if (live && linked) {
+            long left = ReceiveService.remaining(this);
+            if (left > 0) {
+                long mins = Math.max(1L, (left + 59_999L) / 60_000L);
+                tile.setSubtitle("剩余 " + mins + " 分钟");
+            } else {
+                tile.setSubtitle(null);
+            }
         } else {
-            tile.setState(TileState.stateOf(wanted, live, linked));
-            tile.setSubtitle(TileState.subtitleOf(wanted, live, linked, settling, StackKeeper.note()));
+            tile.setSubtitle(TileState.subtitleOf(wanted, live, effectiveLinked, settling,
+                    StackKeeper.note()));
         }
         Log.i(TAG, "tile| state=" + tile.getState());
         tile.setLabel(getString(R.string.tile_airdrop));
