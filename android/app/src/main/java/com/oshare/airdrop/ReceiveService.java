@@ -57,6 +57,9 @@ public final class ReceiveService extends Service {
     /** 这次「开」到什么时刻为止（毫秒时间戳）。0 表示一直开。 */
     private static final String UNTIL = "receive.until";
 
+    /** 控制中心与首页「接收文件」默认开启时长（10 分钟，仿 iOS 隔空投送；到期时若有传输则顺延至结束）。 */
+    static final long DEFAULT_WINDOW_MINUTES = 10L;
+
     /** 限时接收的收摊计时器。 */
     private static final android.os.Handler CLOSER =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -118,6 +121,26 @@ public final class ReceiveService extends Service {
         // 我们决定。见 armGuard。
         armGuard(context);
         apply(context);
+        AwdlPower.evaluate(context);
+    }
+
+    /**
+     * 入站连接全部结束时回调：若 10 分钟窗口已到期，立即干净关停接收并更新磁贴；
+     * 无论是否到期都重新裁决一次 AWDL 链路是否需要休眠（例如传输期间已经息屏）。
+     */
+    static void onTransferEnded(Context context) {
+        Context app = context.getApplicationContext();
+        if (manual(app)) {
+            long until = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                    .getLong(UNTIL, 0);
+            if (until > 0 && System.currentTimeMillis() >= until && !Listener.busy()) {
+                Log.i(TAG, "10 分钟接收到期且传输已结束，自动关闭接收");
+                setManual(app, false);
+                stop(app);
+                AirdropTile.refresh(app);
+            }
+        }
+        AwdlPower.evaluate(app);
     }
 
     /**
@@ -174,7 +197,11 @@ public final class ReceiveService extends Service {
         }
         long until = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .getLong(UNTIL, 0);
-        return until == 0 || System.currentTimeMillis() < until;
+        if (until == 0 || System.currentTimeMillis() < until) {
+            return true;
+        }
+        // 时间到期时若有活跃入站传输，绝不强行打断；等传输结束后由 onTransferEnded() 关闭。
+        return Listener.busy();
     }
 
     /** 把进程状态对齐到 {@link #listening}。幂等，可以在任何线程调用。 */
@@ -377,6 +404,7 @@ public final class ReceiveService extends Service {
         Listener.of(this).start();
         // STA 共存的会话因子：监听开（放在 up() 里保证 poke()/bindService 拉起时也通知）。
         RadioSession.setListening(this, true);
+        AwdlPower.evaluate(this);
         // 应用层到这里就齐了。内核层（模块、awdld、awdltun0）这里**不建**：建它要关二十五秒
         // Wi-Fi，只有功能页那个按钮该做这件事。看护者只负责在它不在时如实说，理由见 StackKeeper。
         StackKeeper.watch(this);
@@ -402,24 +430,35 @@ public final class ReceiveService extends Service {
             return START_NOT_STICKY;
         }
         up();
-        // 限时开着的，到点自己收摊：那个期限是我们自己的承诺，不该等某个观察者来兑现。
-        long left = remaining(this);
-        if (left != 0) {
-            CLOSER.removeCallbacksAndMessages(null);
-            CLOSER.postDelayed(() -> {
-                if (!listening(this)) {
-                    stop(this);
-                }
-            }, Math.max(1000, left));
-        }
-        // 不再叫互传的门：流体云是我们自己发的一条实时通知（LiveCard），系统负责画它，
-        // 谁的进程在不在都与它无关。
-        // sticky（2026-11-25 改）：接收开着的进程被系统杀掉（比如 ColorOS 从最近任务清理）
-        // 之后，系统自动把它拉起来——监听恢复、常驻通知回来。原来 NOT_STICKY 的理由是
-        // 「重启没有窗口、没有理由」，但那说的是任意进程死亡；凭据（receive.manual）就
-        // 是理由：开着接收被杀，就该在原地站起来。forceStop 场景由 KeepAlive 的
-        // system_server 钩子拦，两道防线各管各的。
+        // 限时开着的，到点自己收摊：若有活跃传输则延后到传输结束后再关。
+        scheduleCloser(this);
         return START_STICKY;
+    }
+
+    private static void scheduleCloser(Context context) {
+        Context app = context.getApplicationContext();
+        long left = remaining(app);
+        CLOSER.removeCallbacksAndMessages(null);
+        if (left == 0) {
+            return;
+        }
+        CLOSER.postDelayed(() -> {
+            if (!manual(app)) {
+                return;
+            }
+            if (Listener.busy()) {
+                Log.i(TAG, "10 分钟接收到期，当前仍有活跃传输，顺延至传输完成后关闭");
+                CLOSER.postDelayed(() -> onTransferEnded(app), 3_000L);
+                return;
+            }
+            if (!listening(app)) {
+                Log.i(TAG, "10 分钟接收已到期，自动关闭接收");
+                setManual(app, false);
+                stop(app);
+                AirdropTile.refresh(app);
+                AwdlPower.evaluate(app);
+            }
+        }, Math.max(1000L, left));
     }
 
     @Override
@@ -429,6 +468,7 @@ public final class ReceiveService extends Service {
         running = false;
         // STA 共存的会话因子：监听关。若发送页也不在，RadioSession 会恢复 AP 关联。
         RadioSession.setListening(this, false);
+        AwdlPower.evaluate(this);
         // 顺序是有讲究的：先叫看护者停手，再关广播，最后把这个进程的前台身份收掉。
         //
         // unwatch 只置一个标志（理由见 StackKeeper#unwatch）：它那条线程除了枚举网卡什么都不做，
@@ -508,7 +548,7 @@ public final class ReceiveService extends Service {
         return new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("正在接收")
-                .setContentText(line())
+                .setContentText(line(context))
                 .setContentIntent(open(context))
                 .setOngoing(true)
                 .build();
@@ -550,8 +590,22 @@ public final class ReceiveService extends Service {
      * {@link StackKeeper#note()} 不空的时候它顶掉这一整句——那是唯一能解释「开着却看不见」
      * 的地方，而这条路径上应用根本没打开，通知栏就是唯一的屏幕。
      */
-    private static String line() {
+    private static String line(Context context) {
+        if (AwdlPower.sleeping()) {
+            return "息屏省电休眠中 · 亮屏自动秒恢复";
+        }
+        if (AwdlPower.waking()) {
+            return "正在唤醒 AWDL 链路…";
+        }
         String trouble = StackKeeper.note();
-        return trouble.isEmpty() ? "正在监听 " + Listener.PORT + " · 附近设备可发现" : trouble;
+        if (!trouble.isEmpty()) {
+            return trouble;
+        }
+        long left = remaining(context);
+        if (left > 0) {
+            long mins = Math.max(1L, (left + 59_999L) / 60_000L);
+            return "正在监听 " + Listener.PORT + " · 剩余约 " + mins + " 分钟";
+        }
+        return "正在监听 " + Listener.PORT + " · 附近设备可发现";
     }
 }

@@ -115,7 +115,7 @@ final class HomePage {
                 ReceiveService.apply(host);
                 chrome.say("接收文件已关闭");
             } else {
-                ReceiveService.enable(host, 0);
+                ReceiveService.enable(host, ReceiveService.DEFAULT_WINDOW_MINUTES);
                 // 先起接收端、再要权限：这两件事的顺序决定了人看到什么。反过来问，人可能
                 // 在权限框上犹豫一会儿，而这段时间里开关还是关的——他刚点的那个动作像是没
                 // 生效。接收端先跑起来，权限框只回答「看不看得见」，不决定「收不收」。
@@ -125,7 +125,7 @@ final class HomePage {
                 // 一条，这个开关都是假的。
                 Notices.ensure(host);
                 String gap = Notices.gap(host);
-                chrome.say(gap == null ? "接收文件已开启" : "接收已开启，但" + gap);
+                chrome.say(gap == null ? "接收文件已开启（10 分钟自动关闭）" : "接收已开启，但" + gap);
             }
             // 就地刷新胶囊与副标题（这一页此刻不重建），磁贴下次展开会自己按新凭据重画。
             // 权限那条要在拨完之后重新算：`ensure` 只是把框弹出去，答案不会立刻回来。

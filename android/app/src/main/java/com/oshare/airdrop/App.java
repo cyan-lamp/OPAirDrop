@@ -38,6 +38,8 @@ public final class App extends Application {
         // 「iPhone 一点接收，流体云通知自己就关了」查到最后就是它：ColorOS 在应用离开前台的
         // 同一毫秒关掉了 8770 上那条 socket。有这一行，下次不必再靠抓包才能看见。
         Log.i(TAG, "background running: " + (Notices.awake(this) ? "allowed" : "restricted"));
+        // 安装屏幕亮灭与按需休眠状态机，保证息屏无传输时释放内核唤醒锁。
+        AwdlPower.install(this);
         // 不传页面：这里没有页面，也不该碰任何一个页面正在用的观察者。
         ReceiveService.follow(this);
         // 连 LSPosed 框架的服务（异步绑定）：首页环境板块的「LSPosed 框架」行读它的

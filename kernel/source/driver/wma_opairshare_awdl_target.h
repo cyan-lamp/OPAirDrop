@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Create runs in the ordered bridge worker; stop drains it before delete. */
 #include <linux/etherdevice.h>
+#include <cdp_txrx_ctrl.h>
 
 static inline bool opairshare_pas_fwtype_ok(uint32_t type)
 {
@@ -14,6 +15,11 @@ module_param(passthru_awdl_target_mac, charp, 0444);
 /* Diagnostic: override the target peer type created by opairshare_target_ensure().
  * -1 = keep WMI_PEER_TYPE_NAN_DATA (current behaviour).
  */
+static unsigned int passthru_tx_encap;
+module_param(passthru_tx_encap, uint, 0644);
+MODULE_PARM_DESC(passthru_tx_encap,
+	"TX encap type for passthru target vdev (0=RAW default, 1=NATIVE_WIFI, 2=ETHERNET)");
+
 static int passthru_awdl_target_peer_type = -1;
 module_param(passthru_awdl_target_peer_type, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_target_peer_type,
@@ -439,10 +445,21 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 			id, htt_cmn_pkt_type_raw, status);
 		if (QDF_IS_STATUS_ERROR(status))
 			return -EIO;
-		status = wma_vdev_set_param(wma->wmi_handle, id,
-			wmi_vdev_param_tx_encap_type, htt_cmn_pkt_type_raw);
-		pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u\n",
-			id, htt_cmn_pkt_type_raw, status);
+		{
+			uint32_t tx_encap = READ_ONCE(passthru_tx_encap);
+			cdp_config_param_type cdp_val = {0};
+			QDF_STATUS dp_st;
+
+			if (tx_encap > htt_cmn_pkt_type_ethernet)
+				tx_encap = htt_cmn_pkt_type_raw;
+			status = wma_vdev_set_param(wma->wmi_handle, id,
+				wmi_vdev_param_tx_encap_type, tx_encap);
+			cdp_val.cdp_vdev_param_tx_encap = tx_encap;
+			dp_st = cdp_txrx_set_vdev_param(soc, id,
+				CDP_TX_ENCAP_TYPE, cdp_val);
+			pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u dp_status=%u\n",
+				id, tx_encap, status, dp_st);
+		}
 	}
 	status = wma_create_peer(wma, t->mac, NULL,
 				 (READ_ONCE(passthru_awdl_target_peer_type) < 0 ?
@@ -535,7 +552,7 @@ static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id, struct opairsha
 
 static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_param *kp)
 {
-	unsigned int slot = 0;
+	unsigned int slot = 0, tid = 0;
 	unsigned long flags;
 	u8 id, mac[ETH_ALEN];
 	bool ok = false;
@@ -544,7 +561,8 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 	QDF_STATUS st;
 
 	(void)kp;
-	if (kstrtouint(val, 0, &slot) || slot >= OPAIRSHARE_TARGET_SLOTS)
+	if (sscanf(val, "%u:%u", &slot, &tid) < 1 ||
+	    slot >= OPAIRSHARE_TARGET_SLOTS || tid > 7)
 		return -EINVAL;
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!wma || !wma->wmi_handle)
@@ -562,11 +580,11 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 	if (!ok)
 		return -ENOENT;
 	addba.vdev_id = id;
-	addba.tidno = 0;
+	addba.tidno = tid;
 	addba.buffersize = 64;
 	st = wmi_unified_addba_send_cmd_send(wma->wmi_handle, mac, &addba);
-	pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=0 buf=64 status=%u\n",
-		id, slot, mac, st);
+	pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=%u buf=64 status=%u\n",
+		id, slot, mac, tid, st);
 	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
 }
 

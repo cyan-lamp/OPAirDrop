@@ -169,12 +169,10 @@ public final class DriverSetup {
                         "解包失败：" + e.getMessage());
             }
             Result result = run("boot " + quote(name), context);
-            // A run that is still going is not a run that finished. Clearing the flag here would
-            // let the next tile tap start a second `boot` on a driver swap that is half done,
-            // which is the one interleaving that leaves the phone without a Wi-Fi driver. The
-            // flag stays up until a later `boot` finds the swap finished and takes the
-            // idempotent path -- that call answers, and clears it.
             answered = result.code() != STILL_RUNNING;
+            if (result.code() == 0) {
+                AwdlPower.onBooted();
+            }
             return result;
         } finally {
             if (answered) {
@@ -219,8 +217,23 @@ public final class DriverSetup {
      * to go green without a link). Skipping the check also means a stale payload cannot make
      * turning listening on slow; the next {@code boot} is what refreshes it.
      */
+    /** Alias for {@link #running()} used by {@link AwdlPower} to avoid overlapping boot. */
+    static boolean busy() {
+        return running();
+    }
+
     public static Result watch(Context context) {
         return exec("exec sh " + PAYLOAD + "/awdl-stack.sh watch", context);
+    }
+
+    /** Lightweight suspend: tears down wonder0/opairsharerx0/awdld to release wakelocks. */
+    static Result sleep(Context context) {
+        return exec("exec sh " + PAYLOAD + "/awdl-stack.sh sleep", context);
+    }
+
+    /** Lightweight resume: brings wonder0/opairsharerx0/awdld back in ~1 s without rmmod. */
+    static Result wake(Context context) {
+        return exec("exec sh " + PAYLOAD + "/awdl-stack.sh wake", context);
     }
 
     /**

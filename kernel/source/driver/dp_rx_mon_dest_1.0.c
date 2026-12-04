@@ -642,9 +642,6 @@ dp_rx_mon_check_n_drop_mpdu(struct dp_pdev *pdev, uint32_t mac_id,
 	if (QDF_IS_STATUS_ERROR(status))
 		return QDF_STATUS_E_INVAL;
 
-	pr_err_ratelimited("OPAIRSHARERX: mon-dst mpdu mac=%u band=%u src=%u\n",
-			   mac_id, mon_mac->mon_chan_band, src_link_id);
-
 	if (mon_mac->mon_chan_band == REG_BAND_UNKNOWN) {
 #ifdef DRIVER_PASSTHRU_MODE
 		/* On single-RXDMA-DST targets (Peach v2 DBS), do not drop

@@ -139,6 +139,14 @@ final class StackKeeper {
         wanted = false;
     }
 
+    /** 唤醒线程立即重查一次隧道（例如 {@link AwdlPower#wake} 刚完成后）。 */
+    static void nudge() {
+        Thread cur = worker;
+        if (cur != null) {
+            cur.interrupt();
+        }
+    }
+
     /** 看护本体：看链路，链路在就让广播再起一次，不在就如实说。 */
     private static void loop(Context context) {
         try {
@@ -161,6 +169,12 @@ final class StackKeeper {
                     // 链路在而广播没在，是另一条独立的失败（换网卡、守护进程重启换了 ifindex、
                     // 上次启动时链路还没建好就放弃了）。这一句幂等，起来之后什么都不做。
                     Listener.of(context).retryAnnouncing();
+                } else if (AwdlPower.sleeping() || AwdlPower.waking()) {
+                    // 链路是按省电策略主动休眠或正在秒级唤醒中，不误报「未建立，请去功能页建链」。
+                    if (before || !note.isEmpty()) {
+                        note = "";
+                        push(context);
+                    }
                 } else if (before || note.isEmpty()) {
                     // 只写一次。这句话要去通知栏，不是去日志，而它每八秒重复一次会让那条
                     // 常驻通知一直重绘。
@@ -173,12 +187,11 @@ final class StackKeeper {
                 }
                 try {
                     // 链路不在的时候问得勤一些，理由见 {@link #ABSENT_TICK_MS}：那一段是人正
-                    // 等着的一段，而这里问一次只是一次网卡枚举。
-                    Thread.sleep(linked ? TICK_MS : ABSENT_TICK_MS);
-                } catch (InterruptedException stop) {
-                    // 没人该中断这条线程（见 unwatch），真被中断了也只是提前看一眼 wanted。
-                    Thread.currentThread().interrupt();
-                    break;
+                    // 等着的一段，而这里问一次只是一次网卡枚举。正在唤醒时 500 ms 一拍更快补广播。
+                    long pause = AwdlPower.waking() ? 500L : (linked ? TICK_MS : ABSENT_TICK_MS);
+                    Thread.sleep(pause);
+                } catch (InterruptedException wake) {
+                    // nudge() 用于唤醒立刻重查，不是退出信号；清掉中断位继续看 wanted。
                 }
             }
         } finally {

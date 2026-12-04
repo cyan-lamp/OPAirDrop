@@ -25,21 +25,25 @@ final class SendSession {
     /** 发送页到了人眼前。 */
     static void opened() {
         open = true;
+        AwdlPower.evaluate();
     }
 
     /** 发送页离开了。传输还没完的时候不能连带把它也清掉。 */
     static void closed() {
         open = false;
+        AwdlPower.evaluate();
     }
 
     /** 一个传输开始了。 */
     static void began() {
         busy = true;
+        AwdlPower.evaluate();
     }
 
     /** 一个传输结束了，无论成败。 */
     static void ended() {
         busy = false;
+        AwdlPower.evaluate();
     }
 
     static boolean active() {
