@@ -448,6 +448,7 @@ uint32_t dp_rx_process_be(struct dp_intr *int_ctx,
 	uint8_t link_id = 0;
 	uint16_t buf_size;
 	uint8_t is_ctrl_refill = 0;
+	uint8_t scatter_ext = 0;
 
 	DP_HIST_INIT();
 
@@ -476,6 +477,7 @@ more_data:
 	txrx_peer = NULL;
 	vdev = NULL;
 	num_rx_bufs_reaped = 0;
+	scatter_ext = 0;
 	ebuf_head = NULL;
 	ebuf_tail = NULL;
 	ring_near_full = 0;
@@ -621,6 +623,15 @@ more_data:
 			 * the new MPDU
 			 */
 			if (is_prev_msdu_last) {
+				uint32_t sg_len = QDF_NBUF_CB_RX_PKT_LEN(rx_desc->nbuf);
+				uint32_t payload_cap = buf_size > soc->rx_pkt_tlv_size ?
+					(buf_size - soc->rx_pkt_tlv_size) : 1;
+				uint32_t bufs_needed = sg_len ?
+					(sg_len / payload_cap + 1) : 2;
+
+				if (bufs_needed < 2)
+					bufs_needed = 2;
+
 				/* Get number of entries available in HW ring */
 				num_entries_avail =
 				hal_srng_dst_num_valid(hal_soc,
@@ -629,12 +640,12 @@ more_data:
 				/* For new MPDU check if we can read complete
 				 * MPDU by comparing the number of buffers
 				 * available and number of buffers needed to
-				 * reap this MPDU
+				 * reap this MPDU. RAW A-MSDU heads can carry
+				 * len == 0 (total length on tail), so never
+				 * estimate 1 buffer when cont=1.
 				 */
-				if ((QDF_NBUF_CB_RX_PKT_LEN(rx_desc->nbuf) /
-				     (buf_size -
-				      soc->rx_pkt_tlv_size) + 1) >
-				    num_pending) {
+				if (bufs_needed > num_pending ||
+				    bufs_needed > num_entries_avail + 1) {
 					DP_STATS_INC(soc,
 						     rx.msdu_scatter_wait_break,
 						     1);
@@ -651,6 +662,12 @@ more_data:
 					break;
 				}
 				is_prev_msdu_last = false;
+			}
+			if (num_pending <= 1 && scatter_ext < 12 &&
+			    hal_srng_dst_num_valid(hal_soc, hal_ring_hdl, 1) > 0) {
+				dp_srng_dst_inv_cached_descs(soc, hal_ring_hdl, 1);
+				num_pending++;
+				scatter_ext++;
 			}
 		} else if (qdf_unlikely(!dp_rx_war_peek_msdu_done(soc,
 								  rx_desc))) {
@@ -699,7 +716,8 @@ more_data:
 
 refill_opt_dp_ctrl:
 		dp_rx_nbuf_unmap(soc, rx_desc, reo_ring_num);
-		quota -= 1;
+		if (quota)
+			quota -= 1;
 		num_pending -= 1;
 
 		if (dp_rx_add_to_ipa_desc_free_list(soc, rx_desc,

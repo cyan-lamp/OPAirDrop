@@ -13,7 +13,7 @@
   },
   "kernel/driver/dp_be_rx.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_rx.c",
-    "sha256": "b1cbac111c2dfcc113b15e32108074460e7069b7f3d91ca4c52445caaf8c206a"
+    "sha256": "7b16d30e4d2c3462c045e1503fe9cb3bd3f553f52614fe5fa7c9d964b760c53c"
   },
   "kernel/driver/dp_mon_filter.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c",

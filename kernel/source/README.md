@@ -24,7 +24,12 @@
 bash tools/kernel/sync-source.sh              # 拉取官方基线（钉死三个 commit）
 bash tools/kernel/apply-source.sh             # 先补丁、后覆盖层
 bash tools/kernel/apply-source.sh --check     # 在临时副本上真跑一遍，真实树不动
+bash tools/kernel/build-wlan-baseline.sh      # Bazel 构建 qca_cld3_peach_v2.ko
 ```
+
+构建完成后须用工具链内真实可执行文件 `prebuilts/clang/host/linux-x86/clang-r*/bin/llvm-strip --strip-debug` 剥离调试段（避开可能悬空的 `llvm-binutils-stable/llvm-strip` 软链），再用 `gzip -9 -n` 打包至 `kernel/qca_cld3_peach_v2.ko.gz`、更新 `kernel/PAYLOAD.sha256` 并过 `bash tools/verify-payload.sh`（完整步骤见 [上级 README.md](../README.md)）。
+
+修改 `driver/` 内任意文件后，须同步更新 `source-map.json` 中对应条目的 `sha256`，并跑一遍 `verify-reproduce.sh` + `check-map.py`。
 
 顺序不可颠倒：补丁的上下文行是上游原文，覆盖层是最终全文；顺序相反时 `0005`/`0006`/`0007` 必然 `patch does not apply`。
 `apply-source.sh` 另处理三件易踩的事：`kernel_platform/vendor` 是软链，从 `kernel_platform` 根打 vendor 补丁会**静默失效**（退出 0、文件未改）；`0001` 的 hunk 已包含在 `0003` 中（检测到 `0003` 即自动跳过 `0001`）；`0004` 的补丁根是 `kernel_platform/msm-kernel` 而非树根。

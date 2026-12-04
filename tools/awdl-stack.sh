@@ -2257,7 +2257,17 @@ cmd_exclusive() {
 # Narrow stays the resting state on purpose: 2x2 at MCS9 with a VHT80 descriptor
 # on a 20 MHz tap is a shape the far end has to be able to decode, and there is
 # no reason to ask for it while nothing is being sent.
-RATE_WIDE=${RATE_WIDE:-'2 2 1 2 9'}
+# Transfer-phase fixed TX rate.
+#
+# 2026-12-04: On true 11BE_EHT80 (width 80 MHz), `2 2 1 2 9` (VHT80 2SS MCS9)
+# caused a 6-second total blackout every time `ratewatch` switched wide against
+# the newer Wi-Fi 6E/7 iPhone (`ver=0x93`, 5-slot map), dropping throughput
+# from 3.31 MB/s bursts to 408 B/s until `ratewatch` timed out back to narrow
+# 6 s later. Keeping TX on HT20 2SS MCS7 (`1 0 1 2 7`, 144 Mbps -- matching
+# `passthru_awdl_phy=2 / nss=2 / mcs=7`) eliminates the 6 s blackout while
+# preserving full 80 MHz EHT80 RX (0.0% MAC retry) and 2x2 outbound TX.
+# Still overridable via `$STATE/rate-wide` for A/B experiments.
+RATE_WIDE=${RATE_WIDE:-'1 0 1 2 7'}
 if [ -f "$STATE/rate-wide" ]; then
     _rw=$(tr -s ' \t' ' ' < "$STATE/rate-wide" 2>/dev/null | sed 's/^ //; s/ $//') || true
     [ -n "$_rw" ] && RATE_WIDE=$_rw
