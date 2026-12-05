@@ -974,6 +974,10 @@ tune_tcp() {
                 printf '0' > /sys/module/tcp_cubic/parameters/hystart 2>/dev/null || true
                 printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
                 printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
+                # AWDL is a 1-hop link-local tunnel (fixed MTU 1458). ColorOS 17 defaults
+                # tcp_mtu_probing=1 + tcp_min_snd_mss=48, which mistakes brief RF/slot-8
+                # RTOs for an ICMP blackhole and collapses MSS 1386 -> 689 -> 170 -> 48 B!
+                printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
             fi
             ;;
         *)
@@ -2306,6 +2310,21 @@ cmd_ratewatch() {
     last=''
     say "RATEWATCH_START cur=$cur wide='$RATE_WIDE' narrow='$RATE_NARROW' busy=$RATE_BUSY_BYTES"
     while [ -e "$PCI/$AWDL_IF" ] || [ -e "$STATE/stack-boot" ]; do
+        # When hardware Smart RC is unlocked (passthru_awdl_auto_rate=Y), push
+        # chwidth=80/nss=2/sgi=1/fixed_rate=0xff once and let WCN7851 firmware
+        # adapt MCS per-PPDU in <1 ms instead of flapping WIDE <-> NARROW.
+        auto=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_auto_rate 2>/dev/null) || auto=N
+        if [ "$auto" = Y ] || [ "$auto" = 1 ]; then
+            if [ "$cur" != auto ]; then
+                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1 || true
+                rc=$?
+                if [ "$rc" = 0 ]; then cur=auto; quiet=0; fi
+                printf '%s AUTO_RATE_ON rc=%s\n' "$(date +%s)" "$rc" >> "$log"
+            fi
+            sleep 2
+            continue
+        fi
+        if [ "$cur" = auto ]; then cur=wide; quiet=0; fi
         map=$(grep -o 'peer_map=[0-9,]*' "$STATE/awdld.log" 2>/dev/null | tail -1 | cut -d= -f2) || true
         n=$(printf '%s\n' "$map" | tr ',' '\n' | grep -c '^149$') || true
         moved=0

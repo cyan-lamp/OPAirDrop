@@ -49,6 +49,7 @@ static bool passthru_awdl_target_assoc = true;
 module_param(passthru_awdl_target_assoc, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_target_assoc,
 	"Send WMI_PEER_ASSOC_CMDID + custom A-MPDU size when creating remote NDI AWDL peers");
+extern bool passthru_awdl_auto_rate;
 static bool passthru_awdl_fw_addba;
 module_param(passthru_awdl_fw_addba, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_fw_addba,
@@ -400,6 +401,22 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	WRITE_ONCE(t->associated, QDF_IS_STATUS_SUCCESS(status));
 	pr_info("OPAIRSHARETARGETASSOC: vdev=%u mac=%pM status=%u\n",
 		id, t->mac, status);
+
+	if (READ_ONCE(passthru_awdl_auto_rate) && QDF_IS_STATUS_SUCCESS(status)) {
+		QDF_STATUS r_st;
+
+		wma_vdev_set_param(wma->wmi_handle, id,
+				   wmi_vdev_param_chwidth, 2);
+		wma_vdev_set_param(wma->wmi_handle, id,
+				   wmi_vdev_param_nss, 2);
+		wma_vdev_set_param(wma->wmi_handle, id,
+				   wmi_vdev_param_sgi, 1);
+		r_st = wma_vdev_set_param(wma->wmi_handle, id,
+					  wmi_vdev_param_fixed_rate,
+					  WMI_FIXED_RATE_NONE);
+		pr_info("OPAIRSHAREAUTORATE: vdev=%u mac=%pM chwidth=2 nss=2 sgi=1 fixed_rate=0xff status=%u\n",
+			id, t->mac, r_st);
+	}
 
 	if (READ_ONCE(passthru_awdl_fw_addba) && QDF_IS_STATUS_SUCCESS(status)) {
 		struct addba_send_params addba = {
