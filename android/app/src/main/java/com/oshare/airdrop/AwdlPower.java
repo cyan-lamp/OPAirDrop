@@ -86,10 +86,12 @@ final class AwdlPower {
                     if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                         screenOn = false;
                         Log.i(TAG, "power| screen OFF");
+                        ReceiveService.onScreenStateChanged(app, false);
                     } else if (Intent.ACTION_SCREEN_ON.equals(action)
                             || Intent.ACTION_USER_PRESENT.equals(action)) {
                         screenOn = true;
                         Log.i(TAG, "power| screen ON (" + action + ")");
+                        ReceiveService.onScreenStateChanged(app, true);
                     }
                     evaluate(app);
                 }
