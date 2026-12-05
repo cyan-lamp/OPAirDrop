@@ -29,12 +29,9 @@ def stackScript = new File(repoRoot, 'tools/awdl-stack.sh')
 // reason.
 def jniDir = layout.buildDirectory.dir('rustJniLibs')
 
-// Release signing. The key lives outside the tree (`D:/Downloads/project/keys` on the machine
-// this was set up on) and its password sits in `keystore.properties` beside this project,
-// which is not committed: a key in the repository has to be rotated the moment anyone clones
-// it. Missing either one does not fail the build — `assembleRelease` then produces an
-// unsigned APK, which is something you can inspect, rather than stopping the build for a
-// file that exists on exactly one machine.
+// Release signing. The keystore lives outside the repository and its credentials sit in
+// `keystore.properties` beside this project (git-ignored). Missing either one does not fail
+// the build — `assembleRelease` then produces an unsigned APK.
 def signingProperties = new Properties()
 def signingPropertiesFile = rootProject.file('keystore.properties')
 if (signingPropertiesFile.isFile()) {
@@ -129,9 +126,10 @@ android {
             }
         }
         release {
-            // 交付版开 R8 混淆与裁剪。JNI 入口靠 @Keep 保住（Native/Rust 名字是
-            // 跨语言契约），其余类可自由改名。
+            // 交付版开 R8 混淆、资源压缩与代码裁剪。JNI 入口与 LSPosed 模块入口靠 proguard-rules.pro 保住，
+            // 其余类与成员统一混淆重打包。
             minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
                     'proguard-rules.pro'
             if (signingPropertiesFile.isFile()) {

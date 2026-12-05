@@ -22,10 +22,11 @@
    - `SendActivity.java` 新增 `liveSendAddress`（抗 60 s mDNS 实例名轮换）与 `liveSendSnapshot` 保底锁（参考 `nekodrop` 的 `if (gone.Busy) break`），实机确认全程不闪烁消失。
 4. **Wi-Fi 关闭态秒唤醒**：`tools/awdl-stack.sh` 的 `link_up()` 仅在 `wifi_on=1 && wlan0=up` 时等待 STA（上限 2 s），消除 17 秒冷唤醒延迟。
 
-## 三、速率档位策略（VHT80 vs HE80 / EHT80）
+## 三、速率档位策略（硬件原生 Smart RC 自适应）
 
-- **现役传输宽档固定为 VHT80 2SS MCS9（`state/rate-wide = 2 2 1 2 9`）**：对 Wi-Fi 5（如 iPhone XS Max）与 Wi-Fi 6/6E/7 iPhone 全兼容。实测强行下发 HE80 MCS11（`3 2 1 2 11`）对 Wi-Fi 5 对端会导致双向吞吐骤降。
-- **保持干净两阶段切换，不做自适应多档降速**：发现期窄档 `1 0 1 1 7`（HT20 1SS MCS7），传输期宽档 `2 2 1 2 9`（VHT80 2SS MCS9）。
+- **已解锁 WCN7851 硬件原生自适应速率（`passthru_awdl_auto_rate=Y` / `WMI_FIXED_RATE_NONE=0xff`）**：此前通过 `wonder-ven rate` 锁死固定 MCS9 会关闭固件速率控制，在同频干扰环境下撞满 20 次重传导致收发双卡；驱动放开 `0xff` 后，固件基于 `WMI_PEER_ASSOC` 能力表按帧毫秒级在 VHT80 2SS MCS5–MCS9 间自主调节，同时禁用 ColorOS 17 默认 `tcp_mtu_probing=1`（防止 RTO 触发 PLPMTUD 将 MSS 压至 48 B）。
+- **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate` 确保 iPhone 发现槽稳定解码 mDNS 组播，传输开始后由 `ratewatch` 切至 80 MHz 2SS + `auto_rate`。
+- **多设备并发锚点对齐**：`awdld` 在检测到与某一对端持续收发单播数据时，自动将时隙调度锚点切换至该对端，避免多台 Apple 设备同时在线时锚点错位引发高重传。
 - **未来 HE80 / EHT80 TX 升级前提**：必须先解析对端 AWDL presence 帧中的能力 TLV，仅对确认支持 HE/EHT 的对端动态启用更高档位，绝不能写死覆盖 Wi-Fi 5 对端。
 
 ## 四、硬件 A-MPDU TX（冲击 40+ MB/s）的瓶颈与攻关路线
@@ -47,8 +48,8 @@
    - 空口帧虽获 L2 ACK，但 AP 模式 TCL 硬件封装会改写 `FromDS=1`，破坏苹果 AWDL 要求的 `ToDS=0, FromDS=0` 帧头，导致 iPhone 在 AWDL 层全部丢弃。
 3. **结论**：在商用 `peach/amss20.bin` 上，现役 **AP RAW 8-subframe A-MSDU（2.4G DBS 实测 21.54 MB/s）** 已是 RAW 路径的硬件天花板；理论上仅剩的未证伪缝隙为 **NDI vdev（天然 `ToDS=0, FromDS=0`）+ `NATIVE_WIFI`**，留待后续专项评估。
 
-## 五、近期路线图
+## 五、后续路线图
 
 1. **5 GHz 路由器多频段共存实测**：实测非 DFS MCC（ch 36–48 / ch 153–165）与 DFS（ch 52–144）双向吞吐；若固件拒绝 DFS MCC，在 `RadioSession.java` 补充 DFS-only 独占回退。
-2. **WCN7851 硬件 A-MPDU TX 绕行探索**：按需 ADDBA/DELBA 状态机 + `NATIVE_WIFI` / `host_seq=N` 实测。
-3. **实况照片（Live Photo）收尾**（暂挂，待传输侧稳定后恢复）：收尾 iPhone #1 `16 kHz` 音频边角与接收侧微信 `ftyp` 兼容，并清理 `/sdcard/Download/test_*.jpg`。
+2. **NDI vdev + `NATIVE_WIFI` 硬件 A-MPDU 评估**：验证 NDI 天然 `ToDS=0, FromDS=0` 帧头下是否可在商用固件上解锁硬件 TX A-MPDU。
+3. **老款 iOS 实况低采样率音轨兼容**：针对 16 kHz 单声道 AAC 在老机型上的兼容边角，按需引入轻量音频升采样至 44.1 kHz AAC-LC（视频轨保持无损直通）。

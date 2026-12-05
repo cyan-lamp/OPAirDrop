@@ -1,5 +1,8 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.ui.Chrome;
+import com.oshare.airdrop.ui.Scheme;
+
 import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
@@ -86,14 +89,14 @@ import java.util.List;
  */
 public final class LicenseActivity extends Activity {
     /** 这份文档是哪个 raw。值只要在这个类里唯一即可，不是资源 id。 */
-    static final String EXTRA_DOC = "doc";
+    public static final String EXTRA_DOC = "doc";
     /** 文档的标题，由调用方给。 */
-    static final String EXTRA_LABEL = "label";
+    public static final String EXTRA_LABEL = "label";
 
     /** 本项目自己声明的许可：仓库根的 {@code LICENSE}，GPL-2.0。 */
-    static final int GPL = 1;
+    public static final int GPL = 1;
     /** 随包分发的第三方 crate 许可清单，由 {@code cargo metadata} 生成。 */
-    static final int CRATES = 2;
+    public static final int CRATES = 2;
 
     /**
      * 缩进到这个宽度以上的行，是居中的章名而不是正文。

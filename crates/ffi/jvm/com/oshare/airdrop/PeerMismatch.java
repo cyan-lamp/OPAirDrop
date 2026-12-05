@@ -39,7 +39,7 @@ import java.security.cert.CertificateException;
  * stop is the cheaper attack: answering the query with a hash of the real phone and then
  * completing the TLS handshake with a certificate of your own.
  */
-final class PeerMismatch extends IOException {
+public final class PeerMismatch extends IOException {
     private static final long serialVersionUID = 1L;
 
     /** How much of each hash goes into the sentence. Enough to tell two apart, short enough
@@ -56,7 +56,7 @@ final class PeerMismatch extends IOException {
      * <p>Walks the chain rather than checking the top: the {@link Pin} is always at least two
      * levels down by the time a caller sees it.
      */
-    static PeerMismatch of(Throwable failure) {
+    public static PeerMismatch of(Throwable failure) {
         Throwable at = failure;
         // A hand-written cap rather than a "seen" set: cause chains are short, and a chain that
         // loops is a bug in someone else's exception, not something to grow a HashSet for.

@@ -1,5 +1,7 @@
 package com.oshare.airdrop.live;
 
+import com.oshare.airdrop.App;
+
 import com.oshare.airdrop.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -61,7 +63,7 @@ public final class MotionPhoto {
         public final int width;
         public final int height;
 
-        Motion(byte[] data, int durationMs, int width, int height) {
+        public Motion(byte[] data, int durationMs, int width, int height) {
             this.data = data;
             this.durationMs = durationMs;
             this.width = width;
@@ -423,7 +425,7 @@ public final class MotionPhoto {
      * <p>只在 compatible_brands 里**已经**含 `isom` 时才改——否则就是拿一个 qt 容器
      * 硬贴 MP4 招牌，那属于伪装，应该走重封装（{@link #remuxBytes}）。
      */
-    static byte[] withIsomBrand(byte[] video) {
+    public static byte[] withIsomBrand(byte[] video) {
         if (video == null || video.length < 16) return video;
         if (video[4] != 'f' || video[5] != 't' || video[6] != 'y' || video[7] != 'p') return video;
         int oldSize = ((video[0] & 0xFF) << 24) | ((video[1] & 0xFF) << 16)
@@ -555,7 +557,7 @@ public final class MotionPhoto {
      * Android {@code MediaExtractor} 会直接报 {@code Failed to instantiate extractor}。
      * 检测到缺 ftyp 时在文件头补标准 20 字节 {@code ftyp(qt  )} 并平移 moov 内 stco/co64。
      */
-    static byte[] ensureFtyp(byte[] video) {
+    public static byte[] ensureFtyp(byte[] video) {
         if (video == null || video.length < 12) return video;
         if (video[4] == 'f' && video[5] == 't' && video[6] == 'y' && video[7] == 'p') {
             return video;
@@ -790,7 +792,7 @@ public final class MotionPhoto {
      * <p>方向也在这里读：iPhone 后置实况的旋转**只写在 tkhd 矩阵里**，界面上那个
      * 「顺时针 90°」不是元数据以外的东西。
      */
-    static int[] videoTkhd(byte[] v) {
+    public static int[] videoTkhd(byte[] v) {
         int moovAt = -1;
         int moovEnd = -1;
         for (int i = 0; i + 8 <= v.length; ) {
@@ -852,7 +854,7 @@ public final class MotionPhoto {
     }
 
     /** 视频轨的旋转角度（0/90/180/270）。读不到就当 0——没方向总比转错好。 */
-    static int rotationOf(byte[] video) {
+    public static int rotationOf(byte[] video) {
         int[] tkhd = videoTkhd(video);
         return tkhd == null ? 0 : tkhd[0];
     }
@@ -863,7 +865,7 @@ public final class MotionPhoto {
      * <p>16.16 定点，只比量级与符号，不乘 3×3（乘 w=1073741824 会让 long 溢出，
      * 结果正负不可信——同一处坑在 {@code MirrorCover} 里踩过）。
      */
-    static int rotationOfMatrix(int a, int b, int c, int d) {
+    public static int rotationOfMatrix(int a, int b, int c, int d) {
         if (Math.abs(a) > Math.abs(b)) {
             return a > 0 ? 0 : 180;
         }

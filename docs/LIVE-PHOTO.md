@@ -3,8 +3,8 @@
 2026-12-05 修订（合并原 `FRONT-LIVE-PHOTO.md` 与 12-02 版本，补齐三端识别结构对照、四类实况精确矩阵、无损保真规则以及一加相机实况发 iPhone 透明播放根因与单 `mdat` 重建方案）。
 
 **当前状态一句话**
-- **接收**：iPhone 前置拍平与后置 MOV→MP4 重封装均已接线；待补齐微信 `ftyp` 宽品牌（`compatible=[isom, iso2, avc1/hvc1, mp41], minor=512`）与单文件 Android Motion Photo 接收；
-- **发送**：2026-12-05 定位一加相机实况发 iPhone 长按播放「完全透明」的四大根因，改为干净单 `mdat` QuickTime（`ftyp=qt  `）+ 单条对齐时基与视频轨 ID 的 `still-image-time` `mebx` 轨 + 仅含 `content.identifier` 的干净 `moov/meta` + 保留静图 HDR GainMap。
+- **接收**：iPhone 后置无损重封装、前置拍平与无 `ftyp`（`wide` 开头）MOV 自动补头均已落地，输出 ColorOS 17 相册与微信双兼容宽 `ftyp`（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）Motion Photo；
+- **发送**：干净单 `mdat` QuickTime（`ftyp=qt  `）+ 对齐时基与视频轨 ID 的单条 `still-image-time` `mebx` 轨 + 仅含 `content.identifier` 的干净 `moov/meta` + 标准 QuickTime `mp4a` v1 `wave` 音频头 + 保留静图 HDR GainMap。
 
 ---
 

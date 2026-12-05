@@ -1,5 +1,8 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.receive.Listener;
+import com.oshare.airdrop.net.StackKeeper;
+
 import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
@@ -31,7 +34,7 @@ import java.nio.charset.StandardCharsets;
  * 敲门——对端听到它才把 AWDL 上的 AirDrop 服务拉起来。敲不开不该让页面变成一张错误页，
  * 已经醒着的对端照样会答。
  */
-final class BleRadio {
+public final class BleRadio {
 
     /**
      * 与其它几层同一个标签，句子前面用一段前缀区分（{@code radio| }，对照 {@code stack| }、
@@ -57,11 +60,11 @@ final class BleRadio {
      * 是有意的：这些数字是 Java 与 Rust 之间的约定，和 {@code ABI_VERSION} 同性质——
      * 改一处就得改另一处，写在一处会让另一边看起来像"别人给的"。
      */
-    static final int NO_PERMISSION = -1;
-    static final int NO_ADAPTER = -2;
-    static final int DISABLED = -3;
-    static final int UNSUPPORTED = -4;
-    static final int NO_ADVERTISER = -5;
+    public static final int NO_PERMISSION = -1;
+    public static final int NO_ADAPTER = -2;
+    public static final int DISABLED = -3;
+    public static final int UNSUPPORTED = -4;
+    public static final int NO_ADVERTISER = -5;
 
     /** 护住广告注册；绝不在 post 期间持有。 */
     private static final Object LOCK = new Object();
@@ -126,7 +129,7 @@ final class BleRadio {
      * {@link #dispatcher()} 那条专用线程；已经站在那条线程上时原地执行而不是 post，日志里的
      * 顺序才是真实的顺序。
      */
-    static void start(
+    public static void start(
             final Context context,
             final int companyId,
             final byte[] data,
@@ -234,7 +237,7 @@ final class BleRadio {
     }
 
     /** 撤掉广播；对端会自己回去睡。没广播过也照样安静地结束。 */
-    static void stop() {
+    public static void stop() {
         Runnable end = () -> {
             synchronized (LOCK) {
                 if (advertiser == null) {

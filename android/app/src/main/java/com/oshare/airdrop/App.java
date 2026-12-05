@@ -1,5 +1,9 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.hook.Lsp;
+import com.oshare.airdrop.receive.Notices;
+
 import android.app.Application;
 import android.os.Build;
 

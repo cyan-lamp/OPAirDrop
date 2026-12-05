@@ -29,7 +29,7 @@ import java.nio.charset.StandardCharsets;
  * <p>两种都只改「IFD0 里那个指向 ExifIFD 的 4 字节指针」。其余标签（机型、镜头、GPS、
  * 时间、Apple 的 MakerNote）逐字节不动——它们还在原来的位置上。
  */
-final class ExifTag {
+public final class ExifTag {
 
     private ExifTag() {
     }
@@ -47,7 +47,7 @@ final class ExifTag {
      * <p>**不做任何猜测**：找不到 EXIF、找不到 `ExifIFD`、或者加完之后超过单个 APP1 段的
      * 上限（65535），一律返回 `null`。少一个标记只是微信不显示实况，改坏 EXIF 是照片打不开。
      */
-    static byte[] withUserComment(byte[] jpeg, String text) {
+    public static byte[] withUserComment(byte[] jpeg, String text) {
         if (jpeg == null || text == null || jpeg.length < 4) {
             return null;
         }

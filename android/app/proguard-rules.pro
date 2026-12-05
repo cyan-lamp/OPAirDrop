@@ -34,6 +34,10 @@
 -keepattributes Signature, InnerClasses, EnclosingMethod
 -keepattributes *Annotation*
 
+# 强混淆：将可混淆类统一重打包到单字母包名，并允许访问级别放宽以便 R8 深度内联。
+-repackageclasses 'o'
+-allowaccessmodification
+
 # JNI 侧按名字构造的异常：R8 会把没人静态引用的类裁掉，
 # 然后「对方拒绝」就变成 ClassNotFoundException，界面上显示成「发送失败」。
 # （2026-11-27 真机：iPhone 点拒绝，本机显示「发送失败」而不是「对方拒绝」。）

@@ -1,5 +1,7 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.hook.KeepAlive;
+
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 

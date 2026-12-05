@@ -129,7 +129,7 @@ public final class MirrorCover {
     }
 
     /** 纯字节层：给已翻转的增益图接回原 APP 元数据并同步主图 MPF/XMP。 */
-    static byte[] rebuildGainOnly(byte[] jpeg, byte[] encodedGain) throws IOException {
+    public static byte[] rebuildGainOnly(byte[] jpeg, byte[] encodedGain) throws IOException {
         Pair pair = parsePair(jpeg);
         Jpeg encoded = parse(encodedGain, 0);
         if (!encoded.baseline || encoded.primaryEnd != encodedGain.length) {
@@ -287,7 +287,7 @@ public final class MirrorCover {
     }
 
     /** 视频轨 tkhd 矩阵的行列式是否为负（反射 = 镜像）。 */
-    static boolean videoMatrixMirrored(byte[] video) {
+    public static boolean videoMatrixMirrored(byte[] video) {
         try {
             int moov = -1;
             int at = 0;
@@ -398,7 +398,7 @@ public final class MirrorCover {
      * @param source  原图（主图 + GainMap）
      * @param encoded 已完成像素镜像的完整 JPEG（单扫描 baseline）
      */
-    static byte[] rebuild(byte[] source, byte[] encoded) throws IOException {
+    public static byte[] rebuild(byte[] source, byte[] encoded) throws IOException {
         Pair input = parsePair(source);
         Jpeg fresh = parse(encoded, 0);
         if (fresh.primaryEnd != encoded.length) {
@@ -492,7 +492,7 @@ public final class MirrorCover {
      * 与[双图那条](#rebuild(byte[], byte[]))共用 {@link #patchFrontExif} 的目的是
      * 「方向与尺寸只有一处改写逻辑」，两边不可能说出不同的数。
      */
-    static byte[] rebuildSingle(byte[] source, byte[] encoded) throws IOException {
+    public static byte[] rebuildSingle(byte[] source, byte[] encoded) throws IOException {
         Jpeg fresh = parse(encoded, 0);
         if (fresh.primaryEnd != encoded.length) {
             throw new IOException("编码结果不是单张 JPEG");
@@ -614,7 +614,7 @@ public final class MirrorCover {
     }
 
     /** JVM 可测结构层；encodedPrimary/encodedGain 均已做 EXIF=5 的像素转置。 */
-    static byte[] rebuildFront(byte[] image, byte[] encodedPrimary, byte[] encodedGain)
+    public static byte[] rebuildFront(byte[] image, byte[] encodedPrimary, byte[] encodedGain)
             throws IOException {
         Front front = parseFront(image);
         Jpeg fresh = parse(encodedPrimary, 0);
@@ -834,10 +834,10 @@ public final class MirrorCover {
     }
 
     private static final class Front {
-        final Jpeg jpeg;
-        final int primaryEnd;
-        final int gainEnd;
-        Front(Jpeg jpeg, int primaryEnd, int gainEnd) {
+        public final Jpeg jpeg;
+        public final int primaryEnd;
+        public final int gainEnd;
+        public Front(Jpeg jpeg, int primaryEnd, int gainEnd) {
             this.jpeg = jpeg;
             this.primaryEnd = primaryEnd;
             this.gainEnd = gainEnd;
@@ -1188,11 +1188,11 @@ public final class MirrorCover {
 
     /** 一个段在源字节里的位置（含 marker 与长度字段）。 */
     private static final class Segment {
-        final int start;
-        final int end;
-        final int marker;
+        public final int start;
+        public final int end;
+        public final int marker;
 
-        Segment(int start, int end, int marker) {
+        public Segment(int start, int end, int marker) {
             this.start = start;
             this.end = end;
             this.marker = marker;
@@ -1201,19 +1201,19 @@ public final class MirrorCover {
 
     /** 一张 JPEG 的段链与扫描边界。 */
     private static final class Jpeg {
-        final List<Segment> segments = new ArrayList<>();
-        int sos;
-        int primaryEnd;
-        boolean baseline;
+        public final List<Segment> segments = new ArrayList<>();
+        public int sos;
+        public int primaryEnd;
+        public boolean baseline;
     }
 
     /** 主图 + 增益图（图像部分）。 */
     private static final class Pair {
-        final Jpeg jpeg;
-        final int primaryEnd;
-        final int gainEnd;
+        public final Jpeg jpeg;
+        public final int primaryEnd;
+        public final int gainEnd;
 
-        Pair(Jpeg jpeg, int primaryEnd, int gainEnd) {
+        public Pair(Jpeg jpeg, int primaryEnd, int gainEnd) {
             this.jpeg = jpeg;
             this.primaryEnd = primaryEnd;
             this.gainEnd = gainEnd;

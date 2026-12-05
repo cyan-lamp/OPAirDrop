@@ -1,5 +1,7 @@
 package com.oshare.airdrop.live;
 
+import com.oshare.airdrop.Log;
+
 import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -42,7 +44,7 @@ public final class VideoMirror {
      * <p>为什么要走文件：MediaExtractor 只认路径或 fd，没有内存入口。调用方给的是
      * 接收暂存目录里的视频字节，写一份临时文件没有副作用（该目录发布完就删）。
      */
-    static byte[] mirrorVideoBytes(byte[] input, String tempPath) throws IOException {
+    public static byte[] mirrorVideoBytes(byte[] input, String tempPath) throws IOException {
         return transcodeBytes(input, tempPath, false);
     }
 
@@ -66,12 +68,12 @@ public final class VideoMirror {
         }
     }
 
-    static File mirrorVideo(File input, File output) throws IOException {
+    public static File mirrorVideo(File input, File output) throws IOException {
         return transcode(input, output, false);
     }
 
     /** EXIF 5 的转置拍平：交换输出宽高，像素转置，MP4 不继承旧 tkhd 旋转。 */
-    static File flattenTranspose(File input, File output) throws IOException {
+    public static File flattenTranspose(File input, File output) throws IOException {
         return transcode(input, output, true);
     }
 
@@ -327,7 +329,7 @@ public final class VideoMirror {
         }
     }
 
-    static float[] textureCoordinates(int rotation) {
+    public static float[] textureCoordinates(int rotation) {
         if (rotation == 90 || rotation == 270) {
             // 显示方向转过直角时，编码画面的竖直翻转才是显示画面的水平翻转。
             return new float[] {0, 1, 1, 1, 0, 0, 1, 0};
@@ -354,7 +356,7 @@ public final class VideoMirror {
      * <p>配套条件（缺一不可）：输出宽高互换、`tkhd` 不写旋转提示。两者任意一个漏掉，
      * 播放器会再转一次。
      */
-    static float[] transposeCoordinates() {
+    public static float[] transposeCoordinates() {
         return new float[] {1, 1, 1, 0, 0, 1, 0, 0};
     }
 

@@ -1,5 +1,7 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.net.Tuning;
+
 import android.content.Context;
 
 /**
@@ -31,11 +33,11 @@ import android.content.Context;
 public final class Log {
 
     /** 与 {@code log.level} 的四个取值一一对应。数值只用于比较，不对外。 */
-    static final int OFF = 0;
-    static final int ERROR = 1;
-    static final int WARN = 2;
-    static final int INFO = 3;
-    static final int DEBUG = 4;
+    public static final int OFF = 0;
+    public static final int ERROR = 1;
+    public static final int WARN = 2;
+    public static final int INFO = 3;
+    public static final int DEBUG = 4;
 
     private static final String KEY = "log.level";
     private static final String TAG_DEFAULT = "OPAirDrop";
@@ -46,13 +48,13 @@ public final class Log {
     private Log() {}
 
     /** 接上进程：定级别、把落盘那条线程起起来。{@link App#onCreate} 里调一次。 */
-    static void install(Context app) {
+    public static void install(Context app) {
         Diagnostics.install(app);
         reload(app);
     }
 
     /** 重读 {@code log.level}。设置页保存成功后调它，否则改了要等下次启动才生效。 */
-    static void reload(Context app) {
+    public static void reload(Context app) {
         level = levelOf(app);
     }
 
@@ -62,7 +64,7 @@ public final class Log {
      * <p>读不出来（设置文件坏了、库拒了整份）就是默认值 {@code info}——见 {@link Tuning} 的类
      * 注释：那份文件的粒度是整份，一行越界会让每一行都回落到默认值。
      */
-    static int levelOf(Context app) {
+    public static int levelOf(Context app) {
         SettingsScreen screen = Tuning.read(app);
         if (screen == null) {
             return INFO;
@@ -89,7 +91,7 @@ public final class Log {
      * 意义的旋钮，已经在设置表里一并摘掉了（就一个读取方都没有的滑杆，留着只会让人以为调它能
      * 看到报文）。在那之前，这一档如实说「细节」。
      */
-    static String describe(Context app) {
+    public static String describe(Context app) {
         switch (levelOf(app)) {
             case OFF: return "日志已关";
             case ERROR: return "只记错误";
@@ -155,7 +157,7 @@ public final class Log {
     }
 
     /** {@link android.util.Log#getStackTraceString} 的转发，语义与原版一致。 */
-    static String getStackTraceString(Throwable error) {
+    public static String getStackTraceString(Throwable error) {
         return android.util.Log.getStackTraceString(error);
     }
 }

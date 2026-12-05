@@ -1,5 +1,8 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.receive.Confirmation;
+import com.oshare.airdrop.receive.ReceiveHost;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;

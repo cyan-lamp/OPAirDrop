@@ -1,5 +1,7 @@
 package com.oshare.airdrop.live;
 
+import com.oshare.airdrop.receive.Publish;
+
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -255,15 +257,17 @@ public class MirrorCoverTest {
         byte[] mp42 = ftyp("mp42", "isom", "mp42");
         byte[] fixed = MotionPhoto.withIsomBrand(mp42);
         assertEquals("major 应改成 isom", "isom", text(fixed, 8, 4));
-        assertEquals("长度不能变", mp42.length, fixed.length);
-        assertEquals("compatible 不动", "isom", text(fixed, 16, 4));
+        assertEquals("应升级为 32 字节微信宽 ftyp", 32, fixed.length);
+        assertEquals("compatible 含 isom", "isom", text(fixed, 16, 4));
+        assertEquals("compatible 含 iso2", "iso2", text(fixed, 20, 4));
+        assertEquals("compatible 含 mp41", "mp41", text(fixed, 28, 4));
 
         byte[] quickTime = ftyp("qt  ", "qt  ", "qt  ");
         assertArrayEquals("QuickTime 不能只换招牌，应原样返回",
                 quickTime, MotionPhoto.withIsomBrand(quickTime));
 
-        byte[] already = ftyp("isom", "isom", "mp42");
-        assertArrayEquals("已经是 isom 就不该动", already, MotionPhoto.withIsomBrand(already));
+        byte[] alreadyWide = fixed;
+        assertArrayEquals("已经是微信宽 isom 就不该动", alreadyWide, MotionPhoto.withIsomBrand(alreadyWide));
 
         assertTrue("qt 应被识别为需要重封装", MotionPhoto.isQuickTime(quickTime));
         assertFalse("mp42 不是 QuickTime", MotionPhoto.isQuickTime(mp42));
@@ -311,14 +315,15 @@ public class MirrorCoverTest {
         assertEquals("拍平输出应报出增益图长度", still.length - gainAt, gainLength);
 
         byte[] video = fakeMp4();
+        byte[] expectedVideo = MotionPhoto.withIsomBrand(video);
         MotionPhoto.Motion motion = MotionPhoto.make(still, video, gainLength);
         byte[] live = motion.data;
 
-        // 合成会插入 XMP 段，所以不是「图 + 视频」那么简单；视频必须原样落在末尾。
+        // 合成会插入 XMP 段，所以不是「图 + 视频」那么简单；归一化后的视频必须完整落在末尾。
         assertTrue("合成后应比图多出 XMP 段",
-                live.length > still.length + video.length);
-        assertArrayEquals("视频必须原样追加在末尾", video,
-                java.util.Arrays.copyOfRange(live, live.length - video.length, live.length));
+                live.length > still.length + expectedVideo.length);
+        assertArrayEquals("视频必须追加在末尾", expectedVideo,
+                java.util.Arrays.copyOfRange(live, live.length - expectedVideo.length, live.length));
         // XMP 插在 MPF 之前，MPF 与增益图整体后移；entry1 相对 TIFF 头不变。
         // 这一条如果破了，落库的就会是「打不开的实况」——比失败更难查。
         int liveTiff = indexOf(live, ascii("MPF\0")) + 4;
@@ -329,7 +334,7 @@ public class MirrorCoverTest {
                 u32be(live, liveTiff + 50 + 16 + 4));
         // 本质判据：增益图起点 + 它声明的长度，必须正好是视频的开头。
         // 中间既不能多出字节，也不能少——差一个字节，第三方就按错位置取数据。
-        assertEquals("增益图末尾必须正好是视频开头", live.length - video.length,
+        assertEquals("增益图末尾必须正好是视频开头", live.length - expectedVideo.length,
                 liveGain + gainLength);
         String xmp = xmpOf(live);
         assertTrue("必须是 Motion Photo", xmp.contains("GCamera:MotionPhoto=\"1\""));
