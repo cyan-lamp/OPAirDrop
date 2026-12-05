@@ -158,7 +158,7 @@
              窗口全透明、不进最近任务、不参与任务栈：它只是那一下点击的落脚处，撤完卡就把人交给
              相册，自己立刻消失。 -->
         <activity
-            android:name=".OpenDownload"
+            android:name=".receive.OpenDownload"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
@@ -171,7 +171,7 @@
              东西——那边是我们自己刚写进媒体库的文件，这边是**对面那台手机说的**一条地址，所以
              那一层只放行 http/https，其余 scheme 一律不打开（见 OpenLink 的类注释）。 -->
         <activity
-            android:name=".OpenLink"
+            android:name=".receive.OpenLink"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
@@ -180,13 +180,13 @@
 
         <!-- 「完成」按钮的落点：撤掉那张卡。不导出——只有本应用的通知会带这条 PendingIntent。 -->
         <receiver
-            android:name=".CardDismiss"
+            android:name=".receive.CardDismiss"
             android:exported="false" />
 
         <!-- 发送那张卡上【取消发送】的落点。同样不导出：一条能被别的应用伪造的「取消」，
              等于让外面决定我们哪一次传输作废。 -->
         <receiver
-            android:name=".SendCancel"
+            android:name=".send.SendCancel"
             android:exported="false" />
 
         <!-- Reachable only from the settings page, so not exported: there is nothing a
