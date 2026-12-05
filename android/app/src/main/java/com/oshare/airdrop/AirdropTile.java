@@ -1,5 +1,10 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.receive.Notices;
+import com.oshare.airdrop.net.StackKeeper;
+import com.oshare.airdrop.receive.TileState;
+
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
@@ -184,7 +189,7 @@ public final class AirdropTile extends TileService {
      * 时）回调 {@link #onStartListening}，于是 {@link #render()} 读到的是**刚问过**的结论。
      * 面板没展开的时候这一次是空的，而那时也没有人在看这格图标。
      */
-    static void refresh(Context context) {
+    public static void refresh(Context context) {
         // 有人在看这一格：当场改。这一条是 2026-11-18 19:55 那条「关掉再打开，磁贴变成灰的、
         // 点不动」的一半答案——服务起来之后没有任何东西重画过它，而 service 起来本身不会让
         // 系统去问一次。见 {@link #bound}。

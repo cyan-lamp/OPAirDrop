@@ -1,5 +1,27 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.net.Addresses;
+import com.oshare.airdrop.net.BleScanProbe;
+import com.oshare.airdrop.ui.DeviceGrid;
+import com.oshare.airdrop.ui.Explains;
+import com.oshare.airdrop.receive.HangUp;
+import com.oshare.airdrop.receive.LiveCard;
+import com.oshare.airdrop.net.PeerNames;
+import com.oshare.airdrop.net.Peers;
+import com.oshare.airdrop.net.RadioSession;
+import com.oshare.airdrop.ui.RealtimeBlurView;
+import com.oshare.airdrop.ui.Scheme;
+import com.oshare.airdrop.send.SendHost;
+import com.oshare.airdrop.send.SendPanel;
+import com.oshare.airdrop.send.SendPhase;
+import com.oshare.airdrop.send.SendPipeline;
+import com.oshare.airdrop.send.SendSession;
+import com.oshare.airdrop.send.SendViews;
+import com.oshare.airdrop.ui.SettingsFile;
+import com.oshare.airdrop.send.ShareIntake;
+import com.oshare.airdrop.net.Tuning;
+import com.oshare.airdrop.ui.Ui;
+
 import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -1166,7 +1188,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * <p>抽成静态方法是为了能在桌面 JVM 上钉住（{@code LivenessFloorTest}）：这三条判据是
      * 「屏幕上出现什么」的唯一来源，值得有测试。
      */
-    static boolean listed(Peers.Peer peer, String known, long now) {
+    public static boolean listed(Peers.Peer peer, String known, long now) {
         if (!peer.connectable()) {
             return false;
         }

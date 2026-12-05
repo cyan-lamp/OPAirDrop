@@ -1,5 +1,8 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.net.StackKeeper;
+import com.oshare.airdrop.receive.TileState;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 

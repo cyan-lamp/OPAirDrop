@@ -10,7 +10,8 @@
 
 ## 功能
 
-- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。面板列出附近 Apple 设备，点一下即发；对方确认后进度环按真实字节走，卡上那颗【取消发送】按下即断，页面上有同一颗。
+- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。毛玻璃面板上方左右圆角自适应对齐屏幕物理圆角，列出附近 Apple 设备，点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。
+- **双向实况照片**：支持与 iPhone 双向互传实况照片，保留 EXIF/GPS 与 HDR GainMap；接收端支持 iPhone 后置无损重封装、前置镜像拍平与无 `ftyp`（`wide` 开头）MOV 自动补头，输出 ColorOS 17 相册与微信双兼容的宽 `ftyp` Motion Photo；发送端自动重建干净单 `mdat` QuickTime（含 `still-image-time` 轨与 QuickTime `mp4a` v1 音频头）。
 - **接收文件**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后进度卡上那颗键变成【取消接收】。
 - **控制中心磁贴与按需省电**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关），常驻通知标题显示 `AirDrop`、内容实时按 `mm:ss` 倒计时（息屏暂停刷新省电，亮屏立刻同步）。息屏或关闭接收/发送面板且无活跃传输 **0.5 秒**后，自动执行轻量 `sleep`（耗时 ~0.5 s，不卸载内核模块、不断 Wi-Fi），释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 两把内核永久唤醒锁并停掉 BLE 广播让手机进入正常深度休眠；满足「亮屏且 AirDrop 开关开启」或「打开发送面板」任一条件时，约 1–2 秒内自动恢复 AWDL 链路并重绑 mDNS/BLE 广播。
 - **实时通知**：Android 16 起引入的实时通知跟着真实字节走，ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录），失败停在真实百分比而不是拉到满格，邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台也不会消失。
@@ -28,7 +29,7 @@
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
 | 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免） |
-| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，**接收实测峰值 50+ MB/s**（零内核丢帧），**发送实测持续均速 16.93 MB/s / 峰值 24.72 MB/s**（2.4G/5G 真双频 DBS + `passthru_fwtype=1` 静默 AP RAW + `passthru_awdl_target_assoc=1` + `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX + VHT80 2SS MCS9 + 1 MiB 发送缓冲 + TCP `cubic`）；默认全频段自动 STA 共存（`passthru_sta_coexist=3`：2.4G 真双频 DBS + 5G-149 同频 SCC + 5G 非 DFS 固件 MCC，切 2.4G/5G 均不断网不掉发现） |
+| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，**接收峰值 50+ MB/s**（稳态 39–44 MB/s），**发送稳态 15–21.5 MB/s**（2.4G/5G 真双频 DBS + `passthru_fwtype=1` 静默 AP RAW + `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX + **`passthru_awdl_auto_rate=Y` WCN7851 硬件原生 Smart RC 自适应速率** + `tcp_mtu_probing=0` + 多设备活跃对端自动切锚点 + TCP `cubic`）；默认全频段自动 STA 共存（`passthru_sta_coexist=3`） |
 | 蓝牙     | 需要 BLE 广播：iPhone 先要听到这条广播，才会把 AWDL 上的 AirDrop 服务拉起来 |
 
 驱动与射频是硬前提：接收要 `wonder0` 与 `awdltun0` 都在、8770 在听；发送要 `awdltun0` 上的组播出得去（mDNS 走这条隧道，不是 `wonder0`）。首页「环境」给出 root 状态，功能页给出驱动状态（未安装 / 已就绪 / 一半 / 失败），两处都不靠猜。
@@ -105,8 +106,8 @@ repo-src/
 │   ├── airdrop/       三端点语义、客户端、服务端、收件箱
 │   ├── settings/      参数表：键、区间、文案三合一
 │   └── ffi/           C ABI 与 JNI，Java 侧唯一入口
-├── android/           Android 应用
-│   ├── app/           三页界面、发送页、接收服务、磁贴、驱动安装
+├── android/           Android 应用（Release 启用 R8 强混淆与资源压缩）
+│   ├── app/           根目录入口与按模块分包（live/ net/ send/ receive/ ui/ hook/）
 │   └── build.sh       一条命令出 APK：先 Rust，后 Gradle
 ├── kernel/            随包内核模块、驱动源码覆盖层与拉起脚本
 ├── tools/             链路拉起、抓包与真机自测脚本；tools/pcap/ 是读包分析脚本

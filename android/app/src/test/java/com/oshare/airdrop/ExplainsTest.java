@@ -1,5 +1,7 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.ui.Explains;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;

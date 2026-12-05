@@ -15,7 +15,7 @@ import java.io.IOException;
  * screen, a sleeping phone.
  *
  * <p>So the message that arrives here is deliberately <em>not</em> shown as-is. It is the
- * fact ("{@code 卷卷薯 is not accepting files}"), and it belongs in the log; what a person
+ * fact ("{@code Alice's iPhone is not accepting files}"), and it belongs in the log; what a person
  * needs on screen is the setting to change. Keeping the two apart is the whole reason this
  * class exists rather than a plain {@link IOException} with a telling message: a caller that
  * had to recognise a refusal by reading English would break silently the first time the

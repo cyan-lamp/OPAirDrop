@@ -1,5 +1,9 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.ui.Chrome;
+import com.oshare.airdrop.ui.IconView;
+import com.oshare.airdrop.ui.Scheme;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -485,11 +489,11 @@ public final class AboutActivity extends Activity {
     /** 查回来的那一条。三个字段合起来只有四种状态，见 {@link #settle}。 */
     private static final class Release {
         /** 没有发行版（200 + 空数组）。 */
-        static final Release EMPTY = new Release(null, null, null);
+        public static final Release EMPTY = new Release(null, null, null);
 
-        final String tag;
-        final String url;
-        final String problem;
+        public final String tag;
+        public final String url;
+        public final String problem;
 
         private Release(String tag, String url, String problem) {
             this.tag = tag;
@@ -497,11 +501,11 @@ public final class AboutActivity extends Activity {
             this.problem = problem;
         }
 
-        static Release of(String tag, String url) {
+        public static Release of(String tag, String url) {
             return new Release(tag, url, null);
         }
 
-        static Release problem(String why) {
+        public static Release problem(String why) {
             return new Release(null, null, why);
         }
     }

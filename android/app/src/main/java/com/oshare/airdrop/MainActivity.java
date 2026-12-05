@@ -1,5 +1,23 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.ui.Chrome;
+import com.oshare.airdrop.ui.FeaturePage;
+import com.oshare.airdrop.ui.HomePage;
+import com.oshare.airdrop.ui.IconView;
+import com.oshare.airdrop.receive.Listener;
+import com.oshare.airdrop.receive.LiveCard;
+import com.oshare.airdrop.hook.Lsp;
+import com.oshare.airdrop.receive.Notices;
+import com.oshare.airdrop.ui.NotificationGuideDialog;
+import com.oshare.airdrop.ui.RealtimeBlurView;
+import com.oshare.airdrop.ui.Scheme;
+import com.oshare.airdrop.ui.SettingsFile;
+import com.oshare.airdrop.ui.SettingsPage;
+import com.oshare.airdrop.ui.SnapPager;
+import com.oshare.airdrop.ui.SplashOverlay;
+import com.oshare.airdrop.net.StackKeeper;
+import com.oshare.airdrop.ui.Ui;
+
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
@@ -79,7 +97,7 @@ public final class MainActivity extends Activity {
      * 送到这一页；而它传过来的这个标记，就是「他刚点了开」这件事的唯一凭据——有了它，系统已经
      * 不再弹的那些权限可以被直接落到设置页，而没有它就只能弹框，不能把人扔进设置。
      */
-    static final String EXTRA_PERMISSIONS = "ask_permissions";
+    public static final String EXTRA_PERMISSIONS = "ask_permissions";
 
     /**
      * 从磁贴进来，而且落点要是功能页。
@@ -89,7 +107,7 @@ public final class MainActivity extends Activity {
      * 这一种状态需要一个去处：人点磁贴，就把人送到唯一能解决它的那一页，而不是让他对着一个
      * 亮着却谁也看不见的开关猜。
      */
-    static final String EXTRA_FEATURE = "open_feature";
+    public static final String EXTRA_FEATURE = "open_feature";
 
     /**
      * 「应用在前台」的标记文件名。
@@ -98,7 +116,7 @@ public final class MainActivity extends Activity {
      * 前台，不必打开、不必解析。名字与 {@code awdl-stack.sh} 里的 {@code FOREGROUND_FLAG}
      * 是同一个词。
      */
-    static final String FOREGROUND_FLAG = "foreground";
+    public static final String FOREGROUND_FLAG = "foreground";
 
     private Listener listener;
     /** 当前这套配色。深色与浅色各一张表，见 {@link Scheme}。 */
@@ -305,7 +323,7 @@ public final class MainActivity extends Activity {
      * <p>{@code force=false} 时只在两项任一未开、通知总开关已放行且此前从未引导过时弹出；
      * {@code force=true} 用于用户主动点击首页提示行时立刻弹出。
      */
-    void showNotificationGuide() {
+    public void showNotificationGuide() {
         maybeAskVisual(true);
     }
 
@@ -583,7 +601,7 @@ public final class MainActivity extends Activity {
      * <p>功能页只能拿到 Activity，看不到这个字段。留一个包级读口，比让每个调用方自己
      * {@code findViewById} 猜一棵树稳：树一改，猜的地方不会报错，只会糊错。
      */
-    View blurRoot() {
+    public View blurRoot() {
         return pager;
     }
 

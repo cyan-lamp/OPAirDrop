@@ -1,5 +1,8 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.receive.Listener;
+import com.oshare.airdrop.receive.ReceiveHost;
+
 import android.util.Log;
 
 /**
@@ -9,7 +12,7 @@ import android.util.Log;
  * 只依赖三样：{@code ReceiveHost} 那张卡、{@code Listener.bytes} 的换算、一个日志 TAG。
  * 它自己还带着 {@code Stall}（线静默时的取证）与 {@code stackOf}，两者都只服务它。
  */
-final class Meter implements Native.Landing {
+public final class Meter implements Native.Landing {
 
     /** 最新的成员进度（已落盘个数 / 发送端报的总数，0 = 没报）。读线程写、卡上读。 */
     private volatile int membersDone;
@@ -78,7 +81,7 @@ final class Meter implements Native.Landing {
         /** 画卡的那条线程。一条连接一条，随 {@link #close} 退出。 */
         private final Thread poster;
 
-        Meter(ReceiveHost.Attempt attempt) {
+        public Meter(ReceiveHost.Attempt attempt) {
             this.attempt = attempt;
             this.poster = new Thread(this::post, "opairdrop-post");
             this.poster.setDaemon(true);
@@ -155,7 +158,7 @@ final class Meter implements Native.Landing {
          * <p>幂等，而且会从三条路进来（收完、断开、{@code finally} 兜底）——只有第一次做事。
          * 它阻塞到投递线程真的退出为止，这是「收尾那句话不会被迟到的进度盖掉」的唯一保证。
          */
-        void close() {
+        public void close() {
             synchronized (slot) {
                 closed = true;
                 slot.notifyAll();
@@ -183,18 +186,18 @@ final class Meter implements Native.Landing {
         }
 
         /** 有没有字节真的落地过。见 {@link #done}。 */
-        long bytes() {
+        public long bytes() {
             return done;
         }
 
         /** 线安静了多久，毫秒；一个字节都还没走过时是 -1。见 {@link #lastAt}。 */
-        long silentMillis() {
+        public long silentMillis() {
             long since = lastAt;
             return since == 0 ? -1 : (System.nanoTime() - since) / 1_000_000L;
         }
 
         /** 同一件事，说成日志里的半句话。 */
-        String quiet() {
+        public String quiet() {
             long silent = silentMillis();
             return silent < 0 ? "no byte ever landed" : "last byte " + silent + " ms before the break";
         }
@@ -221,7 +224,7 @@ final class Meter implements Native.Landing {
         }
 
         /** 有结果了。 */
-        void finished(String text) {
+        public void finished(String text) {
             // 收完那句话由流体云的卡说（带【打开文件】【完成】）。这里不再另发一条普通通知，
             // 否则一次接收会在通知栏和胶囊里各留一条同样的话，而其中一条点不动。
         }

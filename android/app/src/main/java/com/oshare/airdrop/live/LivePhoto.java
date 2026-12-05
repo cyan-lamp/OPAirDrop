@@ -1,5 +1,8 @@
 package com.oshare.airdrop.live;
 
+import com.oshare.airdrop.App;
+import com.oshare.airdrop.receive.Publish;
+
 import com.oshare.airdrop.Log;
 
 import java.io.File;

@@ -1,5 +1,7 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.receive.Publish;
+
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -64,13 +66,13 @@ import java.util.Locale;
  * 日志没记上，比反过来好得多。这条和 {@link Publish} 的取舍是同一条——那边是「保存失败要让人
  * 知道」，因为那是他要的文件；这边是「记不上就算了」。
  */
-final class Diagnostics {
+public final class Diagnostics {
 
     /** 公共目录下的相对路径。{@code RELATIVE_PATH} 要求带尾斜杠，这里是给人看的形式。 */
-    static final String FOLDER = Environment.DIRECTORY_DOCUMENTS + "/AirDrop";
+    public static final String FOLDER = Environment.DIRECTORY_DOCUMENTS + "/AirDrop";
 
     /** 给设置页显示用的绝对说法。{@code /storage/emulated/0} 和 {@code /sdcard} 是同一个地方。 */
-    static final String PATH = "/sdcard/" + FOLDER;
+    public static final String PATH = "/sdcard/" + FOLDER;
 
     /** 攒够这么多行就写一次。约 4 KB，正好是一个磁盘块的量级，又不至于让一次崩溃丢掉太多。 */
     private static final int FLUSH_LINES = 48;
@@ -109,7 +111,7 @@ final class Diagnostics {
      * <p>{@code getApplicationContext()} 而不是把 Activity 存下来：日志的生命周期跟着进程走，
      * 存 Activity 会把一个已经销毁的窗口一直吊在这里。
      */
-    static void install(Context app) {
+    public static void install(Context app) {
         if (app == null) {
             return;
         }
@@ -126,7 +128,7 @@ final class Diagnostics {
      * <p>{@code level} 是 {@code log.level} 里的那个词（{@code error}/{@code warn}/{@code info}/
      * {@code debug}），过滤在 {@link Log} 里做完了，到这里就是要写的。
      */
-    static void write(String level, String tag, String message) {
+    public static void write(String level, String tag, String message) {
         if (context == null || worker == null) {
             // 还没 install——极早期的日志（比如 Application 自己的构造过程）落不了盘，
             // 那些行仍然在 logcat 里，不算丢。
@@ -148,7 +150,7 @@ final class Diagnostics {
     }
 
     /** 把攒着的行写下去。可以在任何线程调。 */
-    static void flush() {
+    public static void flush() {
         List<String> batch;
         synchronized (LOCK) {
             if (pending.isEmpty()) {
@@ -303,7 +305,7 @@ final class Diagnostics {
     }
 
     /** 一次新的写入要作废缓存——文件被人在文件管理器里删掉之后，旧 Uri 会一直写不进去。 */
-    static void forget() {
+    public static void forget() {
         synchronized (LOCK) {
             current = null;
             currentName = null;

@@ -1,5 +1,7 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.receive.ReceiveHost;
+
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -23,7 +25,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>三个都从同一次 {@link #answer} 或 {@link #cancel} 派生，不再各自维护一份。
  */
-final class Decision {
+public final class Decision {
 
     /** 落下来表示「有人答了」；超时那条路不会 countDown，所以它同时是「等到了 / 等空了」。 */
     private final CountDownLatch settled = new CountDownLatch(1);
@@ -36,7 +38,7 @@ final class Decision {
     private volatile boolean cancelled;
 
     /** 人说收，或者说不收。两个表面（通知、卡片）最后都落到这里。只接受首次决定。 */
-    void answer(boolean yes, String by) {
+    public void answer(boolean yes, String by) {
         if (!decided.compareAndSet(false, true)) {
             return;
         }
@@ -51,7 +53,7 @@ final class Decision {
      *
      * @return 人说了收；超时、被打断、说了不收，都是 {@code false}
      */
-    boolean await(long timeoutMs) {
+    public boolean await(long timeoutMs) {
         try {
             settled.await(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
@@ -67,7 +69,7 @@ final class Decision {
      *
      * @return 真表示已经有人答了（该退出倒计时）；假表示又过了一秒
      */
-    boolean tick() {
+    public boolean tick() {
         try {
             return settled.await(1, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
@@ -77,7 +79,7 @@ final class Decision {
     }
 
     /** 人按了【取消接收】。它不改 {@link #accepted}：人说过收，这一点不会因为取消而变。 */
-    void cancel() {
+    public void cancel() {
         cancelled = true;
     }
 
@@ -89,28 +91,28 @@ final class Decision {
      * {@link #answered()} 仍为 false、{@link #accepted()} 仍为 false，上层按「没人回答过」
      * 那条安静收尾处理——撤卡、不留一句话。
      */
-    void abandon() {
+    public void abandon() {
         settled.countDown();
     }
 
-    boolean accepted() {
+    public boolean accepted() {
         return accepted;
     }
 
-    boolean answered() {
+    public boolean answered() {
         return answered;
     }
 
-    String from() {
+    public String from() {
         return from;
     }
 
-    boolean cancelled() {
+    public boolean cancelled() {
         return cancelled;
     }
 
     /** 人明确说了不收。与「一直没人回答」是两件事，屏幕上也是两句话。 */
-    boolean declined() {
+    public boolean declined() {
         return answered && !accepted;
     }
 
@@ -121,12 +123,12 @@ final class Decision {
      * 而收尾阶段的取消是另一件事（人收了一半不要了）。两个词各归各位，不再靠调用方
      * 在日志里做字符串替换。
      */
-    String verdict() {
+    public String verdict() {
         return accepted ? "accepted" : answered ? "refused" : "unanswered";
     }
 
     /** 一句话说清这次收尾是什么，给日志用。 */
-    String ending() {
+    public String ending() {
         return cancelled ? "cancelled" : accepted ? "accepted" : answered ? "refused" : "unanswered";
     }
 }

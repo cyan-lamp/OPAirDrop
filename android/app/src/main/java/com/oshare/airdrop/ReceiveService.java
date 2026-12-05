@@ -1,5 +1,14 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.DriverSetup;
+import com.oshare.airdrop.hook.HansGuard;
+import com.oshare.airdrop.hook.KeepAlive;
+import com.oshare.airdrop.receive.Listener;
+import com.oshare.airdrop.receive.LiveCard;
+import com.oshare.airdrop.net.RadioSession;
+import com.oshare.airdrop.net.StackKeeper;
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -58,7 +67,7 @@ public final class ReceiveService extends Service {
     private static final String UNTIL = "receive.until";
 
     /** 控制中心与首页「接收文件」默认开启时长（10 分钟，仿 iOS 隔空投送；到期时若有传输则顺延至结束）。 */
-    static final long DEFAULT_WINDOW_MINUTES = 10L;
+    public static final long DEFAULT_WINDOW_MINUTES = 10L;
 
     /** 限时接收的收摊计时器。 */
     private static final android.os.Handler CLOSER =
@@ -92,7 +101,7 @@ public final class ReceiveService extends Service {
     private static volatile boolean running;
 
     /** 服务此刻在不在跑。给磁贴与看护共用的活判据。 */
-    static boolean running() {
+    public static boolean running() {
         return running;
     }
 
@@ -100,13 +109,13 @@ public final class ReceiveService extends Service {
     private static final IBinder SEAT = new Binder();
 
     /** 人手动开了接收端没有。 */
-    static boolean manual(Context context) {
+    public static boolean manual(Context context) {
         return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .getBoolean(MANUAL, false);
     }
 
     /** 记下（或撤掉）手动开的凭据。磁贴与功能页那个开关是写者。 */
-    static void setManual(Context context, boolean on) {
+    public static void setManual(Context context, boolean on) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .edit().putBoolean(MANUAL, on).putLong(UNTIL, 0).apply();
     }
@@ -117,7 +126,7 @@ public final class ReceiveService extends Service {
      * <p>期限那段原来服务于磁贴面板里的「iPhone（10 分钟）」。面板已经撤掉，磁贴现在是一个纯粹
      * 的开关——给 {@code 0}，开了就一直收、关了就停，不再有会自己到期的中间态。
      */
-    static void enable(Context context, long minutes) {
+    public static void enable(Context context, long minutes) {
         long until = minutes <= 0 ? 0 : System.currentTimeMillis() + minutes * 60_000L;
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .edit().putBoolean(MANUAL, true).putLong(UNTIL, until).apply();
@@ -132,7 +141,7 @@ public final class ReceiveService extends Service {
      * 入站连接全部结束时回调：若 10 分钟窗口已到期，立即干净关停接收并更新磁贴；
      * 无论是否到期都重新裁决一次 AWDL 链路是否需要休眠（例如传输期间已经息屏）。
      */
-    static void onTransferEnded(Context context) {
+    public static void onTransferEnded(Context context) {
         Context app = context.getApplicationContext();
         if (manual(app)) {
             long until = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -181,7 +190,7 @@ public final class ReceiveService extends Service {
     }
 
     /** 剩下的毫秒数；0 表示一直开；负数表示已经过期。 */
-    static long remaining(Context context) {
+    public static long remaining(Context context) {
         long until = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .getLong(UNTIL, 0);
         return until == 0 ? 0 : until - System.currentTimeMillis();
@@ -195,7 +204,7 @@ public final class ReceiveService extends Service {
      * 了"。现在只有一个凭据：{@link #manual}，由控制中心那块【AirDrop】磁贴（和功能页那个开关）
      * 写。开关开着就收，关掉就停，没有第三种状态。
      */
-    static boolean listening(Context context) {
+    public static boolean listening(Context context) {
         if (!manual(context)) {
             return false;
         }
@@ -209,7 +218,7 @@ public final class ReceiveService extends Service {
     }
 
     /** 把进程状态对齐到 {@link #listening}。幂等，可以在任何线程调用。 */
-    static void apply(Context context) {
+    public static void apply(Context context) {
         if (listening(context)) {
             start(context);
         } else {
@@ -218,7 +227,7 @@ public final class ReceiveService extends Service {
     }
 
     /** 把进程状态对齐到那块磁贴的开关。幂等，可以在任何线程调用。 */
-    static void follow(Context context) {
+    public static void follow(Context context) {
         apply(context.getApplicationContext());
     }
 
@@ -295,7 +304,7 @@ public final class ReceiveService extends Service {
      *
      * <p>失败只记一行：没有这一次，磁贴仍然是磁贴，只是又回到那条「必须打开 App」的路上。
      */
-    static void poke(Context context) {
+    public static void poke(Context context) {
         Context app = context.getApplicationContext();
         Intent intent = new Intent(app, ReceiveService.class);
         ServiceConnection fresh = new ServiceConnection() {
@@ -504,7 +513,7 @@ public final class ReceiveService extends Service {
      * 一个已经停掉的接收端在通知栏上留一条假的「正在接收」。所以这里不判断该不该收，只判断
      * 这条通知此刻在不在栏上。
      */
-    static void refresh(Context context) {
+    public static void refresh(Context context) {
         if (!shown) {
             TICKER.removeCallbacksAndMessages(null);
             return;
@@ -519,7 +528,7 @@ public final class ReceiveService extends Service {
     }
 
     /** 亮灭屏切换时由 {@link AwdlPower} 调用：息屏立即停表省电，亮屏立刻刷新当前 mm:ss 并续跑。 */
-    static void onScreenStateChanged(Context context, boolean screenOn) {
+    public static void onScreenStateChanged(Context context, boolean screenOn) {
         if (!screenOn) {
             TICKER.removeCallbacksAndMessages(null);
             return;
