@@ -467,20 +467,21 @@ public final class MirrorCover {
         return out;
     }
 
-    /** iPhone 前置 EXIF=5：两张图同做对角线转置，并丢弃其余 MPF 辅助图。输入不含视频。 */
+    /** iPhone 前置 EXIF=5/7：两张图同做对角线转置（5=transpose，7=transverse），并丢弃其余 MPF 辅助图。输入不含视频。 */
     public static byte[] flattenFront(byte[] image) throws IOException {
+        boolean transverse = orientationOf(image) == 7;
         // 单张主图也要能拍平：iPhone 前置实况里有一类**没有增益图、也没有 MPF**的
         // （2026-12-02 22:21 的 IMG_0518.JPG 就是：`grep MPF` 零命中，主图 EOI 就是文件尾）。
         // 只按「两张图」写死，这类会以 `MPF 缺失` 抛出去，配对好的实况又被拆成图 + 视频两份。
         // 没有第二张图就没有偏移要重算，转置像素、把方向与尺寸归一即可。
         Jpeg primary = parse(image, 0);
         if (primary.primaryEnd == image.length) {
-            return rebuildSingle(image, transposeJpeg(image));
+            return rebuildSingle(image, transposeJpeg(image, transverse));
         }
         Front front = parseFront(image);
         byte[] main = java.util.Arrays.copyOf(image, front.primaryEnd);
         byte[] gain = java.util.Arrays.copyOfRange(image, front.primaryEnd, front.gainEnd);
-        return rebuildFront(image, transposeJpeg(main), transposeJpeg(gain));
+        return rebuildFront(image, transposeJpeg(main, transverse), transposeJpeg(gain, transverse));
     }
 
     /**
@@ -548,13 +549,15 @@ public final class MirrorCover {
         return result;
     }
 
-    private static byte[] transposeJpeg(byte[] jpeg) throws IOException {
+    private static byte[] transposeJpeg(byte[] jpeg, boolean transverse) throws IOException {
         Bitmap source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
         if (source == null) throw new IOException("前置图无法解码");
         Bitmap flat = null;
         try {
             Matrix transpose = new Matrix();
-            transpose.setValues(new float[] {0, 1, 0, 1, 0, 0, 0, 0, 1});
+            transpose.setValues(transverse
+                    ? new float[] {0, -1, 0, -1, 0, 0, 0, 0, 1}
+                    : new float[] {0, 1, 0, 1, 0, 0, 0, 0, 1});
             flat = Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(),
                     transpose, true);
             ByteArrayOutputStream encoded = new ByteArrayOutputStream();

@@ -1,16 +1,22 @@
 # 实况照片：格式、判据与收发处理
 
-2026-12-02 整理。本文合并了原 `FRONT-LIVE-PHOTO.md`（已删除）与 2026-11-30 的初版，
-并补上「iPhone / 非 iPhone」两个方向、前置 / 后置两个位置的通用方案。
+2026-12-05 修订（合并原 `FRONT-LIVE-PHOTO.md` 与 12-02 版本，补齐三端识别结构对照、四类实况精确矩阵、无损保真规则以及一加相机实况发 iPhone 透明播放根因与单 `mdat` 重建方案）。
 
 **当前状态一句话**
-- **接收**：结构层已通（主图 / 增益图 / 视频可分别重建），但「前置自动拍平」**没有接线**；
-- **发送**：缺 mebx 三条轨与 `still-image-time`，iPhone 能播放、**不能再发回**（勾选实况提示「无法读取媒体」）；
-- **微信**：`ftyp major=isom` 已生效但仍不显示，差在 `compatible` 里缺 `iso2/avc1/mp41`（未定论，见 §7.3）。
+- **接收**：iPhone 前置拍平与后置 MOV→MP4 重封装均已接线；待补齐微信 `ftyp` 宽品牌（`compatible=[isom, iso2, avc1/hvc1, mp41], minor=512`）与单文件 Android Motion Photo 接收；
+- **发送**：2026-12-05 定位一加相机实况发 iPhone 长按播放「完全透明」的四大根因，改为干净单 `mdat` QuickTime（`ftyp=qt  `）+ 单条对齐时基与视频轨 ID 的 `still-image-time` `mebx` 轨 + 仅含 `content.identifier` 的干净 `moov/meta` + 保留静图 HDR GainMap。
 
 ---
 
 ## 0. 一页速查
+
+### 0.0 三端识别结构对照（2026-12-05 实机校准）
+
+| 识别方 | 必须具备的结构 | 关键约束 |
+| --- | --- | --- |
+| **一加 ColorOS 17 系统相册** | 单文件 `[主图 JPEG][可选 GainMap JPEG][MP4]`；`APP1:Exif` 的 `UserComment(0x9286)` 以 `oplus_` 开头；`APP1:XMP` 含 `GCamera:MotionPhoto=1` + `OpCamera:OLivePhotoVersion=2` + `Container:Directory`（顺序 `Primary` → `GainMap` → `MotionPhoto`）；媒体库 `o_is_live_photo=1` | 无 GainMap 时必须删除 `APP2:MPF`；有 GainMap 时 MPF offset 与 XMP `GainMap Length` 必须严丝合缝 |
+| **微信识别 ColorOS 17 实况** | 在上述 ColorOS 结构基础上增加三条硬门槛：① 嵌入视频必须是 **MP4** 且 `ftyp` 够宽（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）；② 封面 `Orientation ∈ {1,3,6,8}`（禁用 `5/7`）；③ `UserComment` 含 `oplus_` | 仅 `[isom, mp42]` 微信不认；`Orientation=5` 微信按 6 处理会偏 90° |
+| **iPhone（iOS Photos）识别实况** | `.pvt` 目录三件：`xxx.JPG` + `xxx.MOV` + `metadata.plist`（**仅 1 个键** `PFVideoComplementMetadataVersionKey=1`）；图片 `EXIF MakerNote(0x927C)` 含 Apple 配对 UUID（tag `0x0011`），视频 `moov/meta` 含相同 `com.apple.quicktime.content.identifier`；视频为干净单 `mdat` `ftyp=qt  ` + 1 条 `still-image-time` `mebx` 轨（`tref/cdsc` 指向实际 `vide` 轨，时基与 `mvhd` 一致） | **严禁**照抄其他 iPhone 的 `live-photo-info` / `still-image-transform` / `video-orientation` 轨；`moov/meta` 严禁夹带模板 GPS/机型/日期 |
 
 ### 0.1 判据：这是不是实况、视频在哪、要不要拍平
 
@@ -23,15 +29,18 @@
 | 是不是前置（要拍平） | `EXIF Orientation ∈ {5,7}` **且** 视频 `tkhd` 矩阵 `det < 0` | 高（同时成立才动手；实现只支持 5，见 §6；**不看 `ftyp`、不看时长**） |
 | 像素已镜像但元数据正常 | **无可靠判据** | —— |
 
-### 0.2 收发处理矩阵
+### 0.2 四类实况收发处理矩阵与无损保真规则
 
-| 方向 | 目标设备 | 图怎么处理 | 视频怎么处理 | 结构性工作 |
-| --- | --- | --- | --- | --- |
-| 收 | 本机（自家相册） | 前置才拍平，后置原样 | 前置按逆矩阵重编码；容器一律转 MP4 | 重算 MPF offset、XMP 各项 Length |
-| 收 | 本机（第三方 App 也要能播） | 同上 | 同上，**且 `ftyp` 补 `iso2/avc1/mp41`** | 同上 |
-| 发 | iPhone | `Orientation` 只用 1/6，**禁用 5** | 补 3 条 mebx 轨 + `still-image-time` + 配对 UUID | 重算 `stco`/`co64` |
-| 发 | Android | 保留原 Ori | `Container:Directory` 即可 | 重算 `Item:Length` |
-| 互通 | 跨平台 | 统一先归一化成「无变换图 + MP4 视频 + 配对 ID」再按目标重构 | 同左 | 同左 |
+| 类型 | 识别特征（只看几何与容器，不猜机型） | 收到本机（ColorOS + 微信） | 发往 iPhone（`.pvt`） |
+| --- | --- | --- | --- |
+| **iPhone 前置实况** | `.pvt` 成对；`EXIF Orientation ∈ {5,7}` **且** 视频 `tkhd` 矩阵 `det < 0` | 主图 + 增益图转置、`Orientation → 1`、重算 MPF；视频按逆矩阵重编码为正向 MP4（宽 `ftyp`） | 保留原图 EXIF/MakerNote 与正向视频，仅补干净 `still-image-time` + `content.identifier` |
+| **iPhone 后置实况** | `.pvt` 成对；`Orientation ∈ {1,3,6,8}` 且 `tkhd det > 0` | 主图与增益图原样不动；MOV 无损重封装为 MP4（继承 `tkhd` 旋转角度，补宽 `ftyp`） | 已自带 Apple `mebx` 且 UUID 一致时**一字节不动**原样发回 |
+| **非 iPhone 前置实况**（如一加相机） | 单文件 Motion Photo；`Orientation=1/6`、`tkhd det > 0`（像素已正向） | 不拍平；保留原图 + GainMap + 视频，补 `oplus_` 与宽 `ftyp` | 保留 `[主图 + GainMap]`（不丢 HDR），只切尾部 MP4；视频无损重组为单 `mdat` `qt` MOV + 1 条对齐时基的 `still-image-time` 轨 |
+| **非 iPhone 后置实况**（如一加相机） | 单文件 Motion Photo；一加 13 实测 `hvc1` 10-bit BT.2020 HLG（`colr nclx 9/18/9`）+ 899 KB GainMap | 同上，保留原图 + GainMap + HDR 视频 | 同上（`qt` 容器原生支持 `hvc1` + HLG HDR，不重编码掉 HDR） |
+
+**无损保真硬约束**：
+- **位置（GPS）与镜头信息**：写 `oplus_` 与注入 `MakerNote(0x927C)` 均走字节级 EXIF 修改，禁用 `ExifInterface.saveAttributes()`，禁用整段 EXIF 模板；视频 `moov/meta` 只写 `content.identifier`，严禁携带模板的 `location.ISO6709 / make / model / creationdate`。
+- **HDR / SDR**：发送静图时保留 `[主图 + GainMap]`（切到最后一个 EOI 而非主图 EOI），视频保留原始 `hvc1/avc1` 与 `colr(nclx)` 不重编码。
 
 > 一句话原则：**内部统一表示，出口按目标平台重构**。不要「收到什么就原样落什么，发的时候再猜」。
 
@@ -415,56 +424,21 @@ Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0
 
 ---
 
-### 4.4 仍未解决：相机实况在 iPhone 上「白屏」（2026-12-02 18:3x）
+### 4.4 已定位与修复：相机实况在 iPhone 上「白屏 / 长按完全透明」（2026-12-05 实锤）
 
-**现象**：相机拍的实况（前置/后置都算）发到 iPhone，**能识别成实况、点开播放是白屏**。
-iPhone 自己发的实况发回去一切正常。
+**现象**：一加相机拍的前置/后置实况发到 iPhone，**能识别成实况、长按播放时画面完全透明（白屏）**；再从 iPhone 发回本机却能正常播放。
 
-**已排除**（每条都有数据）：
+**2026-12-05 逐字节对比 `IMG20261205145641.jpg` 与 `apple.mov` 实锤的四大根因**：
 
-| 假设 | 排除依据 |
-| --- | --- |
-| 视频文件坏了 | 把发出去的那段拉回来，`ffmpeg -f null` 完整解码无错；首帧平均 RGB 131/140/135，近白像素 0% |
-| 编码不兼容（HEVC） | 相机是 `hvc1`，但**唯一验证过能播的相机样本 `IMG_0529.JPG` 也是 `hvc1`** |
-| `mvhd.next_track_ID` 与轨号冲突 | 改成「最大轨号+1」后仍白屏（这条本身是必须修的规范问题，见 §4.5） |
-| 品牌 `qt  ` | 已停用改品牌（见下），仍白屏 |
+1. **强行嫁接了 iPhone 15 Pro 的防抖与变换 `mebx` 轨**：旧模板 `livephoto_meta.bin` 把 iPhone 15 Pro（1920×1440）的 `trak 3`（`video-orientation`）、`trak 4`（`live-photo-info` 逐帧防抖数据）以及 `trak 5` 里的 `live-photo-still-image-transform`（3×3 单应性矩阵）整块塞进了一加（1296×1728）视频。iOS 相册长按走实况防抖管线时渲染失败变透明；发回 Android 时播放器忽略这些 Apple `mebx` 轨直接解 `hvc1`，所以反而能播。
+2. **`tref/cdsc` 指向了音频轨**：模板三条 `mebx` 轨的 `tref` 写死指向 `track_ID=1`。iPhone 里 `id=1` 是 `vide`，但一加相机视频里 **`id=1` 是 `soun`（`mp4a`），`id=2` 才是 `vide`（`hvc1`）**。
+3. **`mvhd.timescale` 16.7× 错位**：模板按 `ts=600` 写死 `tkhd/elst`（`1328` / `832`），塞进一加 `ts=10000` 后时间缩水到 `0.083 s`，且未读取 XMP 真实的 `MotionPhotoPresentationTimestampUs`。
+4. **容器脏 + 元数据污染 + 截断 GainMap**：旧产物为 `ftyp(mp42) · free · free · mdat · comm(792 KB OPPO 私有段) · mdat(mebx) · moov`（双 `mdat` + 私有 `comm`），模板 `moov/meta` 还夹带了原拍摄者的 `location.ISO6709 / make / model / creationdate`；且 `livephoto.rs` 切图只切到主图 EOI，丢掉了 899 KB 的 HDR GainMap。
 
-**现在的事实**：
-
-```
-相机源：ftyp isom/mp42 + hvc1 + mp4a，2 条轨，moov 在 mdat 前
-我们发：ftyp 原样 + 补 3 条 mebx 轨 + 追加新 mdat 与新 moov（旧 moov 原地换 free）
-苹果：  ftyp qt  + avc1 + lpcm + 3 条 mebx，ftyp·wide·mdat·moov
-```
-
-**品牌已不再改写**（`as_quicktime` 保留但发送路径不调）：苹果的 `qt  ` 是配 `avc1` 的，
-相机是 `hvc1`，品牌与编码不配套 —— 而唯一能播的相机样本是 `isom` + `hvc1`。
-
-**又排除一条（18:47）**：留档产物里 `box 链` 曾经出现过非法类型（相机私有段那 8 字节头是
-`00 0b 94 84 | 9a 99 99 3f`，长度到文件尾、类型是 1.2 的浮点字节），`chain_end()` 只看长度
-就把它当合法 box，新 mdat/moov 被接在它后面。加了「类型必须是四个可打印 ASCII」的校验后，
-产物链变成：
-
-```
-ftyp(mp42) · free · free · mdat · comm · mdat(mebx) · moov        走完剩 0 字节
-```
-
-**仍然白屏。** 所以「链上有非法 box」也不是原因——现在链是干净的、`mebx×3`、`still-image-time`
-都在、`next_track_ID` 也对。
-
-**剩下的唯一差异**（与能播的 Apple 产物比）：
-
-| | 能播 | 我们 |
-| --- | --- | --- |
-| 品牌 | `qt  ` | `mp42`/`isom` |
-| 编码 | `avc1` | `hvc1` |
-| 顶层 box | `ftyp · wide · mdat · moov` | `ftyp · free · free · mdat · comm · mdat · moov` |
-| mdat 数量 | 1 | 2（纯为装 mebx 样本） |
-| 私有 box | 无 | 有 `comm`（OPPO 元数据，~800 KB） |
-
-**下一步（尚未做，属正经改造）**：不再用「原地换 free + 末尾追加」这套，而是**按 Apple 的形状
-整体重建**：单个 `mdat`（原样本 + mebx 样本接在一起）、`moov` 在末尾、丢掉 `comm`、
-所有 `stco/co64` 按位移重算。这是唯一还没试过、且与能播样本同形的做法。
+**重构方案（`livephoto_meta.rs` + `livephoto.rs`）**：
+- 放弃 `livephoto_meta.bin` 静态模板，动态按目标视频自身的 `mvhd.timescale`、实际 `vide track_ID` 与 `MotionPhotoPresentationTimestampUs` 生成 **1 条纯 `still-image-time` `mebx` 轨**（9 字节样本）+ **仅含 `content.identifier` 的干净 `moov/meta`**；
+- 重建为标准单 `mdat` QuickTime：`ftyp(qt  ) · wide · mdat(原样本 + 9 B still-image-time) · moov`（`vide` 在前、`soun` 在后、丢弃 `comm`/`free`、精确重算所有 `stco`/`co64`）；
+- 静图保留 `[主图 + GainMap]`（切到视频前最后一个 EOI，保留 ProXDR / Ultra HDR GainMap 与完整 EXIF）。
 
 ### 4.5 补轨时必须重排轨号（已修）
 

@@ -92,9 +92,18 @@ public final class VideoMirror {
         EGLSurface window = EGL14.EGL_NO_SURFACE;
         boolean muxing = false;
         boolean success = false;
+        File preparedInput = input;
+        File tempFtyp = null;
         try {
-            video.setDataSource(input.getAbsolutePath());
-            audio.setDataSource(input.getAbsolutePath());
+            byte[] raw = java.nio.file.Files.readAllBytes(input.toPath());
+            byte[] normalized = MotionPhoto.ensureFtyp(raw);
+            if (normalized != raw) {
+                tempFtyp = new File(output.getParentFile(), output.getName() + ".ftyp.mov");
+                java.nio.file.Files.write(tempFtyp.toPath(), normalized);
+                preparedInput = tempFtyp;
+            }
+            video.setDataSource(preparedInput.getAbsolutePath());
+            audio.setDataSource(preparedInput.getAbsolutePath());
             int videoIndex = track(video, "video/");
             if (videoIndex < 0) throw new IOException("缺少视频轨");
             int audioIndex = track(audio, "audio/");
@@ -313,6 +322,7 @@ public final class VideoMirror {
             if (callbacks != null) callbacks.quitSafely();
             video.release();
             audio.release();
+            if (tempFtyp != null) tempFtyp.delete();
             if (!success) output.delete();
         }
     }

@@ -426,34 +426,166 @@ public final class MotionPhoto {
     static byte[] withIsomBrand(byte[] video) {
         if (video == null || video.length < 16) return video;
         if (video[4] != 'f' || video[5] != 't' || video[6] != 'y' || video[7] != 'p') return video;
-        int size = ((video[0] & 0xFF) << 24) | ((video[1] & 0xFF) << 16)
+        int oldSize = ((video[0] & 0xFF) << 24) | ((video[1] & 0xFF) << 16)
                 | ((video[2] & 0xFF) << 8) | (video[3] & 0xFF);
-        if (size < 16 || size > video.length) return video;
-        if (video[8] == 'i' && video[9] == 's' && video[10] == 'o' && video[11] == 'm') {
-            return video;
-        }
-        boolean compatible = false;
-        for (int at = 16; at + 4 <= size; at += 4) {
-            if (video[at] == 'i' && video[at + 1] == 's' && video[at + 2] == 'o'
-                    && video[at + 3] == 'm') {
-                compatible = true;
-                break;
+        if (oldSize < 16 || oldSize > video.length) return video;
+        // 仅改 MP4 容器，绝不给 QuickTime (qt  ) 硬贴 MP4 招牌。
+        if (video[8] == 'q' && video[9] == 't') return video;
+
+        boolean hasIsom = (video[8] == 'i' && video[9] == 's' && video[10] == 'o' && video[11] == 'm');
+        boolean hasIso2 = false;
+        boolean hasMp41 = false;
+        for (int at = 16; at + 4 <= oldSize; at += 4) {
+            if (video[at] == 'i' && video[at + 1] == 's' && video[at + 2] == 'o' && video[at + 3] == 'm') {
+                hasIsom = true;
+            } else if (video[at] == 'i' && video[at + 1] == 's' && video[at + 2] == 'o' && video[at + 3] == '2') {
+                hasIso2 = true;
+            } else if (video[at] == 'm' && video[at + 1] == 'p' && video[at + 2] == '4' && video[at + 3] == '1') {
+                hasMp41 = true;
             }
         }
-        if (!compatible) return video;
-        byte[] out = video.clone();
-        out[8] = 'i';
-        out[9] = 's';
-        out[10] = 'o';
-        out[11] = 'm';
+        if (!hasIsom) return video;
+        int minor = ((video[12] & 0xFF) << 24) | ((video[13] & 0xFF) << 16)
+                | ((video[14] & 0xFF) << 8) | (video[15] & 0xFF);
+        if (video[8] == 'i' && video[9] == 's' && video[10] == 'o' && video[11] == 'm'
+                && minor == 512 && hasIso2 && hasMp41) {
+            return video;
+        }
+
+        // 微信识别 ColorOS 实况要求宽 ftyp：major=isom, minor=512, compatible=[isom, iso2, hvc1/avc1, mp41]。
+        boolean isHevc = containsFourCC(video, oldSize, video.length, 'h', 'v', 'c', '1')
+                || containsFourCC(video, oldSize, video.length, 'h', 'e', 'v', '1');
+        byte[] ftyp = new byte[] {
+                0, 0, 0, 32,
+                'f', 't', 'y', 'p',
+                'i', 's', 'o', 'm',
+                0, 0, 2, 0, // minor_version = 512
+                'i', 's', 'o', 'm',
+                'i', 's', 'o', '2',
+                isHevc ? (byte) 'h' : (byte) 'a',
+                isHevc ? (byte) 'v' : (byte) 'v',
+                'c', '1',
+                'm', 'p', '4', '1',
+        };
+        int delta = ftyp.length - oldSize;
+        byte[] out = new byte[video.length + delta];
+        System.arraycopy(ftyp, 0, out, 0, ftyp.length);
+        System.arraycopy(video, oldSize, out, ftyp.length, video.length - oldSize);
+        if (delta != 0) {
+            shiftChunkOffsets(out, ftyp.length, out.length, delta);
+        }
+        return out;
+    }
+
+    private static boolean containsFourCC(byte[] buf, int from, int to,
+            char a, char b, char c, char d) {
+        int limit = Math.min(to, buf.length) - 4;
+        for (int i = Math.max(0, from); i <= limit; i++) {
+            if (buf[i] == (byte) a && buf[i + 1] == (byte) b
+                    && buf[i + 2] == (byte) c && buf[i + 3] == (byte) d) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** ftyp 长度变化后，同步平移 moov 内全部 stco/co64 绝对偏移，保持 MP4 100% 合法。 */
+    private static void shiftChunkOffsets(byte[] buf, int from, int to, int delta) {
+        int pos = from;
+        while (pos + 8 <= to) {
+            long size = (((long) (buf[pos] & 0xFF)) << 24)
+                    | (((long) (buf[pos + 1] & 0xFF)) << 16)
+                    | (((long) (buf[pos + 2] & 0xFF)) << 8)
+                    | ((long) (buf[pos + 3] & 0xFF));
+            int hdr = 8;
+            if (size == 1 && pos + 16 <= to) {
+                size = 0;
+                for (int k = 0; k < 8; k++) {
+                    size = (size << 8) | (buf[pos + 8 + k] & 0xFFL);
+                }
+                hdr = 16;
+            } else if (size == 0) {
+                size = to - pos;
+            }
+            if (size < hdr || pos + size > to) break;
+            int end = (int) (pos + size);
+            byte t0 = buf[pos + 4], t1 = buf[pos + 5], t2 = buf[pos + 6], t3 = buf[pos + 7];
+            if ((t0 == 'm' && t1 == 'o' && t2 == 'o' && t3 == 'v')
+                    || (t0 == 't' && t1 == 'r' && t2 == 'a' && t3 == 'k')
+                    || (t0 == 'm' && t1 == 'd' && t2 == 'i' && t3 == 'a')
+                    || (t0 == 'm' && t1 == 'i' && t2 == 'n' && t3 == 'f')
+                    || (t0 == 's' && t1 == 't' && t2 == 'b' && t3 == 'l')) {
+                shiftChunkOffsets(buf, pos + hdr, end, delta);
+            } else if (t0 == 's' && t1 == 't' && t2 == 'c' && t3 == 'o' && pos + hdr + 8 <= end) {
+                int count = ((buf[pos + hdr + 4] & 0xFF) << 24)
+                        | ((buf[pos + hdr + 5] & 0xFF) << 16)
+                        | ((buf[pos + hdr + 6] & 0xFF) << 8)
+                        | (buf[pos + hdr + 7] & 0xFF);
+                int off = pos + hdr + 8;
+                for (int i = 0; i < count && off + 4 <= end; i++, off += 4) {
+                    long v = (((long) (buf[off] & 0xFF)) << 24)
+                            | (((long) (buf[off + 1] & 0xFF)) << 16)
+                            | (((long) (buf[off + 2] & 0xFF)) << 8)
+                            | ((long) (buf[off + 3] & 0xFF));
+                    long nv = v + delta;
+                    buf[off] = (byte) (nv >>> 24);
+                    buf[off + 1] = (byte) (nv >>> 16);
+                    buf[off + 2] = (byte) (nv >>> 8);
+                    buf[off + 3] = (byte) nv;
+                }
+            } else if (t0 == 'c' && t1 == 'o' && t2 == '6' && t3 == '4' && pos + hdr + 8 <= end) {
+                int count = ((buf[pos + hdr + 4] & 0xFF) << 24)
+                        | ((buf[pos + hdr + 5] & 0xFF) << 16)
+                        | ((buf[pos + hdr + 6] & 0xFF) << 8)
+                        | (buf[pos + hdr + 7] & 0xFF);
+                int off = pos + hdr + 8;
+                for (int i = 0; i < count && off + 8 <= end; i++, off += 8) {
+                    long v = 0;
+                    for (int k = 0; k < 8; k++) v = (v << 8) | (buf[off + k] & 0xFFL);
+                    long nv = v + delta;
+                    for (int k = 0; k < 8; k++) buf[off + k] = (byte) (nv >>> (56 - 8 * k));
+                }
+            }
+            pos = end;
+        }
+    }
+
+    /**
+     * 部分 iPhone 前置实况 MOV 不带 ftyp（直接以 {@code wide} / {@code mdat} 开头），
+     * Android {@code MediaExtractor} 会直接报 {@code Failed to instantiate extractor}。
+     * 检测到缺 ftyp 时在文件头补标准 20 字节 {@code ftyp(qt  )} 并平移 moov 内 stco/co64。
+     */
+    static byte[] ensureFtyp(byte[] video) {
+        if (video == null || video.length < 12) return video;
+        if (video[4] == 'f' && video[5] == 't' && video[6] == 'y' && video[7] == 'p') {
+            return video;
+        }
+        boolean isQtHead = (video[4] == 'w' && video[5] == 'i' && video[6] == 'd' && video[7] == 'e')
+                || (video[4] == 'm' && video[5] == 'd' && video[6] == 'a' && video[7] == 't')
+                || (video[4] == 'm' && video[5] == 'o' && video[6] == 'o' && video[7] == 'v')
+                || (video[4] == 'f' && video[5] == 'r' && video[6] == 'e' && video[7] == 'e');
+        if (!isQtHead) return video;
+        byte[] ftyp = new byte[] {
+                0, 0, 0, 20,
+                'f', 't', 'y', 'p',
+                'q', 't', ' ', ' ',
+                0, 0, 0, 0,
+                'q', 't', ' ', ' ',
+        };
+        byte[] out = new byte[ftyp.length + video.length];
+        System.arraycopy(ftyp, 0, out, 0, ftyp.length);
+        System.arraycopy(video, 0, out, ftyp.length, video.length);
+        shiftChunkOffsets(out, ftyp.length, out.length, ftyp.length);
         return out;
     }
 
     /** 视频是不是 QuickTime（iPhone 发来的 MOV），需要重封装成 MP4 才能被第三方播。 */
     public static boolean isQuickTime(byte[] video) {
         if (video == null || video.length < 12) return false;
-        if (video[4] != 'f' || video[5] != 't' || video[6] != 'y' || video[7] != 'p') return false;
-        return video[8] == 'q' && video[9] == 't';
+        if (video[4] == 'f' && video[5] == 't' && video[6] == 'y' && video[7] == 'p') {
+            return video[8] == 'q' && video[9] == 't';
+        }
+        return video[4] == 'w' && video[5] == 'i' && video[6] == 'd' && video[7] == 'e';
     }
 
     /** 字节进出的重封装：写临时文件、passthrough 换容器、读回并统一品牌。 */
@@ -461,11 +593,12 @@ public final class MotionPhoto {
         File source = new File(tempPath + ".in");
         File target = new File(tempPath);
         try {
-            Files.write(source.toPath(), input);
+            byte[] normalized = ensureFtyp(input);
+            Files.write(source.toPath(), normalized);
             // 方向在 MOV/MP4 里是 tkhd 矩阵，MediaMuxer 重封装会把它重建成恒等。
             // 不显式带过去，iPhone 后置实况落下来视频就是横的（2026-12-02 13:14 实测：
             // 封面 Orientation=6，而视频 tkhd 是 a=1 b=0 c=0 d=1）。
-            remuxToMp4(source, target, rotationOf(input));
+            remuxToMp4(source, target, rotationOf(normalized));
             return withIsomBrand(Files.readAllBytes(target.toPath()));
         } finally {
             source.delete();
