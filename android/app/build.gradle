@@ -126,10 +126,9 @@ android {
             }
         }
         release {
-            // 交付版开 R8 混淆、资源压缩与代码裁剪。JNI 入口与 LSPosed 模块入口靠 proguard-rules.pro 保住，
-            // 其余类与成员统一混淆重打包。
+            // 交付版开 R8 混淆与代码裁剪。JNI 入口与 LSPosed 模块入口靠 proguard-rules.pro 保住，
+            // 其余类与成员统一混淆重打包；不启用 shrinkResources 以免 R.raw.chime_airdrop 被误裁。
             minifyEnabled true
-            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
                     'proguard-rules.pro'
             if (signingPropertiesFile.isFile()) {
