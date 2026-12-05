@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | **接收**（iPhone → OnePlus 13） | 0.61 MB/s | **44–50+ MB/s** | 接收拆线程解 `app_limited` + AWDL TLV 12 HE80 能力通告 + `dp_rx` BE RAW A-MSDU 散列修复 + 硬件 RX Block Ack (`tid=0/1, win=64`) |
 | **发送 — 2.4 GHz AP（DBS 真双频）** | 3.24 MB/s | **21.54 MB/s 稳态**（247.87 MB / 11.59 s） | 静默 AP RAW 8-subframe A-MSDU DP TX (`2 2 1 2 9` VHT80 2SS MCS9) + 跨信道 slot 8 护栏 (`OFF_CHAN_START_TU=6` / `OFF_CHAN_LAST_TU=48`) + 封死 `live_override` 跨槽泄漏 |
-| **发送 — 5 GHz ch149 同频 AP（SCC）** | — | **8–11.5 MB/s** | 与 20 MHz 公寓 AP 共享 5 GHz 射频与主信道，`cwnd` 已放开至 609、重传率 0.13%，受同频空口竞争与固件单射频并发调度制约 |
+| **发送 — 5 GHz ch149 同频 AP（SCC）** | — | **8–11.5 MB/s** | 与 20 MHz AP 共享 5 GHz 射频与主信道，`cwnd` 已放开至 609、重传率 0.13%，受同频空口竞争与固件单射频并发调度制约 |
 | **发送 — 5 GHz 非 DFS MCC / DFS** | — | 待测（待路由器就位） | 计划实测 ch36–48 / ch153–165 非 DFS MCC 与 ch52–144 DFS 共存，按需补 DFS-only 会话回退 |
 
 ## 二、已彻底解决的核心问题
@@ -38,10 +38,14 @@
 - **固件开关限制**：高通 WCN7851 商用 `peach/amss20.bin` 对 PASSTHRU/RAW TX 路径的硬件 TQM A-MPDU 聚合存在固件侧开关限制；已排查同款骁龙 8 Elite 平台的公开 `amss20.bin`，暂未找到开启该开关的版本，直接绕过 `amss20.bin` 的尝试目前也尚无突破。
 - **协议时序踩坑记录**：实测开启无条件 `awdld --tx-addba` + `passthru_awdl_tid=0` 时，`awdld` 抢在第一个 TCP SYN（8770 端口）前发 ADDBA Request，导致主机序号（`passthru_awdl_host_seq=Y`）与对端 BA 记分板错位、TCP 建连 15 秒超时。
 
-### 3. 下一步可行验证方向（借鉴 `nekodrop`）
-`nekodrop` 在 Intel AX201（53 MB/s）与 Realtek RTL8922AE（26.8 MB/s）上均采用克制的 **TID 0 按需 Block Ack 状态机**。后续在 WCN7851 上继续突破硬件 A-MPDU TX 时，应按以下顺序验证：
-1. **将 `awdld --tx-addba` 改为按需批量触发 + 空闲主动拆链**：TCP/TLS/HTTP 握手全程走无 BA 单帧；仅当 `/Upload` 100 ms 内连续出现 ≥ 6 个满载数据帧时才发 `ADDBA Request(tid=0, win=64)`，收到 `status=0` 后才通知内核安装 BA；传输空闲 2.5 s 后主动发 `DELBA(reason=39)`，若 128 帧无 BA 确认则自动回退现役 8-subframe A-MSDU。
-2. **验证 `passthru_tx_encap=1 (NATIVE_WIFI)` + 固件序号权（`passthru_awdl_host_seq=N`）**：排查高通 TQM 是否仅在跳过 RAW 封装、走 Native Wi-Fi 且由固件分配 SSN 时才允许在商用 `amss20.bin` 上开启硬件 A-MPDU 聚合。
+### 3. 实机硬件计数器验证结论（2026-12-05 已钉死）
+已完成借鉴 `nekodrop` 的 **按需批量触发 ADDBA（≥6 个 ≥800 B 数据帧 / 100 ms）+ 空闲 2.5 s 主动 `DELBA(reason=39)`**（`crates/awdl/src/{frame.rs,link.rs}`，默认关闭 `--tx-addba`），并在 OnePlus 13 + iPhone XS Max 上实测两条路径：
+1. **AP RAW（`passthru_tx_encap=0`, `dp_tx=1`, `tid=0`, `host_seq=N`）**：
+   - iPhone 一次接受 `TX_ADDBA_RESP status=0 win=64 imm=true`，VHT80 MCS9 确认率 **99.93%**（5,586 / 5,590 帧）；
+   - 安装 `WMI_PEER_TID_ADDBA_CMDID(tid=0, init=1, win=64)` 返回 `status=0`，但随后发出的 **5,590 帧** 对应整整 **5,590 个单 MPDU PPDU**，`opairshare_dp_tx_stats` 的 `u_aggr_ppdus` 纹丝不动（`30 → 30`，**+0**），实锤商用 `peach/amss20.bin` 在 RAW 路径硬禁了 TQM 硬件 A-MPDU 聚合。
+2. **AP + `NATIVE_WIFI`（`passthru_tx_encap=1`）**：
+   - 空口帧虽获 L2 ACK，但 AP 模式 TCL 硬件封装会改写 `FromDS=1`，破坏苹果 AWDL 要求的 `ToDS=0, FromDS=0` 帧头，导致 iPhone 在 AWDL 层全部丢弃。
+3. **结论**：在商用 `peach/amss20.bin` 上，现役 **AP RAW 8-subframe A-MSDU（2.4G DBS 实测 21.54 MB/s）** 已是 RAW 路径的硬件天花板；理论上仅剩的未证伪缝隙为 **NDI vdev（天然 `ToDS=0, FromDS=0`）+ `NATIVE_WIFI`**，留待后续专项评估。
 
 ## 五、近期路线图
 

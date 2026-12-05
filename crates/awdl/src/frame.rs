@@ -51,6 +51,9 @@ pub const BA_ACTION_ADDBA_REQ: u8 = 0;
 /// Block Ack Action code: ADDBA Response.
 pub const BA_ACTION_ADDBA_RESP: u8 = 1;
 
+/// Block Ack Action code: DELBA.
+pub const BA_ACTION_DELBA: u8 = 2;
+
 /// AWDL-13's marker, little endian, the third 16-bit word a receiver checks.
 pub const DATA_HEAD: u16 = 0x0403;
 
@@ -262,6 +265,35 @@ pub fn addba_request_frame(
     out.extend_from_slice(&params.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes()); // timeout = 0 (infinite)
     out.extend_from_slice(&((ssn & 0x0fff) << 4).to_le_bytes());
+    out
+}
+
+/// Build an 802.11 BlockAck DELBA action frame so an idle TX BA session is cleanly torn
+/// down before the peer's own timeout leaves stale A-MPDU state (reason 39 = QSTA_TIMEOUT).
+pub fn delba_frame(
+    src: Mac,
+    dst: Mac,
+    seq: u16,
+    tid: u8,
+    initiator: bool,
+    reason: u16,
+    rate_mbps: u8,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RADIOTAP_LEN + 30);
+    out.extend_from_slice(&radiotap(rate_mbps));
+
+    out.extend_from_slice(&FC_ACTION.to_le_bytes());
+    out.extend_from_slice(&[0, 0]); // duration
+    out.extend_from_slice(dst.as_slice());
+    out.extend_from_slice(src.as_slice());
+    out.extend_from_slice(Mac::AWDL_BSSID.as_slice());
+    out.extend_from_slice(&((seq & 0x0fff) << 4).to_le_bytes());
+
+    let params: u16 = ((u16::from(initiator)) << 11) | ((u16::from(tid) & 0x0f) << 12);
+    out.push(ACTION_CAT_BLOCK_ACK);
+    out.push(BA_ACTION_DELBA);
+    out.extend_from_slice(&params.to_le_bytes());
+    out.extend_from_slice(&reason.to_le_bytes());
     out
 }
 

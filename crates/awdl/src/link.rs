@@ -638,6 +638,9 @@ pub struct Link<R: Radio, T: Tunnel> {
     tx_ba_active: bool,
     tx_ba_win: u16,
     tx_ba_last_req_us: u64,
+    tx_ba_bulk_win_start_us: u64,
+    tx_ba_bulk_count: u16,
+    tx_ba_last_bulk_us: u64,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -672,6 +675,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             tx_ba_active: false,
             tx_ba_win: 0,
             tx_ba_last_req_us: 0,
+            tx_ba_bulk_win_start_us: 0,
+            tx_ba_bulk_count: 0,
+            tx_ba_last_bulk_us: 0,
         }
     }
 
@@ -689,15 +695,34 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         }
     }
 
-    fn maybe_send_tx_addba(&mut self, dst: Mac, now_us: u64) {
-        const ADDBA_RETRY_US: u64 = 2_000_000;
+    fn maybe_send_tx_addba(&mut self, dst: Mac, pkt_len: usize, now_us: u64) {
+        const ADDBA_RETRY_US: u64 = 500_000;
+        const BULK_MIN_BYTES: usize = 800;
+        const BULK_WINDOW_US: u64 = 100_000;
+        const BULK_THRESHOLD: u16 = 6;
+
+        if pkt_len < BULK_MIN_BYTES {
+            return;
+        }
         if self.tx_ba_peer != Some(dst) {
             self.tx_ba_peer = Some(dst);
             self.tx_ba_active = false;
             self.tx_ba_win = 0;
             self.tx_ba_last_req_us = 0;
+            self.tx_ba_bulk_win_start_us = now_us;
+            self.tx_ba_bulk_count = 0;
         }
+        self.tx_ba_last_bulk_us = now_us;
         if self.tx_ba_active {
+            return;
+        }
+        if now_us.saturating_sub(self.tx_ba_bulk_win_start_us) > BULK_WINDOW_US {
+            self.tx_ba_bulk_win_start_us = now_us;
+            self.tx_ba_bulk_count = 1;
+            return;
+        }
+        self.tx_ba_bulk_count = self.tx_ba_bulk_count.saturating_add(1);
+        if self.tx_ba_bulk_count < BULK_THRESHOLD {
             return;
         }
         if self.tx_ba_last_req_us != 0
@@ -706,6 +731,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return;
         }
         self.tx_ba_token = self.tx_ba_token.wrapping_add(1).max(1);
+        let ssn = self.seq;
         let frame = frame::addba_request_frame(
             self.node.addr,
             dst,
@@ -713,7 +739,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             self.tx_ba_token,
             0,  // TID 0
             64, // window 64
-            self.seq,
+            ssn,
             true, // A-MSDU supported
             6,    // 6 Mbps OFDM for reliable control handshake
         );
@@ -721,13 +747,45 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.tx_ba_last_req_us = now_us;
         if self.radio.send(&frame).is_ok() {
             self.stats.tx_addba_req += 1;
+            eprintln!("TX_ADDBA_REQ dst={dst} token={} ssn={ssn}", self.tx_ba_token);
         }
+    }
+
+    fn maybe_end_idle_tx_ba(&mut self, now_us: u64) {
+        const BA_IDLE_END_US: u64 = 2_500_000;
+        if !self.tx_addba_enabled || !self.tx_ba_active || self.tx_ba_last_bulk_us == 0 {
+            return;
+        }
+        if now_us.saturating_sub(self.tx_ba_last_bulk_us) < BA_IDLE_END_US {
+            return;
+        }
+        if let Some(dst) = self.tx_ba_peer {
+            let frame = frame::delba_frame(
+                self.node.addr,
+                dst,
+                self.seq,
+                0,    // TID 0
+                true, // initiator
+                39,   // QSTA_TIMEOUT
+                6,    // 6 Mbps OFDM
+            );
+            self.seq = self.seq.wrapping_add(1);
+            let _ = self.radio.send(&frame);
+            eprintln!("TX_DELBA dst={dst} reason=39");
+        }
+        self.tx_ba_active = false;
+        self.tx_ba_win = 0;
+        self.tx_ba_bulk_count = 0;
     }
 
     fn handle_addba_response(&mut self, resp: frame::AddbaResponse) {
         if resp.dst != self.node.addr || resp.tid != 0 {
             return;
         }
+        eprintln!(
+            "TX_ADDBA_RESP src={} token={} status={} win={} imm={}",
+            resp.src, resp.token, resp.status, resp.buffer_size, resp.immediate
+        );
         if self.tx_ba_peer == Some(resp.src) && resp.token == self.tx_ba_token {
             if resp.status == 0 && resp.immediate && resp.buffer_size > 0 {
                 self.tx_ba_active = true;
@@ -1039,6 +1097,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             self.anchor_rejects = 0;
             self.stats.anchor_released += 1;
         }
+        self.maybe_end_idle_tx_ba(now_us);
         let mut frames = 0;
         let mut at = now_us;
         // How many heads in a row have been stepped over while looking for one that may go.
@@ -1096,12 +1155,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // First of its copies, which is when the packet counts as sent rather than the
             // last, so a counter read between two copies still says the packet left.
             let first = remaining == copies;
-            let dst = match self.queue.front() {
-                Some(head) => head.dst,
+            let (dst, pkt_len) = match self.queue.front() {
+                Some(head) => (head.dst, head.packet.len()),
                 None => break,
             };
             if self.tx_addba_enabled && !dst.is_group() {
-                self.maybe_send_tx_addba(dst, at);
+                self.maybe_send_tx_addba(dst, pkt_len, at);
             }
             let Some(head) = self.queue.front_mut() else {
                 break;
