@@ -2310,21 +2310,10 @@ cmd_ratewatch() {
     last=''
     say "RATEWATCH_START cur=$cur wide='$RATE_WIDE' narrow='$RATE_NARROW' busy=$RATE_BUSY_BYTES"
     while [ -e "$PCI/$AWDL_IF" ] || [ -e "$STATE/stack-boot" ]; do
-        # When hardware Smart RC is unlocked (passthru_awdl_auto_rate=Y), push
-        # chwidth=80/nss=2/sgi=1/fixed_rate=0xff once and let WCN7851 firmware
-        # adapt MCS per-PPDU in <1 ms instead of flapping WIDE <-> NARROW.
-        auto=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_auto_rate 2>/dev/null) || auto=N
-        if [ "$auto" = Y ] || [ "$auto" = 1 ]; then
-            if [ "$cur" != auto ]; then
-                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1 || true
-                rc=$?
-                if [ "$rc" = 0 ]; then cur=auto; quiet=0; fi
-                printf '%s AUTO_RATE_ON rc=%s\n' "$(date +%s)" "$rc" >> "$log"
-            fi
-            sleep 2
-            continue
-        fi
-        if [ "$cur" = auto ]; then cur=wide; quiet=0; fi
+        # Keep 20 MHz (RATE_NARROW) while idle so iPhone discovery slots can always
+        # decode our mDNS multicast frames, and widen to 80 MHz 2SS (RATE_WIDE) as
+        # soon as a transfer starts. With passthru_awdl_auto_rate=Y, both states keep
+        # WMI_FIXED_RATE_NONE (0xff) so WCN7851 hardware Smart RC adapts MCS per-PPDU.
         map=$(grep -o 'peer_map=[0-9,]*' "$STATE/awdld.log" 2>/dev/null | tail -1 | cut -d= -f2) || true
         n=$(printf '%s\n' "$map" | tr ',' '\n' | grep -c '^149$') || true
         moved=0
