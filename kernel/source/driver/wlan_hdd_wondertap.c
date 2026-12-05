@@ -22,6 +22,11 @@ static bool passthru_awdl_allow_concurrent;
 module_param(passthru_awdl_allow_concurrent, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_allow_concurrent,
 	"Diagnostic: allow opening wondertap while STA is connected");
+
+bool passthru_awdl_auto_rate = true;
+module_param(passthru_awdl_auto_rate, bool, 0644);
+MODULE_PARM_DESC(passthru_awdl_auto_rate,
+	"Unlock WCN7851 hardware Smart RC (WMI_FIXED_RATE_NONE=0xff) instead of locking fixed TX rate");
 #include <wlan_hdd_object_manager.h>
 #include <wlan_hdd_packet_filter_api.h>
 #include <wlan_dp_ucfg_api.h>
@@ -414,9 +419,13 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 	uint8_t gi;
 	int ret;
 
-	preamble = wlan_hdd_convert_wonder_preamble_to_wmi(params->preamble);
-	rate_code = hdd_assemble_rate_code(preamble, params->nss - 1,
-					   params->mcs);
+	if (READ_ONCE(passthru_awdl_auto_rate)) {
+		rate_code = WMI_FIXED_RATE_NONE;
+	} else {
+		preamble = wlan_hdd_convert_wonder_preamble_to_wmi(params->preamble);
+		rate_code = hdd_assemble_rate_code(preamble, params->nss - 1,
+						   params->mcs);
+	}
 
 	ret = wma_cli_set_command(adapter->deflink->vdev_id,
 				  wmi_vdev_param_fixed_rate,
@@ -447,11 +456,23 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 	if (ret)
 		hdd_err("Set GI for wondertap failed:%d", ret);
 
+	if (params->nss >= 1 && params->nss <= 2) {
+		ret = wma_cli_set_command(adapter->deflink->vdev_id,
+					  wmi_vdev_param_nss,
+					  params->nss, VDEV_CMD);
+		if (ret)
+			hdd_err("Set NSS for wondertap failed:%d", ret);
+	}
+
 	ret = wma_cli_set_command(adapter->deflink->vdev_id,
 				  wmi_vdev_param_chwidth,
 				  params->bw, VDEV_CMD);
 	if (ret)
 		hdd_err("Set rate bw for wondertap failed:%d", ret);
+
+	pr_info("OPAIRSHARERATE: vdev=%u auto=%u fixed_rate=0x%x bw=%u nss=%u gi=%u\n",
+		adapter->deflink->vdev_id, READ_ONCE(passthru_awdl_auto_rate),
+		rate_code, params->bw, params->nss, gi);
 
 	return ret;
 }

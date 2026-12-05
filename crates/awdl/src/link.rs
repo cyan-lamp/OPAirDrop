@@ -1296,14 +1296,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 && self.peer_live(now_us)
                 && self.schedule.slot_index(self.last_data_us) == self.schedule.slot_index(now_us);
         }
-        // Only override an unowned slot if the peer actually spoke *inside this same slot*.
-        // Otherwise a TCP ACK received near the end of slot 7 (before OFF_CHAN_LAST_TU) stays
-        // within PEER_LIVE_US (25 ms) into slot 8 (ch 6) and bleeds ~8-15 packets straight into
-        // the ch-6 blackout every 1.05 s, crashing cubic cwnd!
-        if !self.live_override
-            || !self.peer_live(now_us)
-            || self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us)
-        {
+        if !self.live_override || !self.peer_live(now_us) {
             return false;
         }
         if group {
