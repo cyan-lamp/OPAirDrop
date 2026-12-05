@@ -1029,6 +1029,16 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// same phone, only `--channel` changed: 149 gave 7/20 at 491 ms, 44 gave 15/20 at
     /// 410 ms with a 6.5 ms minimum and 46 packets received against 8.
     pub fn flush(&mut self, now_us: u64) -> usize {
+        if self.peer.is_some() && now_us.saturating_sub(self.last_anchor_us) > PEER_SILENCE_US {
+            // Release a departed anchor even if no new action frames are arriving to trigger
+            // `listen()`. Otherwise a dead neighbour's 2/16-slot ch-44 map stays latched
+            // forever whenever monitor action RX pauses, throttling transfers on ch 149.
+            self.peer = None;
+            self.schedule.forget_peer();
+            self.node.reset_master();
+            self.anchor_rejects = 0;
+            self.stats.anchor_released += 1;
+        }
         let mut frames = 0;
         let mut at = now_us;
         // How many heads in a row have been stepped over while looking for one that may go.

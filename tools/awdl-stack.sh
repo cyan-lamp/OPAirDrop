@@ -2330,7 +2330,12 @@ cmd_ratewatch() {
             printf '%s SWITCH_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
         elif [ "$cur" = wide ]; then
             if [ "$moved" -lt "$RATE_BUSY_BYTES" ]; then quiet=$((quiet + 1)); else quiet=0; fi
-            if [ "$quiet" -ge 6 ]; then
+            if [ "$quiet" -eq 2 ] && [ "${n:-0}" -ge 10 ]; then
+                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1
+                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1
+                rc=$?
+                printf '%s RECOVER_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
+            elif [ "$quiet" -ge 6 ]; then
                 "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1
                 rc=$?
                 if [ "$rc" = 0 ]; then cur=narrow; quiet=0; fi

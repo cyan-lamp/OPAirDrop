@@ -1019,6 +1019,15 @@ mod device {
             /// it. Both `svc` calls are idempotent, so re-applying a state that `start`
             /// already put there costs one fork and changes nothing.
             fn apply_initial(&mut self, now: u64) {
+                if self.want == Want::Share && wifi_enabled() == Some(false) {
+                    // Respect the user's manual Wi-Fi OFF: never silently force-enable Wi-Fi
+                    // when opening the AirDrop panel.
+                    self.phase = Phase::Settled;
+                    self.sta_mhz = None;
+                    println!("RADIO_SET share skipped (wifi is off)");
+                    self.publish();
+                    return;
+                }
                 match self.apply(self.want) {
                     Ok(()) => {
                         self.phase = Phase::Pending { since: now };
@@ -1125,6 +1134,13 @@ mod device {
                     return;
                 }
                 self.want = want;
+                if want == Want::Share && wifi_enabled() == Some(false) {
+                    self.phase = Phase::Settled;
+                    self.sta_mhz = None;
+                    println!("RADIO_SET share skipped (wifi is off)");
+                    self.publish();
+                    return;
+                }
                 match self.apply(want) {
                     Ok(()) => {
                         self.phase = Phase::Pending { since: now };
