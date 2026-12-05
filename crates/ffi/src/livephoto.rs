@@ -78,12 +78,26 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
     if !looks_like_movie(&bytes[cut..]) {
         return None;
     }
-    // 图片只到主图的 EOI。主图之后的东西（GainMap、填零）两边都不要：它们既不属于
-    // 图片，也不属于视频。
-    let image_end = picture_end(bytes)?;
-    if image_end > cut {
+    let still_time_us = presentation_timestamp_us(xmp);
+    // 2026-12-05：保留 [主图 + GainMap]（切到视频前最后一个 EOI，剔除末尾零填充），
+    // 不再截断到主图 EOI——否则一加相机的 899 KB ProXDR/Ultra HDR GainMap 会被直接丢掉，
+    // 且主图里的 APP2:MPF 会指向不存在的偏移。iOS 17+ 原生支持 JPEG GainMap HDR。
+    let primary_end = picture_end(bytes)?;
+    if primary_end > cut {
         return None;
     }
+    // 2026-12-05：保留 [主图 + GainMap JPEG]，但绝不越界吞进 GainMap 视频或零填充。
+    // 若主图 EOI 后紧跟第二段 JPEG（SOI `FF D8`），按 JPEG 段结构精确走到它的 EOI。
+    let image_end = if primary_end + 2 <= cut
+        && bytes[primary_end] == 0xFF
+        && bytes[primary_end + 1] == 0xD8
+    {
+        picture_end(&bytes[primary_end..cut])
+            .map(|gm_len| primary_end + gm_len)
+            .unwrap_or(primary_end)
+    } else {
+        primary_end
+    };
     let mut video = bytes[cut..].to_vec();
     let mut image = bytes[..image_end].to_vec();
     // 配对标识有两个来源：视频里的 `content.identifier`，与图片 MakerNote 的 0x0011。
@@ -124,18 +138,9 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
             // 苹果自己的补片确实是 `qt  `，但那是配 avc1 的。品牌与编码要配套，
             // 不配套就不动——保持相机原样。
             let _ = as_quicktime;
-            // **要的是 `attach`，不是 `with_identifier`**（2026-12-02 定位）。
-            //
-            // `with_identifier` 只往 moov 里塞一个 meta（键值对），没有任何 mebx 轨；
-            // 而 iOS 判「这是不是实况」看的是 mebx 轨里的
-            // `com.apple.quicktime.still-image-time`。少了它，`.pvt` 包发过去收到的
-            // 永远是「一个文件」。`livephoto_meta::attach` 早就实现了三条 mebx 轨
-            // （旧 moov 原地换 free、新 moov 追加到末尾，一个偏移都不动），
-            // 但此前没有任何调用方——这段代码一直躺在那里没人接。
-            //
-            // 模板缺失时退回 `with_identifier`：至少标识在，比完全没有强。
             let rewritten =
-                crate::livephoto_meta::attach(&video, id).or_else(|| with_identifier(&video, id));
+                crate::livephoto_meta::attach_with_time(&video, id, still_time_us)
+                    .or_else(|| with_identifier(&video, id));
             if let Some(rewritten) = rewritten {
                 video = rewritten;
             }
@@ -749,39 +754,28 @@ const IDENTIFIER_KEY: &[u8] = b"com.apple.quicktime.content.identifier";
 /// <p>那份模板在 `livephoto_meta.bin` 里（和三条 mebx 轨放在同一个资源里，此处只取
 /// 末尾的 meta）。里面的旧 UUID 必须换掉：留着就是两个不同的配对标识。
 fn meta_box(uuid: &str) -> Option<Vec<u8>> {
-    let meta = meta_template()?;
-    let mut out = meta.to_vec();
-    // 模板里的旧 UUID 形状固定（8-4-4-4-12），逐个字符找，替换成本次的。
-    let mut replaced = false;
-    for index in 0..out.len() {
-        if out[index].is_ascii_hexdigit() && uuid_at(&out[index..]).is_some() {
-            out[index..index + 36].copy_from_slice(uuid.as_bytes());
-            replaced = true;
-            break;
-        }
-    }
-    replaced.then_some(out)
+    crate::livephoto_meta::build_content_id_meta(uuid)
 }
 
-/// 模板里的 `meta` box（`livephoto_meta.bin` 末尾那 1008 字节）。
-fn meta_template() -> Option<&'static [u8]> {
-    let blob = crate::livephoto_meta::template_bytes();
-    if blob.len() < 16 || &blob[..4] != b"LPM2" {
-        return None;
-    }
-    let count = u16::from_be_bytes([blob[4], blob[5]]) as usize;
-    let cursor = 10 + u32::from_be_bytes([blob[6], blob[7], blob[8], blob[9]]) as usize;
-    let mut at = cursor;
-    for _ in 0..count {
-        if at + 10 > blob.len() {
-            return None;
+/// 从 XMP 读取 `MotionPhotoPresentationTimestampUs`（微秒）。
+fn presentation_timestamp_us(xmp: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(xmp).ok()?;
+    for key in [
+        "MotionPhotoPresentationTimestampUs=\"",
+        "MotionPhotoPrimaryPresentationTimestampUs=\"",
+    ] {
+        if let Some(pos) = text.find(key) {
+            let rest = &text[pos + key.len()..];
+            if let Some(end) = rest.find('"') {
+                if let Ok(val) = rest[..end].trim().parse::<i64>() {
+                    if val >= 0 {
+                        return Some(val);
+                    }
+                }
+            }
         }
-        let trak_len =
-            u32::from_be_bytes([blob[at], blob[at + 1], blob[at + 2], blob[at + 3]]) as usize;
-        let chunks = u16::from_be_bytes([blob[at + 8], blob[at + 9]]) as usize;
-        at += 10 + chunks * 4 + trak_len;
     }
-    (at < blob.len()).then_some(&blob[at..])
+    None
 }
 
 /// 顶层 box 的位置与大小。/// 顶层 box 的位置与大小。
@@ -1295,8 +1289,8 @@ mod tests {
         let live = split(&file).expect("相机实况要能拆");
         assert_eq!(live.image.last(), Some(&0xD9));
         assert!(
-            find(&live.image, b"GAINMAP").is_none(),
-            "GainMap 不属于这张图"
+            find(&live.image, b"GAINMAP").is_some(),
+            "保留 GainMap（HDR 增益图），只剥掉尾部零填充和视频"
         );
         assert_eq!(
             &live.video[4..8],
@@ -1348,13 +1342,13 @@ mod tests {
         video.extend_from_slice(b"moov");
 
         let out = with_identifier(&video, uuid).expect("moov without meta gets one");
-        // 用的是真机那一份完整 meta（1008 字节），不是只写一个 identifier 的最小版。
-        assert_eq!(out.len(), video.len() + 1008);
+        let meta_len = meta_box(uuid).unwrap().len();
+        assert_eq!(out.len(), video.len() + meta_len);
         assert_eq!(content_identifier(&out).as_deref(), Some(uuid));
         // moov 自己的 size 要跟着长（28 是 moov 的起点）。
         assert_eq!(
             u32::from_be_bytes([out[28], out[29], out[30], out[31]]),
-            (8 + 1008) as u32
+            (8 + meta_len) as u32
         );
     }
 

@@ -78,6 +78,7 @@ public final class LivePhoto {
             }
         }
         imageBytes = tagOplus(image, imageBytes);
+        videoBytes = MotionPhoto.withIsomBrand(videoBytes);
         MotionPhoto.Motion motion = MotionPhoto.make(imageBytes, videoBytes,
                 MotionPhoto.gainMapLength(imageBytes));
         Files.write(image.toPath(), motion.data);
