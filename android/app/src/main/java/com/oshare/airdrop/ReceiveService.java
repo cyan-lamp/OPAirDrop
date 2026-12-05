@@ -64,6 +64,10 @@ public final class ReceiveService extends Service {
     private static final android.os.Handler CLOSER =
             new android.os.Handler(android.os.Looper.getMainLooper());
 
+    /** 通知栏实时倒计时（mm:ss）刷新器：仅在亮屏且未休眠时按整秒边界驱动，避免息屏唤醒 CPU。 */
+    private static final android.os.Handler TICKER =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+
     /**
      * 这条通知现在挂在通知栏上。
      *
@@ -408,6 +412,8 @@ public final class ReceiveService extends Service {
         // 应用层到这里就齐了。内核层（模块、awdld、awdltun0）这里**不建**：建它要关二十五秒
         // Wi-Fi，只有功能页那个按钮该做这件事。看护者只负责在它不在时如实说，理由见 StackKeeper。
         StackKeeper.watch(this);
+        scheduleCloser(this);
+        scheduleTicker(this);
     }
 
     @Override
@@ -430,8 +436,6 @@ public final class ReceiveService extends Service {
             return START_NOT_STICKY;
         }
         up();
-        // 限时开着的，到点自己收摊：若有活跃传输则延后到传输结束后再关。
-        scheduleCloser(this);
         return START_STICKY;
     }
 
@@ -474,6 +478,7 @@ public final class ReceiveService extends Service {
         // unwatch 只置一个标志（理由见 StackKeeper#unwatch）：它那条线程除了枚举网卡什么都不做，
         // 一眼就能退出，所以「停」是「下一眼别看」的意思。
         CLOSER.removeCallbacksAndMessages(null);
+        TICKER.removeCallbacksAndMessages(null);
         StackKeeper.unwatch();
         Listener.of(this).stop();
         shown = false;
@@ -501,13 +506,47 @@ public final class ReceiveService extends Service {
      */
     static void refresh(Context context) {
         if (!shown) {
+            TICKER.removeCallbacksAndMessages(null);
             return;
         }
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        Context app = context.getApplicationContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
         if (manager == null) {
             return;
         }
-        manager.notify(NOTIFICATION, notification(context.getApplicationContext()));
+        manager.notify(NOTIFICATION, notification(app));
+        scheduleTicker(app);
+    }
+
+    /** 亮灭屏切换时由 {@link AwdlPower} 调用：息屏立即停表省电，亮屏立刻刷新当前 mm:ss 并续跑。 */
+    static void onScreenStateChanged(Context context, boolean screenOn) {
+        if (!screenOn) {
+            TICKER.removeCallbacksAndMessages(null);
+            return;
+        }
+        if (shown && running) {
+            refresh(context);
+        }
+    }
+
+    private static void scheduleTicker(Context context) {
+        TICKER.removeCallbacksAndMessages(null);
+        if (!shown || !running || !AwdlPower.screenOn() || AwdlPower.sleeping()) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        long left = remaining(app);
+        if (left <= 0) {
+            return;
+        }
+        // 对齐到下一个整秒边界后 +20ms，确保 mm:ss 逐秒递减不跳秒也不重复刷同一秒。
+        long rem = left % 1000L;
+        long delay = (rem == 0L ? 1000L : rem) + 20L;
+        TICKER.postDelayed(() -> {
+            if (shown && running) {
+                refresh(app);
+            }
+        }, delay);
     }
 
     /**
@@ -547,9 +586,10 @@ public final class ReceiveService extends Service {
 
         return new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("正在接收")
+                .setContentTitle("AirDrop")
                 .setContentText(line(context))
                 .setContentIntent(open(context))
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .build();
     }
@@ -603,9 +643,14 @@ public final class ReceiveService extends Service {
         }
         long left = remaining(context);
         if (left > 0) {
-            long mins = Math.max(1L, (left + 59_999L) / 60_000L);
-            return "正在监听 " + Listener.PORT + " · 剩余约 " + mins + " 分钟";
+            long totalSecs = (left + 999L) / 1000L;
+            String countdown = String.format(
+                    java.util.Locale.US, "%02d:%02d", totalSecs / 60L, totalSecs % 60L);
+            return "正在接收·" + countdown + "后将关闭接收";
         }
-        return "正在监听 " + Listener.PORT + " · 附近设备可发现";
+        if (left < 0) {
+            return "正在接收 · 传输完成后将关闭接收";
+        }
+        return "正在接收 · 附近设备可发现";
     }
 }
