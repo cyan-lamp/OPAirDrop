@@ -1033,8 +1033,14 @@ link_up() {
     # own with no start around it, and a `link` that skipped this would read
     # source=no-sta on a station that is about to associate.
     [ -n "$RADIO_WANT" ] || RADIO_WANT=$(radio_want)
+    # 2026-12-05: 仅在 Wi-Fi 开关开启且 wlan0 已 UP 时才短等（最多 2 秒）读 STA 信道用于日志；
+    # 之前无条件 wait_sta 15 导致关闭 Wi-Fi 后每次 cmd_wake 都会白白死等 15 秒才拉起 wonder0！
+    # （AWDL 固定跑 5745 MHz，根本不依赖 STA 关联完成。）
     if [ "$RADIO_WANT" = share ] && [ "$(hal_state)" = running ]; then
-        wait_sta 15 || say 'wlan0 has no channel after 15s; the link will not hear anything'
+        _wifi_on=$(settings get global wifi_on 2>/dev/null || echo 0)
+        if [ "$_wifi_on" = 1 ] && [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ]; then
+            wait_sta 2 || true
+        fi
     fi
 
     # Resolved here rather than at the top of the file, because on the `link`
@@ -2300,15 +2306,8 @@ cmd_ratewatch() {
     last=''
     say "RATEWATCH_START cur=$cur wide='$RATE_WIDE' narrow='$RATE_NARROW' busy=$RATE_BUSY_BYTES"
     while [ -e "$PCI/$AWDL_IF" ] || [ -e "$STATE/stack-boot" ]; do
-        # `|| true`: this file runs under `set -eo pipefail`, and `grep` exits 1
-        # when the map has no 149 at all -- which is exactly the discovery state
-        # this loop is supposed to wait through. Without it the watcher dies on
-        # its first sample instead of idling.
         map=$(grep -o 'peer_map=[0-9,]*' "$STATE/awdld.log" 2>/dev/null | tail -1 | cut -d= -f2) || true
         n=$(printf '%s\n' "$map" | tr ',' '\n' | grep -c '^149$') || true
-        # Bytes moved (rx + tx) since the previous sample. No tunnel (rebuild,
-        # daemon restart) yields no number at all: that is "nothing moving",
-        # not a stall followed by a burst.
         moved=0
         dev=$(tun_dev) || dev=''
         if [ -n "$dev" ]; then
@@ -2324,15 +2323,12 @@ cmd_ratewatch() {
             fi
         fi
         if [ "$cur" = narrow ] && [ "$moved" -ge "$RATE_BUSY_BYTES" ]; then
-            # Retry once: `rc=2` was seen when the tap is mid-rebuild.
             "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1 || \
                 { sleep 1; "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1; }
             rc=$?
             if [ "$rc" = 0 ]; then cur=wide; quiet=0; fi
             printf '%s SWITCH_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
         elif [ "$cur" = wide ]; then
-            # Back to narrow only after the flow has really stopped: one quiet
-            # sample is a pause between slots, six in a row is the end.
             if [ "$moved" -lt "$RATE_BUSY_BYTES" ]; then quiet=$((quiet + 1)); else quiet=0; fi
             if [ "$quiet" -ge 6 ]; then
                 "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1

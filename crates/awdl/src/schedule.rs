@@ -357,6 +357,11 @@ impl Schedule {
         self.slots[next] == self.channel && map[next] == self.channel
     }
 
+    /// Whether a peer's 16-slot channel sequence has been learned and believed.
+    pub fn has_peer_map(&self) -> bool {
+        self.peer.believed.is_some()
+    }
+
     /// Microseconds until the start of the next usable slot *strictly after* the current
     /// slot, or `next_slot_us(now_us)` if no slot is usable.
     pub fn next_owned_after_current_us(&self, now_us: u64) -> u64 {

@@ -284,7 +284,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             // 意味着先停再发，两种解释都成立时，把它当成「停下」会让人莫名其妙地丢掉一次传输。
             // 所以只有点在正在发送的那一台上才算取消；点别的设备给一句说明。
             if (phase != SendPhase.IDLE) {
-                if (peer != null && peer.name != null && peer.name.equals(liveSendPeer)) {
+                boolean sameTarget = peer != null
+                        && ((peer.name != null && peer.name.equals(liveSendPeer))
+                        || (!liveSendAddress.isEmpty() && peer.address != null
+                                && liveSendAddress.equals(Addresses.bare(peer.address))));
+                if (sameTarget) {
                     cancelSend();
                     return;
                 }
@@ -397,6 +401,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 点它才算取消，点别的设备只给一句说明。空串表示当前没有传输。
      */
     private volatile String liveSendPeer = "";
+    private volatile String liveSendAddress = "";
+    private volatile Peers.Peer liveSendSnapshot;
 
     /**
      * 这一次投送的名字，卡片期间不变。
@@ -684,7 +690,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             }
             // 列表为空时做低频兜底唤醒，避免对方稍后才开 AirDrop 叫不醒；列表非空时由
             // onPortRefused() 在 miss 1 精准事件驱动，不再盲目轮换。
-            if (found.isEmpty()
+            if (phase == SendPhase.IDLE
+                    && found.isEmpty()
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
                             == PackageManager.PERMISSION_GRANTED
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -704,7 +711,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     @Override
     public void onPortRefused() {
-        if (!started || isFinishing() || isDestroyed()) {
+        if (!started || isFinishing() || isDestroyed() || phase != SendPhase.IDLE) {
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
@@ -1105,10 +1112,22 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private void settle(long now) {
         List<Peers.Peer> usable = new ArrayList<>();
+        boolean activePresent = false;
         for (Peers.Peer peer : reachable) {
-            if (listed(peer, known(peer), now)) {
+            boolean activeSend = phase != SendPhase.IDLE
+                    && ((peer.name != null && peer.name.equals(liveSendPeer))
+                    || (!liveSendAddress.isEmpty() && peer.address != null
+                            && liveSendAddress.equals(Addresses.bare(peer.address))));
+            if (activeSend) {
+                activePresent = true;
+                liveSendSnapshot = peer;
+            }
+            if (activeSend || listed(peer, known(peer), now)) {
                 usable.add(peer);
             }
+        }
+        if (phase != SendPhase.IDLE && !activePresent && liveSendSnapshot != null) {
+            usable.add(liveSendSnapshot);
         }
         found = usable;
 
@@ -1334,8 +1353,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private void settle() {
         phase = SendPhase.IDLE;
         waitingForPeer = false;
+        if (peers != null) {
+            peers.setTransferring(false);
+        }
         // 这一趟结束了：清掉「正在发给谁」，否则下次点它会误判成「点的是同一台」。
         liveSendPeer = "";
+        liveSendAddress = "";
+        liveSendSnapshot = null;
         live.clear();
         if (pageGone) {
             SendHost.unregister(cardCancel);
@@ -1423,7 +1447,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 还是上一次那个，卡片上的取消会越过 cardCancel 里「是不是这一次」的判断。
         sendSession = UUID.randomUUID().toString();
         liveSendPeer = peer.name == null ? "" : peer.name;
+        liveSendAddress = peer.address == null ? "" : Addresses.bare(peer.address);
+        liveSendSnapshot = peer;
         phase = SendPhase.SENDING;
+        if (peers != null) {
+            peers.setTransferring(true);
+        }
         // 上一趟的取消残留不需要清：phase 赋 SENDING 已把它覆盖——枚举只有一个值，
         // 不存在「两个位一真一假」的组合（这正是取代两个布尔的理由）。
         SendSession.began();

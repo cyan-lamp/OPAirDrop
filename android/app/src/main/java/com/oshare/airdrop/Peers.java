@@ -1198,6 +1198,9 @@ private Thread thread;
      */
     private void prompt(byte[] query) {
         long now = System.currentTimeMillis();
+        if (transferring) {
+            return;
+        }
         for (Peer peer : snapshot()) {
             if (!peer.connectable() || now - LivenessState.lastHeard(peer) < PROMPT_AFTER_MS) {
                 // 它刚说过话，下一次静默重新算起。
@@ -1701,6 +1704,9 @@ private Thread thread;
         // 因为它们量的是同一件事：这条 socket 上还有没有声音。
         boolean deaf = LivenessState.deaf(lastForeign, now);
         synchronized (peers) {
+            if (transferring) {
+                return 0;
+            }
             // 先办「回来了」，再办「走了」。这一步必须在浏览线程上：守望量到了就写在碑上，
             // 表的改动集中在这里，{@link #absorb} 那些不加锁的遍历才不会撞上并发修改。
             resurrect();
@@ -1814,8 +1820,15 @@ private Thread thread;
      * <p>只在账还没到期时调用（见 {@link #expire}），所以它管的是「提前知道」，不是「判死」——
      * 判死在 {@link #knock} 拿到结果之后。
      */
+    private volatile boolean transferring;
+
+    /** 发送大文件传输中暂停后台 8770 探活与单播催问，避免 AWDL 满载时反复超时抢占射频。 */
+    void setTransferring(boolean busy) {
+        transferring = busy;
+    }
+
     private void knockIfDue(Peer peer, long silence, long now) {
-        if (!LivenessState.knockDue(peer, silence, now)) {
+        if (transferring || !LivenessState.knockDue(peer, silence, now)) {
             return;
         }
         peer.knockedAt = now;
@@ -1831,7 +1844,7 @@ private Thread thread;
      * 出结果，等它毫无收益。
      */
     private void knockNow(Peer peer, long now) {
-        if (!LivenessState.knockOverdue(peer, now)) {
+        if (transferring || !LivenessState.knockOverdue(peer, now)) {
             return;
         }
         peer.knockedAt = now;
@@ -1853,6 +1866,12 @@ private Thread thread;
      * 把它翻回来——判断可以错，但不能错得让一台还在的设备永久消失。
      */
     private void knock(Peer peer) {
+        if (transferring) {
+            synchronized (peers) {
+                peer.knocking = false;
+            }
+            return;
+        }
         long before = System.currentTimeMillis();
         String why = PortProbe.probe(peer);
         long took = System.currentTimeMillis() - before;
@@ -1909,7 +1928,7 @@ private Thread thread;
             // 对面明确回了个 RST。后者比前者硬，但两者都说明那个端口后面没人接。
             trace("knock: " + peer.name + " no answer at port " + peer.port + " in " + took
                     + " ms (" + why + ") — miss " + peer.knocks + " of " + KNOCK_FAILS);
-            if (peer.knocks == 1 && !peer.unproven) {
+            if (peer.knocks == 1 && !peer.unproven && why.contains("ECONNREFUSED")) {
                 firstMiss = true;
             }
             if (peer.knocks >= KNOCK_FAILS) {

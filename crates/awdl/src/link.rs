@@ -322,6 +322,13 @@ const MULTICAST_GUARD_TU: u8 = 16;
 /// awake for nearly the whole slot, and the limit is our own airtime, not its window.
 const WINDOW_LAST_TU: u8 = 56;
 
+/// Wider guards used *only* on actual off-channel boundaries (e.g. slot 7 -> ch6 slot 8 -> slot 9):
+/// live logs on OnePlus 13 + iPhone show `err` (clock offset) swinging up to ±10 TU, plus DP TX
+/// hardware TQM drain takes 2–4 ms. Stopping at TU 48 (16 TU before ch6) and resuming at TU 6
+/// (6 TU after ch6) eliminates the 4–5 TCP retransmits/sec that otherwise pin cubic's cwnd at ~57.
+const OFF_CHAN_START_TU: u8 = 6;
+const OFF_CHAN_LAST_TU: u8 = 48;
+
 /// How many frames one window will carry before the rest wait for the next.
 ///
 /// Not an airtime bound — [`Link::flush`] stops by itself when the window's airtime runs
@@ -941,7 +948,19 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         if self.window_open(now_us, head.group) {
             return 0;
         }
-        let guard = guard_tu(head.group);
+        let has_map = self.schedule.has_peer_map();
+        let guard = if !head.group && has_map && !self.schedule.peer_same_prev(now_us) {
+            OFF_CHAN_START_TU
+        } else {
+            guard_tu(head.group)
+        };
+        let next_guard = if head.group {
+            MULTICAST_GUARD_TU
+        } else if has_map {
+            OFF_CHAN_START_TU
+        } else {
+            UNICAST_GUARD_TU
+        };
         let owned = self.schedule.next_owned_us(now_us);
         if owned == 0 && self.schedule.owns_now(now_us) {
             // We are inside an owned slot, blocked only by its head or tail guard.
@@ -954,17 +973,17 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 let guard_us = u64::from(guard) * TU_US;
                 return guard_us.saturating_sub(elapsed_in_slot);
             }
-            // Blocked by the tail guard (pos >= WINDOW_LAST_TU): jump to the next usable
-            // slot after the current one, plus its head guard.
+            // Blocked by the tail guard: jump to the next usable slot after the current one,
+            // plus its head guard (OFF_CHAN_START_TU when returning from an off-channel slot).
             let to_next_owned = self.schedule.next_owned_after_current_us(now_us);
-            return to_next_owned + u64::from(guard) * TU_US;
+            return to_next_owned + u64::from(next_guard) * TU_US;
         }
         let to_slot = if owned == 0 {
             self.schedule.next_slot_us(now_us)
         } else {
             owned
         };
-        to_slot + u64::from(guard) * TU_US
+        to_slot + u64::from(next_guard) * TU_US
     }
 
     /// Release whatever the slot phase allows, oldest first; returns how many frames.
@@ -1176,17 +1195,30 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // (same rule as nekodrop/awdl_policy.h and houji-airdrop/owly-awdl). Skipping
             // interior guards across contiguous same-channel slots eliminates the 11.3 ms
             // blackout every 65.5 ms during sustained transfers.
+            let has_map = self.schedule.has_peer_map();
             let need_start_guard = group || !self.schedule.peer_same_prev(now_us);
             let need_end_guard = group || !self.schedule.peer_same_next(now_us);
-            if (!need_start_guard || pos >= guard_tu(group))
-                && (!need_end_guard || pos < WINDOW_LAST_TU)
-            {
+            let start_tu = if group {
+                MULTICAST_GUARD_TU
+            } else if has_map {
+                OFF_CHAN_START_TU
+            } else {
+                UNICAST_GUARD_TU
+            };
+            let end_tu = if group {
+                WINDOW_LAST_TU
+            } else if has_map {
+                OFF_CHAN_LAST_TU
+            } else {
+                WINDOW_LAST_TU
+            };
+            if (!need_start_guard || pos >= start_tu) && (!need_end_guard || pos < end_tu) {
                 return true;
             }
             // Never override the tail guard right before an off-channel slot: hardware TQM
-            // needs those 8 TU to drain queued A-MSDUs before the peer tunes away (e.g. ch 6),
-            // otherwise all in-flight A-MSDUs exhaust 20 hardware retries and trigger a TCP RTO.
-            if need_end_guard && pos >= WINDOW_LAST_TU {
+            // needs those 16 TU to absorb ±10 TU clock skew + drain queued A-MSDUs before
+            // the peer tunes away (e.g. ch 6), preventing periodic 4/s TCP drops.
+            if need_end_guard && pos >= end_tu {
                 return false;
             }
             // Start guard only: if the peer already sent payload inside this slot, reply now.
@@ -1195,7 +1227,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 && self.peer_live(now_us)
                 && self.schedule.slot_index(self.last_data_us) == self.schedule.slot_index(now_us);
         }
-        if !self.live_override || !self.peer_live(now_us) {
+        // Only override an unowned slot if the peer actually spoke *inside this same slot*.
+        // Otherwise a TCP ACK received near the end of slot 7 (before OFF_CHAN_LAST_TU) stays
+        // within PEER_LIVE_US (25 ms) into slot 8 (ch 6) and bleeds ~8-15 packets straight into
+        // the ch-6 blackout every 1.05 s, crashing cubic cwnd!
+        if !self.live_override
+            || !self.peer_live(now_us)
+            || self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us)
+        {
             return false;
         }
         if group {
@@ -1815,9 +1854,12 @@ mod tests {
             "nothing leaves into a vacant slot"
         );
         let wait = l.send_due_in(in_the_gap);
-        // Across the gap to slot 8's boundary, plus the guard the frame has to keep from
-        // it: three slots and a guard, not one boundary.
-        assert_eq!(wait, SLOT_US - 30 * TU_US + 3 * SLOT_US + 3 * TU_US);
+        // Across the gap to slot 8's boundary, plus the off-channel return guard the frame
+        // has to keep from it: three slots and OFF_CHAN_START_TU, not one boundary.
+        assert_eq!(
+            wait,
+            SLOT_US - 30 * TU_US + 3 * SLOT_US + u64::from(OFF_CHAN_START_TU) * TU_US
+        );
         assert!(
             l.schedule().owns_now(in_the_gap + wait),
             "the wait ends in slot 8"
@@ -2247,14 +2289,14 @@ mod tests {
         assert!(!l.window_open(slot7_tail, false), "149->6 keeps tail guard");
         assert!(!l.window_open(slot9_head, false), "6->149 keeps head guard");
 
-        // Waiting at slot 7 tail jumps straight past slot 8 (ch 6) to slot 9 + 3 TU guard.
+        // Waiting at slot 7 tail jumps straight past slot 8 (ch 6) to slot 9 + OFF_CHAN_START_TU.
         l.tunnel.inbound.push(ipv6_to(&peer().link_local(), 8));
         let mut buf = [0u8; 2048];
         assert!(l.up(&mut buf, slot7_tail).expect("up"));
         assert_eq!(
             l.send_due_in(slot7_tail),
-            4 * TU_US + SLOT_US + 3 * TU_US,
-            "tail guard before ch6 jumps straight to slot 9 + guard"
+            4 * TU_US + SLOT_US + u64::from(OFF_CHAN_START_TU) * TU_US,
+            "tail guard before ch6 jumps straight to slot 9 + off-channel start guard"
         );
     }
 
