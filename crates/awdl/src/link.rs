@@ -641,6 +641,10 @@ pub struct Link<R: Radio, T: Tunnel> {
     tx_ba_bulk_win_start_us: u64,
     tx_ba_bulk_count: u16,
     tx_ba_last_bulk_us: u64,
+    /// Unicast peer actively exchanging IPv6 data with us so `listen()` re-anchors to it
+    /// when multiple Apple devices are awake nearby.
+    data_peer: Option<Mac>,
+    data_peer_us: u64,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -678,6 +682,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             tx_ba_bulk_win_start_us: 0,
             tx_ba_bulk_count: 0,
             tx_ba_last_bulk_us: 0,
+            data_peer: None,
+            data_peer_us: 0,
         }
     }
 
@@ -1159,8 +1165,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 Some(head) => (head.dst, head.packet.len()),
                 None => break,
             };
-            if self.tx_addba_enabled && !dst.is_group() {
-                self.maybe_send_tx_addba(dst, pkt_len, at);
+            if !dst.is_group() {
+                self.data_peer = Some(dst);
+                self.data_peer_us = at;
+                if self.tx_addba_enabled {
+                    self.maybe_send_tx_addba(dst, pkt_len, at);
+                }
             }
             let Some(head) = self.queue.front_mut() else {
                 break;
@@ -1456,6 +1466,10 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     self.stats.rx_not_ours += 1;
                     return Ok(Step::Discarded);
                 }
+                if dst == self.node.addr {
+                    self.data_peer = Some(src);
+                    self.data_peer_us = now_us;
+                }
                 match self.tunnel.send(packet) {
                     Ok(()) => {
                         self.stats.rx_packets += 1;
@@ -1506,7 +1520,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // frame in hand is evidence of who is actually there. Released and re-locked in
         // one step rather than dropped and picked up later, so the frame that proves the
         // old anchor dead is also the frame the new one is taken from.
-        if self.peer.is_some() && now_us.saturating_sub(self.last_anchor_us) > PEER_SILENCE_US {
+        let prefer_data_peer = self.peer.is_some()
+            && self.peer != Some(src)
+            && self.data_peer == Some(src)
+            && now_us.saturating_sub(self.data_peer_us) <= PEER_SILENCE_US;
+        if prefer_data_peer
+            || (self.peer.is_some() && now_us.saturating_sub(self.last_anchor_us) > PEER_SILENCE_US)
+        {
             self.peer = None;
             self.schedule.forget_peer();
             self.node.reset_master();
