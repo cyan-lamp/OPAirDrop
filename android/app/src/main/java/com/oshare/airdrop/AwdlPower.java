@@ -4,9 +4,11 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.view.Display;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -40,8 +42,8 @@ final class AwdlPower {
 
     private static final String TAG = "OPAirDrop";
 
-    /** 息屏/空闲后延迟多久挂起 AWDL：1.5 秒既贴近 iPhone，又避免误触锁屏立刻点亮造成反复拆建。 */
-    private static final long SLEEP_DELAY_MS = 1_500L;
+    /** 息屏/空闲后延迟多久挂起 AWDL：0.5 秒足够过滤误触锁屏或连点磁贴的抖动，同时体感接近即时休眠。 */
+    private static final long SLEEP_DELAY_MS = 500L;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
@@ -54,6 +56,7 @@ final class AwdlPower {
     private static volatile boolean installed;
     private static volatile boolean screenOn = true;
     private static volatile boolean sleeping;
+    private static volatile boolean sleepRunning;
     private static volatile boolean waking;
     private static volatile Runnable pendingSleep;
 
@@ -72,6 +75,33 @@ final class AwdlPower {
             }
             PowerManager pm = app.getSystemService(PowerManager.class);
             screenOn = pm == null || pm.isInteractive();
+            // ColorOS 17 的 Oplus 广播策略会以 `reason: oplus skip sp` 丢弃后台应用的
+            // ACTION_SCREEN_OFF / ACTION_SCREEN_ON 广播；DisplayListener 走 DisplayManagerService
+            // Binder 直连，不受 BroadcastQueue 过滤影响，作为主信号源。
+            DisplayManager dm = app.getSystemService(DisplayManager.class);
+            if (dm != null) {
+                Display initial = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                if (initial != null) {
+                    screenOn = initial.getState() == Display.STATE_ON;
+                }
+                dm.registerDisplayListener(new DisplayManager.DisplayListener() {
+                    @Override
+                    public void onDisplayAdded(int displayId) {}
+
+                    @Override
+                    public void onDisplayRemoved(int displayId) {}
+
+                    @Override
+                    public void onDisplayChanged(int displayId) {
+                        if (displayId != Display.DEFAULT_DISPLAY) {
+                            return;
+                        }
+                        Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                        int state = d == null ? Display.STATE_UNKNOWN : d.getState();
+                        onScreenChange(app, state == Display.STATE_ON, "display state=" + state);
+                    }
+                }, MAIN);
+            }
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -84,26 +114,31 @@ final class AwdlPower {
                     }
                     String action = intent.getAction();
                     if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                        screenOn = false;
-                        Log.i(TAG, "power| screen OFF");
-                        ReceiveService.onScreenStateChanged(app, false);
+                        onScreenChange(app, false, action);
                     } else if (Intent.ACTION_SCREEN_ON.equals(action)
                             || Intent.ACTION_USER_PRESENT.equals(action)) {
-                        screenOn = true;
-                        Log.i(TAG, "power| screen ON (" + action + ")");
-                        ReceiveService.onScreenStateChanged(app, true);
+                        onScreenChange(app, true, action);
                     }
-                    evaluate(app);
                 }
             };
             try {
-                app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
             } catch (RuntimeException fallback) {
                 app.registerReceiver(receiver, filter);
             }
             installed = true;
             Log.i(TAG, "power| installed screenOn=" + screenOn);
         }
+    }
+
+    private static void onScreenChange(Context app, boolean on, String source) {
+        if (screenOn == on) {
+            return;
+        }
+        screenOn = on;
+        Log.i(TAG, "power| screen " + (on ? "ON" : "OFF") + " (" + source + ")");
+        ReceiveService.onScreenStateChanged(app, on);
+        evaluate(app, on);
     }
 
     static boolean sleeping() {
@@ -135,21 +170,35 @@ final class AwdlPower {
 
     /** 按最新状态重新裁决 AWDL 链路应醒还是应睡。幂等、线程安全。 */
     static void evaluate(Context context) {
+        evaluate(context, null);
+    }
+
+    private static void evaluate(Context context, Boolean explicitScreenOn) {
         Context app = context.getApplicationContext();
         appContext = app;
+        if (explicitScreenOn != null) {
+            screenOn = explicitScreenOn;
+        } else {
+            PowerManager pm = app.getSystemService(PowerManager.class);
+            if (pm != null) {
+                screenOn = pm.isInteractive();
+            }
+        }
         boolean need = needAwake(app);
         if (need) {
             cancelSleep();
-            if (sleeping || (!StackKeeper.link() && driverReadyThisBoot(app))) {
-                waking = true;
-                StackKeeper.nudge();
-                ReceiveService.refresh(app);
-                AirdropTile.refresh(app);
-                WORKER.execute(() -> doWake(app));
+            if (sleeping || sleepRunning || (!StackKeeper.link() && driverReadyThisBoot(app))) {
+                if (!waking) {
+                    waking = true;
+                    StackKeeper.nudge();
+                    ReceiveService.refresh(app);
+                    AirdropTile.refresh(app);
+                    WORKER.execute(() -> doWake(app));
+                }
             }
             return;
         }
-        if (sleeping || !driverReadyThisBoot(app)) {
+        if (sleeping || sleepRunning || !driverReadyThisBoot(app)) {
             return;
         }
         scheduleSleep(app);
@@ -195,17 +244,29 @@ final class AwdlPower {
         if (needAwake(app) || sleeping || DriverSetup.busy()) {
             return;
         }
-        Log.i(TAG, "power| suspending AWDL link (screenOn=" + screenOn
-                + " receive=" + ReceiveService.listening(app)
-                + " send=" + SendSession.active() + ")");
-        if (ReceiveService.running()) {
-            Listener.of(app).pauseAnnouncing();
+        sleepRunning = true;
+        DriverSetup.Result result;
+        try {
+            Log.i(TAG, "power| suspending AWDL link (screenOn=" + screenOn
+                    + " receive=" + ReceiveService.listening(app)
+                    + " send=" + SendSession.active() + ")");
+            if (ReceiveService.running()) {
+                Listener.of(app).pauseAnnouncing();
+            }
+            result = DriverSetup.sleep(app);
+        } finally {
+            sleepRunning = false;
         }
-        DriverSetup.Result result = DriverSetup.sleep(app);
         if (result.code() == 0) {
             sleeping = true;
             waking = false;
             Log.i(TAG, "power| AWDL link sleeping (wakelocks released)");
+            // 休眠耗时约 0.5 s；若期间用户重新开了接收/亮屏/打开发送页，立即反手唤醒，绝不卡死在 sleeping。
+            if (needAwake(app)) {
+                Log.i(TAG, "power| needAwake flipped true during sleep, waking immediately");
+                doWake(app);
+                return;
+            }
             ReceiveService.refresh(app);
             AirdropTile.refresh(app);
         } else {
@@ -235,6 +296,10 @@ final class AwdlPower {
             StackKeeper.nudge();
             ReceiveService.refresh(app);
             AirdropTile.refresh(app);
+            // 唤醒耗时 1-2 s；若期间已息屏或关开关，补挂一次休眠裁决。
+            if (!needAwake(app)) {
+                scheduleSleep(app);
+            }
         } else {
             Log.w(TAG, "power| wake failed rc=" + result.code() + " " + result.problem());
             ReceiveService.refresh(app);
