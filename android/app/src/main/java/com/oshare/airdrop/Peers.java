@@ -361,9 +361,11 @@ final class Peers {
          * 反过来，`/Discover` 明确被拒（{@link #serviceDown}）就**立刻**判为关着，不等任何窗口。
          */
         boolean serviceAlive(long now) {
-            // 只认正面证据。`/Discover` 被拒**不**作为离场判据：iPhone 的接收端本来就是间歇
-            // 监听的，开着「所有人」时也会拒连（2026-11-27 实测），按它立刻隐藏会把在场设备删掉。
-            // RST（{@link #linkAt}）同理：它只说明设备在链路上，不说明服务开着。
+            // 经过 miss 1 立刻 BLE reknock 后仍连续 3 次 8770 拒连（gone=true），说明对端确实已关
+            // AirDrop 而非 18 秒周期休眠，立刻隐藏（~1.2 秒离场，对齐 iPhone 体验），不必再苦等 4 秒。
+            if (this.gone) {
+                return false;
+            }
             return now - Math.max(this.seenAt, this.portAt) < Peers.SERVICE_WINDOW_MS;
         }
 
@@ -533,6 +535,13 @@ final class Peers {
     /** 有变化时回调。{@code problem} 非空表示这一轮出过事，列表可能因此是空的。 */
     interface Watcher {
         void onPeers(List<Peer> peers, String problem);
+
+        /**
+         * 首次敲门遇到端口拒连（miss 1）时回调：由发送页立刻触发一次新 tag 的 BLE reknock，
+         * 在 150–300 ms 内把 18 秒自然休眠的 iPhone 重新拉起，避免后续 miss 2/3 误判掉线。
+         */
+        default void onPortRefused() {
+        }
     }
 
     private final Context context;
@@ -1847,6 +1856,8 @@ private Thread thread;
         long before = System.currentTimeMillis();
         String why = PortProbe.probe(peer);
         long took = System.currentTimeMillis() - before;
+        boolean firstMiss = false;
+        boolean markedGone = false;
         synchronized (peers) {
             peer.knocking = false;
             if (why == null) {
@@ -1898,11 +1909,23 @@ private Thread thread;
             // 对面明确回了个 RST。后者比前者硬，但两者都说明那个端口后面没人接。
             trace("knock: " + peer.name + " no answer at port " + peer.port + " in " + took
                     + " ms (" + why + ") — miss " + peer.knocks + " of " + KNOCK_FAILS);
+            if (peer.knocks == 1 && !peer.unproven) {
+                firstMiss = true;
+            }
             if (peer.knocks >= KNOCK_FAILS) {
+                if (!peer.gone) {
+                    markedGone = true;
+                }
                 peer.gone = true;
                 trace("knock: " + peer.name + " did not answer at port " + peer.port + " "
                         + peer.knocks + " times in a row — marking it gone");
             }
+        }
+        if (firstMiss) {
+            watcher.onPortRefused();
+        }
+        if (markedGone) {
+            feed.publish(snapshot(), null);
         }
     }
 

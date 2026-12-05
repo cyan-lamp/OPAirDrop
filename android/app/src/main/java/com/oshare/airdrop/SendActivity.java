@@ -665,6 +665,56 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * <p>权限没给就先要，要到再发：{@code BLUETOOTH_ADVERTISE} 在 API 31+ 是运行时权限。
      * 用户拒绝也不拦着搜索——已经醒着的对端照样会答。
      */
+    /**
+     * 列表为空时的 BLE 兜底轮换周期（12 秒），以及事件驱动 reknock 的冷却防抖（2 秒）。
+     *
+     * <p>iOS sharingd 每次被 BLE 唤醒后 8770 服务约 18 秒无传输便会关闭；在端口还开着时提前
+     * 轮换 BLE 并不会重置该倒计时，但一旦 8770 刚关（Peers.knock 报 miss 1），立刻触发一次
+     * 新随机 tag 的 BLE reknock 即可在 ~150 ms 内重新拉起 8770，让 miss 2 直接敲通不掉线。
+     */
+    private static final long BLE_REFRESH_MS = 12_000L;
+    private static final long BLE_REKNOCK_COOLDOWN_MS = 2_000L;
+    private volatile long lastReknockAt;
+
+    private final Runnable bleRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (!started || isFinishing() || isDestroyed()) {
+                return;
+            }
+            // 列表为空时做低频兜底唤醒，避免对方稍后才开 AirDrop 叫不醒；列表非空时由
+            // onPortRefused() 在 miss 1 精准事件驱动，不再盲目轮换。
+            if (found.isEmpty()
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
+                            == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                            == PackageManager.PERMISSION_GRANTED) {
+                reknock(SendActivity.this);
+            }
+            if (stage != null) {
+                stage.postDelayed(this, BLE_REFRESH_MS);
+            }
+        }
+    };
+
+    private static void reknock(android.content.Context ctx) {
+        Native.bleStop();
+        say(Native.bleAdvertise(ctx));
+    }
+
+    @Override
+    public void onPortRefused() {
+        if (!started || isFinishing() || isDestroyed()) {
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastReknockAt < BLE_REKNOCK_COOLDOWN_MS) {
+            return;
+        }
+        lastReknockAt = now;
+        wakeQuietly();
+    }
+
     private void wake() {
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
                 != PackageManager.PERMISSION_GRANTED
@@ -675,7 +725,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     Manifest.permission.BLUETOOTH_CONNECT}, ASK_BLE);
             return;
         }
-        say(Native.bleAdvertise(this));
+        reknock(this);
+        if (stage != null) {
+            stage.removeCallbacks(bleRefresh);
+            stage.postDelayed(bleRefresh, BLE_REFRESH_MS);
+        }
     }
 
     @Override
@@ -685,7 +739,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             return;
         }
         // 拒绝是允许的结局：这条路只是"叫醒"，不是"通信"。页面不会因此变成一张错误页。
-        say(Native.bleAdvertise(this));
+        reknock(this);
+        if (stage != null) {
+            stage.removeCallbacks(bleRefresh);
+            stage.postDelayed(bleRefresh, BLE_REFRESH_MS);
+        }
     }
 
     /**
@@ -745,6 +803,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 这一页要走了，别再为一个已经没人看的格子排重算。
         if (stage != null) {
             stage.removeCallbacks(settleDue);
+            stage.removeCallbacks(bleRefresh);
         }
         if (peers != null) {
             peers.stop();
@@ -1836,7 +1895,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     != PackageManager.PERMISSION_GRANTED) {
                 return;
             }
-            say(Native.bleAdvertise(getApplicationContext()));
+            reknock(getApplicationContext());
         } catch (Throwable failed) {
             Log.w(TAG, "唤醒对端失败：" + failed);
         }
