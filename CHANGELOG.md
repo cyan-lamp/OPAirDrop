@@ -2,6 +2,10 @@
 
 ## 1.0.1（2026-12-06）
 
+- **发送面板设备分类图标与动态本机副标题**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与非苹果/未知设备（默认联系人头像），采用圆形矢量徽章并完整适配浅色/深色模式；标题下方「本设备」副标题改为动态读取「设备名（厂商市场机型）」。
+- **接收发现与弹窗响应优化**：收紧 mDNS 公告间隔（`1000 ms → 500 ms`）、新增开启接收首轮 3 连发与收到对端 mDNS 报文顺势补发机制，缩短 iPhone 分享面板发现本机的时间；缓存接收端设置解析与 HANS 检查并移出 `accept()` 非必要阻塞，加快来件弹窗速度。
+- **跨版本实况照片落库兼容**：`Publish.insert()` 捕获 MediaStore `Invalid column`（如部分 ColorOS / Android 版本缺失 `o_video_width`、`o_video_height` 等 Oplus 扩展列）时自动逐列降级重试并保留受支持列，避免已合成的 Motion Photo 落库失败。
+- **流体云进度条动画加速与导航栏修复**：通过静态 `ValueAnimator` Hook 缩短 ColorOS 流体云确定进度条插值时长（兼容 LSPosed Xposed API 调用保护），解决小文件进度条视觉滞后；修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
 - **老款 iPhone 实况零转码兼容**：基于 `/Discover` 返回的 `ReceiverMediaCapabilities`（`VTMaxDecodeLevel < 180` 或 `VTIsHDRAllowedOnDevice = false`）自动识别老一代硬件解码机型（如 A12 机型）；仅对高像素大图（`> 8 MB`）或单关键帧长 GOP（`stss <= 1`）的 HLG 实况视频就地覆写 6 字节 `colr nclx`（BT.2020 HLG → BT.709），零转码解决长按播放透明问题，现代 iPhone 与普通分辨率实况完整保留原版 10-bit HLG HDR。
 - **流体云进度刷新优化**：将收发两侧进度节流由 `1000 ms` / `1600 ms` 调整为 `150 ms` 自适应刷新（含 2% 增量门槛与 500 ms 保底刷新），并修复接收侧收尾计算未使用实际已绘百分比的问题。
 - **小文件收尾提速**：收紧进度卡切至独立终态完成卡的等待窗口（小文件短窗口 `220 ms`，大文件 `180–550 ms`），显著减少小文件传输完成后的界面滞后，同时保持进度卡与完成卡分离避免重叠。

@@ -1,5 +1,6 @@
 package com.oshare.airdrop.ui;
 
+import com.oshare.airdrop.net.DeviceKind;
 import com.oshare.airdrop.net.Peers;
 import com.oshare.airdrop.SendActivity;
 import com.oshare.airdrop.send.SendPanel;
@@ -46,6 +47,9 @@ public final class DeviceGrid {
 
         /** 格子上那行名字显示什么（占位=型号，真名优先——三道来源在 Activity）。 */
         public String label(Peers.Peer peer);
+
+        /** 对端设备形态（决定圆头像图标：iPhone / iPad / MacBook / iMac / 默认头像）。 */
+        public DeviceKind kind(Peers.Peer peer);
 
         /** 格子被点了。一次只跑一个传输，所以「正在传」时点任何一台都当作取消。 */
         public void onCellClick(Peers.Peer peer);
@@ -95,7 +99,7 @@ public final class DeviceGrid {
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setPadding(dp(5), 0, dp(5), dp(14));
 
-        SendViews.Nick nick = new SendViews.Nick(context, host.light(), host.density(), host.accent());
+        SendViews.Nick nick = new SendViews.Nick(context, host.kind(peer), host.density(), host.accent());
         cell.addView(nick, new LinearLayout.LayoutParams(dp(nickDp), dp(nickDp)));
 
         TextView name = new TextView(context);
@@ -135,6 +139,14 @@ public final class DeviceGrid {
     /** 只换名字那一行（有动画：占位换真名时淡入，见 {@code setLabel}）。 */
     public void name(String peerName, String wanted) {
         setLabel(nameViews.get(peerName), wanted);
+    }
+
+    /** 只换设备形态图标（真名或型号补齐后不重建整格，直接切换矢量图标）。 */
+    public void kind(String peerName, DeviceKind wanted) {
+        SendViews.Nick nick = nicks.get(peerName);
+        if (nick != null) {
+            nick.kind(wanted);
+        }
     }
 
     /**

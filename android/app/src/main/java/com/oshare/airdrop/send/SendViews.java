@@ -1,6 +1,8 @@
 package com.oshare.airdrop.send;
 
+import com.oshare.airdrop.R;
 import com.oshare.airdrop.SendActivity;
+import com.oshare.airdrop.net.DeviceKind;
 import com.oshare.airdrop.ui.Ui;
 
 import android.content.Context;
@@ -8,6 +10,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 
 import java.util.function.BooleanSupplier;
@@ -26,28 +29,34 @@ public final class SendViews {
     private SendViews() {
     }
 
-    /** 圆头像：手机图形 + 一圈进度。 */
+    /** 圆头像：按设备类型绘制矢量图标 + 一圈进度环。 */
     public static final class Nick extends View {
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF box = new RectF();
         private final float density;
+        private DeviceKind kind;
+        private Drawable icon;
         private float progress;
 
-        public Nick(Context host, boolean light, float density, int accent) {
+        public Nick(Context host, DeviceKind kind, float density, int accent) {
             super(host);
             this.density = density;
-            fill.setColor(light ? Color.WHITE : 0xFF2A2D33);
-            ink.setColor(light ? Color.BLACK : Color.WHITE);
-            ink.setStyle(Paint.Style.STROKE);
-            ink.setStrokeWidth(Ui.dp(density, 2.2f));
-            ink.setStrokeCap(Paint.Cap.ROUND);
-            ink.setStrokeJoin(Paint.Join.ROUND);
+            this.kind = kind == null ? DeviceKind.OTHER : kind;
+            this.icon = loadIcon(host, this.kind);
             ring.setColor(accent);
             ring.setStyle(Paint.Style.STROKE);
             ring.setStrokeWidth(Ui.dp(density, 3));
             ring.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        public void kind(DeviceKind next) {
+            DeviceKind resolved = next == null ? DeviceKind.OTHER : next;
+            if (resolved == kind) {
+                return;
+            }
+            kind = resolved;
+            icon = loadIcon(getContext(), kind);
+            invalidate();
         }
 
         public void progress(float value) {
@@ -67,22 +76,42 @@ public final class SendViews {
             float cx = w / 2f;
             float cy = h / 2f;
 
-            fill.setStyle(Paint.Style.FILL);
-            canvas.drawCircle(cx, cy, radius, fill);
-
-            // 手机图形：窄、高、圆角大，比例照参照图。
-            float phoneW = radius * 0.60f;
-            float phoneH = radius * 0.96f;
-            box.set(cx - phoneW / 2f, cy - phoneH / 2f, cx + phoneW / 2f, cy + phoneH / 2f);
-            float corner = phoneW * 0.28f;
-            canvas.drawRoundRect(box, corner, corner, ink);
-            canvas.drawLine(cx - phoneW * 0.16f, box.top + phoneH * 0.11f,
-                    cx + phoneW * 0.16f, box.top + phoneH * 0.11f, ink);
+            if (icon != null) {
+                icon.setBounds(
+                        Math.round(cx - radius),
+                        Math.round(cy - radius),
+                        Math.round(cx + radius),
+                        Math.round(cy + radius));
+                icon.draw(canvas);
+            }
 
             if (progress > 0f) {
                 box.set(cx - radius, cy - radius, cx + radius, cy + radius);
                 canvas.drawArc(box, -90f, 360f * progress, false, ring);
             }
+        }
+
+        private static Drawable loadIcon(Context context, DeviceKind kind) {
+            int resId;
+            switch (kind) {
+                case IPHONE:
+                    resId = R.drawable.ic_peer_iphone;
+                    break;
+                case IPAD:
+                    resId = R.drawable.ic_peer_ipad;
+                    break;
+                case MACBOOK:
+                    resId = R.drawable.ic_peer_macbook;
+                    break;
+                case IMAC:
+                    resId = R.drawable.ic_peer_imac;
+                    break;
+                case OTHER:
+                default:
+                    resId = R.drawable.ic_peer_other;
+                    break;
+            }
+            return context.getDrawable(resId);
         }
     }
 

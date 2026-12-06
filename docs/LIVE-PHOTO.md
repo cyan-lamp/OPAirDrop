@@ -704,6 +704,11 @@ AAC 音频样本原样复制。
    那正是 `o_video_width/height` 长期是 0 的原因（日志里 `视频 2435ms 0x0`）。
    要读它必须先进 `trak`，并且用 `mdia/hdlr == "vide"` 确认是视频轨，否则会把音轨的
    `tkhd` 当成视频（音轨的宽高是 0）。
+9. **不同系统版本的 MediaStore 扩展列差异**：部分旧版 ColorOS 或非 Oplus 系统的
+   MediaStore 并不存在 `o_video_width` / `o_video_height` 等扩展列，直接 `insert` 会抛
+   `IllegalArgumentException: Invalid column ...`。`Publish.insert()` 捕获后逐列剔除不被
+   当前系统识别的扩展列并重试（保留受支持列，必要时回退标准列），确保已合成的 Motion
+   Photo 仍可正常落库。
 9. **`metadata.plist` 只能有一个键**（256 B）。多写 `PairidIdentifier` / `TimingInfo` 会让
    iOS 不认这个补充包，表现是「iPhone 只收到一个文件」。
 10. **`next_track_ID` 必须大于所有轨号**。补完 mebx 轨不抬它，AVFoundation 会丢轨。
