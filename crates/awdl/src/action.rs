@@ -97,6 +97,12 @@ pub struct NodeInfo {
     /// advertising HE80 on a 20 MHz vdev causes newer Wi-Fi 6/7 iPhones to probe 80 MHz
     /// PPDUs that a 20 MHz receiver cannot decode.
     pub he80: bool,
+    /// Whether AirDrop receiving is currently active on this node.
+    pub service_params_on: bool,
+    /// Non-zero 16-bit Service Update Index (`sui`) carried in bytes 3..5 of `TLV_SERVICE_PARAMS`.
+    /// Incrementing this counter on every service-state change signals Apple peers to refresh
+    /// cached Bonjour services without sending an all-zero TLV 6 (which silences peer mDNS).
+    pub service_update_index: u16,
 }
 
 impl NodeInfo {
@@ -117,6 +123,8 @@ impl NodeInfo {
             master_counter: 0,
             self_metric: INIT_METRIC,
             he80: false,
+            service_params_on: true,
+            service_update_index: 0x0008,
         }
     }
 
@@ -206,7 +214,11 @@ pub fn presence(
     election_v1(&mut out, node);
     channel_sequence(&mut out, schedule);
     election_v2(&mut out, node);
-    service_params(&mut out);
+    // Always carry a non-zero 16-bit `sui` in TLV 6: sending nine zero bytes (`sui = 0`)
+    // causes iOS to classify the node as running no Bonjour-capable service and stop
+    // exchanging mDNS even when our Send Panel is browsing. Incrementing `sui` on BOTH
+    // Receive ON and Receive OFF prompts iOS IO80211AWDLPeerManager to immediately refresh.
+    service_params(&mut out, node.service_update_index.max(1));
     ht_capabilities(&mut out);
     vht_capabilities(&mut out);
     if mif {
@@ -352,10 +364,10 @@ fn election_v2(out: &mut Vec<u8>, node: &NodeInfo) {
 /// node as running no service worth resolving and never puts a single mDNS packet on the
 /// air, while still answering every echo request it is sent. Advertising a service that
 /// is not implemented is the smaller lie.
-fn service_params(out: &mut Vec<u8>) {
+fn service_params(out: &mut Vec<u8>, sui: u16) {
     tlv(out, TLV_SERVICE_PARAMS, |v| {
         v.extend_from_slice(&[0, 0, 0]);
-        v.extend_from_slice(&0x0008u16.to_le_bytes());
+        v.extend_from_slice(&sui.to_le_bytes());
         v.extend_from_slice(&0u32.to_le_bytes());
     });
 }

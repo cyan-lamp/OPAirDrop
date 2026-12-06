@@ -3,7 +3,11 @@
 ## 1.0.1（2026-12-06）
 
 - **发送面板设备分类图标与动态本机副标题**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与非苹果/未知设备（默认联系人头像），采用圆形矢量徽章并完整适配浅色/深色模式；标题下方「本设备」副标题改为动态读取「设备名（厂商市场机型）」。
-- **接收发现与弹窗响应优化**：收紧 mDNS 公告间隔（`1000 ms → 500 ms`）、新增开启接收首轮 3 连发与收到对端 mDNS 报文顺势补发机制，缩短 iPhone 分享面板发现本机的时间；缓存接收端设置解析与 HANS 检查并移出 `accept()` 非必要阻塞，加快来件弹窗速度。
+- **AirDrop 开关秒显与瞬间消失（二层 DMS + RFC 6762 原生对齐）**：
+  - `awdld` 新增二层 Directed Multicast Service（DMS），在保持三层 IPv6 目标为 `ff02::fb`（满足 iOS `mDNSResponder` 对 `TTL=0` goodbye 的防欺骗校验）的同时，二层封装为面向活跃 AWDL 对端 MAC 的 802.11 单播 QoS Data 帧走硬件 ACK 送达，绕开 AP 模式 CABQ 组播丢弃；配合 `service-state` 双向递增非零 `sui` 与 50 ms 轮询实时触发 PSF/MIF 刷新。
+  - `crates/mdns` 与 `crates/ffi/src/respond.rs` 对齐 iOS 原生报文布局：正常公告改为 `1/0/4`（`PTR` 放 Answer，`SRV/TXT/AAAA/NSEC` 放 Additional 并置 RFC 6762 §10.2 Cache-Flush 位 `0x8001`）；撤回时发三层 `ff02::fb` 组播 `TTL=0` 全记录。
+  - 修复发送面板与接收端共用 `5353` 时的回环自应答饿死与单播抢占问题：`Responder` 入口过滤本机地址并双向转发远端 mDNS 报文给 `Peers`，开启接收时强制轮换全新 3 字节 BLE tag 立即唤醒对端重查；`DriverSetup.wake()` 自动同步更新包内 `awdld` 与 `awdl-stack.sh`。实测无论发送面板是否打开，关闭 AirDrop 接收后 iPhone 分享面板均**瞬间清除**本机，开启接收后 1–3 秒显示。
+- **接收发现与弹窗响应优化**：缓存接收端设置解析与 HANS 检查并移出 `accept()` 非必要阻塞，加快来件弹窗速度。
 - **跨版本实况照片落库兼容**：`Publish.insert()` 捕获 MediaStore `Invalid column`（如部分 ColorOS / Android 版本缺失 `o_video_width`、`o_video_height` 等 Oplus 扩展列）时自动逐列降级重试并保留受支持列，避免已合成的 Motion Photo 落库失败。
 - **流体云进度条动画加速与导航栏修复**：通过静态 `ValueAnimator` Hook 缩短 ColorOS 流体云确定进度条插值时长（兼容 LSPosed Xposed API 调用保护），解决小文件进度条视觉滞后；修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
 - **老款 iPhone 实况零转码兼容**：基于 `/Discover` 返回的 `ReceiverMediaCapabilities`（`VTMaxDecodeLevel < 180` 或 `VTIsHDRAllowedOnDevice = false`）自动识别老一代硬件解码机型（如 A12 机型）；仅对高像素大图（`> 8 MB`）或单关键帧长 GOP（`stss <= 1`）的 HLG 实况视频就地覆写 6 字节 `colr nclx`（BT.2020 HLG → BT.709），零转码解决长按播放透明问题，现代 iPhone 与普通分辨率实况完整保留原版 10-bit HLG HDR。

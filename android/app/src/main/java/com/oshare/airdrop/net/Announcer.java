@@ -4,6 +4,7 @@ import com.oshare.airdrop.Identity;
 
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.Native;
+import com.oshare.airdrop.send.SendSession;
 
 import android.content.Context;
 import android.util.Log;
@@ -94,6 +95,25 @@ public final class Announcer {
      */
     private volatile boolean announced;
 
+    private static final java.util.concurrent.atomic.AtomicInteger SERVICE_SEQ =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * 通知 {@code awdld} 更新 AWDL PSF/MIF 中的 {@code TLV_SERVICE_PARAMS}（TLV 6）及递增 {@code sui}：
+     * 真机抓包证实 iPhone 关闭 AirDrop 时撤除 TLV 6、重新开启时递增 {@code sui}，
+     * 否则发送面板保持 {@code awdld} 唤醒时 iPhone 不会刷新缓存，既看不到新开的接收、也清不掉已关的接收。
+     */
+    private static void writeServiceState(Context context, boolean active) {
+        int seq = SERVICE_SEQ.incrementAndGet();
+        java.io.File target = new java.io.File(context.getFilesDir(), "service-state");
+        String payload = (active ? "on " : "off ") + seq + "\n";
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+            out.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException ignored) {
+            // Best effort: awdld 仍按既有状态运行。
+        }
+    }
+
     public Announcer(Context context, Tell tell) {
         this.context = context;
         this.tell = tell;
@@ -127,6 +147,7 @@ public final class Announcer {
                 }
                 announcer = announcing;
             }
+            writeServiceState(context, true);
             announcing.start();
         } catch (RuntimeException refused) {
             // 造不出来就把位子还回去，{@link #retryAnnouncing} 才还有下一次机会——它那一段
@@ -145,11 +166,16 @@ public final class Announcer {
         //
         // 与 mDNS 同一个生命周期：两者都是「这台机器现在可以被发现」这句话的实现，分开启停会
         // 让中间那段变成「mDNS 说在、蓝牙说不在」，而对端只信后者。
-        overBluetooth();
+        overBluetooth(true);
     }
 
-private void overBluetooth() {
+    private void overBluetooth(boolean forceNewTag) {
         try {
+            if (forceNewTag) {
+                // 若发送面板已先打开并广播过旧随机 BLE tag，iPhone 早已处理完那次唤醒并进入退避；
+                // 此刻开启接收必须强制轮换一次全新 3 字节 BLE tag，触发对端立即重查 _airdrop._tcp。
+                Native.bleStop();
+            }
             String line = new String(Native.bleAdvertise(context), java.nio.charset.StandardCharsets.UTF_8);
             Log.i(TAG, "ble: " + line);
             // Rust 侧把四态压成这一行（idle / starting / advertising / failed: 原因），而这里
@@ -170,13 +196,46 @@ private void overBluetooth() {
         }
     }
 
+    /** 转发由发送面板 5353 socket 截获的单播/组播 mDNS 查询给接收端应答。 */
+    public void forwardMdnsQuery(byte[] packet, java.net.InetAddress address, java.net.SocketAddress from) {
+        Responder announcing;
+        synchronized (lock) {
+            announcing = announcer;
+        }
+        if (announcing != null) {
+            announcing.handleExternalQuery(packet, address, from);
+        }
+    }
+
+    /** 记录交互过的对端 IPv6（如 8770 建连或发送面板发现的 iPhone），供单播公告与单播 PTR TTL=0 撤回。 */
+    public void rememberPeer(java.net.InetAddress peer) {
+        Responder announcing;
+        synchronized (lock) {
+            announcing = announcer;
+        }
+        if (announcing != null) {
+            announcing.rememberPeer(peer);
+        } else {
+            Responder.rememberPeerStatic(peer);
+        }
+    }
+
+    /** 当前 mDNS socket 是否已绑在最新 ifindex 的 awdltun0 上。 */
+    public boolean boundToCurrentInterface() {
+        Responder announcing;
+        synchronized (lock) {
+            announcing = announcer;
+        }
+        return announcing != null && announcing.boundToCurrentInterface();
+    }
+
     public void reannounce() {
         synchronized (lock) {
             if (announcer == null || announced) {
                 return;
             }
         }
-        overBluetooth();
+        overBluetooth(false);
     }
 
     /**
@@ -219,7 +278,7 @@ private void overBluetooth() {
             // 就回流状态行，不会重复注册。所以这里可以每 tick 叫一次；真卡在 {@code starting}
             // 时它还会每 tick 留一行，那正是我们想看见的那种「没动静」。
             if (!announced) {
-                overBluetooth();
+                overBluetooth(false);
             }
             return;
         }
@@ -237,16 +296,20 @@ private void overBluetooth() {
         if (announcing != null) {
             announcing.stop();
         }
+        writeServiceState(context, false);
         // 两盏灯一起灭：只停 mDNS 会让蓝牙继续广播「我在这儿」，而对端听见之后连上来的是一
         // 个已经不在听的端口。
         //
         // 这一位跟着一起复位，因为它是「这一次生命周期的广播发出去了没有」；下一次 start 是
         // 新的一次，得重新问一遍。
         announced = false;
-        try {
-            Log.i(TAG, "ble stopped: " + new String(Native.bleStop(), java.nio.charset.StandardCharsets.UTF_8));
-        } catch (Throwable refused) {
-            Log.w(TAG, "ble advertisement did not stop: " + refused);
+        // 发送面板仍打开时保留其 BLE 唤醒广播；仅在发送面板未激活时一并关闭 BLE。
+        if (!SendSession.active()) {
+            try {
+                Log.i(TAG, "ble stopped: " + new String(Native.bleStop(), java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Throwable refused) {
+                Log.w(TAG, "ble advertisement did not stop: " + refused);
+            }
         }
     }
 

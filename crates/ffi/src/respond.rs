@@ -182,6 +182,22 @@ pub fn announce(
 ) -> Result<Vec<u8>, Error> {
     let service_name = service_name(instance);
     let mut builder = Builder::new(id, FLAG_RESPONSE | FLAG_AUTHORITATIVE);
+    // Match real iOS mDNSResponder wire layout (verified in cap_tun.pcap against iPhone):
+    // - Shared PTR (`_airdrop._tcp.local -> <inst>._airdrop._tcp.local`) goes in AN with
+    //   `class = 0x0001` (`cache_flush = false`).
+    // - Unique instance/host records (`SRV`, `TXT`, `AAAA`, `NSEC`) carry the RFC 6762 §10.2
+    //   cache-flush bit (`class = 0x8001`): in AR (`additionals`) when riding alongside PTR
+    //   during normal publication, and in AN (`answers`) when directly answering an instance
+    //   question or withdrawing (`ttl_override == 0`, RFC 6762 §10.1 goodbye).
+    let as_additionals = (types & RECORD_PTR != 0) && ttl_override != 0;
+    let push_unique =
+        |b: Builder, name: &str, rtype: u16, record_ttl: u32, rdata: &[u8]| -> Result<Builder, Error> {
+            if as_additionals {
+                b.additional_unique(name, rtype, record_ttl, rdata)
+            } else {
+                b.answer_unique(name, rtype, record_ttl, rdata)
+            }
+        };
 
     if types & RECORD_PTR != 0 {
         let mut rdata = Vec::new();
@@ -191,7 +207,13 @@ pub fn announce(
 
     if types & RECORD_SRV != 0 {
         let rdata = Builder::srv_rdata(0, 0, port, host)?;
-        builder = builder.answer(&service_name, TYPE_SRV, ttl(TTL_SRV, ttl_override), &rdata)?;
+        builder = push_unique(
+            builder,
+            &service_name,
+            TYPE_SRV,
+            ttl(TTL_SRV, ttl_override),
+            &rdata,
+        )?;
     }
 
     if types & RECORD_TXT != 0 {
@@ -202,7 +224,13 @@ pub fn announce(
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         let rdata = Builder::txt_rdata(&pairs)?;
-        builder = builder.answer(&service_name, TYPE_TXT, ttl(TTL_TXT, ttl_override), &rdata)?;
+        builder = push_unique(
+            builder,
+            &service_name,
+            TYPE_TXT,
+            ttl(TTL_TXT, ttl_override),
+            &rdata,
+        )?;
     }
 
     if types & RECORD_ADDRESS != 0 {
@@ -210,7 +238,13 @@ pub fn announce(
             let Some(raw) = ipv6_bytes(address) else {
                 continue;
             };
-            builder = builder.answer(host, TYPE_AAAA, ttl(TTL_ADDRESS, ttl_override), &raw)?;
+            builder = push_unique(
+                builder,
+                host,
+                TYPE_AAAA,
+                ttl(TTL_ADDRESS, ttl_override),
+                &raw,
+            )?;
         }
     }
 
@@ -220,7 +254,7 @@ pub fn announce(
         // 意思就是「我只有这些类型，别等 A 记录」。
         let mut rdata = dns_name(host);
         rdata.extend_from_slice(&[0, 6, 0, 0, 0, 0x08, 0, 0x01]);
-        builder = builder.answer(host, 47, ttl(TTL_ADDRESS, ttl_override), &rdata)?;
+        builder = push_unique(builder, host, 47, ttl(TTL_ADDRESS, ttl_override), &rdata)?;
     }
 
     Ok(builder.build())
@@ -606,6 +640,15 @@ mod tests {
             records[3].address_v6().unwrap(),
             "fe80::6410:37ff:fe63:44fb"
         );
+        // PTR is a shared record in AN (`class = 0x0001`); SRV/TXT/AAAA/NSEC are unique
+        // records in AR (`class = 0x8001`), matching iOS mDNSResponder on the wire.
+        assert_eq!(message.answer_count(), 1);
+        assert_eq!(message.additional_count(), 4);
+        assert!(!records[0].cache_flush);
+        assert!(records[1].cache_flush);
+        assert!(records[2].cache_flush);
+        assert!(records[3].cache_flush);
+        assert!(records[4].cache_flush);
     }
 
     #[test]
@@ -658,9 +701,26 @@ mod tests {
 
     #[test]
     fn zero_ttl_is_the_withdrawal_and_reaches_the_wire_as_zero() {
-        let packet =
-            announce(INSTANCE, HOST, PORT, &txt(), &addresses(), 0, RECORD_ALL, 0).unwrap();
+        let packet = announce(
+            INSTANCE,
+            HOST,
+            PORT,
+            &txt(),
+            &addresses(),
+            0,
+            RECORD_PTR | RECORD_SRV | RECORD_TXT | RECORD_ADDRESS,
+            0,
+        )
+        .unwrap();
         let message = Message::parse(&packet).unwrap();
+        // RFC 6762 §10.1–10.2: withdrawals go in AN, shared PTR without cache-flush and
+        // unique SRV/TXT/AAAA with cache-flush.
+        assert_eq!(message.answer_count(), 4);
+        assert_eq!(message.additional_count(), 0);
+        assert!(!message.records()[0].cache_flush);
+        for record in &message.records()[1..] {
+            assert!(record.cache_flush, "{} lacked cache-flush", record.name);
+        }
         for record in message.records() {
             assert_eq!(record.ttl, 0, "{} was not withdrawn", record.name);
         }

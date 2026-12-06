@@ -233,8 +233,29 @@ public final class DriverSetup {
         return exec("exec sh " + PAYLOAD + "/awdl-stack.sh sleep", context);
     }
 
-    /** Lightweight resume: brings wonder0/opairsharerx0/awdld back in ~1 s without rmmod. */
+    /** Lightweight resume: brings wonder0/opairsharerx0/awdld back in ~1 s without rmmod,
+     * refreshing userspace `awdld` / `awdl-stack.sh` if the APK was updated via `install -r`. */
     public static Result wake(Context context) {
+        File local = dir(context);
+        boolean synced = false;
+        try {
+            unpackRuntimeOnly(context, local);
+            synced = true;
+        } catch (IOException ignored) {
+            // Fall back to existing payload in /data/local/tmp/opairdrop if assets cannot unpack.
+        }
+        if (synced) {
+            String src = local.getAbsolutePath();
+            String cmd = "D=" + PAYLOAD + "\n"
+                    + "S=" + src + "\n"
+                    + "for f in awdl-stack.sh awdld; do\n"
+                    + "  if [ -f \"$S/$f\" ] && ! cmp -s \"$S/$f\" \"$D/$f\" 2>/dev/null; then\n"
+                    + "    cp -f \"$S/$f\" \"$D/$f\" && chmod 755 \"$D/$f\"\n"
+                    + "  fi\n"
+                    + "done\n"
+                    + "exec sh \"$D/awdl-stack.sh\" wake\n";
+            return exec(cmd, context);
+        }
         return exec("exec sh " + PAYLOAD + "/awdl-stack.sh wake", context);
     }
 
@@ -400,6 +421,36 @@ public final class DriverSetup {
             }
         }
         return written;
+    }
+
+    /** Fast check/extract of userspace-only files (`awdld` + `awdl-stack.sh`, ~550 KB total) so
+     * `wake()` never runs a stale daemon after an in-place APK update (`adb install -r`). */
+    private static void unpackRuntimeOnly(Context context, File local) throws IOException {
+        if (!local.isDirectory() && !local.mkdirs()) {
+            return;
+        }
+        String manifest = read(context.getAssets().open(ASSETS + "/" + MANIFEST));
+        for (String line : manifest.split("\n")) {
+            String trimmed = line.trim();
+            int space = trimmed.indexOf(' ');
+            if (space < 0) {
+                continue;
+            }
+            String hash = trimmed.substring(0, space);
+            String name = trimmed.substring(space + 1).trim();
+            if (!"awdld".equals(name) && !"awdl-stack.sh".equals(name)) {
+                continue;
+            }
+            File target = new File(local, name);
+            if (target.isFile() && hash.equals(sha256(target))) {
+                continue;
+            }
+            try (InputStream in = context.getAssets().open(ASSETS + "/" + name);
+                 FileOutputStream out = new FileOutputStream(target)) {
+                copy(in, out);
+            }
+            target.setExecutable(true, false);
+        }
     }
 
     /** SHA-256 of a file, lowercase hex, or empty when it cannot be read. */

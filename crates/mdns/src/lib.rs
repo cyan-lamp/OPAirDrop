@@ -41,6 +41,8 @@ pub const CLASS_IN: u16 = 1;
 pub const CLASS_MASK: u16 = 0x7fff;
 /// Question flag: the sender wants the answer unicast instead of multicast (QU bit).
 pub const CLASS_UNICAST: u16 = 0x8000;
+/// Resource-record flag: unique RRSet owned exclusively by this host (RFC 6762 §10.2 cache-flush).
+pub const CLASS_CACHE_FLUSH: u16 = 0x8000;
 
 /// This message is a response.
 pub const FLAG_RESPONSE: u16 = 0x8000;
@@ -132,8 +134,10 @@ pub struct Record<'a> {
     pub name: String,
     /// Record type.
     pub record_type: u16,
-    /// Class, with the QU bit stripped.
+    /// Class, with the QU/cache-flush bit stripped.
     pub class: u16,
+    /// True when the RFC 6762 §10.2 cache-flush bit (`0x8000`) was set on the wire.
+    pub cache_flush: bool,
     /// Time to live in seconds. mDNS uses 120 for PTR/SRV/TXT and 4500 for addresses.
     pub ttl: u32,
     data: &'a [u8],
@@ -277,6 +281,8 @@ pub struct Message<'a> {
     data: &'a [u8],
     id: u16,
     flags: u16,
+    answer_count: usize,
+    additional_count: usize,
     questions: Vec<Question>,
     records: Vec<Record<'a>>,
 }
@@ -337,6 +343,7 @@ impl<'a> Message<'a> {
                 name,
                 record_type,
                 class: class & CLASS_MASK,
+                cache_flush: class & CLASS_CACHE_FLUSH != 0,
                 ttl,
                 data,
                 offset: cursor,
@@ -349,6 +356,8 @@ impl<'a> Message<'a> {
             data,
             id,
             flags,
+            answer_count,
+            additional_count,
             questions,
             records,
         })
@@ -379,6 +388,16 @@ impl<'a> Message<'a> {
         &self.records
     }
 
+    /// Number of records in the Answer (`AN`) section.
+    pub fn answer_count(&self) -> usize {
+        self.answer_count
+    }
+
+    /// Number of records in the Additional (`AR`) section.
+    pub fn additional_count(&self) -> usize {
+        self.additional_count
+    }
+
     /// Every record of one type, in packet order.
     pub fn records_of_type(&self, record_type: u16) -> impl Iterator<Item = &Record<'a>> {
         self.records
@@ -397,9 +416,12 @@ impl<'a> Message<'a> {
 pub struct Builder {
     id: u16,
     flags: u16,
-    body: Vec<u8>,
+    questions_buf: Vec<u8>,
+    answers_buf: Vec<u8>,
+    additionals_buf: Vec<u8>,
     questions: u16,
-    records: u16,
+    answers: u16,
+    additionals: u16,
 }
 
 impl Builder {
@@ -408,9 +430,12 @@ impl Builder {
         Self {
             id,
             flags,
-            body: Vec::with_capacity(256),
+            questions_buf: Vec::new(),
+            answers_buf: Vec::with_capacity(128),
+            additionals_buf: Vec::with_capacity(256),
             questions: 0,
-            records: 0,
+            answers: 0,
+            additionals: 0,
         }
     }
 
@@ -421,14 +446,15 @@ impl Builder {
 
     /// Appends a question.
     pub fn question(mut self, name: &str, record_type: u16, class: u16) -> Result<Self, Error> {
-        write_name(&mut self.body, name)?;
-        self.body.extend_from_slice(&record_type.to_be_bytes());
-        self.body.extend_from_slice(&class.to_be_bytes());
+        write_name(&mut self.questions_buf, name)?;
+        self.questions_buf
+            .extend_from_slice(&record_type.to_be_bytes());
+        self.questions_buf.extend_from_slice(&class.to_be_bytes());
         self.questions += 1;
         Ok(self)
     }
 
-    /// Appends an answer. The class is always [`CLASS_IN`]; mDNS has no other.
+    /// Appends a shared answer (`CLASS_IN = 0x0001`, cache-flush clear).
     pub fn answer(
         mut self,
         name: &str,
@@ -436,15 +462,74 @@ impl Builder {
         ttl: u32,
         rdata: &[u8],
     ) -> Result<Self, Error> {
-        write_name(&mut self.body, name)?;
-        self.body.extend_from_slice(&record_type.to_be_bytes());
-        self.body.extend_from_slice(&CLASS_IN.to_be_bytes());
-        self.body.extend_from_slice(&ttl.to_be_bytes());
-        let length = u16::try_from(rdata.len()).map_err(|_| Error::RecordOverrun)?;
-        self.body.extend_from_slice(&length.to_be_bytes());
-        self.body.extend_from_slice(rdata);
-        self.records += 1;
+        Self::push_record(
+            &mut self.answers_buf,
+            name,
+            record_type,
+            CLASS_IN,
+            ttl,
+            rdata,
+        )?;
+        self.answers += 1;
         Ok(self)
+    }
+
+    /// Appends a unique answer (`CLASS_IN | CLASS_CACHE_FLUSH = 0x8001`, RFC 6762 §10.2).
+    pub fn answer_unique(
+        mut self,
+        name: &str,
+        record_type: u16,
+        ttl: u32,
+        rdata: &[u8],
+    ) -> Result<Self, Error> {
+        Self::push_record(
+            &mut self.answers_buf,
+            name,
+            record_type,
+            CLASS_IN | CLASS_CACHE_FLUSH,
+            ttl,
+            rdata,
+        )?;
+        self.answers += 1;
+        Ok(self)
+    }
+
+    /// Appends a unique additional record (`CLASS_IN | CLASS_CACHE_FLUSH = 0x8001`) into `AR`.
+    pub fn additional_unique(
+        mut self,
+        name: &str,
+        record_type: u16,
+        ttl: u32,
+        rdata: &[u8],
+    ) -> Result<Self, Error> {
+        Self::push_record(
+            &mut self.additionals_buf,
+            name,
+            record_type,
+            CLASS_IN | CLASS_CACHE_FLUSH,
+            ttl,
+            rdata,
+        )?;
+        self.additionals += 1;
+        Ok(self)
+    }
+
+    fn push_record(
+        buf: &mut Vec<u8>,
+        name: &str,
+        record_type: u16,
+        class: u16,
+        ttl: u32,
+        rdata: &[u8],
+    ) -> Result<(), Error> {
+        write_name(buf, name)?;
+        buf.extend_from_slice(&record_type.to_be_bytes());
+        buf.extend_from_slice(&class.to_be_bytes());
+        buf.extend_from_slice(&ttl.to_be_bytes());
+        let length = u16::try_from(rdata.len()).map_err(|_| Error::RecordOverrun)?;
+        buf.extend_from_slice(&length.to_be_bytes());
+        buf.extend_from_slice(rdata);
+        Ok(())
     }
 
     /// Appends a full SRV record's rdata: priority, weight, port, target.
@@ -480,14 +565,18 @@ impl Builder {
 
     /// Serializes the message.
     pub fn build(self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(12 + self.body.len());
+        let body_len =
+            self.questions_buf.len() + self.answers_buf.len() + self.additionals_buf.len();
+        let mut out = Vec::with_capacity(12 + body_len);
         out.extend_from_slice(&self.id.to_be_bytes());
         out.extend_from_slice(&self.flags.to_be_bytes());
         out.extend_from_slice(&self.questions.to_be_bytes());
-        out.extend_from_slice(&self.records.to_be_bytes());
+        out.extend_from_slice(&self.answers.to_be_bytes());
         out.extend_from_slice(&0u16.to_be_bytes()); // authorities
-        out.extend_from_slice(&0u16.to_be_bytes()); // additionals
-        out.extend_from_slice(&self.body);
+        out.extend_from_slice(&self.additionals.to_be_bytes());
+        out.extend_from_slice(&self.questions_buf);
+        out.extend_from_slice(&self.answers_buf);
+        out.extend_from_slice(&self.additionals_buf);
         out
     }
 }
@@ -989,5 +1078,27 @@ mod tests {
         let mut bytes = query(SERVICE, TYPE_PTR).unwrap();
         bytes.extend_from_slice(&[0xff; 8]);
         assert_eq!(Message::parse(&bytes).unwrap().questions().len(), 1);
+    }
+
+    #[test]
+    fn cache_flush_and_additional_sections_round_trip() {
+        let mut ptr = Vec::new();
+        write_name(&mut ptr, "Ada._airdrop._tcp.local").unwrap();
+        let srv = Builder::srv_rdata(0, 0, 8770, "ada.local").unwrap();
+        let bytes = Builder::response()
+            .answer(SERVICE, TYPE_PTR, 4500, &ptr)
+            .unwrap()
+            .additional_unique("Ada._airdrop._tcp.local", TYPE_SRV, 120, &srv)
+            .unwrap()
+            .build();
+
+        let msg = Message::parse(&bytes).unwrap();
+        assert_eq!(msg.answer_count(), 1);
+        assert_eq!(msg.additional_count(), 1);
+        assert_eq!(msg.records().len(), 2);
+        assert_eq!(msg.records()[0].class, CLASS_IN);
+        assert!(!msg.records()[0].cache_flush);
+        assert_eq!(msg.records()[1].class, CLASS_IN);
+        assert!(msg.records()[1].cache_flush);
     }
 }

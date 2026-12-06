@@ -828,12 +828,37 @@ private Thread thread;
         this.feed = new PeersFeed(watcher);
     }
 
+    private static volatile Peers activeInstance;
+
+    private static final class ExternalPacket {
+        final byte[] data;
+        final InetAddress source;
+        ExternalPacket(byte[] data, InetAddress source) {
+            this.data = data;
+            this.source = source;
+        }
+    }
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<ExternalPacket> externalQueue =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /** 接收由 {@link Responder} 5353 socket 截获的远端 mDNS 报文，避免本端发送面板因单播被抢而触发 deaf。 */
+    public static void deliverExternalPacket(byte[] data, InetAddress source) {
+        Peers current = activeInstance;
+        if (current != null && current.running && data != null && data.length > 0 && source != null) {
+            if (current.externalQueue.size() < 64) {
+                current.externalQueue.offer(new ExternalPacket(data, source));
+            }
+        }
+    }
+
     /** 开始浏览。重复调用没有副作用。 */
     public void start() {
         if (running) {
             return;
         }
         running = true;
+        activeInstance = this;
         thread = new Thread(this::loop, "opairdrop-browse");
         thread.setDaemon(true);
         thread.start();
@@ -842,6 +867,10 @@ private Thread thread;
     /** 停止浏览并放掉组播锁。可以在任何线程调用。 */
     public void stop() {
         running = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        externalQueue.clear();
         MulticastSocket held = channel.socket();
         if (held != null) {
             held.close();
@@ -977,6 +1006,12 @@ private Thread thread;
                 dirty = false;
                 if (receive()) {
                     heard++;
+                }
+                while (!externalQueue.isEmpty()) {
+                    ExternalPacket ext = externalQueue.poll();
+                    if (ext != null && processPacket(ext.data, ext.source, null, false)) {
+                        heard++;
+                    }
                 }
                 // 过期检查放在这里，而不是只放在收包超时里。
                 //
@@ -1257,6 +1292,11 @@ private Thread thread;
         }
         byte[] data = new byte[packet.getLength()];
         System.arraycopy(packet.getData(), packet.getOffset(), data, 0, data.length);
+        return processPacket(data, packet.getAddress(), packet.getSocketAddress(), true);
+    }
+
+    private boolean processPacket(byte[] data, InetAddress source, java.net.SocketAddress from,
+            boolean forwardQuery) {
         // 先认人，再看包里写了什么。
         //
         // 顺序很重要：iPhone 在分享页里不停地问 _airdrop._tcp.local，那些查询包里一条记录都
@@ -1277,7 +1317,13 @@ private Thread thread;
             question = true;
             lines = "";
         }
-        heard(packet.getAddress(), question);
+        if (forwardQuery && source != null) {
+            com.oshare.airdrop.receive.Listener.rememberPeer(source);
+        }
+        if (forwardQuery && question && from != null) {
+            com.oshare.airdrop.receive.Listener.forwardMdnsQuery(data, source, from);
+        }
+        heard(source, question);
         return true;
     }
 
