@@ -753,7 +753,10 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.tx_ba_last_req_us = now_us;
         if self.radio.send(&frame).is_ok() {
             self.stats.tx_addba_req += 1;
-            eprintln!("TX_ADDBA_REQ dst={dst} token={} ssn={ssn}", self.tx_ba_token);
+            eprintln!(
+                "TX_ADDBA_REQ dst={dst} token={} ssn={ssn}",
+                self.tx_ba_token
+            );
         }
     }
 
@@ -792,12 +795,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             "TX_ADDBA_RESP src={} token={} status={} win={} imm={}",
             resp.src, resp.token, resp.status, resp.buffer_size, resp.immediate
         );
-        if self.tx_ba_peer == Some(resp.src) && resp.token == self.tx_ba_token {
-            if resp.status == 0 && resp.immediate && resp.buffer_size > 0 {
-                self.tx_ba_active = true;
-                self.tx_ba_win = resp.buffer_size;
-                self.stats.tx_addba_ok += 1;
-            }
+        if self.tx_ba_peer == Some(resp.src)
+            && resp.token == self.tx_ba_token
+            && resp.status == 0
+            && resp.immediate
+            && resp.buffer_size > 0
+        {
+            self.tx_ba_active = true;
+            self.tx_ba_win = resp.buffer_size;
+            self.stats.tx_addba_ok += 1;
         }
     }
 

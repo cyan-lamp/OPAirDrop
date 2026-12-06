@@ -456,6 +456,41 @@ fn sender_identity<'a>(sender_id: &'a str, transfer_id: &'a str) -> &'a str {
     }
 }
 
+/// 从 `/Discover` 返回的 `ReceiverMediaCapabilities` JSON 中读取 `hvc1` 的最大硬件解码级别
+/// （`VTMaxDecodeLevel`）以及 `VTIsHDRAllowedOnDevice`。
+///
+/// 实机抓包对照：
+/// - 现代机型（iPhone 15 Pro 等）：`VTMaxDecodeLevel = 180`（Level 6.0），支持任意高像素 + HLG 实况合成；
+/// - 老机型（iPhone XS Max / A12）：`VTMaxDecodeLevel = 153`（Level 5.1），普通分辨率 HLG 实况可播，
+///   但高像素大图或单关键帧长 GOP 的 HLG 实况会在 `ISLivePhotoPlayer` 渲染透明。
+fn peer_needs_hdr_live_guard(caps: Option<&[u8]>) -> (bool, Option<u32>, Option<bool>) {
+    let Some(bytes) = caps else {
+        return (false, None, None);
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return (false, None, None);
+    };
+    let hdr_allowed = text.find("\"VTIsHDRAllowedOnDevice\"").and_then(|pos| {
+        let rest = text[pos + "\"VTIsHDRAllowedOnDevice\"".len()..].trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start();
+        if rest.starts_with("true") {
+            Some(true)
+        } else if rest.starts_with("false") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let max_level = text.find("\"VTMaxDecodeLevel\"").and_then(|pos| {
+        let rest = text[pos + "\"VTMaxDecodeLevel\"".len()..].trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start();
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse::<u32>().ok()
+    });
+    let needs_guard = hdr_allowed == Some(false) || matches!(max_level, Some(lvl) if lvl < 180);
+    (needs_guard, max_level, hdr_allowed)
+}
+
 /// The conversation itself, once the arguments are strings and paths.
 ///
 /// The stream arrives already limited: `http.response_limit` is applied by the caller, on the
@@ -467,7 +502,7 @@ fn transfer(
     paths: &[PathBuf],
     meter: Option<&Meter>,
 ) -> Result<Sent, Failure> {
-    let plan = describe(paths)?;
+    let mut plan = describe(paths)?;
     // 分母是**归档里真正要发的字节**，不是 `/Ask` 里那些 size 之和：实况列的是一个
     // `FileSize: 0` 的目录，按它算分母的话发送进度永远是 0/0（2026-11-26 用户实测
     // 「发送进度不对」正是这一条）。
@@ -481,6 +516,58 @@ fn transfer(
     // it fails outright: a `200` whose boolean says no is not a failure, and `/Ask` below is
     // still the request that makes the other phone show a prompt.
     let discovered = client.discover(sender).map_err(describe_error)?;
+    let (needs_hdr_guard, max_level, hdr_allowed) =
+        peer_needs_hdr_live_guard(discovered.media_capabilities.as_deref());
+    if let Some(caps) = discovered.media_capabilities.as_deref() {
+        crate::debug_log(
+            "OPAirDropLive",
+            &format!(
+                "peer caps guard={needs_hdr_guard} max_level={max_level:?} hdr={hdr_allowed:?} len={}",
+                caps.len()
+            ),
+        );
+    }
+    if needs_hdr_guard {
+        // 对老机型（VTMaxDecodeLevel < 180）只针对「高像素大图（> 8 MB）或单关键帧长 GOP（stss <= 1）」
+        // 的 HLG 实况就地改 6 字节 colr -> BT.709；普通分辨率多关键帧实况继续保留原版 HLG HDR。
+        const LARGE_STILL_THRESHOLD: u64 = 8 * 1024 * 1024;
+        let mut downgraded = 0usize;
+        let mut idx = 0usize;
+        while idx < plan.members.len() {
+            let is_live_mov = plan.members[idx].0.file_type == "com.apple.quicktime-movie";
+            if is_live_mov {
+                // 同一个 .pvt 包里静图紧挨在 MOV 之前（见 describe()）
+                let still_size = if idx > 0 && plan.members[idx - 1].0.file_type == "public.jpeg" {
+                    plan.members[idx - 1].0.size.unwrap_or(0)
+                } else {
+                    0
+                };
+                if let Source::Bytes(video) = &mut plan.members[idx].1 {
+                    let keyframes = crate::livephoto_meta::video_keyframe_count(video);
+                    let high_risk = hdr_allowed == Some(false)
+                        || still_size > LARGE_STILL_THRESHOLD
+                        || matches!(keyframes, Some(k) if k <= 1);
+                    if high_risk && crate::livephoto_meta::downgrade_hdr_colr_to_bt709(video) {
+                        downgraded += 1;
+                        crate::debug_log(
+                            "OPAirDropLive",
+                            &format!(
+                                "downgraded {} colr HLG->BT.709 (still={}B keyframes={:?} max_level={:?})",
+                                plan.members[idx].0.name, still_size, keyframes, max_level
+                            ),
+                        );
+                    }
+                }
+            }
+            idx += 1;
+        }
+        if downgraded > 0 {
+            crate::debug_log(
+                "OPAirDropLive",
+                &format!("downgraded {downgraded} live photo MOV colr HLG->BT.709"),
+            );
+        }
+    }
     // `/Discover` carries the name a person reads (ReceiverComputerName). The mDNS instance
     // name is a hash on current iPhones, so this is the first moment the UI can show "青"
     // instead of `a651a674f3f5`. Report it before the phase so the name is already there when
@@ -515,6 +602,12 @@ fn transfer(
     let asked = client
         .ask(sender, id, &plan.offered, &[])
         .map_err(describe_error)?;
+    if !asked.model_name.is_empty() {
+        crate::debug_log(
+            "OPAirDropLive",
+            &format!("peer /Ask model={}", asked.model_name),
+        );
+    }
 
     let peer = match peer_name {
         Some(name) => name,
