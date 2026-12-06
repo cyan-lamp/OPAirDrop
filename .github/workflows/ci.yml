@@ -50,8 +50,16 @@ jobs:
             # 一致，AGP 的 SDK handler 按它对账——本机的手工步骤（P1-25）也是这么改的。
             sed -i 's#platforms;android-37\.[0-9]*#platforms;android-37#' \
                 "$ANDROID_HOME/platforms/android-37/package.xml"
-            sed -i 's#^AndroidVersion\.ApiLevel=37\.[0-9]*#AndroidVersion.ApiLevel=37#' \
-                "$ANDROID_HOME/platforms/android-37/source.properties"
+          fi
+          # 无论 runner 预装还是刚下载，统一把 android-37 的 source.properties 归一化为正式版 API 37
+          # （去掉 minor 版本号与 preview CodeName），与本机 SDK 一致，避免 AGP 8.9 checkAarMetadata 误判。
+          if [ -f "$ANDROID_HOME/platforms/android-37/source.properties" ]; then
+            sed -i -E \
+              -e 's#^AndroidVersion\.ApiLevel=37\.[0-9]*#AndroidVersion.ApiLevel=37#' \
+              -e 's#^AndroidVersion\.CodeName=.*#AndroidVersion.CodeName=#' \
+              -e 's#^Platform\.CodeName=.*#Platform.CodeName=#' \
+              -e 's#^AndroidVersion\.PreviewSdkInt=.*#AndroidVersion.PreviewSdkInt=0#' \
+              "$ANDROID_HOME/platforms/android-37/source.properties"
           fi
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)
