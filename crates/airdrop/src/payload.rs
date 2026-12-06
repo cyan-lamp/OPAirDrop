@@ -343,6 +343,18 @@ impl Item {
         Value::dict(pairs)
     }
 
+    /// Legacy AirDrop 1.0 (iOS 13–16) per-file entry shape: `ConvertMediaFormats` instead of
+    /// `ShouldConvertMediaFormats`, and no `FileSize`.
+    fn to_legacy_value(&self) -> Value {
+        Value::dict([
+            ("FileName", Value::String(self.name.clone())),
+            ("FileType", Value::String(self.file_type.clone())),
+            ("FileBomPath", Value::String(self.bom_path())),
+            ("FileIsDirectory", Value::Bool(self.directory)),
+            ("ConvertMediaFormats", Value::Bool(false)),
+        ])
+    }
+
     fn from_value(entry: &Value) -> Item {
         Item {
             name: field(entry, "FileName"),
@@ -524,6 +536,48 @@ pub fn ask_request(
             Value::Array(links.iter().cloned().map(Value::String).collect()),
         ),
     ]);
+    opairdrop_bplist::encode(&Value::dict(pairs))
+}
+
+/// Legacy AirDrop 1.0 `/Ask` body for iOS 13–16 receivers that immediately answer `401`
+/// (~10–25 ms) to the AirDrop 2.0 `TransferID`/`TransferType`/UUID `SenderID`/empty-`Items`
+/// fields. Matches OpenDrop's verified wire shape: 12-char lowercase hex `SenderID`, no
+/// `TransferID`/`TransferType`, and only `Files` (when offering files) or `Items` (when
+/// offering links).
+pub fn ask_request_legacy(sender: &Sender, files: &[Item], links: &[String]) -> Vec<u8> {
+    let legacy_id: String = sender
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(12)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let legacy_id = if legacy_id.len() == 12 {
+        legacy_id
+    } else {
+        "a1b2c3d4e5f6".to_string()
+    };
+    let mut pairs = vec![
+        (
+            "SenderComputerName",
+            Value::String(sender.computer_name.clone()),
+        ),
+        ("BundleID", Value::String("com.apple.finder".to_string())),
+        ("SenderModelName", Value::String(sender.model_name.clone())),
+        ("SenderID", Value::String(legacy_id)),
+        ("ConvertMediaFormats", Value::Bool(false)),
+    ];
+    if !files.is_empty() {
+        pairs.push((
+            "Files",
+            Value::Array(files.iter().map(Item::to_legacy_value).collect()),
+        ));
+    } else {
+        pairs.push((
+            "Items",
+            Value::Array(links.iter().cloned().map(Value::String).collect()),
+        ));
+    }
     opairdrop_bplist::encode(&Value::dict(pairs))
 }
 
@@ -907,5 +961,27 @@ mod tests {
     fn an_item_whose_names_are_all_unusable_has_no_member_name() {
         assert_eq!(Item::new("..").member_name(), None);
         assert_eq!(Item::new("").member_name(), None);
+    }
+
+    #[test]
+    fn legacy_ask_request_uses_airdrop_1_shape_for_ios_15_16() {
+        let sender = Sender::new("Air", "OPPO PJZ110", "BFA244C5-3639-38B2-915F-B5BEAAABD8B1");
+        let files = [Item::new("IMG_0001.JPG")
+            .with_file_type("public.jpeg")
+            .with_size(12345)];
+        let body = ask_request_legacy(&sender, &files, &[]);
+        let root = decode(&body);
+
+        assert_eq!(root.get_str("SenderID"), Some("bfa244c53639"));
+        assert!(root.get("TransferID").is_none());
+        assert!(root.get("TransferType").is_none());
+        assert!(root.get("Items").is_none());
+
+        let entry = &root.get_array("Files")[0];
+        assert_eq!(entry.get_str("FileName"), Some("IMG_0001.JPG"));
+        assert_eq!(entry.get_str("FileBomPath"), Some("./IMG_0001.JPG"));
+        assert_eq!(entry.get_bool("ConvertMediaFormats", true), false);
+        assert!(entry.get("ShouldConvertMediaFormats").is_none());
+        assert!(entry.get("FileSize").is_none());
     }
 }

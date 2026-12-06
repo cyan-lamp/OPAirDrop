@@ -518,15 +518,14 @@ fn transfer(
     let discovered = client.discover(sender).map_err(describe_error)?;
     let (needs_hdr_guard, max_level, hdr_allowed) =
         peer_needs_hdr_live_guard(discovered.media_capabilities.as_deref());
-    if let Some(caps) = discovered.media_capabilities.as_deref() {
-        crate::debug_log(
-            "OPAirDropLive",
-            &format!(
-                "peer caps guard={needs_hdr_guard} max_level={max_level:?} hdr={hdr_allowed:?} len={}",
-                caps.len()
-            ),
-        );
-    }
+    let caps_len = discovered.media_capabilities.as_deref().map_or(0, |b| b.len());
+    crate::debug_log(
+        "OPAirDropLive",
+        &format!(
+            "peer /Discover airdropable={:?} guard={needs_hdr_guard} max_level={max_level:?} hdr={hdr_allowed:?} caps_len={caps_len}",
+            discovered.airdropable
+        ),
+    );
     if needs_hdr_guard {
         // 对老机型（VTMaxDecodeLevel < 180）只针对「高像素大图（> 8 MB）或单关键帧长 GOP（stss <= 1）」
         // 的 HLG 实况就地改 6 字节 colr -> BT.709；普通分辨率多关键帧实况继续保留原版 HLG HDR。
@@ -599,9 +598,32 @@ fn transfer(
     // 接收端接受、由它提示人），所以计数放在调用之前：调用失败也算问过了——一个被拒的
     // /Ask 仍然是弹出来过的那一次。
     let ask_total = ASKS_SENT.fetch_add(1, Ordering::Relaxed) + 1;
-    let asked = client
-        .ask(sender, id, &plan.offered, &[])
-        .map_err(describe_error)?;
+    let ask_started = std::time::Instant::now();
+    let asked = match client.ask(sender, id, &plan.offered, &[]) {
+        Ok(answer) => answer,
+        Err(ClientError::Refused { status: 401, .. })
+            if ask_started.elapsed().as_millis() < 500 =>
+        {
+            // iOS 15/16 receivers reject the AirDrop 2.0 `/Ask` schema (`TransferID` /
+            // `TransferType` / UUID `SenderID` / empty `Items`) with an instant ~10–30 ms
+            // `401` before any prompt is shown. A human tap takes far longer than 500 ms,
+            // so retrying once with the legacy AirDrop 1.0 `/Ask` body never double-prompts.
+            // Note: `/Upload` currently still sends the `TransferID` header (verified working
+            // on iOS 15.8.8); if an older iOS/macOS ever rejects `/Upload`, omit it on legacy.
+            crate::debug_log(
+                "OPAirDropLive",
+                &format!(
+                    "/Ask 401 in {} ms; retrying with legacy AirDrop 1.0 /Ask payload",
+                    ask_started.elapsed().as_millis()
+                ),
+            );
+            client.renew().map_err(describe_error)?;
+            client
+                .ask_legacy(sender, &plan.offered, &[])
+                .map_err(describe_error)?
+        }
+        Err(error) => return Err(describe_error(error)),
+    };
     if !asked.model_name.is_empty() {
         crate::debug_log(
             "OPAirDropLive",

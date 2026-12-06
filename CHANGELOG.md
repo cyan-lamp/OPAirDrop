@@ -2,6 +2,7 @@
 
 ## 1.0.1（2026-12-06）
 
+- **旧版 iOS（iOS 15 / 16）AirDrop 1.0 发送兼容与唤醒诊断**：默认继续走 AirDrop 2.0 `/Ask`；当旧版 iOS 接收端在 `< 500 ms` 内秒回 `401` 拒绝 AirDrop 2.0 字段时，自动换新连接以 AirDrop 1.0 格式（12 位小写十六进制 `SenderID`、省略 `TransferID`/`TransferType`/空 `Items`、逐文件 `ConvertMediaFormats`）重试（实测 iOS 15.8.8 收发通过，对现代 iOS 人工点拒绝无影响）。同步补充 `/Discover` 的 `IsAirDropable` 日志与 `AwdlPower` 休眠/唤醒失败的脚本尾部输出，便于排查外机 `wake failed`。
 - **发送面板设备分类图标与动态本机副标题**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与非苹果/未知设备（默认联系人头像），采用圆形矢量徽章并完整适配浅色/深色模式；标题下方「本设备」副标题改为动态读取「设备名（厂商市场机型）」。
 - **AirDrop 开关秒显与瞬间消失（二层 DMS + RFC 6762 原生对齐）**：
   - `awdld` 新增二层 Directed Multicast Service（DMS），在保持三层 IPv6 目标为 `ff02::fb`（满足 iOS `mDNSResponder` 对 `TTL=0` goodbye 的防欺骗校验）的同时，二层封装为面向活跃 AWDL 对端 MAC 的 802.11 单播 QoS Data 帧走硬件 ACK 送达，绕开 AP 模式 CABQ 组播丢弃；配合 `service-state` 双向递增非零 `sui` 与 50 ms 轮询实时触发 PSF/MIF 刷新。
