@@ -97,14 +97,20 @@ public final class Responder {
     /** Longest datagram we will look at. A responder answer with several records fits easily. */
     private static final int MAX_PACKET = 9000;
 
-    /** 2026-11-27 真机抓包：announce 每 3.01 秒一次，而 iPhone 的分享面板**不发查询、只听
-     * announce**（30 秒抓包 0 个入方向包）。所以「iPhone 显示我们慢」的主要延迟就是这 3 秒：
-     * 面板打开后最长要等 3 秒才听见我们。改成 1.5 秒，最长等待减半，代价是组播包翻倍
-     * （每包 ~200 字节，可忽略）。 */
-    private static final long ANNOUNCE_MS = 1_000L;
+    /** 2026-12-06：从 1000 ms 收紧到 500 ms。实机 awdld.log 显示 iPhone 刚开分享页时
+     * peer_map 处于稀疏省电时隙（16 个槽里仅 3–5 个在 ch149），且 Wi-Fi 共存偶有 300–460 ms
+     * 排空等待；500 ms 让每秒发出两包 ~250B 组播（~500 B/s，空口几乎无感），把撞空等待减半。 */
+    private static final long ANNOUNCE_MS = 500L;
 
     /** Resolution of the schedule; also the granularity at which a stop is noticed. */
-    private static final long TICK_MS = 250L;
+    private static final long TICK_MS = 150L;
+
+    /** 刚开启接收时的首轮连发次数与间隔（RFC 6762 §8.3 风格，快速命中已打开的 iPhone 分享页）。 */
+    private static final int STARTUP_BURST = 3;
+    private static final long BURST_GAP_MS = 150L;
+
+    /** 收到对端任意 mDNS 包（说明对端此刻醒在 ch149 上）时，顺势补发一次 announce 的最短冷却。 */
+    private static final long PEER_AWAKE_COOLDOWN_MS = 250L;
 
     /**
      * How often the interface pin is re-checked.
@@ -692,6 +698,14 @@ public final class Responder {
                     continue;
                 }
                 if (answer.length == 0) {
+                    // 收到非本机的 mDNS 报文说明对端此刻正好醒在 ch149 时隙上：顺势补发一包
+                    // announce（带冷却防风暴），比盲等下一个周期更容易直接命中对端接收窗口。
+                    long now = System.currentTimeMillis();
+                    if (!isOwnAddress(incoming.getAddress())
+                            && now - announcedAt >= PEER_AWAKE_COOLDOWN_MS) {
+                        announcedAt = now;
+                        announce();
+                    }
                     continue;
                 }
                 // The first byte is the send mode: see Native#mdnsReply.
@@ -699,6 +713,7 @@ public final class Responder {
                 byte[] body = Arrays.copyOfRange(answer, 1, answer.length);
                 try {
                     transmit(body, unicast ? incoming.getSocketAddress() : null);
+                    announcedAt = System.currentTimeMillis();
                 } catch (IOException failed) {
                     Log.w(TAG, "mDNS answer failed", failed);
                 }
@@ -714,6 +729,18 @@ public final class Responder {
 
     /** Announces on a schedule, and re-pins the socket when the link was rebuilt under it. */
     private void tickLoop() {
+        // 刚开启接收时连发 3 包（间隔 150ms），避免单包撞上对端稀疏时隙而空等。
+        for (int burst = 0; burst < STARTUP_BURST && running; burst++) {
+            announcedAt = System.currentTimeMillis();
+            announce();
+            if (burst + 1 < STARTUP_BURST) {
+                try {
+                    Thread.sleep(BURST_GAP_MS);
+                } catch (InterruptedException stop) {
+                    return;
+                }
+            }
+        }
         while (running) {
             long now = System.currentTimeMillis();
             if (now - armedCheckedAt >= ARM_CHECK_MS) {
@@ -730,6 +757,27 @@ public final class Responder {
                 break;
             }
         }
+    }
+
+    /** 判断入方向组播包是否来自本机自身地址，避免回环触发二次广播。 */
+    private boolean isOwnAddress(InetAddress source) {
+        if (source == null) {
+            return false;
+        }
+        String bare = source.getHostAddress();
+        if (bare == null) {
+            return false;
+        }
+        int scope = bare.indexOf('%');
+        if (scope >= 0) {
+            bare = bare.substring(0, scope);
+        }
+        for (String own : addresses()) {
+            if (bare.equalsIgnoreCase(own)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Publishes our four records once, as a response with id 0 and each record's own TTL. */

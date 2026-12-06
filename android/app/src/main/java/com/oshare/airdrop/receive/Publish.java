@@ -357,32 +357,82 @@ public final class Publish {
     private static Uri insert(ContentResolver resolver, Uri collection, String name, String mime,
                               String directory, ContentValues extra) throws IOException {
         RuntimeException refusal = null;
+        ContentValues activeExtra = (extra == null || extra.size() == 0) ? null : new ContentValues(extra);
         for (String candidate : numbered(name)) {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, candidate);
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, directory);
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            if (extra != null) {
-                values.putAll(extra);
-            }
-            try {
-                Uri uri = resolver.insert(collection, values);
-                if (uri == null) {
-                    // 不是「名字被占」的形态（那是抛异常），而是这一卷根本不给建行。
-                    throw new IOException("无法在「" + directory + "」里创建文件");
+            int maxDrop = activeExtra == null ? 0 : activeExtra.size() + 1;
+            for (int attempt = 0; attempt <= maxDrop; attempt++) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, candidate);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, directory);
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                if (activeExtra != null) {
+                    values.putAll(activeExtra);
                 }
-                return uri;
-            } catch (IllegalStateException taken) {
-                String message = taken.getMessage();
-                if (message == null || !message.contains("unique file")) {
-                    throw taken;
+                try {
+                    Uri uri = resolver.insert(collection, values);
+                    if (uri == null) {
+                        // 不是「名字被占」的形态（那是抛异常），而是这一卷根本不给建行。
+                        throw new IOException("无法在「" + directory + "」里创建文件");
+                    }
+                    return uri;
+                } catch (IllegalArgumentException badColumn) {
+                    // 不同版本 ColorOS / 非 Oplus 系统的 MediaStore 扩展列不一致（例如旧版
+                    // ColorOS 或其他 Android 机型没有 o_video_width/o_video_height）。
+                    // 逐列剔除不支持的扩展列并保留该系统支持的列；无法定位列名时回退纯标准列，
+                    // 避免已合成好的实况照片因厂商列缺失而整张落库失败。
+                    if (activeExtra == null || activeExtra.size() == 0) {
+                        throw badColumn;
+                    }
+                    String missing = invalidColumn(badColumn.getMessage());
+                    if (missing != null && activeExtra.containsKey(missing)) {
+                        activeExtra.remove(missing);
+                        Log.i(TAG, "MediaStore 不支持扩展列 " + missing + "，已降级移除后重试");
+                        if (activeExtra.size() == 0) {
+                            activeExtra = null;
+                        }
+                    } else {
+                        Log.i(TAG, "MediaStore 拒绝扩展列（" + badColumn.getMessage() + "），回退标准列重试");
+                        activeExtra = null;
+                    }
+                } catch (IllegalStateException taken) {
+                    String message = taken.getMessage();
+                    if (message == null || !message.contains("unique file")) {
+                        throw taken;
+                    }
+                    refusal = taken;
+                    break;
                 }
-                refusal = taken;
             }
         }
         throw new IOException("「" + name + "」在「" + directory + "」里连着三十二个名字都被占了",
                 refusal);
+    }
+
+    /** 从 MediaProvider 抛出的 {@code Invalid column <name>} 里提取列名。 */
+    static String invalidColumn(String message) {
+        if (message == null) {
+            return null;
+        }
+        String marker = "Invalid column ";
+        int idx = message.indexOf(marker);
+        if (idx < 0) {
+            return null;
+        }
+        String tail = message.substring(idx + marker.length()).trim();
+        if (tail.isEmpty()) {
+            return null;
+        }
+        int end = 0;
+        while (end < tail.length()) {
+            char c = tail.charAt(end);
+            if (Character.isLetterOrDigit(c) || c == '_') {
+                end++;
+            } else {
+                break;
+            }
+        }
+        return end > 0 ? tail.substring(0, end) : null;
     }
 
     /**

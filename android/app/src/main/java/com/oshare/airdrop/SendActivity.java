@@ -2,9 +2,11 @@ package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.Addresses;
 import com.oshare.airdrop.net.BleScanProbe;
+import com.oshare.airdrop.net.DeviceKind;
 import com.oshare.airdrop.ui.DeviceGrid;
 import com.oshare.airdrop.ui.Explains;
 import com.oshare.airdrop.receive.HangUp;
+import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.receive.LiveCard;
 import com.oshare.airdrop.net.PeerNames;
 import com.oshare.airdrop.net.Peers;
@@ -285,6 +287,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
         @Override public String label(Peers.Peer peer) {
             return SendActivity.this.label(peer);
+        }
+
+        @Override public DeviceKind kind(Peers.Peer peer) {
+            return SendActivity.this.kind(peer);
         }
 
         @Override public void onCellClick(Peers.Peer peer) {
@@ -979,7 +985,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         self.setTextSize(12.5f);
         self.setTextColor(S.textDim);
         self.setPadding(0, dp(3), 0, 0);
-        self.setText("本设备：" + senderName() + "（Air）");
+        self.setText(selfSubtitle());
         titles.addView(self);
 
         bar.addView(titles);
@@ -1159,9 +1165,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
 
         // 名字可能在这一轮才到（型号、缓存、刚问回来的真名），而设备集合没变——那种情况下
-        // 不重建整屏，只把那一行字换掉。
+        // 不重建整屏，只把那一行字与设备图标换掉。
         for (Peers.Peer peer : usable) {
             grid.name(peer.name, label(peer));
+            grid.kind(peer.name, kind(peer));
         }
 
         // 还在等名字的那几台，到点得有人再来算一次：报文不一定来，见 {@link #armSettle}。
@@ -1960,7 +1967,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 传的那条连接顶掉。问完就关：{@code /Discover} 只发一条请求，对面不会弹窗。
      */
     private void probeName(Peers.Peer peer) {
-        if (PeerNames.get(peer) != null) {
+        if (PeerNames.get(peer) != null && PeerNames.apple(peer) != null) {
             return;
         }
         new Thread(() -> {
@@ -1969,15 +1976,18 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             int readMs = Math.max(DISCOVER_READ_TIMEOUT_MS,
                     (int) Tuning.ms(tuned, "client.read_timeout_ms", DISCOVER_READ_TIMEOUT_MS));
             try {
-                String name = SendPipeline.discoverName(peer, connectMs, readMs,
+                SendPipeline.DiscoverInfo info = SendPipeline.discover(peer, connectMs, readMs,
                         settingsText(), senderName(), modelName(), senderId());
+                PeerNames.putApple(peer, info.appleCert);
+                String name = info.name;
                 if (!name.trim().isEmpty()) {
                     // 探测成功 = 它的服务此刻开着。清掉「服务关着」的结论，把名字缓存住。
                     peer.serviceDown = false;
                     peer.portAt = System.currentTimeMillis();
                     PeerNames.put(peer, name);
                     runOnUiThread(() -> showRealName(peer, name));
-                    Log.i(TAG, "probed name for " + peer.name + " -> " + name);
+                    Log.i(TAG, "probed name for " + peer.name + " -> " + name
+                            + " (appleCert=" + info.appleCert + ")");
                 }
             } catch (java.net.ConnectException refused) {
                 // **明确被拒**：它在链路上活着，但隔空投送服务关着。这是判据里最硬的一条
@@ -2096,7 +2106,60 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         return known;
     }
 
-    /** 我在这台机器上的名字：设置里的 {@code device.name}，没设就用型号。 */
+    private DeviceKind kind(Peers.Peer peer) {
+        if (peer == null) {
+            return DeviceKind.OTHER;
+        }
+        boolean appleCert = Boolean.TRUE.equals(PeerNames.apple(peer));
+        return DeviceKind.classify(peer.model, label(peer), appleCert);
+    }
+
+    /** 发送面板标题下方的「本设备：设备名（机型）」。 */
+    private String selfSubtitle() {
+        String name = senderName();
+        String model = marketModelName();
+        if (model.isEmpty() || model.equalsIgnoreCase(name)) {
+            return "本设备：" + name;
+        }
+        return "本设备：" + name + "（" + model + "）";
+    }
+
+    /** 优先读厂商市场机型名（如一加/OPPO/小米），拿不到回退 {@link #modelName()}。 */
+    private static String marketModelName() {
+        boolean zh = Locale.getDefault().getLanguage().startsWith("zh");
+        String[] keys = zh
+                ? new String[] {
+                        "ro.vendor.oplus.market.name",
+                        "ro.product.marketname",
+                        "ro.product.odm.marketname",
+                        "ro.vendor.oplus.market.enname"
+                }
+                : new String[] {
+                        "ro.vendor.oplus.market.enname",
+                        "ro.product.marketname",
+                        "ro.product.odm.marketname",
+                        "ro.vendor.oplus.market.name"
+                };
+        for (String key : keys) {
+            String value = systemProperty(key);
+            if (!value.isEmpty()) {
+                return value;
+            }
+        }
+        return modelName();
+    }
+
+    private static String systemProperty(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object result = sp.getMethod("get", String.class, String.class).invoke(null, key, "");
+            return result instanceof String ? ((String) result).trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 我在这台机器上的名字：设置里的 {@code device.name}，没设就用系统设备名。 */
     private String senderName() {
         String text = settingsText();
         if (text != null) {
@@ -2110,7 +2173,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 }
             }
         }
-        return modelName();
+        return Listener.systemName(this);
     }
 
     /**

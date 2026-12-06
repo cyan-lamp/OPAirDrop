@@ -262,30 +262,80 @@ public final class SendPipeline {
         }
     }
 
+    /** `/Discover` 后台探测结果：对端昵称 + TLS 证书是否由 Apple CA 签发。 */
+    public static final class DiscoverInfo {
+        public final String name;
+        public final boolean appleCert;
+
+        public DiscoverInfo(String name, boolean appleCert) {
+            this.name = name == null ? "" : name;
+            this.appleCert = appleCert;
+        }
+    }
+
     /**
-     * 问一台设备「你叫什么」：一条连接、一次 /Discover，问完就关。
+     * 问一台设备「你叫什么」：一条连接、一次 /Discover，问完就关，同时检查 TLS 证书颁发方。
      *
      * <p>与真正发送用的是同一套连接与钉住（{@link #rawSocket}/{@link #connectTls}），但
      * **绝不登记 live**——一次后台查询不能把正在传的那条连接顶掉。问完即关：对面不会弹窗。
-     *
-     * @return 对端报来的名字；空白行原样返回，由调用方决定要不要采纳。
      */
-    public static String discoverName(Peers.Peer peer, int connectMs, int readMs,
-                               String settings, String sender, String model, String id)
+    public static DiscoverInfo discover(Peers.Peer peer, int connectMs, int readMs,
+                                        String settings, String sender, String model, String id)
             throws Exception {
         Socket raw = null;
         SSLSocket tls = null;
         try {
             raw = rawSocket(peer, connectMs, readMs);
             tls = connectTls(peer, raw);
+            boolean apple = false;
+            try {
+                apple = isAppleCert(tls.getSession().getPeerCertificates());
+            } catch (Throwable ignored) {
+                // 无法读取对端证书时按未知处理，不影响取名。
+            }
             byte[] answer = Native.discoverName(
                     peer.host.isEmpty() ? peer.address : peer.host,
                     settings, sender, model, id,
                     tls.getInputStream(), tls.getOutputStream());
-            return new String(answer, java.nio.charset.StandardCharsets.UTF_8);
+            String name = new String(answer, java.nio.charset.StandardCharsets.UTF_8);
+            return new DiscoverInfo(name, apple);
         } finally {
             closeQuietly(tls != null ? tls : raw);
         }
+    }
+
+    /** 检查对端 TLS 证书链是否由 Apple CA 签发（或为 Apple ID 证书）。 */
+    public static boolean isAppleCert(java.security.cert.Certificate[] certs) {
+        if (certs == null || certs.length == 0) {
+            return false;
+        }
+        for (java.security.cert.Certificate cert : certs) {
+            if (!(cert instanceof java.security.cert.X509Certificate)) {
+                continue;
+            }
+            java.security.cert.X509Certificate x509 = (java.security.cert.X509Certificate) cert;
+            String issuer = x509.getIssuerX500Principal() == null
+                    ? "" : x509.getIssuerX500Principal().getName();
+            String subject = x509.getSubjectX500Principal() == null
+                    ? "" : x509.getSubjectX500Principal().getName();
+            String il = issuer.toLowerCase(java.util.Locale.ROOT);
+            String sl = subject.toLowerCase(java.util.Locale.ROOT);
+            if (il.contains("o=apple")
+                    || il.contains("apple inc")
+                    || il.contains("apple certification authority")
+                    || il.contains("apple application integration")
+                    || sl.contains("com.apple.idms.appleid")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 兼容旧调用，仅返回名字。 */
+    public static String discoverName(Peers.Peer peer, int connectMs, int readMs,
+                               String settings, String sender, String model, String id)
+            throws Exception {
+        return discover(peer, connectMs, readMs, settings, sender, model, id).name;
     }
 
     /** 一条流的界面回执：pipeline 只报事实（相位与字节），说什么话是调用方的事。 */

@@ -24,26 +24,55 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class PeerNames {
 
     private static final String PREFS = "peer_names";
+    private static final String APPLE_PREFS = "peer_apple";
 
     /** 进程内的镜像：读多写少，UI 线程和预查询线程都会碰，用并发表。 */
     private static final Map<String, String> NAMES = new ConcurrentHashMap<>();
+    /** 地址 → 是否通过 Apple CA TLS 证书验证（区分改名 iPhone 与非苹果设备）。 */
+    private static final Map<String, Boolean> APPLES = new ConcurrentHashMap<>();
 
     private static android.content.SharedPreferences prefs;
+    private static android.content.SharedPreferences applePrefs;
 
     private PeerNames() {}
 
     /** 进程启动时调一次。 */
     public static void load(Context context) {
-        prefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Context app = context.getApplicationContext();
+        prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         NAMES.clear();
         NAMES.putAll((Map) prefs.getAll());
+        applePrefs = app.getSharedPreferences(APPLE_PREFS, Context.MODE_PRIVATE);
+        APPLES.clear();
+        for (Map.Entry<String, ?> entry : applePrefs.getAll().entrySet()) {
+            if (entry.getValue() instanceof Boolean) {
+                APPLES.put(entry.getKey(), (Boolean) entry.getValue());
+            }
+        }
     }
 
     /** 缓存里有名字吗。有就直接用，不必连 TLS。 */
     public static String get(Peers.Peer peer) {
         String key = key(peer);
         return key == null ? null : NAMES.get(key);
+    }
+
+    /** 缓存里是否已记录 Apple 证书结论；null 表示尚未探测过。 */
+    public static Boolean apple(Peers.Peer peer) {
+        String key = key(peer);
+        return key == null ? null : APPLES.get(key);
+    }
+
+    /** 记录对端 TLS 证书是否由 Apple CA 签发。 */
+    public static void putApple(Peers.Peer peer, boolean isApple) {
+        String key = key(peer);
+        if (key == null) {
+            return;
+        }
+        APPLES.put(key, isApple);
+        if (applePrefs != null) {
+            applePrefs.edit().putBoolean(key, isApple).apply();
+        }
     }
 
     /** 记下这台设备的真名。空名字不存——那不是答案，是对方没填。 */
