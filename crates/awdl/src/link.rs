@@ -3295,8 +3295,14 @@ mod tests {
         l.tunnel.inbound.push(mcast.clone());
         assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
         assert_eq!(l.queue.len(), 1);
-        assert_eq!(l.queue[0].dst, peer_addr, "802.11 Addr1 must be peer unicast MAC");
-        assert!(!l.queue[0].group, "DMS frame uses unicast window & hardware ACK");
+        assert_eq!(
+            l.queue[0].dst, peer_addr,
+            "802.11 Addr1 must be peer unicast MAC"
+        );
+        assert!(
+            !l.queue[0].group,
+            "DMS frame uses unicast window & hardware ACK"
+        );
         assert_eq!(
             &l.queue[0].packet[24..40],
             &mcast[24..40],
@@ -3313,7 +3319,11 @@ mod tests {
         let (on1, sui1) = l.set_service_state(false, 20_000);
         assert!(!on1);
         assert!(sui1 > 0);
-        assert_eq!(l.presence_due_in(20_000), 0, "PSF+MIF must be armed immediately");
+        assert_eq!(
+            l.presence_due_in(20_000),
+            0,
+            "PSF+MIF must be armed immediately"
+        );
 
         let (on2, sui2) = l.set_service_state(true, 30_000);
         assert!(on2);
