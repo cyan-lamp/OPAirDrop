@@ -56,9 +56,9 @@ classes=$(native "$work/classes")
 # before anything is built. Whoever renames one of them gets told which file to open.
 echo "checking that one fingerprint key is published, reported and read"
 published=$(sed -n 's/^[[:space:]]*pairs\.put("\([^"]*\)", certHash);$/\1/p' \
-  "$root/android/app/src/main/java/com/oshare/airdrop/Responder.java")
+  "$root/android/app/src/main/java/com/oshare/airdrop/net/Responder.java")
 read=$(sed -n 's/^[[:space:]]*} else if ("\([^"]*\)"\.equals(field\[2\])) {$/\1/p' \
-  "$root/android/app/src/main/java/com/oshare/airdrop/Peers.java")
+  "$root/android/app/src/main/java/com/oshare/airdrop/net/Peers.java")
 reported=$(sed -n 's/^const TEXT_KEYS: &\[&str\] = &\[\(.*\)\];$/\1/p' \
   "$root/crates/ffi/src/browse.rs")
 if [ -z "$published" ] || [ -z "$read" ] || [ -z "$reported" ]; then
