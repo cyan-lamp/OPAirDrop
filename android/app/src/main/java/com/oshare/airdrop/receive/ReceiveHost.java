@@ -577,48 +577,44 @@ public final class ReceiveHost {
         private int membersDone;
         private int membersTotal;
 
-        /** 卡片最快多久换一次（与发送侧同一个理由：别让通知拖慢传输线程）。 */
-    // 2026-11-27：400 ms 一次是「每秒 2-3 次通知重建」，每次重建系统都要重新走一遍流体云
-    // 展开流程（LSPosed 日志里每秒一条「提醒级别 0 → 11」就是它）。慢速链路下这种重建要持续
-    // 几十秒，纯属给 SystemUI 加负载。放到 1 秒一次，进度看起来照样是连续的。
-    private static final long CARD_EVERY_MS = 1000;
+        /** 卡片进度刷新最小节拍（毫秒）：异步投递到主线程，兼顾跟手与低 Binder 开销。 */
+        private static final long CARD_EVERY_MS = 150;
+
+        /** 中间帧触发刷新的最小百分比增量；慢速传输超过 {@link #STALE_REFRESH_MS} 也会保底刷新文字。 */
+        private static final int MIN_PERCENT_DELTA = 2;
+        private static final long STALE_REFRESH_MS = 500;
 
         /**
-         * 收完之后，留给那条轨道把它画满的时间。
+         * 收完后切到终态完成卡前的短收尾窗口（保留进度卡与完成卡分离，避免不同高度卡片重叠）。
          *
-         * <p># 依据是量出来的（2026-11-28）
-         *
-         * <p>用 `screenrecord` 录一次发送再逐帧量：轨道是**约 30%/s 匀速爬**，不是固定时长的
-         * 补间（0.7 秒从 8% 到 30%，再 0.7 秒到 50%）。所以「等一个动画时长」这个说法本身
-         * 站不住——要等的是「还差多少点 ÷ 30%/s」。
-         *
-         * <p>终态卡**不画轨道**（见 `LiveCard.post` 的 `terminal` 那一支），所以不先等这一段，
-         * 最后一帧就永远不会被人看见——接收侧在 2026-11-28 之前连 100% 那一帧都没投过。
-         *
-         * <p>与发送侧 `SendHost.BAR_PERCENT_PER_SECOND` 同源同值。两处各写一份常量是因为
-         * 它们属于两个类、两条链路，宁可重复一个数字，也不为了「只写一次」把收发的收尾逻辑
-         * 耦到一起。改一处时记得改另一处——两边不一致的表现是「一个方向等够了、另一个没有」。
+         * <p>小文件（总耗时低于 {@link #FAST_TRANSFER_MS} 或尚未绘制中间帧）直接走短窗口
+         * {@link #FAST_SETTLE_MS}，避免传输早已完成却长时间卡在进度条上；中大文件按剩余缺口
+         * 线性缩放，封顶 {@link #SETTLE_CEILING_MS}。与 {@code SendHost} 保持同源同值。
          */
-        private static final int BAR_PERCENT_PER_SECOND = 30;
-        private static final long SETTLE_FLOOR_MS = 400;
-        private static final long SETTLE_CEILING_MS = 3500;
+        private static final long FAST_TRANSFER_MS = 450;
+        private static final long FAST_SETTLE_MS = 220;
+        private static final long SETTLE_FLOOR_MS = 180;
+        private static final long SETTLE_CEILING_MS = 550;
 
         /**
-         * 最后一帧投出去之后等多久再换终态卡。
+         * 最后一帧投出去之后等多久再换成独立的终态完成卡。
          *
-         * @param shown 最后一帧的百分比；{@code -1} 表示从没有过进度帧
+         * @param shown     最后一次真正投到卡上的百分比；{@code -1} 表示尚无确定态进度帧
+         * @param elapsedMs 本次传输已耗时（毫秒）
          */
-        private static long settleHoldMs(int shown) {
-            if (shown < 0) {
-                return SETTLE_FLOOR_MS;
+        private static long settleHoldMs(int shown, long elapsedMs) {
+            if (shown <= 0 || elapsedMs < FAST_TRANSFER_MS) {
+                return FAST_SETTLE_MS;
             }
             int missing = Math.max(0, 100 - shown);
-            long needed = SETTLE_FLOOR_MS + missing * 1000L / BAR_PERCENT_PER_SECOND;
+            long needed = SETTLE_FLOOR_MS + missing * 5L;
             return Math.min(needed, SETTLE_CEILING_MS);
         }
 
         private final Handler main = new Handler(Looper.getMainLooper());
         private long lastCardAt;
+        private long transferStartedAt;
+        private int shownPercent = -1;
 
         public void progress(long done, long total) {
             progress(done, total, membersDone, membersTotal);
@@ -699,10 +695,20 @@ public final class ReceiveHost {
                 // 所以：按 400ms 节拍、扔回主线程投；接收线程只管读字节。
                 LiveCard.useCard(inviteId());
                 long now = SystemClock.uptimeMillis();
-                if (percent >= 0 && percent < 100 && now - lastCardAt < CARD_EVERY_MS) {
-                    return;
+                if (transferStartedAt == 0 && percent >= 0) {
+                    transferStartedAt = now;
+                }
+                if (percent >= 0 && percent < 100 && shownPercent >= 0) {
+                    long since = now - lastCardAt;
+                    if (since < CARD_EVERY_MS) {
+                        return;
+                    }
+                    if (percent - shownPercent < MIN_PERCENT_DELTA && since < STALE_REFRESH_MS) {
+                        return;
+                    }
                 }
                 lastCardAt = now;
+                shownPercent = percent;
                 // 2026-11-29：percentage 不再自己拼进 detail。
                 //
                 // 系统的进度卡会把百分比**画在轨道右侧**（那是 `ProgressStyle` 的一部分），
@@ -824,8 +830,11 @@ public final class ReceiveHost {
                 // ② 等轨道从那一帧爬到 100%，再换成终态。等多久按缺口算，不写死——见
                 //    `settleHoldMs`。收 5.9 MiB 的实测是最后一帧 93%，等约 630 ms 就够；
                 //    而收得很快、最后一帧只到 50% 时，要等约 2 秒。
-                long hold = settleHoldMs(percent);
+                long elapsed = transferStartedAt > 0
+                        ? Math.max(0, SystemClock.uptimeMillis() - transferStartedAt) : 0;
+                long hold = settleHoldMs(shownPercent, elapsed);
                 percent = 100;
+                shownPercent = 100;
                 // 2026-11-29 三行结构：标题 / 「已接收「X」共享的」 / 「3 张照片 · 5 MiB」。
                 // 件数按类型说（复用 Confirmation 的判据），不再一律「N 个文件」。
                 String summary = Confirmation.tallyNames(

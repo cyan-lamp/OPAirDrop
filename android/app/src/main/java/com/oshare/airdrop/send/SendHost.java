@@ -78,34 +78,33 @@ public final class SendHost {
      * <p>真正错配的是两个数量级：**传输 0.4 秒，画条 3 秒**。所以能做的只有一件事——收尾时
      * 按「还差多少点」等够它爬完，见 {@link #settleHoldMs}。
      */
-    private static final int BAR_PERCENT_PER_SECOND = 30;
-
-    /** 收尾停顿的下限：差得再少也给一点，免得终态卡紧贴最后一帧闪进来。 */
-    private static final long SETTLE_FLOOR_MS = 400;
-
-    /** 收尾停顿的上限：一条 4 GB 的视频不该让完成卡等半分钟。 */
-    private static final long SETTLE_CEILING_MS = 3500;
+    /**
+     * 发送完后切到独立终态完成卡前的短收尾窗口（保留进度卡与完成卡分离，避免不同高度卡片重叠）。
+     *
+     * <p>小文件（总耗时低于 {@link #FAST_TRANSFER_MS} 或尚未绘制中间帧）直接走短窗口
+     * {@link #FAST_SETTLE_MS}，避免传输早已完成却长时间卡在进度条上；中大文件按剩余缺口
+     * 线性缩放，封顶 {@link #SETTLE_CEILING_MS}。与 {@code ReceiveHost} 保持同源同值。
+     */
+    private static final long FAST_TRANSFER_MS = 450;
+    private static final long FAST_SETTLE_MS = 220;
+    private static final long SETTLE_FLOOR_MS = 180;
+    private static final long SETTLE_CEILING_MS = 550;
 
     /**
-     * 最后一帧投出去之后，等多久再换成终态卡。
+     * 最后一帧投出去之后，等多久再换成独立的终态完成卡。
      *
-     * <p>要等的是「轨道把还欠的那一段爬完」。终态卡**不画轨道**（`LiveCard.post` 的
-     * `terminal` 那一支），所以等不够就等于把一条停在半路的条直接抹掉——用户 2026-11-26
-     * 报的「传到 2/3 就显示发送完成」正是这个。
-     *
-     * <p>按实测速度线性算，而不是给一个固定值：小文件最后一帧从 0% 直接到 100%，要等满
-     * 3.3 秒；20 MB 的文件最后一帧已经到 90% 多，只差几点的几百毫秒就够。固定值对前者太短、
-     * 对后者太长，两头都错。
-     *
-     * @param shown 最后一次真正投到卡上的百分比（{@code -1} 表示还没有过进度帧）
+     * @param shown     最后一次真正投到卡上的百分比（{@code -1} 表示还没有过进度帧）
+     * @param elapsedMs 本次传输已耗时（毫秒）
      */
-    private static long settleHoldMs(int shown) {
+    private static long settleHoldMs(int shown, long elapsedMs) {
         if (shown < 0) {
-            return SETTLE_FLOOR_MS;
+            return 0;
+        }
+        if (shown == 0 || elapsedMs < FAST_TRANSFER_MS) {
+            return FAST_SETTLE_MS;
         }
         int missing = Math.max(0, 100 - shown);
-        long needed = SETTLE_FLOOR_MS
-                + missing * 1000L / BAR_PERCENT_PER_SECOND;
+        long needed = SETTLE_FLOOR_MS + missing * 5L;
         return Math.min(needed, SETTLE_CEILING_MS);
     }
     public static final int REFUSED = 1008;
@@ -165,35 +164,16 @@ public final class SendHost {
      */
     private static int lastPercent = -1;
 
-    /**
-     * 卡片上那条进度轨道最快多久换一次。
-     *
-     * <p>系统是按**一条通知**给轨道做动画的：投得比动画还密，每一帧都从当前画到的位置重新
-     * 起跳，越落越远。2026-11-26 23:42 用户实测「传到 2/3 就发送完了，完成后很快加速滑到
-     * 100%」——数字一直是对的（日志里已经报到 100%），落后的是那条被反复重启的动画。
-     *
-     * <p>2026-11-28 用户定版：**保留真实进度条，接受它落后文字约 1.5 秒**。因此这里只剩一件
-     * 事可做——别让轨道白跑。
-     *
-     * <p># 逐帧量测之后（16:33 那趟 5.1 MiB）
-     *
-     * <p>原写法「节拍必须大于动画时长」的前提被实测否掉了：不存在固定时长的补间，轨道是约
-     * 30%/s 匀速爬（见 {@link #BAR_PERCENT_PER_SECOND}）。但结论没有变，理由换了——小文件的
-     * 真实形状是「传输 0.4 秒、画条 3 秒」，这段时间里投帧改变不了那个比例，投得越密只是把
-     * 轨道从当前位置反复拽回起点。节拍拉到接近轨道爬一格的时间，投出去的那几帧才真的被看见。
-     *
-     * <p>数值演变：1200 → 450（2026-11-27 00:02「还是不行」）→ 300（`61e6f95`，每帧都打断
-     * 上一帧，落后被放大到接近一半）→ **1600**（现在）。三次都朝「更实时」调错，教训是：
-     * **这条轨道的问题从来不是「投得不够勤」**。
-     *
-     * <p>`ProgressStyle` 没有任何公开开关能动那条动画（API 37 的 36 个方法里只有
-     * `setProgressIndeterminate` 这个二选一），所以这不是「还没调对」，是**在这个形态下的
-     * 唯一解**。嫌滞后的那条路（小文件走不确定态、百分比只写文字）见 Plan.md §6.8 的「备选」。
-     */
-    private static final long CARD_EVERY_MS = 1600;
+    /** 进度卡刷新最小节拍（毫秒）与最小百分比增量，兼顾跟手与低 Binder 开销。 */
+    private static final long CARD_EVERY_MS = 150;
+    private static final int MIN_PERCENT_DELTA = 2;
+    private static final long STALE_REFRESH_MS = 500;
 
     /** 上一次把进度投到卡上的时刻（{@link SystemClock#uptimeMillis}）。 */
     private static long lastCardAt;
+
+    /** 本趟发送首个确定态进度帧的时刻（{@link SystemClock#uptimeMillis}）。 */
+    private static long transferStartedAt;
 
     /**
      * 最近造出来的那颗【取消发送】，连同它属于哪一趟。
@@ -343,6 +323,7 @@ public final class SendHost {
         lastPercent = -1;
         shownPercent = -1;
         lastCardAt = 0;
+        transferStartedAt = 0;
         Log.i(TAG, "begin: " + peer + " · " + contents);
         // 发送前把 hans 放行规则写一次（2026-12-02 用户定：不轮询，只在用的时刻写）。
         // 放后台线程：这一步要起 su，几十毫秒，不能挡在发送路径上；跑在传输前面就够了。
@@ -367,9 +348,18 @@ public final class SendHost {
         // 真话先记下来：失败卡要停在断开那一刻，与卡片投了几帧无关。
         lastPercent = percent;
         long now = SystemClock.uptimeMillis();
-        // 不确定态、以及 100% 那一帧必须立刻投；中间的按节拍投，见 CARD_EVERY_MS。
-        if (percent >= 0 && percent < 100 && now - lastCardAt < CARD_EVERY_MS) {
-            return false;
+        if (transferStartedAt == 0 && percent >= 0) {
+            transferStartedAt = now;
+        }
+        // 不确定态、首帧以及 100% 那一帧立刻投；中间帧按节拍 + 百分比增量自适应节流。
+        if (percent >= 0 && percent < 100 && shownPercent >= 0) {
+            long since = now - lastCardAt;
+            if (since < CARD_EVERY_MS) {
+                return false;
+            }
+            if (percent - shownPercent < MIN_PERCENT_DELTA && since < STALE_REFRESH_MS) {
+                return false;
+            }
         }
         lastCardAt = now;
         // 三行：身份 / 发给谁 / 几件多大多少百分比。第三行由调用方拼好（它才知道
@@ -428,27 +418,26 @@ public final class SendHost {
         }
         if (status == SUCCESS) {
             settle(session, status, "隔空投送", line);
-            // 先让进度条真的走完，再改成终态。
-            //
-            // 终态卡**不画轨道**，所以等不够就等于把一条停在半路的条直接抹掉——2026-11-26
-            // 用户报的「传到 2/3 就显示发送完成」正是这个形状。
-            //
-            // 等多久由「最后一帧还差多少点」算，不写死：小文件最后一帧从 0% 直接跳到 100%
-            // （16:33 实测 0.4 秒传完 5.1 MiB），欠满 100 点，要等约 3.3 秒；大文件最后一帧
-            // 已经在 90% 上下，几百毫秒就够。固定值对前者太短、对后者太长，两头都错。
-            // 计算依据见 {@link #BAR_PERCENT_PER_SECOND}。用的是 shownPercent（屏上最后
-            // 真正画出去的那一帧），不是 lastPercent（最后听说的那一帧）——两者的差别在
-            // 19:21 那次真机日志里能直接看到，见那个字段的注释。
-            long hold = settleHoldMs(shownPercent);
-            Log.i(TAG, "settling for " + hold + " ms (last painted frame " + shownPercent
+            int priorShown = shownPercent;
+            long elapsed = transferStartedAt > 0
+                    ? Math.max(0, SystemClock.uptimeMillis() - transferStartedAt) : 0;
+            // 若此前已展示进度卡但尚未投出 100% 帧，先补一帧 100% 让轨道收满，再切到独立完成卡。
+            if (priorShown >= 0 && priorShown < 100) {
+                show(session, TITLE, "正在发送到「" + peer + "」", 100, line);
+            }
+            long hold = settleHoldMs(priorShown, elapsed);
+            Log.i(TAG, "settling for " + hold + " ms (elapsed " + elapsed
+                    + " ms, last painted frame " + priorShown
                     + "%, last heard " + lastPercent + "%)");
-            // 这一趟的进度卡 id，在排程时捕获。回调要等 1.5~3 秒才跑，那段时间里人可能已经
-            // 开始下一趟，全局 sCardId 那时指向新的进度卡，拿它去撤会撤错。
+            // 这一趟的进度卡 id，在排程时捕获，避免下一趟开始后撤错卡。
             int progress = LiveCard.cardId();
-            new Handler(Looper.getMainLooper()).postDelayed(
-                    () -> LiveCard.finishWithActions(context, progress, session, "隔空投送",
-                            "已发送到「" + peer + "」", line, null, null),
-                    hold);
+            Runnable complete = () -> LiveCard.finishWithActions(context, progress, session, "隔空投送",
+                    "已发送到「" + peer + "」", line, null, null);
+            if (hold <= 0) {
+                complete.run();
+            } else {
+                new Handler(Looper.getMainLooper()).postDelayed(complete, hold);
+            }
             return;
         }
         if (status == CANCELLED) {
