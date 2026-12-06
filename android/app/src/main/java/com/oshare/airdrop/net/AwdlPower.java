@@ -51,8 +51,17 @@ public final class AwdlPower {
 
     private static final String TAG = "OPAirDrop";
 
-    /** 息屏/空闲后延迟多久挂起 AWDL：0.5 秒足够过滤误触锁屏或连点磁贴的抖动，同时体感接近即时休眠。 */
-    private static final long SLEEP_DELAY_MS = 500L;
+    /**
+     * 息屏/空闲后延迟多久挂起 AWDL。
+     *
+     * <p>2026-12-06：从 500 ms 调整为 1500 ms。用户关闭 AirDrop 接收时，{@code Responder.stop()}
+     * 会跨 0 / 120 / 240 ms 连发 3 份 {@code TTL=0} 撤回包，而 {@code awdld} 在 Wi-Fi 共存下
+     * 等待对齐对端 ch149 时隙可能耗掉 300–460 ms。原先 500 ms 就把 {@code awdld} 挂起拆掉，
+     * 撤回包还没发完链路就没了，且对端随后探测 8770 端口只能等到黑洞超时而拿不到立刻的 TCP RST，
+     * 导致 iPhone 分享面板要等好几秒才把我们删掉。1.5 秒既能确保撤回包与 RST 完整送达，又对息屏
+     * 省电几乎无感。
+     */
+    private static final long SLEEP_DELAY_MS = 1200L;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
@@ -261,6 +270,13 @@ public final class AwdlPower {
                     + " send=" + SendSession.active() + ")");
             if (ReceiveService.running()) {
                 Listener.of(app).pauseAnnouncing();
+                // 留出 ~450 ms 让 Responder.stop() 刚写入 awdltun0 的首轮 TTL=0 撤回包穿过对端时隙，
+                // 避免锁屏瞬间直接杀掉 awdld 导致对端仍需等 8 秒 AWDL 超时才消隐。
+                try {
+                    Thread.sleep(450L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
             }
             result = DriverSetup.sleep(app);
         } finally {

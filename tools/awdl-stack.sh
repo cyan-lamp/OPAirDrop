@@ -1912,6 +1912,12 @@ boot_receipt() {
 cmd_boot() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     BOOT_NAME=${2:-}
+    mkdir -p "$STATE"
+    if [ -n "$BOOT_NAME" ]; then
+        printf '%s' "$BOOT_NAME" > "$STATE/boot-name"
+    elif [ -f "$STATE/boot-name" ]; then
+        BOOT_NAME=$(cat "$STATE/boot-name" 2>/dev/null) || BOOT_NAME=
+    fi
     # First thing, before the branch and before any driver work.
     #
     # The caller is the app, and on this ROM the caller is parked. Measured: a
@@ -2395,6 +2401,11 @@ cmd_wake() {
     fi
     rm -f "$STATE/stack-sleeping"
     BOOT_NAME=${2:-}
+    if [ -n "$BOOT_NAME" ]; then
+        printf '%s' "$BOOT_NAME" > "$STATE/boot-name"
+    elif [ -f "$STATE/boot-name" ]; then
+        BOOT_NAME=$(cat "$STATE/boot-name" 2>/dev/null) || BOOT_NAME=
+    fi
     link_up || { say 'WAKE_FAILED link_up'; return 1; }
     DAEMON_PID=
     DAEMON_TUN=absent

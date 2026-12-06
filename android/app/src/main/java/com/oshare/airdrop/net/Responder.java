@@ -97,17 +97,15 @@ public final class Responder {
     /** Longest datagram we will look at. A responder answer with several records fits easily. */
     private static final int MAX_PACKET = 9000;
 
-    /** 2026-12-06：从 1000 ms 收紧到 500 ms。实机 awdld.log 显示 iPhone 刚开分享页时
-     * peer_map 处于稀疏省电时隙（16 个槽里仅 3–5 个在 ch149），且 Wi-Fi 共存偶有 300–460 ms
-     * 排空等待；500 ms 让每秒发出两包 ~250B 组播（~500 B/s，空口几乎无感），把撞空等待减半。 */
-    private static final long ANNOUNCE_MS = 500L;
+    /** 周期公告间隔（ms）：对齐 iOS 原生分享页 ~1000 ms 的公告节奏；配合 awdld 二层 DMS 单播投递。 */
+    private static final long ANNOUNCE_MS = 1000L;
 
     /** Resolution of the schedule; also the granularity at which a stop is noticed. */
     private static final long TICK_MS = 150L;
 
-    /** 刚开启接收时的首轮连发次数与间隔（RFC 6762 §8.3 风格，快速命中已打开的 iPhone 分享页）。 */
-    private static final int STARTUP_BURST = 3;
-    private static final long BURST_GAP_MS = 150L;
+    /** 刚开启接收时的首轮连发次数与间隔（5 包跨 0..720 ms，快速命中稀疏时隙下的 iPhone 分享页）。 */
+    private static final int STARTUP_BURST = 5;
+    private static final long BURST_GAP_MS = 180L;
 
     /** 收到对端任意 mDNS 包（说明对端此刻醒在 ch149 上）时，顺势补发一次 announce 的最短冷却。 */
     private static final long PEER_AWAKE_COOLDOWN_MS = 250L;
@@ -131,7 +129,11 @@ public final class Responder {
      * there is no next tick to ride on — so they leave back to back, which still triples the odds
      * without making a caller wait seconds for a stop to finish.
      */
-    private static final int WITHDRAW_COPIES = 3;
+    private static final int WITHDRAW_COPIES = 6;
+
+    /** 撤回包之间的间隔（ms）：6 包跨 0 / 150 / 300 / 450 / 600 / 750 ms，既完整覆盖稀疏时隙又
+     * 在 AwdlPower.SLEEP_DELAY_MS（1200 ms）挂起前留出 450 ms 排空余量。 */
+    private static final long WITHDRAW_GAP_MS = 150L;
 
     /** {@code RECORD_PTR} and friends: which of the records an announcement carries. */
     public static final int RECORD_PTR = 1;
@@ -266,6 +268,8 @@ public final class Responder {
 
     /** Guards the fields below, which the UI thread reads through {@link #running()} etc. */
     private final Object lock = new Object();
+    /** 发送互斥：保证 stop() 发出 TTL=0 撤回包后，绝不会再有在途 announce() 晚到写回对端缓存。 */
+    private final Object sendLock = new Object();
 
     /**
      * The one socket, once it is open.
@@ -278,6 +282,8 @@ public final class Responder {
     private Thread opener;
     private Thread receiveThread;
     private Thread tickThread;
+    private Thread byeThread;
+    private volatile MulticastSocket byeSocket;
     private WifiManager.MulticastLock multicastLock;
     private volatile boolean running;
 
@@ -299,6 +305,7 @@ public final class Responder {
 
     /** When the last announcement actually left, in wall-clock millis; {@code 0} forces one. */
     private volatile long announcedAt;
+    private volatile long lastMulticastReplyAt;
 
     /** Why the announcer is not doing its job, worded for a person; empty when it is. */
     private volatile String trouble = "";
@@ -310,6 +317,11 @@ public final class Responder {
      * the withdrawal is a send and there is nothing left to remember.
      */
     private final List<String> ghosts = new ArrayList<>();
+
+    /** 最近在 awdltun0 上交互过的对端裸 IPv6（不含 %scope），发送时按当前 awdltun0 重绑 scope_id，避免重建隧道后旧 ifindex 失效。 */
+    private static final long PEER_TTL_MS = 300_000L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> RECENT_PEERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * @param instance the bare DNS-SD label, i.e. {@link ServiceId#current}; escaped on the wire
@@ -430,6 +442,29 @@ public final class Responder {
     }
 
     /**
+     * 当前 socket 是否已经绑定在目标网卡最新 {@code ifindex} 上。
+     *
+     * <p>{@code AwdlPower.doWake()} 收尾时会调 {@code rebindAnnouncing()}；若唤醒期间
+     * {@code Responder} 自己的重试线程已经抢先绑上了新的 {@code awdltun0}，无需再拆掉重绑
+     * （否则会在对端刚连上 `/Discover` 时白发一轮 {@code TTL=0} 撤回包并打断 BLE）。
+     */
+    public boolean boundToCurrentInterface() {
+        MulticastSocket held;
+        synchronized (lock) {
+            held = socket;
+        }
+        if (held == null || interfaceName == null || armedIndex < 0) {
+            return false;
+        }
+        try {
+            NetworkInterface network = NetworkInterface.getByName(interfaceName);
+            return network != null && network.getIndex() == armedIndex;
+        } catch (SocketException unavailable) {
+            return false;
+        }
+    }
+
+    /**
      * One clause for the page, saying what the announcer is doing when it is not doing it.
      *
      * <p>Empty while all is well, because the receiving line is already busy saying something
@@ -450,15 +485,24 @@ public final class Responder {
      * that has no business there.
      */
     public void start() {
+        Thread oldBye;
+        MulticastSocket oldByeSocket;
         synchronized (lock) {
             if (opener != null || socket != null) {
                 return;
             }
+            oldBye = byeThread;
+            byeThread = null;
+            oldByeSocket = byeSocket;
+            byeSocket = null;
             running = true;
             announcedAt = 0L;
             trouble = "";
             opener = daemon(this::open, "opairdrop-mdns-open");
         }
+        // 快速「关→开」时立刻中止上一轮异步 TTL=0 撤回，防止旧撤回包把刚重新开启的实例打掉。
+        interrupt(oldBye);
+        closeQuietly(oldByeSocket);
     }
 
     /**
@@ -502,16 +546,72 @@ public final class Responder {
             retrying = retrier;
             retrier = null;
         }
-        if (held != null) {
-            // Withdraw before closing, and on this thread: the packets have to leave through the
-            // very socket that is about to go away.
-            withdraw(held);
-            closeQuietly(held);
-        }
         interrupt(opening);
         interrupt(receiving);
         interrupt(ticking);
         interrupt(retrying);
+        if (held != null) {
+            byte[] byePacket = buildWithdrawPacket(instance);
+            InetAddress multicast = group;
+            Log.i(TAG, "withdrawing " + instance + " (RFC 6762 multicast TTL=0)");
+            // RFC 6762 §10.1 要求 goodbye 报文的三层目标必须是 ff02::fb（三层单播 TTL=0 会被
+            // iOS mDNSResponder 防欺骗规则直接丢弃）；底层 awdld DMS 会自动把 ff02::fb 封装进
+            // 面向已知 AWDL 对端 MAC 的 802.11 二层单播帧走 dp_tx 硬件 ACK 可靠送达。
+            boolean sentFirst = false;
+            synchronized (sendLock) {
+                if (byePacket != null && multicast != null) {
+                    try {
+                        held.send(new DatagramPacket(byePacket, byePacket.length, multicast, PORT));
+                        sentFirst = true;
+                    } catch (IOException failed) {
+                        Log.w(TAG, "mDNS withdrawal failed", failed);
+                    }
+                }
+            }
+            if (sentFirst && WITHDRAW_COPIES > 1) {
+                final MulticastSocket closing = held;
+                final byte[] packet = byePacket;
+                final InetAddress dst = multicast;
+                Thread bye = new Thread(() -> {
+                    try {
+                        for (int copy = 1; copy < WITHDRAW_COPIES; copy++) {
+                            Thread.sleep(WITHDRAW_GAP_MS);
+                            if (running || Thread.currentThread().isInterrupted()) {
+                                return;
+                            }
+                            closing.send(new DatagramPacket(packet, packet.length, dst, PORT));
+                        }
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    } catch (IOException ignored) {
+                        // 快速重开时 start() 主动关闭旧 socket 会触发此处，属正常取消。
+                    } finally {
+                        closeQuietly(closing);
+                        synchronized (lock) {
+                            if (byeSocket == closing) {
+                                byeSocket = null;
+                                byeThread = null;
+                            }
+                        }
+                        if (!running) {
+                            releaseLock();
+                        }
+                    }
+                }, "opairdrop-mdns-bye");
+                bye.setDaemon(true);
+                synchronized (lock) {
+                    if (!running) {
+                        byeSocket = closing;
+                        byeThread = bye;
+                        bye.start();
+                        return;
+                    }
+                }
+                closeQuietly(closing);
+            } else {
+                closeQuietly(held);
+            }
+        }
         releaseLock();
     }
 
@@ -594,7 +694,7 @@ public final class Responder {
             ghosts.clear();
         }
         for (String name : old) {
-            withdraw(held, name);
+            withdraw(held, name, false);
         }
     }
 
@@ -686,36 +786,13 @@ public final class Responder {
                 }
                 byte[] packet = new byte[incoming.getLength()];
                 System.arraycopy(incoming.getData(), incoming.getOffset(), packet, 0, packet.length);
-
-                byte[] answer;
-                try {
-                    answer = Native.mdnsReply(packet, instance, host, port, txtPairs(), addresses());
-                } catch (IOException | RuntimeException notForUs) {
-                    // 5353 also carries printers, projectors and other people's AirPlay. A packet
-                    // that is not DNS, or one we have no business answering, is not a failure —
-                    // turning it into one would put an error line on the page every few seconds
-                    // in a flat full of devices.
-                    continue;
-                }
-                if (answer.length == 0) {
-                    // 收到非本机的 mDNS 报文说明对端此刻正好醒在 ch149 时隙上：顺势补发一包
-                    // announce（带冷却防风暴），比盲等下一个周期更容易直接命中对端接收窗口。
-                    long now = System.currentTimeMillis();
-                    if (!isOwnAddress(incoming.getAddress())
-                            && now - announcedAt >= PEER_AWAKE_COOLDOWN_MS) {
-                        announcedAt = now;
-                        announce();
-                    }
-                    continue;
-                }
-                // The first byte is the send mode: see Native#mdnsReply.
-                boolean unicast = answer[0] == 1;
-                byte[] body = Arrays.copyOfRange(answer, 1, answer.length);
-                try {
-                    transmit(body, unicast ? incoming.getSocketAddress() : null);
-                    announcedAt = System.currentTimeMillis();
-                } catch (IOException failed) {
-                    Log.w(TAG, "mDNS answer failed", failed);
+                InetAddress src = incoming.getAddress();
+                if (!isOwnAddress(src)) {
+                    rememberPeer(src);
+                    // 双向协作：当接收端后 bind 5353 抢走单播时，把远端 mDNS 报文转发给发送面板
+                    // Peers，避免 Peers 因收不到单播应答而触发 deaf 重开 socket 反抢 5353。
+                    Peers.deliverExternalPacket(packet, src);
+                    handleIncoming(packet, src, incoming.getSocketAddress());
                 }
             }
         } finally {
@@ -724,6 +801,67 @@ public final class Responder {
             if (running) {
                 fail(new IOException("广播循环已结束"));
             }
+        }
+    }
+
+    /**
+     * 处理由外部（例如 {@link Peers} 发送面板的 5353 socket）截获并转发过来的 mDNS 查询包。
+     *
+     * <p>Linux/Android 上两个 SO_REUSEADDR 的 5353 socket 都能收到组播，但**单播**包只会交给
+     * 最后 bind 的那个 socket。打开发送面板后 {@code Peers} 会重开 5353 抢走单播，导致 iPhone
+     * 发来的单播 mDNS 查询被 {@code Peers} 丢弃、接收端收不到查询；通过这里转发即可无缝应答。
+     */
+    public void handleExternalQuery(byte[] packet, InetAddress address, SocketAddress from) {
+        if (!running || packet == null || packet.length == 0 || socket == null) {
+            return;
+        }
+        handleIncoming(packet, address, from);
+    }
+
+    private void handleIncoming(byte[] packet, InetAddress address, SocketAddress from) {
+        // 严禁应答本机回环（如发送面板 Peers 每 300–500ms 发的 PTR QU 查询）：
+        // 此前未在入口过滤 isOwnAddress，导致 Responder 向本机 lo 狂回 200+ 单播应答并不断重置
+        // announcedAt，把 awdltun0 正常周期公告饿死长达 28 秒（打开发送面板时开接收迟迟不显示）。
+        if (isOwnAddress(address)) {
+            return;
+        }
+        rememberPeer(address);
+        byte[] answer;
+        try {
+            answer = Native.mdnsReply(packet, instance, host, port, txtPairs(), addresses());
+        } catch (IOException | RuntimeException notForUs) {
+            // 5353 also carries printers, projectors and other people's AirPlay. A packet
+            // that is not DNS, or one we have no business answering, is not a failure —
+            // turning it into one would put an error line on the page every few seconds
+            // in a flat full of devices.
+            return;
+        }
+        if (answer.length == 0) {
+            // 收到非本机的 mDNS 报文说明对端此刻正好醒在 ch149 时隙上：顺势补发一包
+            // announce（带冷却防风暴），比盲等下一个周期更容易直接命中对端接收窗口。
+            long now = System.currentTimeMillis();
+            if (!isOwnAddress(address)
+                    && now - announcedAt >= PEER_AWAKE_COOLDOWN_MS) {
+                announcedAt = now;
+                announce();
+            }
+            return;
+        }
+        // The first byte is the send mode: see Native#mdnsReply.
+        boolean unicast = answer[0] == 1;
+        long now = System.currentTimeMillis();
+        if (!unicast && now - lastMulticastReplyAt < 80L) {
+            return;
+        }
+        byte[] body = Arrays.copyOfRange(answer, 1, answer.length);
+        try {
+            transmit(body, unicast ? from : null);
+            if (!unicast) {
+                lastMulticastReplyAt = now;
+            }
+            announcedAt = now;
+        } catch (IOException failed) {
+            Log.w(TAG, "mDNS answer failed", failed);
         }
     }
 
@@ -800,7 +938,7 @@ public final class Responder {
         try {
             transmit(packet, null);
         } catch (IOException failed) {
-            // Reported, not fatal: the next tick is three seconds away, and a single lost
+            // Reported, not fatal: the next tick is a second away, and a single lost
             // announcement is what the cadence exists to absorb.
             Log.w(TAG, "mDNS announcement failed", failed);
         }
@@ -808,7 +946,7 @@ public final class Responder {
 
     /** Sends our records again with a zero lifetime, so peers delete the instance. */
     private void withdraw(MulticastSocket held) {
-        withdraw(held, instance);
+        withdraw(held, instance, false);
     }
 
     /**
@@ -819,15 +957,96 @@ public final class Responder {
      * zero, and keeping them apart is what lets one be sent on a schedule and the other only
      * when something ends.
      */
-    private void withdraw(MulticastSocket held, String name) {
-        byte[] packet;
+    private static String bareIpv6(InetAddress peer) {
+        if (!(peer instanceof Inet6Address) || peer.isMulticastAddress() || peer.isLoopbackAddress()) {
+            return null;
+        }
+        String hostAddr = peer.getHostAddress();
+        if (hostAddr == null) {
+            return null;
+        }
+        int scope = hostAddr.indexOf('%');
+        return scope >= 0 ? hostAddr.substring(0, scope) : hostAddr;
+    }
+
+    /** 静态入口：即便接收端尚未启动，发送面板发现的对端 IPv6 也能先记下来供后续单播公告/撤回使用。 */
+    public static void rememberPeerStatic(InetAddress peer) {
+        String bare = bareIpv6(peer);
+        if (bare != null) {
+            RECENT_PEERS.put(bare, System.currentTimeMillis());
+        }
+    }
+
+    /** 记录在 awdltun0 上出现过的对端 IPv6（mDNS 查询或 8770 /Discover 建连），关闭接收时直接单播撤回。 */
+    public void rememberPeer(InetAddress peer) {
+        String bare = bareIpv6(peer);
+        if (bare == null || isOwnAddress(peer)) {
+            return;
+        }
+        RECENT_PEERS.put(bare, System.currentTimeMillis());
+    }
+
+    private List<InetAddress> snapshotRecentPeers() {
+        long cutoff = System.currentTimeMillis() - PEER_TTL_MS;
+        List<InetAddress> out = new ArrayList<>();
+        String[] own = addresses();
+        for (Map.Entry<String, Long> entry : RECENT_PEERS.entrySet()) {
+            String bare = entry.getKey();
+            if (entry.getValue() < cutoff) {
+                RECENT_PEERS.remove(bare, entry.getValue());
+                continue;
+            }
+            boolean self = false;
+            for (String mine : own) {
+                if (bare.equalsIgnoreCase(mine)) {
+                    self = true;
+                    break;
+                }
+            }
+            if (self) {
+                continue;
+            }
+            try {
+                out.add(InetAddress.getByName(
+                        interfaceName != null ? bare + "%" + interfaceName : bare));
+            } catch (IOException ignored) {
+                // 网卡重建瞬间可能尚未就绪，跳过本次单播。
+            }
+        }
+        return out;
+    }
+
+    private static void sendWithdrawRound(MulticastSocket sock, byte[] packet,
+            List<InetAddress> unicastPeers, InetAddress multicast) throws IOException {
+        for (InetAddress peer : unicastPeers) {
+            try {
+                sock.send(new DatagramPacket(packet, packet.length, peer, PORT));
+            } catch (IOException ignored) {
+                // 单播目标可能已切接口或离线，继续发给其余对端与组播。
+            }
+        }
+        if (multicast != null) {
+            sock.send(new DatagramPacket(packet, packet.length, multicast, PORT));
+        }
+    }
+
+    private byte[] buildWithdrawPacket(String name) {
         try {
-            packet = Native.mdnsAnnounce(name, host, port, txtPairs(), addresses(),
-                    0, RECORD_ALL, 0);
+            // 撤回全部已发布服务记录（PTR + SRV + TXT + AAAA，TTL=0，不含 NSEC），
+            // 确保 iOS mDNSResponder 与 sharingd 同步清理浏览条目与已解析服务缓存。
+            return Native.mdnsAnnounce(name, host, port, txtPairs(), addresses(),
+                    0, RECORD_PTR | RECORD_SRV | RECORD_TXT | RECORD_ADDRESS, 0);
         } catch (RuntimeException refused) {
             // Same reason as in announce(): mdnsAnnounce declares no checked exception, and a
             // withdrawal we cannot build is worth a line in the log, not a crash on the way out.
             Log.w(TAG, "mDNS withdrawal could not be built", refused);
+            return null;
+        }
+    }
+
+    private void withdraw(MulticastSocket held, String name, boolean spaced) {
+        byte[] packet = buildWithdrawPacket(name);
+        if (packet == null) {
             return;
         }
         InetAddress multicast = group;
@@ -840,6 +1059,14 @@ public final class Responder {
             } catch (IOException failed) {
                 Log.w(TAG, "mDNS withdrawal failed", failed);
                 return;
+            }
+            if (spaced && copy + 1 < WITHDRAW_COPIES) {
+                try {
+                    Thread.sleep(WITHDRAW_GAP_MS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
         }
     }
@@ -918,7 +1145,12 @@ public final class Responder {
             }
             datagram = new DatagramPacket(packet, packet.length, multicast, PORT);
         }
-        held.send(datagram);
+        synchronized (sendLock) {
+            if (!running || held != socket) {
+                return;
+            }
+            held.send(datagram);
+        }
     }
 
     /** True when {@code error} is the kernel saying it has no route, not a real failure. */

@@ -481,6 +481,23 @@ public final class Listener {
         }
     }
 
+    /** 将发送面板发现的对端 IPv6 同步给接收端，便于接收端开关时直接单播公告与单播撤回。 */
+    public static void rememberPeer(java.net.InetAddress peer) {
+        Listener current = shared;
+        if (current != null && peer != null) {
+            current.announcer.rememberPeer(peer);
+        }
+    }
+
+    /** 转发由发送面板 5353 socket 截获的 mDNS 查询给当前活跃的接收端应答器。 */
+    public static void forwardMdnsQuery(byte[] packet, java.net.InetAddress address,
+            java.net.SocketAddress from) {
+        Listener current = shared;
+        if (current != null) {
+            current.announcer.forwardMdnsQuery(packet, address, from);
+        }
+    }
+
     /** 休眠 AWDL 时同步停掉 mDNS 与 BLE 广播（省电且避免旧 awdltun0 ifindex 悬空）。 */
     public void pauseAnnouncing() {
         announcer.end();
@@ -495,6 +512,10 @@ public final class Listener {
             who = identity;
         }
         if (listening && who != null) {
+            if (announcer.boundToCurrentInterface()) {
+                announcer.reannounce();
+                return;
+            }
             announcer.end();
             announcer.begin(who);
         }
@@ -680,6 +701,7 @@ public final class Listener {
                 // 如果 accept 很早而 decide 很晚，那慢在读取或解析。
                 Log.i(TAG, "accepted #" + accepted.incrementAndGet() + " from " + Explains.where(peer)
                         + " at " + System.currentTimeMillis());
+                announcer.rememberPeer(peer.getInetAddress());
                 handOver((SSLSocket) peer);
             }
         } finally {

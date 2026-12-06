@@ -270,6 +270,14 @@ const ANCHOR_REJECT_LIMIT: u8 = 8;
 /// has put there by now.
 const PEER_SILENCE_US: u64 = 2_000_000;
 
+/// How long a peer heard on the channel stays eligible for Layer-2 Directed Multicast
+/// Service (IEEE 802.11v DMS: wrapping IPv6 `ff02::` multicast inside unicast 802.11 QoS
+/// Data frames so AP-mode `passthru_fwtype=1` bypasses WCN7851 CABQ discard and delivers
+/// mDNS announcements, `TTL=0` goodbyes, and NDP Neighbor Solicitations over `dp_tx` with
+/// hardware 802.11 ACK).
+const DMS_PEER_TTL_US: u64 = 6_000_000;
+const DMS_PEER_CAP: usize = 8;
+
 /// How long a data frame just received is treated as proof that its sender is on this
 /// channel, and may therefore be answered outside the peer's own slot map.
 ///
@@ -645,6 +653,11 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// when multiple Apple devices are awake nearby.
     data_peer: Option<Mac>,
     data_peer_us: u64,
+    /// Replicate outbound group-addressed IPv6 packets (`ff02::fb` mDNS, `ff02::1:ff..` NDP)
+    /// into Layer-2 unicast 802.11 QoS Data frames (`Addr1 = peer_mac`) for each recently
+    /// heard AWDL peer while keeping the inner IPv6 multicast header intact.
+    dms: bool,
+    dms_peers: Vec<(Mac, u64)>,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -684,7 +697,38 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             tx_ba_last_bulk_us: 0,
             data_peer: None,
             data_peer_us: 0,
+            dms: false,
+            dms_peers: Vec::with_capacity(DMS_PEER_CAP),
         }
+    }
+
+    /// Enable or disable Layer-2 Directed Multicast (wrapping `ff02::` packets in unicast
+    /// 802.11 QoS Data frames to live AWDL peers so WCN7851 AP mode does not drop them in CABQ).
+    pub fn set_dms(&mut self, on: bool) {
+        self.dms = on;
+    }
+
+    fn note_dms_peer(&mut self, mac: Mac, now_us: u64) {
+        if mac == self.node.addr || mac.is_group() {
+            return;
+        }
+        self.dms_peers
+            .retain(|&(_, seen)| now_us.saturating_sub(seen) <= DMS_PEER_TTL_US);
+        if let Some(entry) = self.dms_peers.iter_mut().find(|(m, _)| *m == mac) {
+            entry.1 = now_us;
+            return;
+        }
+        if self.dms_peers.len() >= DMS_PEER_CAP {
+            if let Some((oldest_idx, _)) = self
+                .dms_peers
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, &(_, seen))| seen)
+            {
+                self.dms_peers.swap_remove(oldest_idx);
+            }
+        }
+        self.dms_peers.push((mac, now_us));
     }
 
     /// Enable or disable proactive TX ADDBA Request negotiation (TID 0, win 64) for DP TX A-MPDU.
@@ -858,6 +902,18 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         &self.node
     }
 
+    /// Updates `TLV_SERVICE_PARAMS` state, increments non-zero `sui` on EVERY transition
+    /// (both `on` and `off`), and immediately arms PSF + MIF so nearby Apple peers refresh
+    /// their Bonjour cache within one slot without ever seeing an all-zero `sui = 0`.
+    pub fn set_service_state(&mut self, active: bool, now_us: u64) -> (bool, u16) {
+        self.node.service_params_on = active;
+        let next = self.node.service_update_index.wrapping_add(1);
+        self.node.service_update_index = if next == 0 { 1 } else { next };
+        self.last_presence_us = None;
+        self.next_mif_us = Some(now_us);
+        (active, self.node.service_update_index)
+    }
+
     /// The radio, for a caller that has to poll its descriptor alongside the tunnel's.
     pub fn radio(&self) -> &R {
         &self.radio
@@ -935,6 +991,29 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         } else {
             self.copies_now(packet)
         };
+        if dst.is_group() && self.dms {
+            self.dms_peers
+                .retain(|&(_, seen)| now_us.saturating_sub(seen) <= DMS_PEER_TTL_US);
+            if !self.dms_peers.is_empty() {
+                for &(peer_mac, _) in &self.dms_peers {
+                    if self.queue.len() >= QUEUE_LIMIT {
+                        self.stats.tx_dropped += 1;
+                        break;
+                    }
+                    self.queue.push_back(Pending {
+                        packet: packet.to_vec(),
+                        dst: peer_mac,
+                        group: false,
+                        pure_ack: None,
+                        copies,
+                        remaining: copies,
+                        due_us: 0,
+                        queued_us: now_us,
+                    });
+                }
+                return Ok(Step::Forwarded);
+            }
+        }
         self.queue.push_back(Pending {
             packet: packet.to_vec(),
             dst,
@@ -1390,6 +1469,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 self.stats.rx_echo += 1;
                 return;
             }
+            self.note_dms_peer(sub.src, now_us);
             self.last_data_us = now_us;
             if self.peer == Some(sub.src) {
                 self.last_anchor_us = now_us;
@@ -1448,6 +1528,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     self.stats.rx_echo += 1;
                     return Ok(Step::Discarded);
                 }
+                self.note_dms_peer(src, now_us);
                 // Recorded before the two tests below, and for a reason that only exists
                 // because of them: a frame this node declines — addressed to somebody
                 // else, or refused by the tunnel — is still a frame that crossed this
@@ -1521,6 +1602,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         let Some((next_tu, aw_counter)) = action::clock_of(frame) else {
             return;
         };
+        self.note_dms_peer(src, now_us);
         // Before the identity test, because the whole point is that the identity may be
         // stale: a device that has been silent for [`PEER_SILENCE_US`] has left, and the
         // frame in hand is evidence of who is actually there. Released and re-locked in
@@ -3184,5 +3266,57 @@ mod tests {
         assert_eq!(l.up_step(&mut buf, 13_500).unwrap(), Step::Forwarded);
         assert_eq!(l.queue.len(), 2);
         assert_eq!(l.queue[1].copies, 1);
+    }
+
+    #[test]
+    fn dms_wraps_ipv6_multicast_into_unicast_80211_frames_for_live_peers() {
+        let peer_addr = Mac::parse("f6:89:bd:30:71:69").unwrap();
+        let peer_node = NodeInfo::master_of(peer_addr, "iphone", 149);
+        let peer_sched = Schedule::anchored(0, 149);
+        let mif = action::presence(&peer_node, &peer_sched, 1_000, 1, true, 36);
+
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), 0, 36);
+        l.set_dms(true);
+        let mut buf = [0u8; 2048];
+        l.radio.inbound.push(mif);
+        assert_eq!(l.down_step(&mut buf, 1_000).unwrap(), Step::Discarded);
+
+        // Build an IPv6 multicast packet (`ff02::fb`) and send it up through the tunnel.
+        let mut mcast = vec![0u8; 48];
+        mcast[0] = 0x60;
+        mcast[4..6].copy_from_slice(&8u16.to_be_bytes());
+        mcast[6] = 17; // UDP
+        mcast[7] = 255; // Hop limit 255
+        mcast[8..24].copy_from_slice(&node().addr.link_local());
+        mcast[24] = 0xff;
+        mcast[25] = 0x02;
+        mcast[39] = 0xfb;
+
+        l.tunnel.inbound.push(mcast.clone());
+        assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue.len(), 1);
+        assert_eq!(l.queue[0].dst, peer_addr, "802.11 Addr1 must be peer unicast MAC");
+        assert!(!l.queue[0].group, "DMS frame uses unicast window & hardware ACK");
+        assert_eq!(
+            &l.queue[0].packet[24..40],
+            &mcast[24..40],
+            "Inner IPv6 destination must stay ff02::fb for RFC 6762 mDNSResponder checks"
+        );
+    }
+
+    #[test]
+    fn service_state_increments_nonzero_sui_on_both_edges_and_arms_presence() {
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), 10_000, 36);
+        assert!(l.announce(10_000).unwrap());
+        assert!(l.presence_due_in(10_000) > 0);
+
+        let (on1, sui1) = l.set_service_state(false, 20_000);
+        assert!(!on1);
+        assert!(sui1 > 0);
+        assert_eq!(l.presence_due_in(20_000), 0, "PSF+MIF must be armed immediately");
+
+        let (on2, sui2) = l.set_service_state(true, 30_000);
+        assert!(on2);
+        assert_eq!(sui2, sui1.wrapping_add(1));
     }
 }

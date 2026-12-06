@@ -284,7 +284,11 @@ mod device {
         let mut node = NodeInfo::master_of(mac, args.name.clone(), args.channel);
         node.he80 = args.he80;
         let start = now_us();
+        // Seed `sui` from monotonic milliseconds so `sleep`/`wake` daemon restarts never
+        // repeat `0x0008`/`0x0009` against an iPhone that cached the previous run's index.
+        node.service_update_index = (((start / 1_000) as u16) & 0x7fff).max(1);
         let mut link = Link::new(radio, tun, node, start, args.rate);
+        link.set_dms(true);
         if let Some(copies) = args.burst {
             link.set_burst(copies);
         }
@@ -332,6 +336,12 @@ mod device {
             .ctl
             .as_deref()
             .and_then(|dir| radio::Radio::open(dir, args.uid, now_us()));
+        let service_state_path = args
+            .ctl
+            .as_deref()
+            .map(|dir| std::path::Path::new(dir).join("service-state"));
+        let mut last_service_poll = 0u64;
+        let mut last_service_raw = String::new();
 
         // 评审 P1-11：socket 读错误不再一刀切退出。脚本注释记录过 ENETDOWN 实测
         // （awdl-stack.sh:1688），ifindex 还会从 286 变 303——一次接口抖动就把守护
@@ -358,11 +368,12 @@ mod device {
             // immediately" — see `Link::wake_in`.
             let due = link.wake_in(now_us());
             // Round sub-millisecond waits up to 1 ms so `poll(..., 0)` does not spin at
-            // 100% CPU for the final millisecond before every PSF/MIF/burst timer.
+            // 100% CPU for the final millisecond before every PSF/MIF/burst timer, and cap
+            // idle sleep to 50 ms so `service-state` toggles are picked up promptly.
             let wait = if due == 0 {
                 0
             } else {
-                due.min(100_000).div_ceil(1000) as i32
+                due.min(50_000).div_ceil(1000) as i32
             };
             let ready = match poll_fixed([radio_fd, tun_fd], wait.clamp(0, 1000)) {
                 Ok(ready) => ready,
@@ -469,6 +480,23 @@ mod device {
             // a presence frame trades a guaranteed loss for a preference.
             if let Some(radio) = radio.as_mut() {
                 radio.tick(now_us());
+            }
+
+            if let Some(path) = service_state_path.as_ref() {
+                let poll_now = now_us();
+                if last_service_poll == 0 || poll_now.saturating_sub(last_service_poll) >= 50_000 {
+                    last_service_poll = poll_now;
+                    if let Ok(raw) = std::fs::read_to_string(path) {
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() && trimmed != last_service_raw {
+                            last_service_raw = trimmed.to_string();
+                            let active = trimmed.starts_with("on");
+                            let (on, sui) = link.set_service_state(active, poll_now);
+                            println!("SERVICE_STATE active={on} sui=0x{sui:04x} raw='{trimmed}'");
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                }
             }
 
             let now = now_us();
