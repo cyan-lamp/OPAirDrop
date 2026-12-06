@@ -1,10 +1,10 @@
 # 实况照片：格式、判据与收发处理
 
-2026-12-05 修订（合并原 `FRONT-LIVE-PHOTO.md` 与 12-02 版本，补齐三端识别结构对照、四类实况精确矩阵、无损保真规则以及一加相机实况发 iPhone 透明播放根因与单 `mdat` 重建方案）。
+2026-12-06 修订（新增基于 `ReceiverMediaCapabilities` 的老款 iPhone 实况零转码 `colr` 兼容策略；合并三端识别结构对照、四类实况精确矩阵、无损保真规则以及一加相机实况发 iPhone 单 `mdat` 重建方案）。
 
 **当前状态一句话**
 - **接收**：iPhone 后置无损重封装、前置拍平与无 `ftyp`（`wide` 开头）MOV 自动补头均已落地，输出 ColorOS 17 相册与微信双兼容宽 `ftyp`（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）Motion Photo；
-- **发送**：干净单 `mdat` QuickTime（`ftyp=qt  `）+ 对齐时基与视频轨 ID 的单条 `still-image-time` `mebx` 轨 + 仅含 `content.identifier` 的干净 `moov/meta` + 标准 QuickTime `mp4a` v1 `wave` 音频头 + 保留静图 HDR GainMap。
+- **发送**：干净单 `mdat` QuickTime（`ftyp=qt  `）+ 对齐时基与视频轨 ID 的单条 `still-image-time` `mebx` 轨 + 仅含 `content.identifier` 的干净 `moov/meta` + 标准 QuickTime `mp4a` v1 `wave` 音频头 + 保留静图 HDR GainMap；并通过 `/Discover` 能力表（`VTMaxDecodeLevel < 180`）对老款 A12 iPhone 的高像素 / 单关键帧 HLG 实况做 6 字节就地 `colr` 降级（BT.2020 HLG → BT.709），零转码消除长按透明，现代机型与常规分辨率实况完整保留 10-bit HLG HDR。
 
 ---
 
@@ -40,7 +40,7 @@
 
 **无损保真硬约束**：
 - **位置（GPS）与镜头信息**：写 `oplus_` 与注入 `MakerNote(0x927C)` 均走字节级 EXIF 修改，禁用 `ExifInterface.saveAttributes()`，禁用整段 EXIF 模板；视频 `moov/meta` 只写 `content.identifier`，严禁携带模板的 `location.ISO6709 / make / model / creationdate`。
-- **HDR / SDR**：发送静图时保留 `[主图 + GainMap]`（切到最后一个 EOI 而非主图 EOI），视频保留原始 `hvc1/avc1` 与 `colr(nclx)` 不重编码。
+- **HDR / SDR**：发送静图时保留 `[主图 + GainMap]`（切到最后一个 EOI 而非主图 EOI），视频保留原始 `hvc1/avc1` 不重编码；现代 iPhone（`/Discover` 上报 `VTMaxDecodeLevel >= 180`）原样保留 `colr(nclx)` HLG HDR，仅老款硬件（`VTMaxDecodeLevel < 180`）收到高像素大图（`> 8 MB`）或单关键帧（`stss <= 1`）HLG 实况时就地改 6 字节 `colr` 为 BT.709（`1/1/1`），避免实况合成层渲染透明。
 
 > 一句话原则：**内部统一表示，出口按目标平台重构**。不要「收到什么就原样落什么，发的时候再猜」。
 

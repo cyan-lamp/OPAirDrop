@@ -88,16 +88,14 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
     }
     // 2026-12-05：保留 [主图 + GainMap JPEG]，但绝不越界吞进 GainMap 视频或零填充。
     // 若主图 EOI 后紧跟第二段 JPEG（SOI `FF D8`），按 JPEG 段结构精确走到它的 EOI。
-    let image_end = if primary_end + 2 <= cut
-        && bytes[primary_end] == 0xFF
-        && bytes[primary_end + 1] == 0xD8
-    {
-        picture_end(&bytes[primary_end..cut])
-            .map(|gm_len| primary_end + gm_len)
-            .unwrap_or(primary_end)
-    } else {
-        primary_end
-    };
+    let image_end =
+        if primary_end + 2 <= cut && bytes[primary_end] == 0xFF && bytes[primary_end + 1] == 0xD8 {
+            picture_end(&bytes[primary_end..cut])
+                .map(|gm_len| primary_end + gm_len)
+                .unwrap_or(primary_end)
+        } else {
+            primary_end
+        };
     let mut video = bytes[cut..].to_vec();
     let mut image = bytes[..image_end].to_vec();
     // 配对标识有两个来源：视频里的 `content.identifier`，与图片 MakerNote 的 0x0011。
@@ -138,9 +136,8 @@ pub fn split(bytes: &[u8]) -> Option<LivePhoto> {
             // 苹果自己的补片确实是 `qt  `，但那是配 avc1 的。品牌与编码要配套，
             // 不配套就不动——保持相机原样。
             let _ = as_quicktime;
-            let rewritten =
-                crate::livephoto_meta::attach_with_time(&video, id, still_time_us)
-                    .or_else(|| with_identifier(&video, id));
+            let rewritten = crate::livephoto_meta::attach_with_time(&video, id, still_time_us)
+                .or_else(|| with_identifier(&video, id));
             if let Some(rewritten) = rewritten {
                 video = rewritten;
             }
@@ -733,15 +730,7 @@ fn box_at(bytes: &[u8], at: usize) -> Option<usize> {
     (size >= min_size && at.checked_add(size).is_some_and(|end| end <= bytes.len())).then_some(size)
 }
 
-/// 真机的 `meta` 里的 hdlr：34 字节，组件子类型是 `mdta`（元数据）。
-const HDLR: &[u8] = &[
-    0x00, 0x00, 0x00, 0x22, b'h', b'd', b'l', b'r', 0, 0, 0, 0, 0, 0, 0, 0, b'm', b'd', b't', b'a',
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-];
-
-const IDENTIFIER_KEY: &[u8] = b"com.apple.quicktime.content.identifier";
-
-/// `moov/meta`：**整段照抄**真机实况里的那一份，只换里面的配对 UUID。
+/// `moov/meta`：生成仅含 `com.apple.quicktime.content.identifier` 的干净元数据盒。
 ///
 /// <p>2026-12-01 真机对照结论：这就是「能往返」的唯一关键。
 ///
@@ -1470,11 +1459,7 @@ mod tests {
 
     /// 调试用：把合成结果写到 `OPAIRDROP_LIVE_OUT`，用来和 Apple 原件逐项对比。
     ///
-    /// 只在设了环境变量时跑，平时是一条被跳过的用例。
-    #[test]
-    /// 相机实况拆出来的视频**必须带上三条 mebx 轨**（2026-12-02 白屏排查用）。
-    ///
-    /// <p>`OPAIRDROP_LIVE_IN` 指向一张相机拍的实况；没设就跳过。
+    /// 相机实况拆出来的视频**必须带上 mebx 轨**（只在设了 `OPAIRDROP_LIVE_IN` 时运行）。
     #[test]
     fn camera_video_gets_the_mebx_tracks() {
         let Ok(src) = std::env::var("OPAIRDROP_LIVE_IN") else {
@@ -1490,6 +1475,7 @@ mod tests {
         assert!(tail.windows(4).any(|w| w == b"moov"), "moov 不在文件末尾");
     }
 
+    #[test]
     fn dump_synthesis_for_comparison() {
         let (Ok(src), Ok(dst)) = (
             std::env::var("OPAIRDROP_LIVE_IN"),

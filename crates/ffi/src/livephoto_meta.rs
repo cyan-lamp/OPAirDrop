@@ -92,6 +92,7 @@ pub(crate) fn build_content_id_meta(uuid: &str) -> Option<Vec<u8>> {
 }
 
 /// 给相机 MP4 重建标准单 `mdat` Apple QuickTime 实况视频（不指定静帧时刻时默认取视频中点）。
+#[cfg(test)]
 pub fn attach(video: &[u8], uuid: &str) -> Option<Vec<u8>> {
     attach_with_time(video, uuid, None)
 }
@@ -1026,9 +1027,7 @@ fn normalize_video_stsd(slice: &[u8], avg_bitrate: u32) -> Vec<u8> {
     }
     // 3. 若缺少 pasp(1:1)，补齐标准 16 字节 pasp box
     if child(&entry, 86, b"pasp").is_none() {
-        const PASP_1_1: [u8; 16] = [
-            0, 0, 0, 16, b'p', b'a', b's', b'p', 0, 0, 0, 1, 0, 0, 0, 1,
-        ];
+        const PASP_1_1: [u8; 16] = [0, 0, 0, 16, b'p', b'a', b's', b'p', 0, 0, 0, 1, 0, 0, 0, 1];
         entry.extend_from_slice(&PASP_1_1);
     }
     // 4. 若缺少 btrt(20)，补齐标准码率 box（与可播样本一致）
@@ -1091,7 +1090,7 @@ fn normalize_sound_stsd(slice: &[u8]) -> Vec<u8> {
     new_entry_body.extend_from_slice(&(-2i16).to_be_bytes()); // compression_id = -2 (VBR)
     new_entry_body.extend_from_slice(&0u16.to_be_bytes()); // packet_size = 0
     new_entry_body.extend_from_slice(&entry[32..36]); // sample_rate (16.16 fixed)
-    // Sound Sample Description Version 1 extension (16 bytes)
+                                                      // Sound Sample Description Version 1 extension (16 bytes)
     new_entry_body.extend_from_slice(&1024u32.to_be_bytes()); // samples_per_packet
     new_entry_body.extend_from_slice(&0u32.to_be_bytes()); // bytes_per_packet
     new_entry_body.extend_from_slice(&0u32.to_be_bytes()); // bytes_per_frame
@@ -1178,8 +1177,8 @@ fn normalize_stbl(
     let stsz_slice = child(stbl, 8, b"stsz").map(|(a, s)| &stbl[a..a + s]);
     let avg_bitrate = if is_video && mdhd_ts > 0 && mdhd_dur > 0 {
         let (_, total_bytes) = stsz_slice.map(sum_stsz_bytes).unwrap_or((0, 0));
-        ((total_bytes as u128) * 8 * (mdhd_ts as u128) / (mdhd_dur as u128))
-            .min(u32::MAX as u128) as u32
+        ((total_bytes as u128) * 8 * (mdhd_ts as u128) / (mdhd_dur as u128)).min(u32::MAX as u128)
+            as u32
     } else {
         0
     };
@@ -1325,6 +1324,68 @@ fn child(bytes: &[u8], from: usize, kind: &[u8; 4]) -> Option<(usize, usize)> {
     None
 }
 
+/// 读取 `moov` 内视频轨 `stss`（关键帧表）的条目数；找不到 `stss` 时返回 `None`。
+pub fn video_keyframe_count(video: &[u8]) -> Option<u32> {
+    let (moov_at, moov_sz) = crate::livephoto::top_box(video, b"moov")?;
+    let moov = &video[moov_at..moov_at + moov_sz];
+    let mut at = 8usize;
+    while at + 8 <= moov.len() {
+        let size = read_u32(moov, at) as usize;
+        if size < 8 || at + size > moov.len() {
+            break;
+        }
+        let slice = &moov[at..at + size];
+        if &moov[at + 4..at + 8] == b"trak" && track_handler(slice) == Some(b"vide") {
+            let (mdia_at, mdia_sz) = child(slice, 8, b"mdia")?;
+            let mdia = &slice[mdia_at..mdia_at + mdia_sz];
+            let (minf_at, minf_sz) = child(mdia, 8, b"minf")?;
+            let minf = &mdia[minf_at..minf_at + minf_sz];
+            let (stbl_at, stbl_sz) = child(minf, 8, b"stbl")?;
+            let stbl = &minf[stbl_at..stbl_at + stbl_sz];
+            let (stss_at, stss_sz) = child(stbl, 8, b"stss")?;
+            if stss_sz >= 16 {
+                return Some(read_u32(stbl, stss_at + 12));
+            }
+            return None;
+        }
+        at += size;
+    }
+    None
+}
+
+/// 将 MOV 视频 `moov` 内的 HDR `colr nclx`（如 BT.2020 HLG `9/18/9` 或 PQ `9/16/9`）
+/// 就地覆写为 SDR BT.709（`1/1/1`），零转码、零分配、文件字节数完全不变。
+///
+/// 仅在 `/Discover` 的 `ReceiverMediaCapabilities` 表明对端不支持 HDR 时调用，
+/// 以解决老机型（如 A12）实况合成层拒收 HLG `colr` 导致长按播放透明的问题。
+pub fn downgrade_hdr_colr_to_bt709(video: &mut [u8]) -> bool {
+    let Some((moov_at, moov_sz)) = crate::livephoto::top_box(video, b"moov") else {
+        return false;
+    };
+    let moov = &mut video[moov_at..moov_at + moov_sz];
+    let mut patched = false;
+    let mut i = 4usize;
+    while i + 14 <= moov.len() {
+        if &moov[i..i + 8] == b"colrnclx" {
+            let box_sz = read_u32(moov, i - 4) as usize;
+            if (18..=24).contains(&box_sz) && i - 4 + box_sz <= moov.len() {
+                let primaries = u16::from_be_bytes([moov[i + 8], moov[i + 9]]);
+                let transfer = u16::from_be_bytes([moov[i + 10], moov[i + 11]]);
+                let matrix = u16::from_be_bytes([moov[i + 12], moov[i + 13]]);
+                let is_hdr = primaries == 9 || transfer == 16 || transfer == 18 || matrix == 9;
+                if is_hdr {
+                    moov[i + 8..i + 14].copy_from_slice(&[0, 1, 0, 1, 0, 1]);
+                    patched = true;
+                }
+            }
+            i += 8;
+        } else {
+            i += 1;
+        }
+    }
+    patched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1342,14 +1403,31 @@ mod tests {
     }
 
     #[test]
+    fn downgrade_hdr_colr_rewrites_hlg_in_place_only_inside_moov() {
+        // Minimal movie: ftyp + moov containing a 19-byte colr nclx (9/18/9, full_range=0)
+        let mut mov = Vec::new();
+        mov.extend_from_slice(&wrap_box(b"ftyp", b"qt  \0\0\0\0qt  "));
+        let colr = wrap_box(b"colr", &[b'n', b'c', b'l', b'x', 0, 9, 0, 18, 0, 9, 0]);
+        mov.extend_from_slice(&wrap_box(b"moov", &colr));
+        let orig_len = mov.len();
+        assert!(downgrade_hdr_colr_to_bt709(&mut mov));
+        assert_eq!(mov.len(), orig_len);
+        let pos = mov.windows(8).position(|w| w == b"colrnclx").unwrap();
+        assert_eq!(&mov[pos + 8..pos + 14], &[0, 1, 0, 1, 0, 1]);
+        // Running a second time is a no-op (already BT.709)
+        assert!(!downgrade_hdr_colr_to_bt709(&mut mov));
+    }
+
+    #[test]
     fn a_wrong_sized_identifier_is_refused() {
         assert!(attach(b"not a movie", "too-short").is_none());
     }
 
     #[test]
     fn real_camera_sample_rebuilds_into_clean_single_mdat_qt() {
-        let sample = std::env::var("OPAIRDROP_LIVE_MOV")
-            .unwrap_or_else(|_| r"D:\Downloads\project\.workbuddy\tmp\live_inspect\cam_1205.jpg".into());
+        let Ok(sample) = std::env::var("OPAIRDROP_LIVE_MOV") else {
+            return;
+        };
         let Ok(raw) = std::fs::read(&sample) else {
             return;
         };
