@@ -362,7 +362,7 @@ mod device {
             let wait = if due == 0 {
                 0
             } else {
-                ((due.min(100_000) + 999) / 1000) as i32
+                due.min(100_000).div_ceil(1000) as i32
             };
             let ready = match poll_fixed([radio_fd, tun_fd], wait.clamp(0, 1000)) {
                 Ok(ready) => ready,
