@@ -295,7 +295,8 @@ public final class AwdlPower {
             ReceiveService.refresh(app);
             AirdropTile.refresh(app);
         } else {
-            Log.w(TAG, "power| sleep failed rc=" + result.code() + " " + result.problem());
+            Log.w(TAG, "power| sleep failed rc=" + result.code() + " " + result.problem()
+                    + tailOutput(result));
         }
     }
 
@@ -326,9 +327,27 @@ public final class AwdlPower {
                 scheduleSleep(app);
             }
         } else {
-            Log.w(TAG, "power| wake failed rc=" + result.code() + " " + result.problem());
+            Log.w(TAG, "power| wake failed rc=" + result.code() + " " + result.problem()
+                    + tailOutput(result));
             ReceiveService.refresh(app);
             AirdropTile.refresh(app);
         }
+    }
+
+    private static String tailOutput(DriverSetup.Result result) {
+        java.util.List<String> lines = result.lines();
+        if (lines == null || lines.isEmpty()) {
+            return "";
+        }
+        int start = Math.max(0, lines.size() - 6);
+        StringBuilder sb = new StringBuilder(" [");
+        for (int i = start; i < lines.size(); i++) {
+            if (i > start) {
+                sb.append(" | ");
+            }
+            sb.append(lines.get(i));
+        }
+        sb.append(']');
+        return sb.toString();
     }
 }

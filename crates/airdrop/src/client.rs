@@ -57,7 +57,9 @@ use std::io::{self, Read, Write};
 
 use opairdrop_http::{ChunkedWriter, Request, Response, UPLOAD_CHUNK};
 
-use crate::payload::{ask_request, discover_request, AskAnswer, DiscoverAnswer, Item, Sender};
+use crate::payload::{
+    ask_request, ask_request_legacy, discover_request, AskAnswer, DiscoverAnswer, Item, Sender,
+};
 use crate::{
     Error as ProtocolError, TransferId, OCTET_STREAM, PATH_ASK, PATH_DISCOVER, PATH_UPLOAD,
     UPLOAD_CONTENT_TYPE, USER_AGENT,
@@ -178,6 +180,28 @@ impl<S: Read + Write> Client<S> {
     ) -> Result<AskAnswer, Error> {
         self.open(PATH_ASK)?;
         let body = ask_request(sender, transfer_id, files, links);
+        let request = self.head(PATH_ASK, OCTET_STREAM, &[], Framing::Length(body.len()));
+        self.stream
+            .write_all(&request.to_bytes(&body))
+            .map_err(Error::Io)?;
+        self.stream.flush().map_err(Error::Io)?;
+        let answer = self.read_answer()?;
+        if !answer.ok() {
+            return Err(refused(PATH_ASK, &answer));
+        }
+        AskAnswer::parse(answer.body()).map_err(Error::Protocol)
+    }
+
+    /// Offers `files` and `links` using the legacy AirDrop 1.0 `/Ask` body for iOS 13–16
+    /// receivers that immediately refuse the AirDrop 2.0 `/Ask` shape with `401`.
+    pub fn ask_legacy(
+        &mut self,
+        sender: &Sender,
+        files: &[Item],
+        links: &[String],
+    ) -> Result<AskAnswer, Error> {
+        self.open(PATH_ASK)?;
+        let body = ask_request_legacy(sender, files, links);
         let request = self.head(PATH_ASK, OCTET_STREAM, &[], Framing::Length(body.len()));
         self.stream
             .write_all(&request.to_bytes(&body))
