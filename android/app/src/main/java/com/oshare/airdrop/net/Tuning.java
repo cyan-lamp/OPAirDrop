@@ -33,13 +33,16 @@ public final class Tuning {
 
     private Tuning() {}
 
+    /** 按 (路径, mtime, 长度) 缓存最近一次读到的设置表，避免单次接收链路反复读盘与跨 JNI 解析。 */
+    private static final Object CACHE_LOCK = new Object();
+    private static String cachedPath;
+    private static long cachedMtime = Long.MIN_VALUE;
+    private static long cachedLength = -1L;
+    private static SettingsScreen cachedScreen;
+
     /** 当前的设置表，读不出来就是 null——每个调用方都把 null 当「全是默认值」。 */
     public static SettingsScreen read(Context context) {
-        try {
-            return SettingsScreen.open(SettingsFile.of(context).toPath());
-        } catch (IOException | RuntimeException unreadable) {
-            return null;
-        }
+        return readFile(SettingsFile.of(context));
     }
 
     /** 同一个目录（也就是同一个应用私有目录里）的设置表。给没有 Context 的地方用。 */
@@ -47,8 +50,33 @@ public final class Tuning {
         if (directory == null) {
             return null;
         }
+        return readFile(SettingsFile.of(directory));
+    }
+
+    private static SettingsScreen readFile(File file) {
+        if (file == null) {
+            return null;
+        }
+        String path = file.getAbsolutePath();
+        long mtime = file.exists() ? file.lastModified() : -1L;
+        long len = file.exists() ? file.length() : -1L;
+        synchronized (CACHE_LOCK) {
+            if (cachedScreen != null
+                    && path.equals(cachedPath)
+                    && mtime == cachedMtime
+                    && len == cachedLength) {
+                return cachedScreen;
+            }
+        }
         try {
-            return SettingsScreen.open(SettingsFile.of(directory).toPath());
+            SettingsScreen fresh = SettingsScreen.open(file.toPath());
+            synchronized (CACHE_LOCK) {
+                cachedPath = path;
+                cachedMtime = mtime;
+                cachedLength = len;
+                cachedScreen = fresh;
+            }
+            return fresh;
         } catch (IOException | RuntimeException unreadable) {
             return null;
         }

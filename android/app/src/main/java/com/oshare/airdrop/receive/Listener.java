@@ -397,6 +397,8 @@ public final class Listener {
         return shared;
     }
 
+    private volatile long lastHansEnsureAt;
+
     /** 此刻是否有正在接待/传输中的入站连接。给 {@link AwdlPower} 与 {@link ReceiveService} 用。 */
     public static boolean busy() {
         Listener cur = shared;
@@ -731,9 +733,9 @@ public final class Listener {
             return;
         }
         serving.incrementAndGet();
-        AwdlPower.evaluate(context);
         Thread thread = new Thread(() -> {
             try {
+                AwdlPower.evaluate(context);
                 handle(peer);
             } finally {
                 if (serving.decrementAndGet() == 0) {
@@ -878,8 +880,6 @@ public final class Listener {
         } catch (Throwable ignored) {
             // 有的内核会忽略这个值；忽略也没关系，它只是余量，不是前提。
         }
-            // never felt this, because it fills a segment on every write.
-            peer.setTcpNoDelay(true);
             // 这一行是表里的「握手超时」，常量只是表读不出来时的回落：一个把大文件传了八分钟
             // 的人，和他在同一个页面上改的其它数字，应该真的生效。
             peer.setSoTimeout(timeoutOf(tuned, "server.handshake_timeout_ms", HANDSHAKE_TIMEOUT_MS));
@@ -911,39 +911,28 @@ public final class Listener {
             return;
         }
 
-        Path file = SettingsFile.of(context).toPath();
-        SettingsScreen screen;
-        try {
-            screen = SettingsScreen.open(file);
-        } catch (IOException | RuntimeException unreadable) {
-            // 读不出来就用默认值接着收，不拒连接。
-            //
-            // 这条原来是把连接拒掉，理由是「不愿用没人选过的值收东西」。但代价不对等：表上
-            // 每一行都有能用的默认值，而拒掉之后这台手机就什么也收不到了——一次 chmod、
-            // 一个重装换掉的属主，就能把「一行读不出来」放大成「接收功能不存在」。设备上
-            // 真发生过一次（settings.conf 属主还是旧 uid），首页直接显示「异常」。
-            //
-            // 设置页仍然照常报这个错、仍然给删除按钮，所以人还是能把它修好；这一句留在
-            // 页面上，是让人知道现在用的是默认值而不是他设过的那些。
-            Log.i(TAG, "settings unreadable, receiving with defaults: " + Explains.describe(unreadable));
-            setState("设置读不出来，正在用默认值接收", false);
-            screen = SettingsScreen.defaults(file);
+        // 复用握手前已从缓存读出的设置表，避免在 /Discover 与 /Ask 关键路径上重复读盘与跨 JNI 解析。
+        SettingsScreen screen = tuned;
+        if (screen == null) {
+            Path file = SettingsFile.of(context).toPath();
+            try {
+                screen = SettingsScreen.open(file);
+            } catch (IOException | RuntimeException unreadable) {
+                Log.i(TAG, "settings unreadable, receiving with defaults: " + Explains.describe(unreadable));
+                setState("设置读不出来，正在用默认值接收", false);
+                screen = SettingsScreen.defaults(file);
+            }
         }
 
         String configured = directoryOf(screen);
-        // 接收前补一次 hans 放行规则，但**绝不在这条路径上同步做**。
-        //
-        // 2026-12-02 00:36 的故障就是这里：`HansGuard.ensure` 内部是
-        // `ProcessBuilder("su","-c","ip6tables ...")` + `waitFor()`，而它被同步挡在
-        // `serveWatched` 之前。iPhone 连上后要等我们开口，我们却卡在 su 上（Magisk 授权、
-        // iptables 枚举都可能慢），对端等不到就断——日志正是
-        // `broke after 1895 ms: no byte ever landed`。
-        //
-        // 规则本来就在（服务启动时已写、开机脚本也写），这里只是补写，晚几十毫秒没关系；
-        // 挡住握手则一定失败。所以丢到后台线程，接收路径直接往下走。
-        Thread warm = new Thread(() -> HansGuard.ensure("接收前"), "hans-before-receive");
-        warm.setDaemon(true);
-        warm.start();
+        // 接收前异步补一次 hans 放行规则，并按 60 秒节流，避免 /Discover 与 /Ask 连续建连时反复 fork su 抢占 CPU。
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (nowMs - lastHansEnsureAt >= 60_000L) {
+            lastHansEnsureAt = nowMs;
+            Thread warm = new Thread(() -> HansGuard.ensure("接收前"), "hans-before-receive");
+            warm.setDaemon(true);
+            warm.start();
+        }
         // 一次接收，三个表面：本应用的通知、互传那张卡片、以及页面上的进度。它们说的是同一
         // 件事，所以由同一个对象发出去，而不是各自在自己那一层里再算一遍（见 ReceiveHost）。
         // 只留给日志：Spoken 从请求头里解 `totalbytes`（iPhone 通常不发），解到了就报一句。
@@ -1020,25 +1009,8 @@ public final class Listener {
                         // 2026-11-27：先量一次「等这把锁等了多久」。一张卡一次只问一个人，
                         // 前一张邀请没人答时默认挂 25 秒，第二条邀请就得在这扇门后等着——
                         // 「有时弹窗几十秒才出来」到底是不是它，这一行能给出答案（行为不变）。
-                        long lockStart = System.currentTimeMillis();
-                        try {
-                            if (!card.tryLock(300, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                                long waited = System.currentTimeMillis() - lockStart;
-                                Log.i(TAG, "offer is waiting for the card lock — another invitation "
-                                        + "is still on screen (" + waited + " ms so far)");
-                                // 2026-11-27：不拿这张卡的锁来「问人」——占着它会让第二条邀请一直不弹窗。
-                        // 进度/完成卡的串行仍由 LiveCard 自己的 id 保证。
-                            }
-                        } catch (InterruptedException stopped) {
-                            Thread.currentThread().interrupt();
-                            // 2026-11-27：不拿这张卡的锁来「问人」——占着它会让第二条邀请一直不弹窗。
-                        // 进度/完成卡的串行仍由 LiveCard 自己的 id 保证。
-                        }
-                        long lockWait = System.currentTimeMillis() - lockStart;
-                        if (lockWait > 200) {
-                            Log.i(TAG, "card lock acquired after " + lockWait + " ms — that is time "
-                                    + "the person did not see a card for");
-                        }
+                        // 非阻塞尝试拿卡锁：邀请卡每条有独立 id，不再白等 300 ms 拖慢弹窗。
+                        card.tryLock();
                         // 问在有卡片的时候是卡片，没卡片的时候是通知——两条路都落回同一个闩，
                         // 所以这里不需要知道这一刻是哪一种。
                         // 2026-11-27 方案 A：**问人并行、传输串行**。

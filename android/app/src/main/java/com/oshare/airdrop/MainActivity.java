@@ -1037,55 +1037,61 @@ public final class MainActivity extends Activity {
                 ? ((FrameLayout.LayoutParams) glp).bottomMargin : 0;
         navBar.setPivotX(navBar.getWidth() / 2f);
         navBar.setPivotY(navBar.getHeight() + bottomMargin);
-        // 从上一次被打断的位置接着走，被打断时不会跳一下
+        // 从上一次被打断的位置接着走，但必须把起点与目标缩放钳在安全区间内：
+        // 之前 widen = 0.10 * sx0 在反复上下滑动打断时会指数累乘（1.0 → 1.10 → 1.21 → …），
+        // 把导航胶囊左右无限拉出屏幕。
         float tiny = 0.01f, tyMax = dp(24);
-        float sx0 = navBar.getScaleX(), sy0 = navBar.getScaleY();
-        float a0 = navBar.getAlpha(), ty0 = navBar.getTranslationY();
+        float sx0 = Math.max(tiny, Math.min(1.10f, navBar.getScaleX()));
+        float sy0 = Math.max(tiny, Math.min(1.05f, navBar.getScaleY()));
+        float a0 = Math.max(0f, Math.min(1f, navBar.getAlpha()));
+        float ty0 = Math.max(-dp(6), Math.min(tyMax, navBar.getTranslationY()));
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setInterpolator(new AccelerateDecelerateInterpolator());
         if (show) {
             animator.setDuration(380);
+            float baseSx = Math.min(1f, sx0);
             animator.addUpdateListener(a -> {
                 float p = (Float) a.getAnimatedValue();
                 // 竖向领先：跑到 75% 时已经完全鼓起来
                 float v = Math.min(1f, p / 0.75f);
                 float lead = 1f - (1f - v) * (1f - v);
                 float sy = sy0 + (1f - sy0) * lead;
-                // 横向滞后，中途鼓过 1 再收
+                // 横向滞后，中途鼓过 1 再收（鼓包基准封顶 1.0，不随 sx0 叠加）
                 float lag = Math.min(1f, p / 0.9f);
                 float hcurve = lag < 0.5f
                         ? 2f * lag * lag
                         : 1f - 2f * (1f - lag) * (1f - lag);
-                float bulge = 0.18f * (float) Math.sin(Math.PI
+                float bulge = 0.14f * (1f - baseSx) * (float) Math.sin(Math.PI
                         * Math.min(1f, Math.max(0f, (p - 0.5f) / 0.5f)));
-                float sx = sx0 + (1f - sx0) * hcurve + bulge * (1f - sx0);
+                float sx = sx0 + (1f - sx0) * hcurve + bulge;
                 // 浮上来时略微越过静止点
                 float r = Math.min(1f, p / 0.8f);
                 float rise = 1f - (1f - r) * (1f - r);
                 navBar.setTranslationY(ty0 * (1f - rise)
                         - dp(5) * (float) Math.sin(Math.PI * p));
-                navBar.setScaleX(sx);
-                navBar.setScaleY(sy);
+                navBar.setScaleX(Math.max(tiny, Math.min(1.12f, sx)));
+                navBar.setScaleY(Math.max(tiny, Math.min(1.05f, sy)));
                 navBar.setAlpha(Math.min(1f, a0 + p * 1.6f));
             });
         } else {
             animator.setDuration(320);
+            float baseSx = Math.min(1f, sx0);
             animator.addUpdateListener(a -> {
                 float p = (Float) a.getAnimatedValue();
                 // 竖向先掉，把胶囊压扁
                 float v = Math.min(1f, p / 0.7f);
                 float sy = sy0 + (tiny - sy0) * v * v;
-                // 横向停一拍，最后一次张开，然后收掉
+                // 横向停一拍，最后一次张开（以封顶 1.0 为基准，绝不叠加），然后收掉
                 float lag = Math.min(1f, Math.max(0f, (p - 0.15f) / 0.85f));
                 float hcurve = lag < 0.5f
                         ? 2f * lag * lag
                         : 1f - 2f * (1f - lag) * (1f - lag);
-                float widen = Math.max(0f, sx0 - tiny) * 0.10f
+                float widen = Math.max(0f, baseSx - tiny) * 0.10f
                         * (float) Math.sin(Math.PI * Math.min(1f, p / 0.4f));
                 float sx = sx0 + (tiny - sx0) * hcurve + widen;
                 navBar.setTranslationY(ty0 + (tyMax - ty0) * p * p);
-                navBar.setScaleX(Math.max(tiny, sx));
-                navBar.setScaleY(Math.max(tiny, sy));
+                navBar.setScaleX(Math.max(tiny, Math.min(1.10f, sx)));
+                navBar.setScaleY(Math.max(tiny, Math.min(1.05f, sy)));
                 navBar.setAlpha(a0 * (1f - Math.min(1f, p * 1.8f)));
             });
         }
