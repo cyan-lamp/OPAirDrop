@@ -2,6 +2,8 @@ package com.oshare.airdrop;
 
 import com.oshare.airdrop.hook.KeepAlive;
 
+import android.animation.ValueAnimator;
+import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
@@ -182,6 +184,13 @@ public final class FluidModule extends XposedModule {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "remindType 恒 13 那一刀没装上：" + t, t);
         }
+        // 2026-12-06：加速流体云进度条补间动画（直接钩 boot classpath 的 ValueAnimator，
+        // 在 onPackageReady 静态上下文完成注册，不走动态类加载，完全兼容 LSPosed API 调用保护）。
+        try {
+            hookProgressAnimator();
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "流体云进度条加速那一刀没装上：" + t, t);
+        }
         try {
             watchPluginLoader();
         } catch (Throwable t) {
@@ -222,6 +231,65 @@ public final class FluidModule extends XposedModule {
         }
     }
 
+    /** 流体云确定态进度条补间监听器所在包前缀（不确定态在 seedling.util 下，不会被误伤）。 */
+    private static final String PROGRESS_LISTENER_PKG =
+            "com.oplus.systemui.plugins.shared.template.component.view.";
+    /** 仅当本应用流体云通知在该时间窗口内刚刷新过时才加速进度条动画（毫秒）。 */
+    private static final long OWN_NOTIFY_WINDOW_MS = 3000L;
+    /** 加速后的补间时长（毫秒）：在 60–120 Hz 下保持丝滑过渡，同时完全跟上小文件进度文字。 */
+    private static final long PROGRESS_ANIM_MS = 80L;
+
+    private static volatile long sLastOwnNotifyAt;
+    private static int sProgressSpeedups;
+
+    /**
+     * 静态钩住 {@link ValueAnimator#addUpdateListener}：拦截 ColorOS 流体云进度条
+     * （{@code NotificationProgressBarView}）默认约 30%/s 的超慢补间，将其时长压到
+     * {@link #PROGRESS_ANIM_MS} ms。
+     *
+     * <p>为什么钩 {@code ValueAnimator} 而不是插件类：{@code ValueAnimator} 位于系统 boot
+     * classpath，可在 {@code onPackageReady} 中直接完成 hook，不依赖 {@code ClassLoader#loadClass}
+     * 动态挂钩，完全绕开 LSPosed 默认开启的 Xposed API 调用保护。
+     */
+    private void hookProgressAnimator() throws Exception {
+        Method target = ValueAnimator.class.getDeclaredMethod(
+                "addUpdateListener", ValueAnimator.AnimatorUpdateListener.class);
+        hook(target)
+                .setPriority(PRIORITY_DEFAULT)
+                .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                .setId("opairdrop-fluid-progress-speed")
+                .intercept(this::speedUpProgressAnimator);
+        log(Log.INFO, TAG, "已钩住 ValueAnimator.addUpdateListener → 本应用流体云进度条补间加速至 "
+                + PROGRESS_ANIM_MS + " ms");
+    }
+
+    private Object speedUpProgressAnimator(XposedInterface.Chain chain) throws Throwable {
+        Object result = chain.proceed();
+        Object listener = chain.getArg(0);
+        if (listener == null) {
+            return result;
+        }
+        if (!listener.getClass().getName().startsWith(PROGRESS_LISTENER_PKG)) {
+            return result;
+        }
+        if (SystemClock.uptimeMillis() - sLastOwnNotifyAt > OWN_NOTIFY_WINDOW_MS) {
+            return result;
+        }
+        Object self = chain.getThisObject();
+        if (self instanceof ValueAnimator anim) {
+            long orig = anim.getDuration();
+            if (orig > PROGRESS_ANIM_MS) {
+                anim.setDuration(PROGRESS_ANIM_MS);
+                int hits = ++sProgressSpeedups;
+                if (hits == 1 || hits % 25 == 0) {
+                    log(Log.INFO, TAG, "流体云进度条动画加速：" + orig + " ms → "
+                            + PROGRESS_ANIM_MS + " ms (第 " + hits + " 次)");
+                }
+            }
+        }
+        return result;
+    }
+
     private boolean isOwnEntry(XposedInterface.Chain chain) {
         Method getter = sbnGetter;
         for (Object arg : chain.getArgs()) {
@@ -233,6 +301,7 @@ public final class FluidModule extends XposedModule {
                         ? getter : arg.getClass().getMethod("getSbn");
                 Object sbn = m.invoke(arg);
                 if (sbn instanceof StatusBarNotification n && SELF.equals(n.getPackageName())) {
+                    sLastOwnNotifyAt = SystemClock.uptimeMillis();
                     return true;
                 }
             } catch (Throwable ignored) {
@@ -752,14 +821,14 @@ public final class FluidModule extends XposedModule {
     // 一段没有调用点的钩子不是证据，它是每次读这个文件都要重新判断一次的噪声。
     private Object lift(XposedInterface.Chain chain) throws Throwable {
         Object original = chain.proceed();
-        if (!(original instanceof Integer) || (Integer) original != 0) {
-            return original;
+        if (SELF.equals(packageOf(chain.getArg(1)))) {
+            sLastOwnNotifyAt = SystemClock.uptimeMillis();
+            if (original instanceof Integer && (Integer) original == 0) {
+                log(Log.INFO, TAG, "提醒级别 0 → " + REMIND_TYPE_FORCED + "，让卡片自己展开");
+                return REMIND_TYPE_FORCED;
+            }
         }
-        if (!SELF.equals(packageOf(chain.getArg(1)))) {
-            return original;
-        }
-        log(Log.INFO, TAG, "提醒级别 0 → " + REMIND_TYPE_FORCED + "，让卡片自己展开");
-        return REMIND_TYPE_FORCED;
+        return original;
     }
 
     private static String packageOf(Object entry) {
