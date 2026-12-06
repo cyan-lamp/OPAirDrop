@@ -980,7 +980,7 @@ mod tests {
         let entry = &root.get_array("Files")[0];
         assert_eq!(entry.get_str("FileName"), Some("IMG_0001.JPG"));
         assert_eq!(entry.get_str("FileBomPath"), Some("./IMG_0001.JPG"));
-        assert_eq!(entry.get_bool("ConvertMediaFormats", true), false);
+        assert!(!entry.get_bool("ConvertMediaFormats", true));
         assert!(entry.get("ShouldConvertMediaFormats").is_none());
         assert!(entry.get("FileSize").is_none());
     }

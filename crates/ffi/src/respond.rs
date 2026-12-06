@@ -190,14 +190,18 @@ pub fn announce(
     //   during normal publication, and in AN (`answers`) when directly answering an instance
     //   question or withdrawing (`ttl_override == 0`, RFC 6762 §10.1 goodbye).
     let as_additionals = (types & RECORD_PTR != 0) && ttl_override != 0;
-    let push_unique =
-        |b: Builder, name: &str, rtype: u16, record_ttl: u32, rdata: &[u8]| -> Result<Builder, Error> {
-            if as_additionals {
-                b.additional_unique(name, rtype, record_ttl, rdata)
-            } else {
-                b.answer_unique(name, rtype, record_ttl, rdata)
-            }
-        };
+    let push_unique = |b: Builder,
+                       name: &str,
+                       rtype: u16,
+                       record_ttl: u32,
+                       rdata: &[u8]|
+     -> Result<Builder, Error> {
+        if as_additionals {
+            b.additional_unique(name, rtype, record_ttl, rdata)
+        } else {
+            b.answer_unique(name, rtype, record_ttl, rdata)
+        }
+    };
 
     if types & RECORD_PTR != 0 {
         let mut rdata = Vec::new();

@@ -518,7 +518,10 @@ fn transfer(
     let discovered = client.discover(sender).map_err(describe_error)?;
     let (needs_hdr_guard, max_level, hdr_allowed) =
         peer_needs_hdr_live_guard(discovered.media_capabilities.as_deref());
-    let caps_len = discovered.media_capabilities.as_deref().map_or(0, |b| b.len());
+    let caps_len = discovered
+        .media_capabilities
+        .as_deref()
+        .map_or(0, |b| b.len());
     crate::debug_log(
         "OPAirDropLive",
         &format!(
