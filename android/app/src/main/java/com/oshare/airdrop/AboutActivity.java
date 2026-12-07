@@ -158,10 +158,10 @@ public final class AboutActivity extends Activity {
         backBlur.setCaptureRoot(captureRoot);
         backBlur.setFill(S.bg);
         backBlur.setLiquidGlass(true);
-        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_36PX);
+        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_80PX);
         backBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         backBlur.setGlassLift(lightMode ? 8 : 0);
-        backBlur.setOpacity(240);
+        backBlur.setOpacity(255);
         backBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         backBlur.setCornerRadius(diameter / 2f);
         // 硬件圆角轮廓裁剪（setRoundRect r=w/2 保证 canClip()=true，彻底杜绝浅色模式下模糊方角溢出）

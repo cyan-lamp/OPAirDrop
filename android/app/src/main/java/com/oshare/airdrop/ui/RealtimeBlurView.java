@@ -193,6 +193,27 @@ public final class RealtimeBlurView extends View {
         setWillNotDraw(false);
     }
 
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        // 切后台再回到前台时 HWUI 会回收离线 RenderNode 的 display list，必须标脏并唤醒宿主重录。
+        if (visibility == VISIBLE && hub != null) {
+            hub.dirty = true;
+            hub.root.postInvalidateOnAnimation();
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (hasWindowFocus && hub != null) {
+            hub.dirty = true;
+            hub.root.postInvalidateOnAnimation();
+            postInvalidateOnAnimation();
+        }
+    }
+
     public void setCaptureRoot(View root) {
         if (root == null) {
             hub = null;
@@ -921,7 +942,7 @@ public final class RealtimeBlurView extends View {
             if (recording) return false;
             int rw = root.getWidth(), rh = root.getHeight();
             if (rw == 0 || rh == 0) return false;
-            if (!nodeValid
+            if (!nodeValid || node == null || !node.hasDisplayList()
                 || node.getWidth() != rw || node.getHeight() != rh) {
                 // NEVER draw() the root from inside a live frame: on this
                 // ColorOS/Android 15 build several ancestors of the panes
@@ -987,14 +1008,15 @@ public final class RealtimeBlurView extends View {
 
         public Hub(View root) {
             this.root = root;
-            // 页面纵向滚动或横向翻页时标脏并排下一帧重绘，让 OnPreDrawListener 在下一帧
-            // 绘制前同步重录，停止滚动 600 ms 后自动回到零功耗稳态。
+            // 页面纵向滚动或横向翻页时标脏并在「当前同一帧 VSync」直接 invalidate()，
+            // 让 OnPreDrawListener 在本帧绘制前同步重录，彻底消除与底层滚动内容错开 1 帧导致的抖动。
             root.getViewTreeObserver().addOnScrollChangedListener(() -> {
+                if (recording) return;
                 dirty = true;
                 for (int i = 0; i < views.size(); i++) {
                     RealtimeBlurView v = views.get(i).get();
                     if (v != null && v.isAttachedToWindow() && v.getVisibility() == VISIBLE) {
-                        v.postInvalidateOnAnimation();
+                        v.invalidate();
                     }
                 }
             });
@@ -1032,7 +1054,8 @@ public final class RealtimeBlurView extends View {
                 // （冻着的帧与实际内容错位，偶尔一次重拍又跳到别的帧）。窗口一过回到
                 // 只按 dirty 拍，稳态零成本不变。
                 long now = android.os.SystemClock.uptimeMillis();
-                boolean changed = dirty || w != lastW || h != lastH;
+                boolean lostDisplayList = node == null || !node.hasDisplayList();
+                boolean changed = dirty || !nodeValid || lostDisplayList || w != lastW || h != lastH;
                 boolean follow = now < captureUntil;
                 if (changed || follow) {
                     record(w, h);
@@ -1041,12 +1064,7 @@ public final class RealtimeBlurView extends View {
                     rawValid = false;
                     lastW = w;
                     lastH = h;
-                    // 仅在真正有新变更时开启 600 ms 跟帧窗口，绝不在 follow 分支自续期，
-                    // 否则稳态画面会自激成 120 FPS 无限全屏重录烧电。
-                    if (changed) {
-                        captureUntil = now + 600;
-                    }
-                    if (now < captureUntil) {
+                    if (follow && !changed) {
                         for (int i = 0; i < views.size(); i++) {
                             RealtimeBlurView v = views.get(i).get();
                             if (v != null && v.isAttachedToWindow()
