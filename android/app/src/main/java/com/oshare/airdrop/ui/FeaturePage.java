@@ -110,6 +110,7 @@ public final class FeaturePage {
     private TextView uninstallButton;
     private TextView driverButton;
     private TextView driverReceipt;
+    private TextView autoBootValue;
     private TextView exclusive5gValue;
 
     /** 卸载在跑。和安装互斥：两个都动内核模块，一起来只会把回执写乱。 */
@@ -366,20 +367,35 @@ public final class FeaturePage {
     private View autoBootCard() {
         LinearLayout card = chrome.rowCard();
         boolean on = BootDriver.enabled(host);
-        Toggle toggle = new Toggle(host, S, on);
+
+        LinearLayout trailing = chrome.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        autoBootValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        trailing.addView(autoBootValue);
+
+        SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
+                chrome.dp(14), chrome.dp(18));
+        chevronLp.leftMargin = chrome.dp(6);
+        trailing.addView(chevron, chevronLp);
+
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 "开机自动加载驱动",
-                "开机解锁后自动在后台加载驱动，完成后自动休眠省电",
-                toggle);
-        toggle.setOnChange((t, checked) -> {
-            BootDriver.setEnabled(host, checked);
-            chrome.say(checked
-                    ? "已开启开机自动加载，请确保系统已允许本应用自启动"
-                    : "已关闭开机自动加载驱动");
-        });
+                "开机解锁后后台静默建链",
+                trailing);
         chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, toggle::performClick);
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
+                card, row,
+                BootDriver.enabled(host),
+                "设备重启后需手动在上方点击安装驱动",
+                "开机解锁后后台静默加载驱动并自动休眠省电（请确保系统已允许本应用自启动）",
+                opt -> {
+                    BootDriver.setEnabled(host, opt);
+                    if (autoBootValue != null) {
+                        autoBootValue.setText(opt ? "打开" : "关闭");
+                    }
+                }));
         return card;
     }
 
@@ -404,11 +420,27 @@ public final class FeaturePage {
                 "非 149 信道 5G 传输时按需断网提速",
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showExclusive5gDropdown(card, row));
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
+                card, row,
+                RadioSession.transferExclusive5gEnabled(host),
+                "全程保持 Wi-Fi 不断开，异频 5G 走共存模式",
+                "非 149 信道 5G / DFS 收发期间临时断网提速，传完自动回连（2.4G 与 149 信道不受影响）",
+                opt -> {
+                    RadioSession.setTransferExclusive5g(host, opt);
+                    if (exclusive5gValue != null) {
+                        exclusive5gValue.setText(opt ? "打开" : "关闭");
+                    }
+                }));
         return card;
     }
 
-    private void showExclusive5gDropdown(View anchor, View rowView) {
+    private interface BooleanConsumer {
+        void accept(boolean value);
+    }
+
+    private void showToggleOptionDropdown(View anchor, View rowView, boolean current,
+                                          String offDesc, String onDesc,
+                                          BooleanConsumer onSelect) {
         if (host.isFinishing() || host.isDestroyed()) {
             return;
         }
@@ -486,7 +518,6 @@ public final class FeaturePage {
             rowView.setForeground(rowHighlight);
         }
 
-        boolean current = RadioSession.transferExclusive5gEnabled(host);
         Runnable closePopup = () -> {
             if (dismissing[0]) {
                 return;
@@ -518,10 +549,7 @@ public final class FeaturePage {
 
         boolean[] values = {false, true};
         String[] labels = {"关闭（默认）", "打开"};
-        String[] descs = {
-                "全程保持 Wi-Fi 不断开，异频 5G 走共存模式",
-                "非 149 信道 5G / DFS 收发期间临时断网提速，传完自动回连（2.4G 与 149 信道不受影响）"
-        };
+        String[] descs = {offDesc, onDesc};
 
         for (int i = 0; i < values.length; i++) {
             if (i > 0) {
@@ -554,10 +582,7 @@ public final class FeaturePage {
             item.addView(check);
 
             item.setOnClickListener(v -> {
-                RadioSession.setTransferExclusive5g(host, opt);
-                if (exclusive5gValue != null) {
-                    exclusive5gValue.setText(opt ? "打开" : "关闭");
-                }
+                onSelect.accept(opt);
                 closePopup.run();
             });
             chrome.pressable(item);
