@@ -166,6 +166,21 @@ impl<'a> Record<'a> {
         Ok(name)
     }
 
+    /// The domain name pointed to by a PTR record.
+    ///
+    /// A PTR record's rdata is a single (possibly compressed) DNS name starting at
+    /// `self.offset`. Decoding it is required to identify which AirDrop service instance
+    /// is being withdrawn when iOS sends a `PTR _airdrop._tcp.local` goodbye (`ttl == 0`).
+    pub fn ptr(&self) -> Result<String, Error> {
+        self.require_length(1)?;
+        let mut cursor = self.offset;
+        let name = read_name(self.data, &mut cursor)?;
+        if cursor > self.offset + self.length {
+            return Err(Error::NameOverrun);
+        }
+        Ok(name)
+    }
+
     /// The port of an SRV record.
     pub fn port(&self) -> Result<u16, Error> {
         self.require_length(6)?;
@@ -530,6 +545,13 @@ impl Builder {
         buf.extend_from_slice(&length.to_be_bytes());
         buf.extend_from_slice(rdata);
         Ok(())
+    }
+
+    /// Builds the PTR rdata: a single DNS domain name.
+    pub fn ptr_rdata(target: &str) -> Result<Vec<u8>, Error> {
+        let mut rdata = Vec::with_capacity(target.len() + 2);
+        write_name(&mut rdata, target)?;
+        Ok(rdata)
     }
 
     /// Appends a full SRV record's rdata: priority, weight, port, target.

@@ -131,11 +131,18 @@ pub unsafe extern "C" fn opairdrop_mdns_records(
     let mut lines = String::new();
     for record in message.records() {
         // A TTL of zero is mDNS's "goodbye": the responder is going away and wants listeners
-        // to drop it now rather than after the full record lifetime. iOS sends one when
-        // AirDrop is switched off. The name on a goodbye is the service instance, the same
-        // one the SRV lines carry, so the Java side can remove that peer immediately.
+        // to drop it now rather than after the full record lifetime. iOS sends a PTR
+        // goodbye (`_airdrop._tcp.local -> <instance>._airdrop._tcp.local`, ttl=0) — and
+        // optionally SRV/TXT with ttl=0 — when AirDrop receiving is switched off. For PTR
+        // records, the service instance lives in rdata (`record.ptr()`), not `record.name`.
         if record.ttl == 0 {
-            push(&mut lines, &["gone", &record.name]);
+            if record.record_type == TYPE_PTR {
+                if let Ok(instance) = record.ptr() {
+                    push(&mut lines, &["gone", &instance]);
+                }
+            } else {
+                push(&mut lines, &["gone", &record.name]);
+            }
             continue;
         }
         match record.record_type {
@@ -316,6 +323,30 @@ mod tests {
         let text = records(&packet);
         assert!(text.contains("\tmodel\tiPhone14,3\n"), "{text}");
         assert!(!text.contains("\tpk\t"), "{text}");
+    }
+
+    #[test]
+    fn ptr_goodbye_reports_the_withdrawn_instance_not_the_service_type() {
+        let ptr = Builder::ptr_rdata("3022bef687bb._airdrop._tcp.local").unwrap();
+        let packet = Builder::response()
+            .answer(SERVICE, TYPE_PTR, 0, &ptr)
+            .unwrap()
+            .build();
+
+        let text = records(&packet);
+        assert_eq!(text, "gone\t3022bef687bb._airdrop._tcp.local\n");
+    }
+
+    #[test]
+    fn srv_goodbye_reports_the_withdrawn_instance() {
+        let srv = Builder::srv_rdata(0, 0, 8770, "adas-iphone.local").unwrap();
+        let packet = Builder::response()
+            .answer("3022bef687bb._airdrop._tcp.local", TYPE_SRV, 0, &srv)
+            .unwrap()
+            .build();
+
+        let text = records(&packet);
+        assert_eq!(text, "gone\t3022bef687bb._airdrop._tcp.local\n");
     }
 
     #[test]

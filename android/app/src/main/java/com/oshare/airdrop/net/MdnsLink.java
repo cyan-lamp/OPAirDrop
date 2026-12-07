@@ -147,10 +147,9 @@ public final class MdnsLink {
             socket = new MulticastSocket(null);
             try {
                 socket.setReuseAddress(true);
-                // 250ms 而不是 1s：一次响应常被拆成 PTR/SRV/TXT 几个包，收包越勤，一台设备凑齐
-                // connectable（地址+端口）越快，开 AirDrop 后显示得越及时。这一档同时是过期检查
-                // 的节奏——每轮循环都查一次过期，2.5 秒的阈值才真正精确到 2.5 秒。
-                socket.setSoTimeout(250);
+                // 150ms 而不是 1s：收包、过期检查、外部转发队列消费与墓碑复活均随此节拍驱动，
+                // 让 iPhone 开闭 AirDrop 在面板上的显隐延迟更小。
+                socket.setSoTimeout(150);
                 // 绑 IPv4 通配的 socket 收不到 ff02::fb，绑 IPv6 通配的又发不出 224.0.0.251：
                 // 地址族要跟着上面选的组走，而不是跟着习惯走。
                 socket.bind(new InetSocketAddress(

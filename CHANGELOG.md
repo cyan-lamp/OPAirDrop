@@ -9,6 +9,10 @@
   - 修复发送面板与接收端共用 `5353` 时的回环自应答饿死与单播抢占问题：`Responder` 入口过滤本机地址并双向转发远端 mDNS 报文给 `Peers`，开启接收时强制轮换全新 3 字节 BLE tag 立即唤醒对端重查，关闭接收时若发送面板仍开则保留其 BLE 广播；`DriverSetup.wake()` 自动热同步包内 `awdld` 与 `awdl-stack.sh`。实测无论发送面板是否打开，关闭 AirDrop 接收后 iPhone 分享面板均**瞬间清除**本机，开启接收后 1–3 秒显示。
 - **旧版 iOS（iOS 15 / 16）AirDrop 1.0 发送兼容与唤醒诊断**：默认继续走 AirDrop 2.0 `/Ask`；当旧版 iOS 接收端在 `< 500 ms` 内秒回 `401` 拒绝 AirDrop 2.0 字段时，自动换新连接以 AirDrop 1.0 格式（12 位小写十六进制 `SenderID`、省略 `TransferID`/`TransferType`/空 `Items`、逐文件 `ConvertMediaFormats`）重试（实测 iOS 15.8.8 收发通过，对现代 iOS 人工点拒绝无影响）。同步补充 `/Discover` 的 `IsAirDropable` 日志与 `AwdlPower` 休眠/唤醒失败的脚本尾部输出，便于排查外机 `wake failed`。
 - **接收发现与弹窗响应优化**：缓存接收端设置解析与 HANS 检查并移出 `accept()` 非必要阻塞，加快来件弹窗速度。
+- **iPhone 开闭 AirDrop 接收时的发送面板显隐提速与路由自愈**：
+  - **修复 `PTR TTL=0` Goodbye 漏解与幽灵回弹**：`crates/mdns` 新增 `Record::ptr()` 并在 `crates/ffi/src/browse.rs` 正确解析 `PTR _airdrop._tcp.local` 的 `TTL=0` 实例名，收到 goodbye 后立即移出列表并立墓碑挡住滞留缓存；`Peers.heard()` 不再因同地址其他 mDNS 包或缓存应答清零 `knocks`/`gone`，端口恢复仅认真实 8770 TCP 接通，消除已关 AirDrop 的 iPhone 回弹闪烁。
+  - **秒级回屏与快速离场**：补齐 `Peers.knock()` 与 `watch()` 测通 8770 复活对端时的即时 `feed.publish()`（消除端口已通仍白等 2–3 秒刷新的问题）；`watch()` 探测周期缩至 `400 ms` 并在收到 `ECONNREFUSED` 时立即转交 `knockNow()`、`KNOCK_EVERY_MS` 收紧至 `350 ms`、`MdnsLink` `SO_TIMEOUT` 降至 `150 ms`、`NAME_HOLD_MS` 收紧至 `800 ms`；`SendActivity` 将 BLE 唤醒 tag 轮换缩短为列表空态 `3.5 s` / 非空态 `6 s`（解决多设备时第二台新开 AirDrop 叫不醒的问题）；冷启动未绑 `awdltun0` 时按 `200 ms` 快检重绑并由 `AwdlPower.doWake()` 主动 `Peers.nudgeAwake()` 触发并发短超时 `recall()`（不再串行阻塞 `knocker`）。
+  - **IPv6 策略路由自愈**：`tools/awdl-stack.sh` 新增 `ensure_tun_route()`，在每次 `wake`（含 `WAKE_ALREADY_UP`）与 `guard` 巡检中自动补齐 `pref 100 -> table 1087` 路由规则，配合 `AwdlPower.repairLink()` 根治系统网络切换冲掉策略路由后导致 8770 全量 `ENETUNREACH` 与 20 秒超时离场的问题。
 
 ### 实况照片与落盘
 - **老款 iPhone 实况零转码兼容**：基于 `/Discover` 返回的 `ReceiverMediaCapabilities`（`VTMaxDecodeLevel < 180` 或 `VTIsHDRAllowedOnDevice = false`）自动识别老一代硬件解码机型（如 A12 机型）；仅对高像素大图（`> 8 MB`）或单关键帧长 GOP（`stss <= 1`）的 HLG 实况视频就地覆写 6 字节 `colr nclx`（BT.2020 HLG → BT.709），零转码解决长按播放透明问题，现代 iPhone 与普通分辨率实况完整保留原版 10-bit HLG HDR。

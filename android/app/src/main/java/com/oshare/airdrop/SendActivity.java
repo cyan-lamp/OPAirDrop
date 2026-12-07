@@ -349,18 +349,17 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 进面板（新一次会话、空表）才可能补上，中间一直写着占位。
      */
     private final Map<String, Long> probed = new LinkedHashMap<>();
-    /** 同一台设备两次问名字至少隔这么久。问一次要连 TLS，问得太勤纯耗电。 */
+    /** 已知名字的对端两次探测至少隔这么久；尚未拿到真名/证书类型的对端按 1.5 秒更快重试。 */
     private static final long NAME_RETRY_MS = 5_000;
+    private static final long NAME_RETRY_UNKNOWN_MS = 1_500;
 
     /**
      * 一台设备凑齐地址端口之后，为了等名字最多先不上屏多久。
      *
-     * <p>1.5 秒是量出来的位置：真机日志里「ready」到「probed name」之间是 71 / 195 / 200 /
-     * 600 / 718 毫秒（{@code ready ...:8770 after 544 ms} → {@code probed name for 7bda... ->
-     * 不辛苦命苦} 相隔 600 毫秒）。1.5 秒把正常的那一段全都盖住，剩下的时间只留给「问了它
-     * 不答」——那时照型号显示，不能让一台设备因为问不到名字就一直隐形。
+     * <p>实机 `/Discover` 通常在 70–420 ms 返回；800 ms 覆盖绝大多数正常握手，既避免名字闪跳，
+     * 又将全新/换址 iPhone 首次上屏等待从 1.5 s 压到 0.8 s。已缓存地址的熟设备仍 0 ms 秒出。
      */
-    private static final long NAME_HOLD_MS = 1_500;
+    public static final long NAME_HOLD_MS = 800;
 
     /**
      * 「等名字的窗口到期」那一下，由 {@link #armSettle} 排出来，到点再算一次。
@@ -700,14 +699,15 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 用户拒绝也不拦着搜索——已经醒着的对端照样会答。
      */
     /**
-     * 列表为空时的 BLE 兜底轮换周期（12 秒），以及事件驱动 reknock 的冷却防抖（2 秒）。
-     *
-     * <p>iOS sharingd 每次被 BLE 唤醒后 8770 服务约 18 秒无传输便会关闭；在端口还开着时提前
-     * 轮换 BLE 并不会重置该倒计时，但一旦 8770 刚关（Peers.knock 报 miss 1），立刻触发一次
-     * 新随机 tag 的 BLE reknock 即可在 ~150 ms 内重新拉起 8770，让 miss 2 直接敲通不掉线。
+     * BLE 唤醒 tag 轮换周期：
+     * - 列表为空（雷达等待新设备开 AirDrop）：3.5 秒轮换新 3 字节随机 tag，防止 iPhone 在关闭态
+     *   已对旧 `(RPA, tag)` 去重、打开 AirDrop 后干等 12 秒才被叫醒；
+     * - 列表非空：6 秒低频轮换，确保多设备场景下第二台刚开 AirDrop 的 iPhone 也能被及时叫醒；
+     * - 端口首次拒连（miss 1）事件驱动 reknock 冷却：1.2 秒。
      */
-    private static final long BLE_REFRESH_MS = 12_000L;
-    private static final long BLE_REKNOCK_COOLDOWN_MS = 2_000L;
+    private static final long BLE_REFRESH_EMPTY_MS = 3_500L;
+    private static final long BLE_REFRESH_ACTIVE_MS = 6_000L;
+    private static final long BLE_REKNOCK_COOLDOWN_MS = 1_200L;
     private volatile long lastReknockAt;
 
     private final Runnable bleRefresh = new Runnable() {
@@ -716,10 +716,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             if (!started || isFinishing() || isDestroyed()) {
                 return;
             }
-            // 列表为空时做低频兜底唤醒，避免对方稍后才开 AirDrop 叫不醒；列表非空时由
-            // onPortRefused() 在 miss 1 精准事件驱动，不再盲目轮换。
             if (phase == SendPhase.IDLE
-                    && found.isEmpty()
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
                             == PackageManager.PERMISSION_GRANTED
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -727,7 +724,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 reknock(SendActivity.this);
             }
             if (stage != null) {
-                stage.postDelayed(this, BLE_REFRESH_MS);
+                long nextMs = found.isEmpty() ? BLE_REFRESH_EMPTY_MS : BLE_REFRESH_ACTIVE_MS;
+                stage.postDelayed(this, nextMs);
             }
         }
     };
@@ -763,7 +761,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         reknock(this);
         if (stage != null) {
             stage.removeCallbacks(bleRefresh);
-            stage.postDelayed(bleRefresh, BLE_REFRESH_MS);
+            stage.postDelayed(bleRefresh, found.isEmpty() ? BLE_REFRESH_EMPTY_MS : BLE_REFRESH_ACTIVE_MS);
         }
     }
 
@@ -777,7 +775,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         reknock(this);
         if (stage != null) {
             stage.removeCallbacks(bleRefresh);
-            stage.postDelayed(bleRefresh, BLE_REFRESH_MS);
+            stage.postDelayed(bleRefresh, found.isEmpty() ? BLE_REFRESH_EMPTY_MS : BLE_REFRESH_ACTIVE_MS);
         }
     }
 
@@ -1133,9 +1131,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 due = Math.min(due, window);
             }
         }
-        // 不管有没有在等名字，都最多 2 秒重排一次：`/Discover` 判据要靠这个节拍驱动
-        // （设备静默时 onPeers 不再来，只等报文就等于等不到）。
-        long wait = due == Long.MAX_VALUE ? 2_000 : Math.min(2_000, due - now);
+        // 最多 1 秒重排一次，确保服务窗口过期或名字重试无需干等 2 秒。
+        long wait = due == Long.MAX_VALUE ? 1_000 : Math.min(1_000, due - now);
         stage.postDelayed(settleDue, Math.max(50, wait));
     }
 
@@ -1254,7 +1251,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             // 连得上=服务开着，被拒=服务关着（见 Peers.Peer.serviceDown）。所以这里不再
             // 因为「缓存里有名字」就跳过，只按 {@link #NAME_RETRY_MS} 限流。
             Long tried = probed.get(key);
-            if (tried != null && now - tried < NAME_RETRY_MS) {
+            long retryGap = (known(peer) == null || PeerNames.apple(peer) == null)
+                    ? NAME_RETRY_UNKNOWN_MS
+                    : NAME_RETRY_MS;
+            if (tried != null && now - tried < retryGap) {
                 continue;
             }
             probed.put(key, now);
@@ -1999,9 +1999,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 PeerNames.putApple(peer, info.appleCert);
                 String name = info.name;
                 if (!name.trim().isEmpty()) {
-                    // 探测成功 = 它的服务此刻开着。清掉「服务关着」的结论，把名字缓存住。
+                    // 探测成功 = 它的服务此刻开着。同步清掉 gone/knocks 并刷新时间，把名字缓存住。
+                    long okAt = System.currentTimeMillis();
                     peer.serviceDown = false;
-                    peer.portAt = System.currentTimeMillis();
+                    peer.gone = false;
+                    peer.knocks = 0;
+                    peer.portAt = okAt;
+                    peer.seenAt = okAt;
                     PeerNames.put(peer, name);
                     runOnUiThread(() -> showRealName(peer, name));
                     Log.i(TAG, "probed name for " + peer.name + " -> " + name

@@ -1794,6 +1794,7 @@ cmd_guard() {
             # takes to get a pid and a tunnel -- up to 30 s in the bad case, which
             # is 30 s of the app being freezable if this ran the other way round.
             revive_daemon
+            ensure_tun_route
             # 最后再看一眼进程还在不在：前两步都假定它还在（unfreeze 要 pid，
             # revive_daemon 拉的是守护进程），而人被划掉之后这两步都无事可做。
             revive_app
@@ -2387,6 +2388,22 @@ cmd_sleep() {
     say 'STACK_SLEEPING wakelocks released'
 }
 
+# Ensure Android's IPv6 policy rule (pref 100 -> table 1087) and route for
+# `awdltun0` are intact. Android netd / VPN / network transitions can silently
+# flush custom `ip -6 rule` entries while `awdld` stays alive, leaving multicast
+# receive working while every TCP/UDP unicast probe (`PortProbe` / `/Discover`)
+# fails immediately with ENETUNREACH.
+ensure_tun_route() {
+    _tun=$(tun_dev) || return 0
+    _uid=$(app_uid)
+    [ -n "$_tun" ] && [ -n "$_uid" ] || return 0
+    ip -6 route replace fe80::/64 dev "$_tun" table 1087 2>/dev/null || true
+    if ! ip -6 rule show 2>/dev/null | grep -q "uidrange ${_uid}-${_uid} lookup 1087"; then
+        ip -6 rule add to fe80::/64 uidrange "${_uid}-${_uid}" lookup 1087 pref 100 2>/dev/null \
+            && say "ROUTE_REPAIRED tun=$_tun uid=$_uid table=1087" || true
+    fi
+}
+
 cmd_wake() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     mkdir -p "$STATE"
@@ -2396,6 +2413,7 @@ cmd_wake() {
     fi
     if [ ! -e "$STATE/stack-sleeping" ] && [ -e "$PCI/$AWDL_IF" ] && \
        ctl_daemon >/dev/null 2>&1 && tun_dev >/dev/null 2>&1; then
+        ensure_tun_route
         say 'WAKE_ALREADY_UP'
         return 0
     fi
@@ -2410,6 +2428,7 @@ cmd_wake() {
     DAEMON_PID=
     DAEMON_TUN=absent
     start_daemon "$BOOT_NAME" || { say 'WAKE_FAILED start_daemon'; return 1; }
+    ensure_tun_route
     boot_receipt 0
     if listening; then
         start_guard || true

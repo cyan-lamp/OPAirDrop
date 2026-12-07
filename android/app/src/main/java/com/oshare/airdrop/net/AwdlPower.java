@@ -76,6 +76,7 @@ public final class AwdlPower {
     private static volatile boolean sleeping;
     private static volatile boolean sleepRunning;
     private static volatile boolean waking;
+    private static volatile long lastRepairAt;
     private static volatile Runnable pendingSleep;
 
     private AwdlPower() {}
@@ -184,6 +185,39 @@ public final class AwdlPower {
         if (app != null) {
             evaluate(app);
         }
+    }
+
+    /**
+     * 当发送页在 {@code awdltun0} 上遇到 {@code ENETUNREACH}（典型原因：Android {@code netd}
+     * 刷新策略路由把 {@code pref 100 -> table 1087} 冲掉）时触发一次幂等修复。10 秒防抖。
+     */
+    public static void repairLink(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        if (waking || sleepRunning || DriverSetup.busy() || !driverReadyThisBoot(app)) {
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastRepairAt < 10_000L) {
+            return;
+        }
+        lastRepairAt = now;
+        WORKER.execute(() -> {
+            if (DriverSetup.busy() || !needAwake(app)) {
+                return;
+            }
+            Log.i(TAG, "power| repairing AWDL IPv6 policy route via wake...");
+            DriverSetup.Result result = DriverSetup.wake(app);
+            if (result.code() == 0) {
+                Log.i(TAG, "power| AWDL route repair completed");
+                Peers.nudgeAwake();
+            } else {
+                Log.w(TAG, "power| route repair failed rc=" + result.code() + " "
+                        + result.problem() + tailOutput(result));
+            }
+        });
     }
 
     /** 按最新状态重新裁决 AWDL 链路应醒还是应睡。幂等、线程安全。 */
@@ -319,6 +353,7 @@ public final class AwdlPower {
             if (ReceiveService.running()) {
                 Listener.of(app).rebindAnnouncing();
             }
+            Peers.nudgeAwake();
             StackKeeper.nudge();
             ReceiveService.refresh(app);
             AirdropTile.refresh(app);

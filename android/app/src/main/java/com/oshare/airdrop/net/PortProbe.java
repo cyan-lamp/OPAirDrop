@@ -34,7 +34,7 @@ public final class PortProbe {
      * {@link #knock} 用满 {@link PortProbe#KNOCK_TIMEOUT_MS} 再量一次——所以短超时换来的误判，代价
      * 只是一次多余的敲门，不会是误删。
      */
-    public static final int WATCH_TIMEOUT_MS = 400;
+    public static final int WATCH_TIMEOUT_MS = 350;
 
     /**
      * 探一次它的服务端口。

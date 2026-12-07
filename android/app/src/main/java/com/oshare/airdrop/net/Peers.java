@@ -135,7 +135,10 @@ public final class Peers {
      * {@code 35.774} 就开了，守望 {@code 37.808} 才看见它——2.03 秒，比一个周期还长，漂掉的那
      * 一截就藏在这里。
      */
-    private static final long WATCH_EVERY_MS = 1_000;
+    private static final long WATCH_EVERY_MS = 400;
+    private static final long WATCH_ASK_EVERY_MS = 1_000;
+    private static final int RECALL_TIMEOUT_MS = 600;
+    private static final long RECALL_COOLDOWN_MS = 1_500;
 
     /**
      * 一台被敲门证死之后，这个地址的那个「死」字保留多久。
@@ -738,6 +741,8 @@ private Thread thread;
      * 「对端走了多久算走」（那是 {@link #expire} 的事），只负责「我是不是还在听」。
      */
     private static final long REBIND_CHECK_MS = 1_000;
+    /** 尚未绑上 awdltun0（例如刚打开发送面板、AWDL 正在唤醒）时，按 200 ms 快速探测网卡就绪。 */
+    private static final long REBIND_WAIT_AWDL_MS = 200;
 
     /** 连续几次发不出去就认定这块 socket 已经不属于这条链路。 */
     private static final int REBIND_FAILS = 3;
@@ -829,6 +834,16 @@ private Thread thread;
     }
 
     private static volatile Peers activeInstance;
+    private volatile boolean wakeNudged;
+    private volatile long lastRecallAt;
+
+    /** AWDL 唤醒或策略路由修复完成后调用：立即让正在运行的发送页重绑 awdltun0、发查询并复核旧名单。 */
+    public static void nudgeAwake() {
+        Peers current = activeInstance;
+        if (current != null && current.running) {
+            current.wakeNudged = true;
+        }
+    }
 
     private static final class ExternalPacket {
         final byte[] data;
@@ -976,9 +991,8 @@ private Thread thread;
             // 一台身边什么都没有的手机，在日志里和「根本没开始问」长得一模一样。
             feed.publish(snapshot(), null);
             startedAt = System.currentTimeMillis();
-            // 冷启动先按上一次的名单敲一遍门：mDNS 得等对方开口，敲门不用。见 {@link #recall}。
-            // 交给敲门线程，浏览线程的查询节奏一秒都不能被它拖慢。
-            submit(knocker, this::recall);
+            // 冷启动先按上一次的名单并行敲一遍门：不阻塞 knocker，mDNS 得等对方开口，敲门不用。
+            launchRecall();
             // 守望和询问同时起步：mDNS 那两个沿看不见的部分全靠它，见 {@link #watch}。
             submit(watchdog, this::watch);
             // 一次浏览一套账。这两个是字段而不是局部变量，因为它们要跨 socket 活下来；但跨
@@ -1025,9 +1039,19 @@ private Thread thread;
                 // 还在不在原来那块网卡上。AirDrop 一开一关就把 awdltun0 换了一个，而 socket
                 // 不会自己跟过去——它只是安静地不再收发。检查放在过期检查之后：先按「没有新
                 // 记录」把该走的走掉，再换网卡重新问，两步互不遮挡。
-                if (now >= nextRebind) {
-                    nextRebind = now + REBIND_CHECK_MS;
-                    rebind();
+                boolean nudged = wakeNudged;
+                if (nudged) {
+                    wakeNudged = false;
+                }
+                if (nudged || now >= nextRebind) {
+                    boolean onAwdl = MdnsLink.AWDL_TUN.equals(channel.bound());
+                    nextRebind = now + (onAwdl ? REBIND_CHECK_MS : REBIND_WAIT_AWDL_MS);
+                    if (rebind() || nudged) {
+                        nextAsk = 0;
+                        if (MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                            launchRecall();
+                        }
+                    }
                 }
                 // 「在发、但听不见」——和「没人应答」是两件事，必须分开。
                 //
@@ -1139,7 +1163,7 @@ private Thread thread;
      * <p>搬完不清空表：对端的地址是它自己的，换条链路也还成立；真正过期的会由 {@link #expire}
      * 按沉默时长走掉。清空反而会让列表闪一下再回来。
      */
-    private void rebind() {
+    private boolean rebind() {
         // 分两档，因为「该搬去哪」和「该不该等」是同一个问题的两面。
         //
         // 2026-11-18 21:57 实测的现场：杀掉 awdld，awdltun0 没了。那时按「换一块能用的」
@@ -1155,13 +1179,13 @@ private Thread thread;
             // 不是 socket 哑了，是整条链路不在。sendFails 一起归零：留着它只会在链路回来时
             // 白白多触发一次重开。
             sendFails = 0;
-            return;
+            return false;
         }
         int index = nic == null ? 0 : nic.getIndex();
         boolean moved = index != channel.nicIndex();
         boolean deaf = sendFails >= REBIND_FAILS;
         if (!moved && !deaf) {
-            return;
+            return false;
         }
         trace("rebinding: " + (moved
                 ? "link moved to " + (nic == null ? "default" : nic.getName())
@@ -1169,6 +1193,18 @@ private Thread thread;
                 : sendFails + " sends in a row went nowhere"));
         sendFails = 0;
         reopen();
+        int freshIndex = channel.nicIndex();
+        if (freshIndex != 0) {
+            synchronized (peers) {
+                for (Peer peer : peers.values()) {
+                    peer.scope = freshIndex;
+                }
+                for (Grave grave : buried.values()) {
+                    grave.peer.scope = freshIndex;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -1366,16 +1402,11 @@ private Thread thread;
                 }
                 long gap = peer.heardFrom == 0 ? 0 : now - peer.heardFrom;
                 peer.heardFrom = now;
-                // 它又说话了。敲门那边记的账一笔作废——一台被判成走了、其实还在的设备，
-                // 这一句就是它的回归票。敲门给的是「提前知道」，不是「不许反悔」。
-                //
-                // 可疑对端是唯一的例外：它正在被怀疑的原因恰恰是「话说得挺好听、端口却没了」。
-                // 这时候再拿它的话给自己平反，等于让缓存应答直接推翻内核给的 RST，18:16 那
-                // 四趟回魂就是这么发生的。它的账只能由 {@link #knock} 结。
-                if (!peer.unproven) {
-                    peer.knocks = 0;
-                    peer.gone = false;
-                }
+                // 2026-12-07：不再在 heard() 里清零 peer.knocks / peer.gone。
+                // iPhone 关闭 AirDrop 后，同一 fe80:: 地址仍会发 AirPlay/CompanionLink/分享页查询
+                // 与 1–2 秒 mDNS 缓存应答；若任意来包就抹掉 knocks/gone，会把已关闭的 iPhone 重新
+                // 顶回面板（幽灵回弹）或把 3 次敲门计数清零拖慢离场。端口恢复只认真实 TCP 8770 接通
+                // （knock / watch / revive / probeName）。
                 // 太短：同一次说话被拆成了几个包。太长：它中间真的安静过，那不叫节奏。
                 if (gap < QUIET_MIN_MS || gap > RHYTHM_CEIL_MS) {
                     continue;
@@ -1406,6 +1437,7 @@ private Thread thread;
         boolean changed = false;
         // 这一轮有没有新的一台进列表——有就重写一次磁盘名单，见 {@link #remember}。
         boolean entering = false;
+        long batchNow = System.currentTimeMillis();
         synchronized (peers) {
             String[] rows = lines.split("\n");
             for (String row : rows) {
@@ -1423,20 +1455,32 @@ private Thread thread;
                 }
                 switch (field[0]) {
                     case "gone" -> {
-                        // TTL=0：对方主动说它走了（iOS 关 AirDrop 就会发）。立即移除，不必等
-                        // 过期计时——这正是用户看到「关了还挂着好几秒」的那段空白。
+                        // TTL=0：对方主动说它走了（iOS 关 AirDrop 发 PTR/SRV TTL=0 goodbye）。
+                        // 立即移除并立墓碑：既秒级清屏，又挡住 200 ms 内滞留的缓存应答误复活；
+                        // 若对端马上重新开启 AirDrop，watch/knock 会在 ~15 ms 内验通 8770 秒级复活。
                         String instance = field[1].endsWith(SUFFIX)
                                 ? field[1].substring(0, field[1].length() - SUFFIX.length())
                                 : field[1];
-                        boolean removed = peers.remove(instance) != null;
-                        // 有些实现把 goodbye 挂在主机名上（A/AAAA 的 TTL=0），不是实例名。
-                        // 那种记录带 service suffix 时上面已覆盖；这里再按主机名兜一次。
-                        if (peers.values().removeIf(peer -> field[1].equals(peer.host))) {
-                            removed = true;
+                        List<Peer> victims = new ArrayList<>();
+                        Peer direct = peers.remove(instance);
+                        if (direct != null) {
+                            victims.add(direct);
                         }
-                        if (removed) {
-                            // 这一行是「快」的来源：有 goodbye 就不必等计时器，消失是即时的。
-                            // 真机上要确认它到底会不会来——不来，才只能退回阈值。
+                        java.util.Iterator<Peer> it = peers.values().iterator();
+                        while (it.hasNext()) {
+                            Peer candidate = it.next();
+                            if (field[1].equals(candidate.host)) {
+                                victims.add(candidate);
+                                it.remove();
+                            }
+                        }
+                        if (!victims.isEmpty()) {
+                            long byeAt = System.currentTimeMillis();
+                            for (Peer victim : victims) {
+                                if (victim.connectable()) {
+                                    buried.put(Addresses.bare(victim.address), new Grave(victim, byeAt));
+                                }
+                            }
                             trace("goodbye " + field[1] + " — removed now, without waiting for the timer");
                             changed = true;
                         }
@@ -1534,6 +1578,11 @@ private Thread thread;
                                 + ((now - dead.when) / 1000) + " s ago — knocking before showing it");
                     }
                 }
+                // 已标记 gone 的旧表项若本轮又收到了新鲜 AirDrop 记录（例如关后再开），
+                // 不等 watch() 周期，立刻敲门验证 8770：通则 ~15 ms 秒回屏，不通则零闪烁。
+                if (peer.gone && peer.connectable() && peer.seenAt >= batchNow) {
+                    knockNow(peer, now);
+                }
                 if (peer.connectable() && !peer.reported && !peer.unproven) {
                     peer.reported = true;
                     peer.readyAt = now;
@@ -1598,6 +1647,10 @@ private Thread thread;
                 peer.scope = other.scope;
                 if (peer.fingerprint.isEmpty()) {
                     peer.fingerprint = other.fingerprint;
+                }
+                if (other.gone) {
+                    peer.unproven = true;
+                    peer.reported = false;
                 }
                 trace("inherited " + peer.address + " for " + peer.name + " from " + other.name
                         + " — same host, so it is the same device under a new instance name");
@@ -1897,11 +1950,13 @@ private Thread thread;
      * 出结果，等它毫无收益。
      */
     private void knockNow(Peer peer, long now) {
-        if (transferring || !LivenessState.knockOverdue(peer, now)) {
-            return;
+        synchronized (peers) {
+            if (transferring || !LivenessState.knockOverdue(peer, now)) {
+                return;
+            }
+            peer.knockedAt = now;
+            peer.knocking = true;
         }
-        peer.knockedAt = now;
-        peer.knocking = true;
         submit(knocker, () -> knock(peer));
     }
 
@@ -1930,18 +1985,23 @@ private Thread thread;
         long took = System.currentTimeMillis() - before;
         boolean firstMiss = false;
         boolean markedGone = false;
+        boolean revived = false;
+        boolean needRouteRepair = false;
         synchronized (peers) {
             peer.knocking = false;
             if (why == null) {
-                // 敲通了：这条地址的墓碑当场撤销。可疑对端连自己的名字都还没重新报过，也要
-                // 立刻回到列表里——它一直就在，只是刚才那一趟记录是缓存。
+                // 敲通了：这条地址的墓碑当场撤销。可疑对端或已隐藏(gone)对端连上 8770 后必须
+                // 立刻 feed.publish() 刷新 UI，不再干等下一包 mDNS 改动。
                 boolean doubt = peer.unproven;
+                revived = doubt || peer.gone;
                 peer.unproven = false;
                 if (!peer.address.isEmpty()) {
                     buried.remove(Addresses.bare(peer.address));
                 }
+                long now = System.currentTimeMillis();
                 if (doubt) {
-                    peer.reported = false;
+                    peer.reported = true;
+                    peer.readyAt = now;
                     trace("knock: " + peer.name + " answered at port " + peer.port + " in " + took
                             + " ms — that was only cached records, it is really here");
                 }
@@ -1949,54 +2009,59 @@ private Thread thread;
                     trace("knock: " + peer.name + " answered at port " + peer.port + " in " + took
                             + " ms after " + peer.knocks + " misses — still here, just quiet");
                 }
+                if (peer.readyAt == 0) {
+                    peer.readyAt = now;
+                }
                 peer.knocks = 0;
                 peer.gone = false;
-                peer.heardFrom = System.currentTimeMillis();
+                peer.heardFrom = now;
+                peer.seenAt = now;
                 // 端口答过也算「还在」的硬证据，见 {@link Peer#portAt}。
-                peer.portAt = peer.heardFrom;
-                return;
-            }
-            // 第三种失败不能算它的账：`Network is unreachable` / `No route to host` 说的是
-            // **我们这侧**没有把包送出去的路（曾经实测过 awdltun0 上一条 IPv6 路由都没有，
-            // 于是 `ip -6 route get` 把 fe80:: 送到 rmnet_data3 去了）。拿这种失败去删设备，
-            // 就是把自己的路由故障记在对面头上。这类一律不投票，退回到 20 秒的天花板。
-            if (PortProbe.ourFault(why)) {
-                // 可疑对端遇到这种失败就放行：我们连包都发不出去，等于没有证据。宁可暂时多显示
-                // 一台已经走了的设备，也不能因为自家路由问题把一台在旁边的手机藏起来。
+                peer.portAt = now;
+            } else if (PortProbe.ourFault(why)) {
+                // 第三种失败不能算它的账：`Network is unreachable` / `No route to host` 说明本机
+                // 路由表（如 table 1087 / pref 100）被系统冲掉，触发一次异步自愈修复。
                 boolean doubt = peer.unproven;
                 if (doubt) {
                     peer.unproven = false;
                     if (!peer.address.isEmpty()) {
                         buried.remove(Addresses.bare(peer.address));
                     }
+                    revived = true;
+                }
+                if (MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                    needRouteRepair = true;
                 }
                 trace("knock: " + peer.name + " at port " + peer.port + " did not even leave"
                         + " — " + why + " after " + took + " ms; that is our routing, not"
                         + " their answer, so it does not count as a miss"
                         + (doubt ? " (showing it anyway)" : ""));
-                return;
-            }
-            peer.knocks++;
-            // 耗时和异常名一起打：用满超时 = 路上静默丢弃；几十毫秒就 Connection refused =
-            // 对面明确回了个 RST。后者比前者硬，但两者都说明那个端口后面没人接。
-            trace("knock: " + peer.name + " no answer at port " + peer.port + " in " + took
-                    + " ms (" + why + ") — miss " + peer.knocks + " of " + KNOCK_FAILS);
-            if (peer.knocks == 1 && !peer.unproven && why.contains("ECONNREFUSED")) {
-                firstMiss = true;
-            }
-            if (peer.knocks >= KNOCK_FAILS) {
-                if (!peer.gone) {
-                    markedGone = true;
+            } else {
+                peer.knocks++;
+                // 耗时和异常名一起打：用满超时 = 路上静默丢弃；几十毫秒就 Connection refused =
+                // 对面明确回了个 RST。后者比前者硬，但两者都说明那个端口后面没人接。
+                trace("knock: " + peer.name + " no answer at port " + peer.port + " in " + took
+                        + " ms (" + why + ") — miss " + peer.knocks + " of " + KNOCK_FAILS);
+                if (peer.knocks == 1 && !peer.unproven && PortProbe.refused(why)) {
+                    firstMiss = true;
                 }
-                peer.gone = true;
-                trace("knock: " + peer.name + " did not answer at port " + peer.port + " "
-                        + peer.knocks + " times in a row — marking it gone");
+                if (peer.knocks >= KNOCK_FAILS) {
+                    if (!peer.gone) {
+                        markedGone = true;
+                    }
+                    peer.gone = true;
+                    trace("knock: " + peer.name + " did not answer at port " + peer.port + " "
+                            + peer.knocks + " times in a row — marking it gone");
+                }
             }
+        }
+        if (needRouteRepair) {
+            AwdlPower.repairLink(context);
         }
         if (firstMiss) {
             watcher.onPortRefused();
         }
-        if (markedGone) {
+        if (revived || markedGone) {
             feed.publish(snapshot(), null);
         }
     }
@@ -2040,8 +2105,21 @@ private Thread thread;
      * <p>跑在敲门线程上，不占浏览线程：单个用满超时是 {@link #KNOCK_TIMEOUT_MS}，而浏览线程
      * 每 300–1000 毫秒要发一次查询，被它卡住就把「等 mDNS」这件事本身也拖慢了。
      */
-    private void recall() {
-        for (String[] field : PeerMemory.load(context)) {
+    /**
+     * 并行且不阻塞 {@link #knocker} 的冷启动名单复核：最多 6 条历史记录同时用短超时（600 ms）
+     * 试连，连上即刻上屏；未绑上 {@code awdltun0} 时跳过 {@code fe80::} 避免在 {@code wlan0}
+     * 上白耗超时。
+     */
+    private void launchRecall() {
+        long now = System.currentTimeMillis();
+        if (now - lastRecallAt < RECALL_COOLDOWN_MS) {
+            return;
+        }
+        lastRecallAt = now;
+        final boolean onAwdl = MdnsLink.AWDL_TUN.equals(channel.bound());
+        final int nicIndex = channel.nicIndex();
+        List<String[]> entries = PeerMemory.load(context);
+        for (String[] field : entries) {
             String name = field[0];
             String address = field[1];
             int port = PeerMemory.parsePort(field[2]);
@@ -2049,60 +2127,66 @@ private Thread thread;
                     || own.contains(Addresses.bare(address))) {
                 continue;
             }
-            Peer probe = new Peer(name);
-            probe.address = address;
-            probe.port = port;
-            probe.scope = channel.nicIndex();
-            // 先解邻居，再敲门。这条路径上的等待最贵：`reachable` 的每一次 connect 都可能
-            // 撞上一整个 NS 重传周期，而 `KNOCK_TIMEOUT_MS` 只有 2.5 秒——冷启动时对端还没
-            // 出现在 mDNS 里，这一下既是首次建连，也常常是唯一一次机会。
-            //
-            // 这里直接调 `sendWarm` 而不是 `warm`：已经在 knocker 上了，再往 knocker 上排
-            // 一个任务只会排在本次 recall 之后，等于没做。也正因为绕过了 `warm`，那张限流表
-            // 不用碰（它只在浏览线程里读写）；冷启动最多六个旧对端，十八个包，不需要限流。
-            sendWarm(probe);
-            long before = System.currentTimeMillis();
-            String why = PortProbe.probe(probe);
-            long took = System.currentTimeMillis() - before;
-            synchronized (peers) {
-                if (why != null) {
-                    trace("recall: " + name + "@" + address + ":" + port + " did not answer in "
-                            + took + " ms (" + why + ") — leaving it to mDNS");
-                    continue;
-                }
-                Peer peer = peers.get(name);
-                if (peer == null) {
-                    peer = new Peer(name);
-                    peer.scope = channel.nicIndex();
-                    peers.put(name, peer);
-                }
-                // 地址和端口照旧以记录为准：这条旧名单只是在记录到之前顶一会儿。
-                if (peer.address.isEmpty()) {
-                    peer.address = address;
-                }
-                if (peer.port <= 0) {
-                    peer.port = port;
-                }
-                long now = System.currentTimeMillis();
-                peer.unproven = false;
-                peer.gone = false;
-                peer.knocks = 0;
-                peer.reported = true;
-                peer.readyAt = now;
-                peer.seenAt = now;
-                peer.heardFrom = now;
-                // 这条记录本身就是一次 TCP 接通，见 {@link Peer#portAt}。
-                peer.portAt = now;
-                trace("recall: " + name + "@" + address + ":" + port + " answered in " + took
-                        + " ms — showing it after " + (now - startedAt)
-                        + " ms of browsing, before mDNS says anything");
+            if (!onAwdl && address.toLowerCase(java.util.Locale.ROOT).startsWith("fe80:")) {
+                continue;
             }
-            // 每探通一台就投一次快照。原来等全部探完才 publish：六台旧对端时，第一台要等到
-            // 最后一台探完才上屏（每台最长 2.5 秒，最坏约 15 秒）——那是「打开面板半天不出
-            // 设备」里最长的一段（Plan.md §6.10-4）。探不通的那几台在锁内 continue 掉了，
-            // 不会走到这里。
-            feed.publish(snapshot(), null);
+            Thread worker = new Thread(() -> recallOne(name, address, port, nicIndex, onAwdl),
+                    "opairdrop-recall-" + name);
+            worker.setDaemon(true);
+            worker.start();
         }
+    }
+
+    private void recallOne(String name, String address, int port, int nicIndex, boolean onAwdl) {
+        if (!running) {
+            return;
+        }
+        Peer probe = new Peer(name);
+        probe.address = address;
+        probe.port = port;
+        probe.scope = nicIndex;
+        sendWarm(probe);
+        long before = System.currentTimeMillis();
+        String why = PortProbe.probe(probe, RECALL_TIMEOUT_MS);
+        long took = System.currentTimeMillis() - before;
+        if (!running) {
+            return;
+        }
+        if (why != null) {
+            if (onAwdl && PortProbe.ourFault(why)) {
+                AwdlPower.repairLink(context);
+            }
+            trace("recall: " + name + "@" + address + ":" + port + " did not answer in "
+                    + took + " ms (" + why + ") — leaving it to mDNS");
+            return;
+        }
+        synchronized (peers) {
+            Peer peer = peers.get(name);
+            if (peer == null) {
+                peer = new Peer(name);
+                peer.scope = channel.nicIndex();
+                peers.put(name, peer);
+            }
+            if (peer.address.isEmpty()) {
+                peer.address = address;
+            }
+            if (peer.port <= 0) {
+                peer.port = port;
+            }
+            long now = System.currentTimeMillis();
+            peer.unproven = false;
+            peer.gone = false;
+            peer.knocks = 0;
+            peer.reported = true;
+            peer.readyAt = now;
+            peer.seenAt = now;
+            peer.heardFrom = now;
+            peer.portAt = now;
+            trace("recall: " + name + "@" + address + ":" + port + " answered in " + took
+                    + " ms — showing it after " + (now - startedAt)
+                    + " ms of browsing, before mDNS says anything");
+        }
+        feed.publish(snapshot(), null);
     }
 
     /**
@@ -2145,10 +2229,10 @@ private Thread thread;
      */
     private void watch() {
         long next = System.currentTimeMillis();
+        long lastAskAt = 0;
         while (running) {
             // 睡到「下一拍」，不是「睡一拍」：探测本身是阻塞的，固定 sleep 会把真实周期拉成
-            // 1 秒 + 探测耗时，相位一路往后漂——19:28 端口开了 2.03 秒才被发现，漂掉的一截
-            // 就在这儿。
+            // 节拍 + 探测耗时，相位一路往后漂。
             next += WATCH_EVERY_MS;
             long wait = next - System.currentTimeMillis();
             if (wait > 0) {
@@ -2158,13 +2242,19 @@ private Thread thread;
                     return;
                 }
             } else {
-                // 上一拍超支了。节拍对齐到现在，不补课：攒下的那几拍量的都是过去，补它没用。
                 next = System.currentTimeMillis();
             }
             if (!running) {
                 return;
             }
+            if (transferring) {
+                continue;
+            }
             long now = System.currentTimeMillis();
+            boolean shouldAsk = now - lastAskAt >= WATCH_ASK_EVERY_MS;
+            if (shouldAsk) {
+                lastAskAt = now;
+            }
             // 先把墓碑抄一份出来：下面每一次探测都是阻塞的，绝不能攥着 peers 那把锁跑。
             List<String> addresses = new ArrayList<>();
             List<Grave> graves = new ArrayList<>();
@@ -2177,89 +2267,80 @@ private Thread thread;
             for (int i = 0; i < graves.size(); i++) {
                 Grave grave = graves.get(i);
                 String address = addresses.get(i);
-                // 上一拍已经量到了，便条还在等人来收：别再问一遍。
                 if (grave.answered) {
                     continue;
                 }
-                // scope 现取：AirDrop 一开一关就把 awdltun0 换成另一块网卡，碑里那份可能已经过期。
                 if (channel.nicIndex() != 0) {
                     grave.peer.scope = channel.nicIndex();
                 }
-                if (PortProbe.probe(grave.peer, PortProbe.WATCH_TIMEOUT_MS) != null) {
+                String graveWhy = PortProbe.probe(grave.peer, PortProbe.WATCH_TIMEOUT_MS);
+                if (graveWhy != null) {
+                    if (MdnsLink.AWDL_TUN.equals(channel.bound()) && PortProbe.ourFault(graveWhy)) {
+                        AwdlPower.repairLink(context);
+                    }
                     continue;
                 }
-                // 通着。只贴便条，不动表——理由在 {@link #Grave#answered}。
                 synchronized (peers) {
                     if (buried.get(address) == grave) {
                         grave.answered = true;
                     }
                 }
             }
-            // 别人全都不说话了，也不敲谁的门：那量的是我们自己的听筒，不是它们走没走。
-            // 这条和 {@link #expire} 里 LINK_DEAD_MS 的用法是同一个道理。
-            //
-            // 但**探测照跑**，只是失败不作数：TCP 接通是「它还在」的正面证据，与 mDNS 听不听得见
-            // 无关。2026-11-27 11:49 的现场正是这样——iPhone 的 mDNS 一声不吭（我们判 deaf），
-            // 8770 却一直答；旧代码在 deaf 时整个跳过探测，于是 {@link Peer#portAt} 不再更新，
-            // 沉默照涨，20 秒后那台明明连得上的设备还是被删了。
             boolean deaf = LivenessState.deaf(lastForeign, now);
-            // 探的是**整张表**，不是上屏的那份：不上屏只是「它的服务这一刻没证据」，
-            // 表项还要继续每秒探一次——AirDrop 一开、8770 接通，它就该立刻回到屏幕上。
             List<Peer> watching;
             synchronized (peers) {
                 watching = new ArrayList<>(peers.values());
             }
             for (Peer peer : watching) {
-                if (peer.connectable()) {
-                    // **主动问一声**：这就是用户要的「主动探测在不在」，比 ping 更贴题——
-                    // 问的是「你的隔空投送服务还在不在」。AirDrop 开着时它对单播查询（QU）
-                    // 会立刻答，{@code seenAt} 因此每秒续命，设备不会再因为应答器休眠 6–8 秒
-                    // 而「一段时间后消失」；关掉 AirDrop 之后它不再答，窗口一到就下线。
-                    //
-                    // 代价是每台设备每秒一个 mDNS 包——和它自己每秒一次的宣告同一个量级。
+                if (shouldAsk && peer.connectable()) {
                     ask(peer);
                 }
                 if (!peer.connectable() || peer.unproven || peer.knocking) {
                     continue;
                 }
-                if (now - peer.knockedAt < LivenessState.KNOCK_EVERY_MS) {
+                if (!peer.gone && now - peer.knockedAt < LivenessState.KNOCK_EVERY_MS) {
                     continue;
                 }
-                // 守望用短超时（{@link #WATCH_TIMEOUT_MS}）：它只负责「该问了」，量得准不准由
-                // {@link #knock} 用满 {@link #KNOCK_TIMEOUT_MS} 再说。这里超时会转成一次敲门，
-                // 所以短超时的代价只是多问一次，不会是误删。
                 String why = PortProbe.probe(peer, PortProbe.WATCH_TIMEOUT_MS);
                 if (why == null) {
-                    // 通着。这是最硬的一条「还在」：记下来，别让「mDNS 沉默」把一台明明
-                    // 连得上的设备删掉（2026-11-27 11:49：iPhone 的 8770 一直答，mDNS 不吭声，
-                    // 20 秒后列表里那格自己没了）。
-                    peer.portAt = now;
-                    if (peer.knocks > 0 || peer.gone) {
-                        alive(peer);
+                    long okAt = System.currentTimeMillis();
+                    boolean wasGone;
+                    synchronized (peers) {
+                        wasGone = peer.gone;
+                        peer.portAt = okAt;
+                        peer.seenAt = okAt;
+                        peer.heardFrom = okAt;
+                        if (peer.knocks > 0 || peer.gone) {
+                            peer.knocks = 0;
+                            peer.gone = false;
+                        }
+                    }
+                    if (wasGone) {
+                        trace("watch: " + peer.name + " port " + peer.port + " reopened — showing immediately");
+                        feed.publish(snapshot(), null);
+                        ask(peer);
                     }
                     continue;
                 }
                 if (PortProbe.ourFault(why)) {
-                    // 我们没把包送出去。这种失败不能记在它头上，见 {@link #knock}。
+                    if (MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                        AwdlPower.repairLink(context);
+                    }
                     continue;
                 }
                 if (PortProbe.refused(why)) {
-                    // 收到 RST：设备在链路上活着，但 8770 没开——**不能**据此认为它的隔空投送
-                    // 还开着（用户关掉 AirDrop 之后它照样回 RST）。所以这里只记 linkAt，
-                    // 不续 portAt、不上屏。真离场仍由 mDNS 沉默判定。
-                    peer.linkAt = now;
+                    peer.linkAt = System.currentTimeMillis();
+                    // 收到 RST 时若对端当前仍显示在屏上（!peer.gone），立即交由 knockNow() 走
+                    // miss 1 -> BLE reknock -> miss 2/3 快速离场，而不是白白丢弃这次拒连信号。
+                    if (!peer.gone && !peer.knocking) {
+                        knockNow(peer, System.currentTimeMillis());
+                    }
                     continue;
                 }
                 if (peer.gone) {
-                    // 端口已经给过答案（连着 {@link #KNOCK_FAILS} 次不通），再敲只是往日志里刷
-                    // 「miss 3 of 2」「miss 4 of 2」——2026-11-27 01:33 的真机现场就是这么刷的。
-                    // 判死那笔账记在 {@link #expire} 里，删不删由 mDNS 沉默定；
-                    // 这里只保留每秒一次的短探测，端口一开就 {@link #alive} 把它翻回来。
                     continue;
                 }
                 if (deaf) {
-                    // 我们听不见任何人：探测失败可能只是这条链路此刻不通，不能记在它头上。
-                    // 成功那一支已经在上面的 `why == null` 里记过账了。
                     continue;
                 }
                 knockNow(peer, System.currentTimeMillis());
@@ -2342,10 +2423,10 @@ private Thread thread;
             back.knocking = false;
             back.reported = true;
             back.readyAt = now;
-            // 两个时刻都得是现在：seenAt 是「记录到了」，不推的话下一轮 expire 就按沉默
-            // 把它删了；heardFrom 是「它还在」的证据，而这条证据是我们刚刚量到的。
+            // 三个时刻都得是现在：seenAt / heardFrom / portAt 全部同步刷新。
             back.seenAt = now;
             back.heardFrom = now;
+            back.portAt = now;
             dirty = true;
         }
         trace("revived " + back.name + "@" + address + ":" + back.port + " — its port answered "

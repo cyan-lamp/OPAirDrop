@@ -178,7 +178,7 @@ public final class LivenessState {
      * 1.2 秒等待 + 两次敲门（实测一次 20 毫秒、一次 164 毫秒）= 两秒出头就能删掉一台关了
      * AirDrop 的 iPhone，而它在 {@link #CONNECTABLE_MS} 那条路上要 20 秒。
      */
-    public static final long KNOCK_EVERY_MS = 400;
+    public static final long KNOCK_EVERY_MS = 350;
     // 2026-11-30 02:36 实测：1.2 秒这一档在真机上是 **4 秒**才从列表消失，而不是注释里写的
     // 「两秒出头」。原因不是敲门慢，是 `lastHeard` 一直被 iPhone 的**缓存 mDNS 应答**续命
     // （`heard_ms=1470` 时第二下才落下）：关掉 AirDrop 之后那几秒，记录照答、端口已死，

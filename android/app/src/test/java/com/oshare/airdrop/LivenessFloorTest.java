@@ -164,13 +164,13 @@ public class LivenessFloorTest {
         bare.readyAt = 0;
         assertFalse(SendActivity.listed(bare, null, now));
 
-        // 有型号：先等名字窗口（1.5 秒），过了就按型号上屏（「iPhone」说得对）。
+        // 有型号：先等名字窗口（NAME_HOLD_MS），过了就按型号上屏（「iPhone」说得对）。
         Peers.Peer typed = peer("iiii", "fe80::4");
         typed.seenAt = now;
         typed.model = "iPhone17,1";
         typed.readyAt = now;
         assertFalse("窗口内还可能有真名，先等一下", SendActivity.listed(typed, null, now));
-        assertFalse(SendActivity.listed(typed, null, now + 1_499));
-        assertTrue(SendActivity.listed(typed, null, now + 1_500));
+        assertFalse(SendActivity.listed(typed, null, now + SendActivity.NAME_HOLD_MS - 1));
+        assertTrue(SendActivity.listed(typed, null, now + SendActivity.NAME_HOLD_MS));
     }
 }
