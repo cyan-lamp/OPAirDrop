@@ -216,10 +216,10 @@ public final class GlassDialog {
         blur.setCaptureRoot(captureRoot);
         blur.setFill(S.bg);
         blur.setLiquidGlass(true);
-        blur.setBlurRadius(RealtimeBlurView.RADIUS_36PX);
+        blur.setBlurRadius(RealtimeBlurView.RADIUS_80PX);
         blur.setSheen(S.light ? 0x1FFFFFFF : 0x26FFFFFF);
         blur.setGlassLift(S.light ? 8 : 0);
-        blur.setOpacity(240);
+        blur.setOpacity(255);
         blur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         blur.setCornerRadius(radiusPx);
         pinRoundOutline(blur, radiusPx);
