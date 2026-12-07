@@ -92,8 +92,8 @@ public final class AboutActivity extends Activity {
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int diameter = measureTopCapsuleHeight();
-        LinearLayout header = buildHeader(scroll, diameter);
+        int diameter = measureTopCapsuleHeight(chrome, S);
+        LinearLayout header = buildGlassHeader(this, chrome, lightMode, scroll, "关于", diameter);
         FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);
@@ -117,7 +117,7 @@ public final class AboutActivity extends Activity {
     }
 
     /** 精确测量主界面标题胶囊高度，作为圆形返回按钮的直径，确保两页位置与尺寸严格一致。 */
-    private int measureTopCapsuleHeight() {
+    static int measureTopCapsuleHeight(Chrome chrome, Scheme S) {
         TextView sample = chrome.text("OPAirDrop", 20, true, S.text);
         sample.setPadding(chrome.dp(11), chrome.dp(4), chrome.dp(11), chrome.dp(4));
         int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
@@ -126,14 +126,16 @@ public final class AboutActivity extends Activity {
     }
 
     /**
-     * 顶部栏：左侧圆形毛玻璃返回按钮（位置与直径严格对齐主界面标题胶囊，采用同款模糊与轮廓效果），
-     * 右侧紧跟「关于」标题。
+     * 顶部栏：左侧圆形毛玻璃返回按钮（位置与直径严格对齐主界面标题胶囊，采用同款模糊与轮廓效果，
+     * 并对模糊视图本身强制做圆形硬件轮廓裁剪，彻底消除方角溢出），右侧紧跟页面标题。
      */
-    private LinearLayout buildHeader(View captureRoot, int diameter) {
+    static LinearLayout buildGlassHeader(Activity host, Chrome chrome, boolean lightMode,
+                                         View captureRoot, String titleText, int diameter) {
+        Scheme S = chrome.scheme();
         LinearLayout row = chrome.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        FrameLayout backBtn = new FrameLayout(this);
+        FrameLayout backBtn = new FrameLayout(host);
         backBtn.setBackground(null);
         backBtn.setClipToOutline(false);
         backBtn.setOutlineProvider(new ViewOutlineProvider() {
@@ -144,7 +146,7 @@ public final class AboutActivity extends Activity {
         });
         backBtn.setElevation(chrome.dp(12));
 
-        RealtimeBlurView backBlur = new RealtimeBlurView(this);
+        RealtimeBlurView backBlur = new RealtimeBlurView(host);
         backBlur.setCaptureRoot(captureRoot);
         backBlur.setFill(S.bg);
         backBlur.setLiquidGlass(true);
@@ -158,18 +160,26 @@ public final class AboutActivity extends Activity {
                 lightMode ? 0xB3FFFFFF : 0x73FFFFFF,
                 lightMode ? 0x33FFFFFF : 0x1AFFFFFF);
         backBlur.setRimDual(true);
+        // 硬件圆形轮廓裁剪：防止 RenderEffect 模糊超出圆角边界露出方角
+        backBlur.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        backBlur.setClipToOutline(true);
         backBtn.addView(backBlur, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        BackArrowView arrow = new BackArrowView(this, S.text);
+        BackArrowView arrow = new BackArrowView(host, S.text);
         int arrowSize = Math.round(diameter * 0.50f);
         backBtn.addView(arrow, new FrameLayout.LayoutParams(arrowSize, arrowSize, Gravity.CENTER));
 
-        backBtn.setOnClickListener(view -> finish());
+        backBtn.setOnClickListener(view -> host.finish());
         chrome.pressable(backBtn);
         row.addView(backBtn, new LinearLayout.LayoutParams(diameter, diameter));
 
-        TextView title = chrome.text("关于", 20, true, S.text);
+        TextView title = chrome.text(titleText, 20, true, S.text);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         titleLp.leftMargin = chrome.dp(12);
@@ -234,40 +244,15 @@ public final class AboutActivity extends Activity {
         return card;
     }
 
-    /**
-     * 开源许可：两行，一行是项目自己的 GPL-2.0，一行是随包进来的 crate 清单。
-     *
-     * <p># 为什么是两行而不是一行
-     *
-     * <p>「许可」在这个包里其实有两份，而且不是同一个东西：{@code LICENSE} 是这个项目
-     * 自己声明的 GPL-2.0（用它的条件），{@code licenses.txt} 是 13 个 Rust crate 各自的
-     * MIT / Apache-2.0 / 0BSD / Zlib / Unicode-3.0（随包分发的义务）。合成一行「开源许可」
-     * 会让人以为点进去能看到全部，实际上只看到一半——而漏掉的那一半正好是别人要求你必须
-     * 附上的那部分。
-     *
-     * <p>圆角分开给：上面一行 {@code CORNERS_TOP}、下面一行 {@code CORNERS_BOTTOM}，
-     * 这样按下高亮只铺到自己那一行，不会有一块直角压在卡片圆角上。
-     */
+    /** 开源许可：单行入口，点开查看合并后的 GNU GPL-2.0 与第三方组件许可全文。 */
     private View licenseCard() {
         LinearLayout card = chrome.rowCard();
-
-        LinearLayout gpl = chrome.featureRow(
-                IconView.NO_ICON, "GNU 通用公共许可第二版",
-                "本项目自身的许可，全文 339 行", chevron());
-        chrome.addRow(card, gpl, chrome.rowHeight());
-        chrome.setRowAction(gpl, true, Scheme.CORNERS_TOP, () -> showDoc(
-                LicenseActivity.GPL, "GNU 通用公共许可第二版"));
-
-        // 两行都是 NO_ICON，文字从 18dp 起笔，所以用 textDivider（18dp）而不是
-        // insetDivider（74dp）——后者的 74 是给 44dp 图标砖让位的。见 Chrome.textDivider。
-        card.addView(chrome.divider(), chrome.textDivider());
-
-        LinearLayout crates = chrome.featureRow(
-                IconView.NO_ICON, "第三方组件许可",
-                "随包分发的 Rust crate 清单，由 cargo metadata 生成", chevron());
-        chrome.addRow(card, crates, chrome.rowHeight());
-        chrome.setRowAction(crates, true, Scheme.CORNERS_BOTTOM, () -> showDoc(
-                LicenseActivity.CRATES, "第三方组件许可"));
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON, "开源许可",
+                "GNU GPL-2.0 与第三方组件许可", chevron());
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
+                () -> startActivity(new Intent(this, LicenseActivity.class)));
         return card;
     }
 
@@ -413,13 +398,6 @@ public final class AboutActivity extends Activity {
                     .setPositiveButton("知道了", null)
                     .show();
         }
-    }
-
-    /** 打开许可子页。 */
-    private void showDoc(int doc, String label) {
-        startActivity(new Intent(this, LicenseActivity.class)
-                .putExtra(LicenseActivity.EXTRA_DOC, doc)
-                .putExtra(LicenseActivity.EXTRA_LABEL, label));
     }
 
     /** 只有 {@code versionName} 的版本号，给「检测更新」比较用。读不到就是空串。 */

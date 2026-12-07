@@ -1779,8 +1779,8 @@ cmd_guard() {
     quiet=
     revive_n=0
     while :; do
-        if [ -e "$STATE/stack-sleeping" ]; then
-            sleep 5
+        if [ -e "$STATE/stack-sleeping" ] || [ -e "$STATE/boot-running" ]; then
+            sleep 2
             continue
         fi
         now=$(date +%s)
@@ -1932,19 +1932,25 @@ cmd_boot() {
     start_guard || true
 
     rm -f "$STATE/stack-sleeping"
+    # 建链/换驱动期间置位 boot-running，防止后台 guard 在 wonder0 尚未重建完成时抢先拉起僵尸 awdld。
+    echo $$ > "$STATE/boot-running"
+    trap 'rm -f "$STATE/boot-running"' EXIT HUP INT TERM
     if same_boot "$STATE/stack-boot"; then
         # Already swapped in this boot. Same rule as `start`: from here on a
         # failure is above the drivers and must not touch them.
         say 'stack already swapped this boot'
-        # Idempotent and deliberately before the daemon: the flag lives in
-        # `settings`, so it survives a reboot, but a phone that was rebooted
-        # between two `boot` calls can also have had it reset by the OTA-safe
-        # path in `cmd_stop`. Re-asserting it costs one `settings get`.
         freezer_off || true
+        had_vif=0
+        [ -e "$PCI/$AWDL_IF" ] && had_vif=1
         link_up || true
+        if [ "$had_vif" = 0 ]; then
+            # wonder0 被重建（新 ifindex / 新 MAC），旧 awdld 必然断联，必须先停再起。
+            stop_daemon || true
+        fi
         DAEMON_PID=
         DAEMON_TUN=absent
         start_daemon "$BOOT_NAME" || true
+        rm -f "$STATE/boot-running"
         boot_receipt 0
         return 0
     fi
@@ -2006,7 +2012,10 @@ cmd_boot() {
     link_up || say 'link did not come up; the receipt will say iface=absent'
     resume_hal || true
     choose_radio "$wifi_before"
+    # 冷启动刚重建了全新 wonder0（新 ifindex / 新 MAC），启动前强制清掉任何残留僵尸 awdld。
+    stop_daemon || true
     start_daemon "$BOOT_NAME" || say 'the daemon did not start; the receipt says what it said'
+    rm -f "$STATE/boot-running"
     boot_receipt 0
 }
 

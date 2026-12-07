@@ -40,8 +40,9 @@ import android.widget.TextView;
  */
 public final class GlassDialog {
     private static final String TAG = "OPAirDrop";
-    public static final float RADIUS_DP = 22f;
-    public static final float POPUP_BLUR_DP = 56f;
+    public static final float RADIUS_DP = 28f;
+    /** 与主界面标题胶囊一致的高斯模糊半径（标题胶囊 GPU 高斯 sigma=36px，跨窗 PanelGlass 对应 36dp）。 */
+    public static final float POPUP_BLUR_DP = 36f;
 
     private GlassDialog() {}
 
@@ -53,21 +54,17 @@ public final class GlassDialog {
         return S.light ? 0xFF475569 : 0xFFCBD5E1;
     }
 
-    /** 浮窗内正文内容区底色：不做描边与高光，统一 75% 浅灰（浅色）或 75% 深灰（深色）。 */
+    /** 浮窗内正文内容区底色：无描边与高光，浅色 50% #E2E2E2，深色 50% #4F4F4F。 */
     public static GradientDrawable innerBoxBg(Chrome chrome, Scheme S, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0xBFE8ECF0 : 0xBF242830);
+        bg.setColor(S.light ? 0x80E2E2E2 : 0x804F4F4F);
         return bg;
     }
 
-    /**
-     * ColorOS 17 设置浮窗同款四周光感边界效果（对应 {@code COUIShadowEdgeDrawable}：
-     * 顶部/底部双端亮白光感渐变描边 + 柔和内缘漫射高光，浅色额外加极细外缘轮廓线）。
-     */
+    /** 悬浮窗边界不再做描边、流光与高光。 */
     public static Drawable borderForeground(Chrome chrome, Scheme S, int radiusPx) {
-        float density = chrome.dp(100) / 100f;
-        return new GlassEdgeDrawable(radiusPx, radiusPx, density, S.light);
+        return null;
     }
 
     /** 发送面板同款光感边界（上两角圆、下两角贴底不圆）。 */
@@ -75,19 +72,19 @@ public final class GlassDialog {
         return new GlassEdgeDrawable(topRadiusPx, 0f, density, light);
     }
 
-    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）：浅色近白、深色中灰，与浮窗背景清晰区分。 */
+    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）：左右半圆弧，浅色不透明 #EEEEEE、深色不透明 #5A5A5A。 */
     public static void styleGhost(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0xF2FAFAFC : 0xD94A4F5A);
+        bg.setCornerRadius(chrome.dp(999));
+        bg.setColor(S.light ? 0xFFEEEEEE : 0xFF5A5A5A);
         button.setBackground(bg);
         button.setTextColor(titleColor(S));
     }
 
-    /** 浮窗内主操作按钮（保存 / 前往开启 / 立即更新 / 前往授权）。 */
+    /** 浮窗内主操作按钮（保存 / 前往开启 / 立即更新 / 前往授权）：左右半圆弧胶囊圆角。 */
     public static void stylePrimary(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(chrome.dp(radiusDp));
+        bg.setCornerRadius(chrome.dp(999));
         bg.setColor((S.accent & 0x00FFFFFF) | 0xEB << 24);
         button.setBackground(bg);
         button.setTextColor(Color.WHITE);

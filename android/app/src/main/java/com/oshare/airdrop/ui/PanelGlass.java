@@ -151,15 +151,14 @@ public final class PanelGlass {
                         ? new float[]{0.784180f, 0.784180f, 0.784180f, 0.862793f}
                         : new float[]{0.317627f, 0.317627f, 0.317627f, 0.643066f};
             } else {
-                // 悬浮弹窗：深色直接对齐 ColorOS 17 设置浮窗（#99262626）；
-                // 浅色平衡通透度与雾感（避免系统默认 #bfeeeeee 过于像纯色，也比原先更柔和），
-                // 配合统一的高斯模糊半径在浅/深色下都能清楚透出底层高斯模糊。
+                // 悬浮弹窗：对齐主界面标题胶囊的液态毛玻璃中性染色（浅色 #F0F1F3 / 深色 #1F1F1F），
+                // 配合 POPUP_BLUR_DP=36dp 实时高斯模糊，浅/深色下都能自然透出清晰柔和的背景模糊。
                 blendColor = light
-                        ? new float[]{0.82f, 0.83f, 0.85f, 0.24f}
-                        : new float[]{0.149f, 0.149f, 0.149f, 0.60f};
+                        ? new float[]{0.941f, 0.945f, 0.953f, 0.22f}
+                        : new float[]{0.122f, 0.122f, 0.122f, 0.36f};
                 mixColor = light
-                        ? new float[]{0.93f, 0.94f, 0.96f, 0.58f}
-                        : new float[]{0.149f, 0.149f, 0.149f, 0.60f};
+                        ? new float[]{0.941f, 0.945f, 0.953f, 0.42f}
+                        : new float[]{0.122f, 0.122f, 0.122f, 0.48f};
             }
             paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
                     .invoke(param, blendMode, blendColor, mixColor);

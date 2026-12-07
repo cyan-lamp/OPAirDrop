@@ -186,16 +186,15 @@ public final class SettingsPage {
         popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
         popup.setCanceledOnTouchOutside(true);
 
-        int radius = chrome.dp(20);
+        int radius = chrome.dp(26);
         int titleColor = GlassDialog.titleColor(S);
         int dividerColor = S.light ? 0x1A000000 : 0x1AFFFFFF;
         int popupW = chrome.dp(178);
 
-        // 不加 elevation 阴影（elevation 在首帧模糊尚未合入前会闪出灰影），
-        // 直接以 0.5dp 柔和细边 + 实时高斯模糊区分边界，彻底消除打开闪烁。
+        // 悬浮窗四周不做描边、流光与高光，直接以实时高斯模糊与大圆角区分边界。
         FrameLayout card = new FrameLayout(host);
         card.setBackground(null);
-        card.setForeground(GlassDialog.borderForeground(chrome, S, radius));
+        card.setForeground(null);
         GlassDialog.pinRoundOutline(card, radius);
         card.setAlpha(0f);
         card.setScaleX(0.94f);
