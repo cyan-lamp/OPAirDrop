@@ -929,6 +929,17 @@ public final class RealtimeBlurView extends View {
 
         public Hub(View root) {
             this.root = root;
+            // 页面纵向滚动或横向翻页时标脏并通知可见毛玻璃重绘，确保导航栏胶囊实时跟随底层内容，
+            // 停止滚动 600 ms 后自动回到零功耗稳态。
+            root.getViewTreeObserver().addOnScrollChangedListener(() -> {
+                dirty = true;
+                for (int i = 0; i < views.size(); i++) {
+                    RealtimeBlurView v = views.get(i).get();
+                    if (v != null && v.isAttachedToWindow() && v.getVisibility() == VISIBLE) {
+                        v.invalidate();
+                    }
+                }
+            });
             root.getViewTreeObserver().addOnPreDrawListener(() -> {
                 boolean any = false;
                 for (int i = 0; i < views.size(); i++) {
