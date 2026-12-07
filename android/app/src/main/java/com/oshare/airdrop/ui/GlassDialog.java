@@ -4,17 +4,19 @@ import com.oshare.airdrop.Log;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -23,6 +25,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -115,7 +118,7 @@ public final class GlassDialog {
                 int maxH = 0;
                 for (int i = 0; i < getChildCount(); i++) {
                     View child = getChildAt(i);
-                    if (child instanceof StaticBlurBackdrop || child instanceof RealtimeBlurView
+                    if (child instanceof DynamicBlurBackdrop || child instanceof RealtimeBlurView
                             || child.getVisibility() == GONE) {
                         continue;
                     }
@@ -131,7 +134,7 @@ public final class GlassDialog {
                 int exactH = MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY);
                 for (int i = 0; i < getChildCount(); i++) {
                     View child = getChildAt(i);
-                    if ((child instanceof StaticBlurBackdrop || child instanceof RealtimeBlurView)
+                    if ((child instanceof DynamicBlurBackdrop || child instanceof RealtimeBlurView)
                             && child.getVisibility() != GONE) {
                         child.measure(exactW, exactH);
                     }
@@ -216,10 +219,14 @@ public final class GlassDialog {
     }
 
     /**
-     * 给浮窗卡片装入应用内独立高斯模糊底板（{@link StaticBlurBackdrop}）：
-     * 对宿主纯净 {@code blurRoot()} 做 1/4 尺度带边距整块采样并执行单次连续高斯模糊（等效 44px），
-     * 叠标题胶囊同款液态饱和度 2.2、浅色提亮 +8 与 30% #F0F1F3/#1F1F1F 中性染色。
-     * 不跨窗口共享 RenderNode，彻底消除横向分带不一致、切后台丢模糊与 GPU 句柄泄漏。
+     * 给浮窗卡片装入应用内独立实时动态 GPU 高斯模糊底板（{@link DynamicBlurBackdrop}）：
+     * <ul>
+     *   <li>每个浮窗独占自己的私有 {@link RenderNode}，绝不与主界面 {@code Hub(pager)} 跨窗共用，
+     *       彻底杜绝横向分带不一致；</li>
+     *   <li>仅录制浮窗自身裁剪区域（含模糊边距），避免全屏离屏模糊导致 GPU 过载；</li>
+     *   <li>监听宿主 {@code blurRoot()} 的 {@code OnPreDrawListener} 实时跟随底层内容动态更新，
+     *       切后台恢复自动重建 display list，退场自动释放监听与 GPU 节点。</li>
+     * </ul>
      */
     public static void installBlur(Activity host, FrameLayout card, Scheme S, int radiusPx) {
         pinRoundOutline(card, radiusPx);
@@ -231,37 +238,64 @@ public final class GlassDialog {
             card.setBackground(fallback);
             return;
         }
-        StaticBlurBackdrop blur = new StaticBlurBackdrop(host, captureRoot, S);
+        DynamicBlurBackdrop blur = new DynamicBlurBackdrop(host, captureRoot, S);
         pinRoundOutline(blur, radiusPx);
         card.addView(blur, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** 浮窗专用独立整块高斯模糊底板：整张浮窗一次连续模糊，全区域完全均匀无分带。 */
-    private static final class StaticBlurBackdrop extends View {
-        private static final int SCALE = 4;
-        private static final int PAD = 16;
-        private static final float BLUR_R = 11f; // 11 × 4 = 44px 等效高斯模糊
+    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（44px 高斯半径 + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
+    private static final class DynamicBlurBackdrop extends View {
+        private static final float BLUR_PX = 44f;
+        private static final int PAD = 64;
 
         private final View captureRoot;
         private final Scheme S;
-        private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        private final RenderNode node = new RenderNode("dialog-glass-blur");
         private final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Rect srcRect = new Rect();
-        private final Rect dstRect = new Rect();
         private final int[] myLoc = new int[2];
         private final int[] rootLoc = new int[2];
-        private Bitmap blurred;
+        private boolean recording;
+        private boolean dirty = true;
         private int lastW, lastH, lastOffX = Integer.MIN_VALUE, lastOffY = Integer.MIN_VALUE;
 
-        StaticBlurBackdrop(Activity host, View captureRoot, Scheme S) {
+        private final ViewTreeObserver.OnPreDrawListener rootPreDraw = () -> {
+            if (!isAttachedToWindow() || getVisibility() != VISIBLE) {
+                return true;
+            }
+            recordNow();
+            invalidate();
+            return true;
+        };
+
+        DynamicBlurBackdrop(Activity host, View captureRoot, Scheme S) {
             super(host);
             this.captureRoot = captureRoot;
             this.S = S;
             tintPaint.setColor((S.navTint & 0x00FFFFFF) | (0x4D << 24));
+            applyEffect();
         }
 
-        private void ensureSnapshot(int w, int h) {
+        private void applyEffect() {
+            RenderEffect blur = RenderEffect.createBlurEffect(BLUR_PX, BLUR_PX, Shader.TileMode.CLAMP);
+            ColorMatrix cm = new ColorMatrix();
+            cm.setSaturation(2.2f);
+            float lift = S.light ? (8f / 255f) : 0f;
+            ColorMatrix lm = new ColorMatrix(new float[]{
+                    1, 0, 0, 0, lift,
+                    0, 1, 0, 0, lift,
+                    0, 0, 1, 0, lift,
+                    0, 0, 0, 1, 0});
+            ColorMatrix both = new ColorMatrix();
+            both.setConcat(lm, cm);
+            node.setRenderEffect(RenderEffect.createChainEffect(
+                    RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(both)),
+                    blur));
+        }
+
+        private void recordNow() {
+            if (recording) return;
+            int w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0 || captureRoot.getWidth() <= 0 || captureRoot.getHeight() <= 0) {
                 return;
             }
@@ -269,38 +303,79 @@ public final class GlassDialog {
             captureRoot.getLocationOnScreen(rootLoc);
             int offX = myLoc[0] - rootLoc[0];
             int offY = myLoc[1] - rootLoc[1];
-            if (blurred != null && !blurred.isRecycled()
-                    && w == lastW && h == lastH && offX == lastOffX && offY == lastOffY) {
-                return;
-            }
+            int nw = w + PAD * 2;
+            int nh = h + PAD * 2;
             lastW = w;
             lastH = h;
             lastOffX = offX;
             lastOffY = offY;
-
-            int coreW = Math.max(1, (w + SCALE - 1) / SCALE);
-            int coreH = Math.max(1, (h + SCALE - 1) / SCALE);
-            int bw = coreW + PAD * 2;
-            int bh = coreH + PAD * 2;
-            if (blurred != null && !blurred.isRecycled()
-                    && (blurred.getWidth() != bw || blurred.getHeight() != bh)) {
-                blurred.recycle();
-                blurred = null;
+            node.setPosition(0, 0, nw, nh);
+            recording = true;
+            try {
+                Canvas rc = node.beginRecording(nw, nh);
+                try {
+                    rc.drawColor(S.bg | 0xFF000000);
+                    rc.translate(PAD - (offX + captureRoot.getScrollX()),
+                            PAD - (offY + captureRoot.getScrollY()));
+                    captureRoot.draw(rc);
+                } finally {
+                    node.endRecording();
+                }
+            } finally {
+                recording = false;
             }
-            if (blurred == null) {
-                blurred = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-            }
-            Canvas c = new Canvas(blurred);
-            c.drawColor(S.bg | 0xFF000000);
-            c.save();
-            c.translate(PAD, PAD);
-            c.scale(1f / SCALE, 1f / SCALE);
-            c.translate(-(offX + captureRoot.getScrollX()), -(offY + captureRoot.getScrollY()));
-            captureRoot.draw(c);
-            c.restore();
+            dirty = false;
+        }
 
-            RealtimeBlurView.blurBitmap(blurred, BLUR_R, 2.2f, S.light ? 8 : 0);
-            srcRect.set(PAD, PAD, PAD + coreW, PAD + coreH);
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            captureRoot.getViewTreeObserver().addOnPreDrawListener(rootPreDraw);
+            dirty = true;
+            post(() -> {
+                if (isAttachedToWindow()) {
+                    recordNow();
+                    invalidate();
+                }
+            });
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            ViewTreeObserver vto = captureRoot.getViewTreeObserver();
+            if (vto.isAlive()) {
+                vto.removeOnPreDrawListener(rootPreDraw);
+            }
+            node.discardDisplayList();
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) {
+                dirty = true;
+                post(() -> {
+                    if (isAttachedToWindow()) {
+                        recordNow();
+                        invalidate();
+                    }
+                });
+            }
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(hasWindowFocus);
+            if (hasWindowFocus) {
+                dirty = true;
+                post(() -> {
+                    if (isAttachedToWindow()) {
+                        recordNow();
+                        invalidate();
+                    }
+                });
+            }
         }
 
         @Override
@@ -309,32 +384,28 @@ public final class GlassDialog {
             if (w <= 0 || h <= 0) {
                 return;
             }
-            ensureSnapshot(w, h);
-            dstRect.set(0, 0, w, h);
-            if (blurred != null && !blurred.isRecycled()) {
-                canvas.drawBitmap(blurred, srcRect, dstRect, bmpPaint);
+            getLocationOnScreen(myLoc);
+            captureRoot.getLocationOnScreen(rootLoc);
+            int offX = myLoc[0] - rootLoc[0];
+            int offY = myLoc[1] - rootLoc[1];
+            boolean moved = w != lastW || h != lastH || offX != lastOffX || offY != lastOffY;
+            if (dirty || moved || !node.hasDisplayList()) {
+                post(() -> {
+                    if (isAttachedToWindow()) {
+                        recordNow();
+                        invalidate();
+                    }
+                });
+            }
+            if (canvas.isHardwareAccelerated() && node.hasDisplayList()) {
+                canvas.save();
+                canvas.translate(-PAD, -PAD);
+                canvas.drawRenderNode(node);
+                canvas.restore();
             } else {
                 canvas.drawColor(S.card);
             }
-            canvas.drawRect(dstRect, tintPaint);
-        }
-
-        @Override
-        protected void onWindowVisibilityChanged(int visibility) {
-            super.onWindowVisibilityChanged(visibility);
-            if (visibility == VISIBLE) {
-                lastOffX = Integer.MIN_VALUE;
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            super.onDetachedFromWindow();
-            if (blurred != null && !blurred.isRecycled()) {
-                blurred.recycle();
-            }
-            blurred = null;
+            canvas.drawRect(0, 0, w, h, tintPaint);
         }
     }
 
