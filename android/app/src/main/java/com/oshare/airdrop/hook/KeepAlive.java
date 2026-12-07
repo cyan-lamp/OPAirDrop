@@ -249,6 +249,13 @@ public final class KeepAlive {
         // 必须在 system_server 内直接对本包豁免 OplusHansManager 与 OAppNetControlService 拆链。
         hookHansFreezer(module, loader);
         hookNetControlDestroy(module, loader);
+
+        // 第五刀：单独为 SendActivity 禁用 ColorOS 自由浮窗 / 浮窗分享。
+        // ColorOS 系统内置 /system_ext/oplus/sys_zoom_window_config.xml 把一加互传 ShareActivity
+        // 写进了 unsupport_flexible_window_cpn_list，第三方应用清单里的 resizeableActivity=false
+        // 会被浮窗分享忽略。这里在 system_server 的 FlexibleWindowUtils / OplusZoomWindowConfig
+        // 入口对 com.oshare.airdrop/.SendActivity 返回 false，其它界面（含 MainActivity）不受影响。
+        hookSendNoZoom(module, loader);
     }
 
     /**
@@ -856,5 +863,86 @@ public final class KeepAlive {
             // 读不到开关就当它开着：这个钩子的失效方向是「照旧被杀」，不是「停不掉」。
             return true;
         }
+    }
+
+    /**
+     * 单独为 {@code com.oshare.airdrop/.SendActivity} 禁用 ColorOS 自由浮窗 / 浮窗分享。
+     *
+     * <p>ColorOS 17 的浮窗分享与自由浮窗判断经由两条统一入口：
+     * <ol>
+     *   <li>{@code FlexibleWindowUtils.isSupportFlexibleWindow(String pkg, String cpn, int userId)}
+     *       —— {@code OplusZoomStarter.adjustOptionsForZoom}、{@code OplusZoomWindowUtil.isSupportZoomMode(ComponentName)}
+     *       及 {@code FlexibleTaskController} 全部汇流于此；返回 {@code false} 时系统自动把启动模式改回全屏。</li>
+     *   <li>{@code OplusZoomWindowConfig.isSupportZoomMode(String target, int userId, String callPkg, Bundle ext)}
+     *       —— 供系统分享面板等跨进程查询目标组件是否支持小窗。</li>
+     * </ol>
+     * 两条均只拦截 {@code SendActivity}，{@code MainActivity} 及其他应用原样放行。
+     */
+    private static void hookSendNoZoom(XposedModule module, ClassLoader loader) {
+        int hooked = 0;
+        try {
+            Class<?> flexUtils = Class.forName(
+                    "com.android.server.wm.FlexibleWindowUtils", false, loader);
+            Method m = flexUtils.getDeclaredMethod(
+                    "isSupportFlexibleWindow", String.class, String.class, int.class);
+            module.hook(m)
+                    .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                    .setId("opairdrop-send-no-zoom-flex")
+                    .intercept(chain -> {
+                        if (enabled()) {
+                            Object pkg = chain.getArg(0);
+                            Object cpn = chain.getArg(1);
+                            if (isSendActivity(pkg instanceof String ? (String) pkg : null,
+                                    cpn instanceof String ? (String) cpn : null)) {
+                                return Boolean.FALSE;
+                            }
+                        }
+                        return chain.proceed();
+                    });
+            hooked++;
+        } catch (Throwable t) {
+            info("发送页禁小窗（FlexibleWindowUtils）未挂上：" + t.getClass().getSimpleName());
+        }
+
+        try {
+            Class<?> zoomCfg = Class.forName(
+                    "com.android.server.wm.OplusZoomWindowConfig", false, loader);
+            Method m = zoomCfg.getDeclaredMethod(
+                    "isSupportZoomMode", String.class, int.class, String.class,
+                    android.os.Bundle.class);
+            module.hook(m)
+                    .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                    .setId("opairdrop-send-no-zoom-cfg")
+                    .intercept(chain -> {
+                        if (enabled()) {
+                            Object target = chain.getArg(0);
+                            if (target instanceof String && isSendActivity(null, (String) target)) {
+                                return Boolean.FALSE;
+                            }
+                        }
+                        return chain.proceed();
+                    });
+            hooked++;
+        } catch (Throwable t) {
+            info("发送页禁小窗（OplusZoomWindowConfig）未挂上：" + t.getClass().getSimpleName());
+        }
+
+        info("发送页禁小窗：钩住 " + hooked + " 个入口");
+    }
+
+    /** 仅匹配 {@code com.oshare.airdrop/.SendActivity}，不误伤 MainActivity 或其他界面。 */
+    private static boolean isSendActivity(String pkg, String cpn) {
+        if (cpn == null || cpn.isEmpty()) {
+            return false;
+        }
+        if ("com.oshare.airdrop/.SendActivity".equals(cpn)
+                || "com.oshare.airdrop/com.oshare.airdrop.SendActivity".equals(cpn)
+                || "com.oshare.airdrop.SendActivity".equals(cpn)) {
+            return true;
+        }
+        return PKG.equals(pkg)
+                && (cpn.endsWith("/.SendActivity") || cpn.endsWith(".SendActivity"));
     }
 }
