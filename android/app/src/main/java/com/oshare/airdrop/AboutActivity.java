@@ -72,6 +72,7 @@ public final class AboutActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(S.bg);
+        root.setClipChildren(false);
 
         LinearLayout body = chrome.pageBody();
 
@@ -134,41 +135,44 @@ public final class AboutActivity extends Activity {
         Scheme S = chrome.scheme();
         LinearLayout row = chrome.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
+        // 关键：关闭父容器子视图裁剪，避免圆形返回按钮的 elevation 投影被矩形边框裁成方角灰块
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+
+        ViewOutlineProvider circleOutline = new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                outline.setRoundRect(0, 0, w, h, Math.min(w, h) / 2f);
+            }
+        };
 
         FrameLayout backBtn = new FrameLayout(host);
         backBtn.setBackground(null);
         backBtn.setClipToOutline(false);
-        backBtn.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setOval(0, 0, view.getWidth(), view.getHeight());
-            }
-        });
-        backBtn.setElevation(chrome.dp(12));
+        backBtn.setOutlineProvider(circleOutline);
+        backBtn.setElevation(chrome.dp(8));
 
         RealtimeBlurView backBlur = new RealtimeBlurView(host);
         backBlur.setCaptureRoot(captureRoot);
         backBlur.setFill(S.bg);
         backBlur.setLiquidGlass(true);
-        backBlur.setBlurRadius(5f);
+        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         backBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         backBlur.setGlassLift(lightMode ? 8 : 0);
         backBlur.setOpacity(240);
         backBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         backBlur.setCornerRadius(diameter / 2f);
-        backBlur.setRim(true, chrome.dp(1.4f),
-                lightMode ? 0xB3FFFFFF : 0x73FFFFFF,
-                lightMode ? 0x33FFFFFF : 0x1AFFFFFF);
-        backBlur.setRimDual(true);
-        // 硬件圆形轮廓裁剪：防止 RenderEffect 模糊超出圆角边界露出方角
-        backBlur.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setOval(0, 0, view.getWidth(), view.getHeight());
-            }
-        });
+        // 硬件圆角轮廓裁剪（setRoundRect r=w/2 保证 canClip()=true，彻底杜绝浅色模式下模糊方角溢出）
+        backBlur.setOutlineProvider(circleOutline);
         backBlur.setClipToOutline(true);
         backBtn.addView(backBlur, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 1.4dp 立体环形描边：上下各 1/4 弧段高光亮边，左右两侧平滑立体明暗过渡
+        CircularRimView rim = new CircularRimView(host, chrome.dp(1.4f), lightMode);
+        backBtn.addView(rim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         BackArrowView arrow = new BackArrowView(host, S.text);
@@ -185,6 +189,53 @@ public final class AboutActivity extends Activity {
         titleLp.leftMargin = chrome.dp(12);
         row.addView(title, titleLp);
         return row;
+    }
+
+    /** 圆形立体玻璃描边：1.4dp 线宽，上下各 1/4 弧段亮边，左右两侧柔和明暗过渡增强立体感。 */
+    private static final class CircularRimView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float strokePx;
+        private final boolean light;
+
+        CircularRimView(Context context, float strokePx, boolean light) {
+            super(context);
+            this.strokePx = strokePx;
+            this.light = light;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(strokePx);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float r = Math.min(w, h) / 2f - strokePx / 2f;
+            // SweepGradient 0°=右(3点), 90°=下(6点), 180°=左(9点), 270°=上(12点)
+            // 上 1/4 弧 (225°~315°) 与下 1/4 弧 (45°~135°) 亮边，左右两侧立体暗/灰过渡
+            int topBright = light ? 0xEBFFFFFF : 0xADFFFFFF;
+            int botBright = light ? 0xD9FFFFFF : 0x8CFFFFFF;
+            int sideTone  = light ? 0x2E000000 : 0x24FFFFFF;
+            int transTone = light ? 0x55FFFFFF : 0x45FFFFFF;
+            paint.setShader(new android.graphics.SweepGradient(
+                    cx, cy,
+                    new int[]{
+                            sideTone,   // 0.000 (0° 右)
+                            transTone,  // 0.125 (45° 右下)
+                            botBright,  // 0.250 (90° 下中)
+                            transTone,  // 0.375 (135° 左下)
+                            sideTone,   // 0.500 (180° 左)
+                            transTone,  // 0.625 (225° 左上)
+                            topBright,  // 0.750 (270° 上中)
+                            transTone,  // 0.875 (315° 右上)
+                            sideTone    // 1.000 (360° 右)
+                    },
+                    new float[]{0f, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 1f}));
+            canvas.drawCircle(cx, cy, r, paint);
+        }
     }
 
     /** 矢量向左返回箭头（←）。 */

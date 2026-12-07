@@ -59,6 +59,9 @@ public final class RealtimeBlurView extends View {
      *  capture keeps the rasterization cost bounded to the sampled strips. */
     private static final int FACTOR = 2;
 
+    /** 对应 GPU 高斯模糊精确 26 px 的 API 半径（26 / (FACTOR × GPU_BLUR_SCALE) ≈ 7.2222）。 */
+    public static final float RADIUS_26PX = 26f / (FACTOR * Hub.GPU_BLUR_SCALE);
+
     /** one capture pipeline per distinct capture root */
     private static final java.util.WeakHashMap<View, Hub> HUBS = new java.util.WeakHashMap<>();
 
@@ -674,14 +677,15 @@ public final class RealtimeBlurView extends View {
 
         if (grad) {
             // vertical fade: the layer keeps full alpha above fadeStart, then
-            // dissolves linearly to nothing at fadeEnd. DST_IN keeps the
-            // destination where the source (this gradient) is opaque.
+            // dissolves smoothly with an ease-out curve to nothing at fadeEnd
+            // so even a 26px blur leaves zero visible seam at the bottom edge.
+            float span = fadeEnd - fadeStart;
             maskPaint.setStyle(Paint.Style.FILL);
             maskPaint.setXfermode(dstIn);
             maskPaint.setShader(new LinearGradient(
                 0, 0, 0, h,
-                new int[]{0xFF000000, 0xFF000000, 0x00000000, 0x00000000},
-                new float[]{0f, fadeStart, fadeEnd, 1f},
+                new int[]{0xFF000000, 0xFF000000, 0xA8000000, 0x45000000, 0x00000000, 0x00000000},
+                new float[]{0f, fadeStart, fadeStart + span * 0.35f, fadeStart + span * 0.72f, fadeEnd, 1f},
                 Shader.TileMode.CLAMP));
             c.drawRect(bounds, maskPaint);
             maskPaint.setXfermode(null);

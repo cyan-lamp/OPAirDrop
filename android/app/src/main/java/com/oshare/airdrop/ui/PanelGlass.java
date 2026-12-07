@@ -142,24 +142,13 @@ public final class PanelGlass {
             int blendMode = light ? 3 : 2;
             float[] blendColor;
             float[] mixColor;
-            if (smoothCorner) {
-                // 全宽底部面板：对齐一加互传 IOSShareActivity 实机参数。
-                blendColor = light
-                        ? new float[]{0.431396f, 0.431396f, 0.431396f, 0.215698f}
-                        : new float[]{0.058838f, 0.058838f, 0.058838f, 0.702148f};
-                mixColor = light
-                        ? new float[]{0.784180f, 0.784180f, 0.784180f, 0.862793f}
-                        : new float[]{0.317627f, 0.317627f, 0.317627f, 0.643066f};
-            } else {
-                // 悬浮弹窗：对齐主界面标题胶囊的液态毛玻璃中性染色（浅色 #F0F1F3 / 深色 #1F1F1F），
-                // 配合 POPUP_BLUR_DP=36dp 实时高斯模糊，浅/深色下都能自然透出清晰柔和的背景模糊。
-                blendColor = light
-                        ? new float[]{0.941f, 0.945f, 0.953f, 0.22f}
-                        : new float[]{0.122f, 0.122f, 0.122f, 0.36f};
-                mixColor = light
-                        ? new float[]{0.941f, 0.945f, 0.953f, 0.42f}
-                        : new float[]{0.122f, 0.122f, 0.122f, 0.48f};
-            }
+            // 统一对齐主界面标题胶囊的中性液态毛玻璃染色（浅色 #F0F1F3 / 深色 #1F1F1F）
+            blendColor = light
+                    ? new float[]{0.941f, 0.945f, 0.953f, 0.22f}
+                    : new float[]{0.122f, 0.122f, 0.122f, 0.36f};
+            mixColor = light
+                    ? new float[]{0.941f, 0.945f, 0.953f, 0.42f}
+                    : new float[]{0.122f, 0.122f, 0.122f, 0.48f};
             paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
                     .invoke(param, blendMode, blendColor, mixColor);
             paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, smoothCorner ? 1 : 0);

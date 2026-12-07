@@ -257,25 +257,22 @@ public final class SettingsPage {
             list.addView(item);
         }
 
+        GlassDialog.installBlur(host, card, S, radius);
         card.addView(list, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         int estHeight = chrome.dp(196);
         boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
-        card.setPivotX(popupW);
-        card.setPivotY(openUp ? estHeight : 0f);
+        card.setScaleX(1f);
+        card.setScaleY(1f);
 
         card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
                 card.removeOnAttachStateChangeListener(this);
-                GlassDialog.applyGlass(card, list, chrome, S, radius, GlassDialog.POPUP_BLUR_DP);
-                // 等待下一帧 SurfaceFlinger 合入模糊区域后再启动淡入，彻底消除打开闪烁。
                 card.postOnAnimation(() -> card.animate()
                         .alpha(1f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(155)
+                        .setDuration(145)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start());
             }
@@ -405,6 +402,8 @@ public final class SettingsPage {
         TextView exportBtn = chrome.mainButton("导出日志", v -> exportLogs());
         exportBtn.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
         exportBtn.setTextSize(14);
+        GlassDialog.styleGhost(chrome, S, viewBtn, 999);
+        GlassDialog.stylePrimary(chrome, S, exportBtn, 999);
 
         LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);

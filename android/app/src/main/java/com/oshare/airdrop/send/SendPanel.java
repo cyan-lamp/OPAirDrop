@@ -93,8 +93,8 @@ public final class SendPanel {
     /** 面板顶部的圆角（对齐一加互传 IOSShareActivity 实测 180px @ 640dpi = 45dp）。 */
     private static final float CORNER_DP = 45f;
 
-    /** 面板背景的实时模糊半径（对齐一加互传 IOSShareActivity 实测 radius=400px @ 640dpi = 100dp）。 */
-    private static final float BLUR_DP = 100f;
+    /** 面板背景的实时模糊半径（对齐主界面标题胶囊 26px 视觉模糊强度）。 */
+    private static final float BLUR_DP = 36f;
 
     /** 面板外顶部遮罩最大透明度（对齐 COUIBottomSheetDialog 柔和暗罩）。 */
     private static final float SCRIM_ALPHA = 0.28f;

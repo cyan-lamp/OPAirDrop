@@ -14,6 +14,7 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -54,11 +55,11 @@ public final class GlassDialog {
         return S.light ? 0xFF475569 : 0xFFCBD5E1;
     }
 
-    /** 浮窗内正文内容区底色：无描边与高光，浅色 50% #E2E2E2，深色 50% #4F4F4F。 */
+    /** 浮窗内正文内容区底色：无描边与高光，浅色 20% 透明 #EEEEEE（80% 不透明），深色 20% 透明 #5A5A5A（80% 不透明）。 */
     public static GradientDrawable innerBoxBg(Chrome chrome, Scheme S, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0x80E2E2E2 : 0x804F4F4F);
+        bg.setColor(S.light ? 0xCCEEEEEE : 0xCC5A5A5A);
         return bg;
     }
 
@@ -72,25 +73,27 @@ public final class GlassDialog {
         return new GlassEdgeDrawable(topRadiusPx, 0f, density, light);
     }
 
-    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）：左右半圆弧，浅色不透明 #EEEEEE、深色不透明 #5A5A5A。 */
+    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）与内核驱动/日志文件左键：全圆角，浅色 #EEEEEE、深色 #5A5A5A，文字加粗。 */
     public static void styleGhost(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(999));
         bg.setColor(S.light ? 0xFFEEEEEE : 0xFF5A5A5A);
         button.setBackground(bg);
         button.setTextColor(titleColor(S));
+        button.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
-    /** 浮窗内主操作按钮（保存 / 前往开启 / 立即更新 / 前往授权）：左右半圆弧胶囊圆角。 */
+    /** 浮窗内主操作按钮（保存 / 前往开启 / 立即更新 / 前往授权）与内核驱动/日志文件右键：全圆角，文字加粗。 */
     public static void stylePrimary(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(999));
         bg.setColor((S.accent & 0x00FFFFFF) | 0xEB << 24);
         button.setBackground(bg);
         button.setTextColor(Color.WHITE);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
-    /** 绑定标准圆角裁剪轮廓，确保切换为 BackgroundBlurDrawable 后圆角永不丢失或错位。 */
+    /** 绑定标准圆角裁剪轮廓，确保模糊层与内容圆角永不丢失或错位。 */
     public static void pinRoundOutline(View view, int radiusPx) {
         view.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -102,8 +105,8 @@ public final class GlassDialog {
     }
 
     /**
-     * 将 {@code content} 包装进自适应高度的毛玻璃 {@link Dialog} 并配置窗口属性（不立即 show，
-     * 便于调用方按需附加软键盘模式或自定义高度）。
+     * 将 {@code content} 包装进自适应高度的同窗口 GPU 实时高斯模糊 {@link Dialog}（与主界面标题胶囊
+     * 完全同一套 {@link RealtimeBlurView} 引擎与 26px 液态毛玻璃参数，不再使用跨窗口系统合成器模糊）。
      */
     public static Dialog create(Activity host, Chrome chrome, View content,
                                 boolean cancelableOutside, float widthFraction,
@@ -116,19 +119,17 @@ public final class GlassDialog {
         dialog.setCanceledOnTouchOutside(cancelableOutside);
 
         FrameLayout card = new FrameLayout(host);
-        // 初始保持透明（不先填实色灰底），在 onViewAttachedToWindow 同步挂上实时模糊后再淡入，
-        // 彻底消除首帧灰底闪烁；同时不给顶层 Dialog 卡片加会被窗口裁成方角的 elevation 阴影，
-        // 改用 0.5dp 柔和细边区分边界。
         card.setBackground(null);
         card.setForeground(borderForeground(chrome, S, radius));
         pinRoundOutline(card, radius);
         card.setAlpha(0f);
-        card.setScaleX(0.96f);
-        card.setScaleY(0.96f);
+
+        installBlur(host, card, S, radius);
 
         int contentH = windowHeight == ViewGroup.LayoutParams.WRAP_CONTENT
                 ? ViewGroup.LayoutParams.WRAP_CONTENT
                 : ViewGroup.LayoutParams.MATCH_PARENT;
+        content.setBackground(null);
         card.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, contentH));
 
@@ -136,12 +137,9 @@ public final class GlassDialog {
             @Override
             public void onViewAttachedToWindow(View v) {
                 card.removeOnAttachStateChangeListener(this);
-                applyGlass(card, content, chrome, S, radius, POPUP_BLUR_DP);
                 card.postOnAnimation(() -> card.animate()
                         .alpha(1f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(170)
+                        .setDuration(150)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start());
             }
@@ -166,33 +164,35 @@ public final class GlassDialog {
         return dialog;
     }
 
-    /** 给浮窗卡片安装 ColorOS 原生实时毛玻璃（标准圆角对齐 + 柔和 0.5dp 细边）。 */
-    public static void applyGlass(FrameLayout card, View content, Chrome chrome, Scheme S,
-                                  int radiusPx, float blurDp) {
+    /**
+     * 给浮窗卡片装入应用内 GPU 实时高斯模糊（{@link RealtimeBlurView}），捕获宿主 Activity 内容根，
+     * 参数完全对齐主界面标题胶囊：26px 高斯半径、液态饱和度 2.2、30% #F0F1F3/#1F1F1F、浅色提亮 +8。
+     */
+    public static void installBlur(Activity host, FrameLayout card, Scheme S, int radiusPx) {
         pinRoundOutline(card, radiusPx);
-        PanelGlass glass = PanelGlass.attach(card);
-        if (glass == null) {
-            Log.i(TAG, "glass dialog: unavailable, solid background");
+        View captureRoot = host.getWindow() != null
+                ? host.getWindow().getDecorView().findViewById(android.R.id.content)
+                : null;
+        if (captureRoot == null) {
             GradientDrawable fallback = new GradientDrawable();
             fallback.setCornerRadius(radiusPx);
             fallback.setColor(S.card);
             card.setBackground(fallback);
             return;
         }
-        boolean material = glass.applyMaterial(S.light, false);
-        glass.corners(radiusPx, radiusPx);
-        glass.radius(chrome.dp(material ? blurDp : 24f));
-        card.setBackground(glass.drawable());
-        card.invalidateOutline();
-
-        if (material) {
-            content.setBackground(null);
-        } else {
-            GradientDrawable fallbackTint = new GradientDrawable();
-            fallbackTint.setCornerRadius(radiusPx);
-            fallbackTint.setColor(S.light ? 0xE6FFFFFF : 0xD9111827);
-            content.setBackground(fallbackTint);
-        }
+        RealtimeBlurView blur = new RealtimeBlurView(host);
+        blur.setCaptureRoot(captureRoot);
+        blur.setFill(S.bg);
+        blur.setLiquidGlass(true);
+        blur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+        blur.setSheen(S.light ? 0x1FFFFFFF : 0x26FFFFFF);
+        blur.setGlassLift(S.light ? 8 : 0);
+        blur.setOpacity(240);
+        blur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
+        blur.setCornerRadius(radiusPx);
+        pinRoundOutline(blur, radiusPx);
+        card.addView(blur, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     /**

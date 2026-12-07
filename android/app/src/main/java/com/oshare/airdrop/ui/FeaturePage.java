@@ -241,6 +241,8 @@ public final class FeaturePage {
         // 两个并排时蓝底比灰底高一截。改成和卸载一致的内边距与字号，蓝底灰底一般大。
         driverButton.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
         driverButton.setTextSize(14);
+        GlassDialog.styleGhost(chrome, S, uninstallButton, 999);
+        GlassDialog.stylePrimary(chrome, S, driverButton, 999);
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         actions.addView(uninstallButton, half);

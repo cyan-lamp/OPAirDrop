@@ -621,7 +621,7 @@ public final class MainActivity extends Activity {
         frostVeil = new RealtimeBlurView(this);
         frostVeil.setCaptureRoot(pager);
         frostVeil.setFill(S.bg);
-        frostVeil.setBlurRadius(5f);
+        frostVeil.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         frostVeil.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         frostVeil.setGlassLift(lightMode ? 8 : 0);
         frostVeil.setOpacity(240);
@@ -635,8 +635,8 @@ public final class MainActivity extends Activity {
     /**
      * 顶部遮罩的高度与渐隐带，跟着标题胶囊的几何走。
      *
-     * <p>整块高度 = 胶囊顶 + 两个胶囊高；胶囊那一整段是满霜，往下再一个胶囊高溶解到透明。
-     * 这样状态栏那一条是实的，胶囊下方没有一条硬横线——那条线是上一版最显眼的破绽。
+     * <p>整块高度 = 胶囊顶 + 2.25 个胶囊高；胶囊那一整段是满霜（26px），往下再 1.25 个胶囊高
+     * 缓出溶解到透明，配合更强的 26px 模糊消除下沿硬横线。
      */
     private void syncFrostVeil() {
         if (frostVeil == null || topBar == null || topBar.getHeight() == 0) {
@@ -644,7 +644,7 @@ public final class MainActivity extends Activity {
         }
         float pillTop = topBar.getY();
         int pillH = topBar.getHeight();
-        int veilH = (int) (pillTop + pillH * 2);
+        int veilH = Math.round(pillTop + pillH * 2.25f);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) frostVeil.getLayoutParams();
         if (lp.height != veilH) {
             lp.height = veilH;
@@ -753,7 +753,7 @@ public final class MainActivity extends Activity {
         topBlur.setCaptureRoot(pager);
         topBlur.setFill(S.bg);
         topBlur.setLiquidGlass(true);
-        topBlur.setBlurRadius(5f);
+        topBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         topBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         // 深色下任何提亮都会让玻璃比页面亮，把边界重新画出来，所以那里保持中性
         topBlur.setGlassLift(lightMode ? 8 : 0);
@@ -815,7 +815,7 @@ public final class MainActivity extends Activity {
         navBlur.setCornerRadius(dp(28));
         navBlur.setFill(S.bg);
         navBlur.setLiquidGlass(true);
-        navBlur.setBlurRadius(5f);
+        navBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         navBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         navBlur.setGlassLift(lightMode ? 8 : 0);
         navBlur.setOpacity(240);
@@ -1397,24 +1397,32 @@ public final class MainActivity extends Activity {
         noticeWrap.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(26));
             }
         });
 
         noticeBar = chrome.text("", 13, true, S.text);
         noticeBar.setGravity(Gravity.CENTER);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(14));
-        // 盖在模糊层上的染色，带一点透明，让底下的霜面还看得见
-        bg.setColor(lightMode ? 0xD9F5F5F5 : 0xD95F5F5F);
-        noticeBar.setBackground(bg);
+        noticeBar.setBackground(null);
         noticeBar.setPadding(dp(18), dp(11), dp(18), dp(11));
 
         noticeBlur = new RealtimeBlurView(this);
         noticeBlur.setCaptureRoot(pager);
-        noticeBlur.setCornerRadius(dp(14));
+        noticeBlur.setCornerRadius(dp(26));
         noticeBlur.setFill(S.bg);
         noticeBlur.setLiquidGlass(true);
+        noticeBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+        noticeBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
+        noticeBlur.setGlassLift(lightMode ? 8 : 0);
+        noticeBlur.setOpacity(240);
+        noticeBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
+        noticeBlur.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(26));
+            }
+        });
+        noticeBlur.setClipToOutline(true);
         noticeWrap.addView(noticeBlur, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         noticeWrap.addView(noticeBar, new FrameLayout.LayoutParams(

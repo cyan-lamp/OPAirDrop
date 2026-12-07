@@ -54,6 +54,7 @@ public final class LicenseActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(S.bg);
+        root.setClipChildren(false);
 
         String merged = readMerged();
         String gplPart = merged;
