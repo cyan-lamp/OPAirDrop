@@ -1176,13 +1176,16 @@ link_up() {
     # registered its vendor ops", and `wonder_master_bind()` completing is only
     # visible in the log. Same lesson as the 20-attempt `awdl_link_up` in
     # `legacy/module/bin/control.sh`: a first failure here is normal.
+    LINK_UP_ERR=
+    max_tries=${LINK_UP_MAX_TRIES:-6}
     n=0
     while :; do
         err=$(ip link set "$AWDL_IF" up 2>&1)
         rc=$?
         [ "$rc" = 0 ] && break
+        LINK_UP_ERR=$err
         n=$((n + 1))
-        if [ "$n" -ge 6 ]; then
+        if [ "$n" -ge "$max_tries" ]; then
             say "link up failed after $n tries: $err"
             say 'see dmesg for wonder_start'
             return 1
@@ -1772,6 +1775,16 @@ revive_daemon() {
 # being *replaced* by a new pid: systemui rebinding the tile, an update, a
 # `force-stop` and relaunch. Twenty seconds is still well inside the time it takes
 # a person to walk to the other phone and conclude this one is missing.
+revive_link() {
+    same_boot "$STATE/stack-boot" || return 0
+    [ -e "$PCI/$AWDL_IF" ] && return 0
+    [ "$revive_n" -ge "$DAEMON_REVIVE_MAX" ] && return 0
+    revive_n=$((revive_n + 1))
+    say "GUARD_LINK_MISSING $AWDL_IF absent while listening (attempt $revive_n/$DAEMON_REVIVE_MAX); running boot"
+    _bname=$(cat "$STATE/boot-name" 2>/dev/null || true)
+    sh "$0" boot "$_bname" || true
+}
+
 cmd_guard() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     echo $$ > "$GUARD_PID"
@@ -1791,6 +1804,9 @@ cmd_guard() {
             # only this tick, never the loop: "in front now" says nothing about the
             # next tick, and whoever presses home does not come back to warn us.
             [ -e "$FRONT_FLAG" ] || keep_unfrozen
+            # Wi-Fi 开关/HAL 重建 wiphy 会把 wonder0 清掉，而旧 awdld 可能仍活着狂刷 txerr；
+            # 先于 revive_daemon 检查 wonder0 是否存在，缺失时触发 boot（含 EOPNOTSUPP 自动重绑）。
+            revive_link
             # After the unfreeze, because the revive blocks for as long as it
             # takes to get a pid and a tunnel -- up to 30 s in the bad case, which
             # is 30 s of the app being freezable if this ran the other way round.
@@ -1935,24 +1951,55 @@ cmd_boot() {
     # 建链/换驱动期间置位 boot-running，防止后台 guard 在 wonder0 尚未重建完成时抢先拉起僵尸 awdld。
     echo $$ > "$STATE/boot-running"
     trap 'rm -f "$STATE/boot-running"' EXIT HUP INT TERM
+    RECOVER_WIFI=
     if same_boot "$STATE/stack-boot"; then
-        # Already swapped in this boot. Same rule as `start`: from here on a
-        # failure is above the drivers and must not touch them.
+        # Already swapped in this boot. Try the fast link-only recovery first;
+        # if `ip link set wonder0 up` fails with EOPNOTSUPP ("Operation not
+        # supported on transport endpoint"), the Wi-Fi HAL / SSR cycle cleared
+        # qca_cld3's wondertap vendor ops pointer (`get_capabilities` is NULL)
+        # and no amount of retrying `link_up` can recover it without a full
+        # module rebind. Tear down the stale stack and fall through to cold swap.
         say 'stack already swapped this boot'
         freezer_off || true
         had_vif=0
         [ -e "$PCI/$AWDL_IF" ] && had_vif=1
-        link_up || true
-        if [ "$had_vif" = 0 ]; then
-            # wonder0 被重建（新 ifindex / 新 MAC），旧 awdld 必然断联，必须先停再起。
-            stop_daemon || true
+        LINK_UP_MAX_TRIES=2
+        if link_up; then
+            LINK_UP_MAX_TRIES=
+            if [ "$had_vif" = 0 ]; then
+                # wonder0 被重建（新 ifindex / 新 MAC），旧 awdld 必然断联，必须先停再起。
+                stop_daemon || true
+            fi
+            DAEMON_PID=
+            DAEMON_TUN=absent
+            start_daemon "$BOOT_NAME" || true
+            rm -f "$STATE/boot-running"
+            boot_receipt 0
+            return 0
         fi
-        DAEMON_PID=
-        DAEMON_TUN=absent
-        start_daemon "$BOOT_NAME" || true
-        rm -f "$STATE/boot-running"
-        boot_receipt 0
-        return 0
+        LINK_UP_MAX_TRIES=
+        case "$LINK_UP_ERR" in
+            *'Operation not supported'*)
+                RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
+                say "vendor ops lost (EOPNOTSUPP); rebinding full driver stack (wifi=$RECOVER_WIFI)"
+                stop_daemon || true
+                iw dev "$AWDL_IF" del 2>/dev/null || true
+                echo 0 > "$STATE/wifi-before"
+                restore_drivers || true
+                rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+                ;;
+            *)
+                if [ "$had_vif" = 0 ]; then
+                    stop_daemon || true
+                fi
+                DAEMON_PID=
+                DAEMON_TUN=absent
+                start_daemon "$BOOT_NAME" || true
+                rm -f "$STATE/boot-running"
+                boot_receipt 0
+                return 0
+                ;;
+        esac
     fi
 
     # Cold path. Modules live without a marker for this boot means a stack was
@@ -1966,11 +2013,15 @@ cmd_boot() {
         fi
     done
 
-    wifi_before=$(wifi_state) || {
-        say 'cannot read Wi-Fi state'
-        boot_receipt 2 wifi 'cannot read the Wi-Fi state'
-        return 2
-    }
+    if [ -n "$RECOVER_WIFI" ]; then
+        wifi_before=$RECOVER_WIFI
+    else
+        wifi_before=$(wifi_state) || {
+            say 'cannot read Wi-Fi state'
+            boot_receipt 2 wifi 'cannot read the Wi-Fi state'
+            return 2
+        }
+    fi
     echo "$wifi_before" > "$STATE/wifi-before"
     mark stack-boot
     say "WIFI_BEFORE=$wifi_before"
@@ -2434,7 +2485,20 @@ cmd_wake() {
     elif [ -f "$STATE/boot-name" ]; then
         BOOT_NAME=$(cat "$STATE/boot-name" 2>/dev/null) || BOOT_NAME=
     fi
-    link_up || { say 'WAKE_FAILED link_up'; return 1; }
+    LINK_UP_MAX_TRIES=2
+    if ! link_up; then
+        LINK_UP_MAX_TRIES=
+        case "$LINK_UP_ERR" in
+            *'Operation not supported'*)
+                say 'WAKE_REBIND vendor ops lost; delegating to cmd_boot'
+                cmd_boot boot "$BOOT_NAME"
+                return $?
+                ;;
+        esac
+        say 'WAKE_FAILED link_up'
+        return 1
+    fi
+    LINK_UP_MAX_TRIES=
     DAEMON_PID=
     DAEMON_TUN=absent
     start_daemon "$BOOT_NAME" || { say 'WAKE_FAILED start_daemon'; return 1; }
