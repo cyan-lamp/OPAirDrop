@@ -10,11 +10,11 @@
 
 ## 功能
 
-- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。毛玻璃面板上方左右圆角自适应对齐屏幕物理圆角，列出附近 Apple 设备，点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。
-- **双向实况照片**：支持与 iPhone 双向互传实况照片，保留 EXIF/GPS 与 HDR GainMap；接收端支持 iPhone 后置无损重封装、前置镜像拍平与无 `ftyp`（`wide` 开头）MOV 自动补头，输出 ColorOS 17 相册与微信双兼容的宽 `ftyp` Motion Photo；发送端自动重建干净单 `mdat` QuickTime（含 `still-image-time` 轨与 QuickTime `mp4a` v1 音频头）。
+- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。毛玻璃面板上方左右圆角自适应对齐屏幕物理圆角，副标题动态展示本机名称与厂商市场机型，列表按设备类型区分图标（iPhone / iPad / MacBook / iMac / 其他设备），点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。支持 iOS 15/16 等老设备 AirDrop 1.0 `/Ask` 兼容回退（500 ms 内 `401` 自动补全发送端标志重试）。
+- **双向实况照片**：支持与 iPhone 双向互传实况照片，保留 EXIF/GPS 与 HDR GainMap；接收端支持 iPhone 后置无损重封装、前置镜像拍平与无 `ftyp`（`wide` 开头）MOV 自动补头，输出 ColorOS 17 相册与微信双兼容的宽 `ftyp` Motion Photo，并在 `Publish.insert()` 中按版本自动兼容 MediaStore 扩展列差异；发送端自动重建干净单 `mdat` QuickTime（含 `still-image-time` 轨与 QuickTime `mp4a` v1 音频头），并按 `/Discover` 解码能力表对老款 iPhone 的高像素 / 单关键帧 HLG 实况做 6 字节零转码 `colr`（BT.2020 HLG → BT.709）降级避免长按透明。
 - **接收文件**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后进度卡上那颗键变成【取消接收】。
-- **控制中心磁贴与按需省电**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关），常驻通知标题显示 `AirDrop`、内容实时按 `mm:ss` 倒计时（息屏暂停刷新省电，亮屏立刻同步）。关闭接收时通过二层 DMS 单播投递 `ff02::fb` `TTL=0` 撤回包，iPhone 分享面板瞬间清除本机；息屏或关闭接收/发送面板且无活跃传输 **1.2 秒**后，自动执行轻量 `sleep`（耗时 ~0.5 s，不卸载内核模块、不断 Wi-Fi），释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 两把内核永久唤醒锁并停掉 BLE 广播让手机进入正常深度休眠；满足「亮屏且 AirDrop 开关开启」或「打开发送面板」任一条件时，约 1–2 秒内自动恢复 AWDL 链路并重绑 mDNS/BLE 广播。
-- **实时通知**：Android 16 起引入的实时通知跟着真实字节走，ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录），失败停在真实百分比而不是拉到满格，邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台也不会消失。
+- **控制中心磁贴与按需省电**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关），常驻通知标题显示 `AirDrop`、内容实时按 `mm:ss` 倒计时（息屏暂停刷新省电，亮屏立刻同步）。关闭接收时通过二层 DMS 单播投递 `ff02::fb` `TTL=0` 撤回包，iPhone 分享面板瞬间清除本机；息屏或关闭接收/发送面板且无活跃传输 **1.2 秒**后，自动执行轻量 `sleep`（耗时 ~0.5 s，不卸载内核模块、不断 Wi-Fi），释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 两把内核永久唤醒锁并停掉 BLE 广播让手机进入正常深度休眠；满足「亮屏且 AirDrop 开关开启」或「打开发送面板」任一条件时，约 1–2 秒内自动恢复 AWDL 链路并同步最新 `awdld` / `awdl-stack.sh`、持久化 `boot-name` 与重绑 mDNS/BLE 广播。
+- **实时通知**：Android 16 起引入的实时通知跟着真实字节走（150 ms 自适应节流 + 流体云进度条 80 ms 动画提速，小文件秒传 220 ms 后直接切完成态），ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录），失败停在真实百分比而不是拉到满格，邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台也不会消失。
 - **内核驱动随包**：APK 自带四个内核模块、`wonder-ven` 与拉起脚本，功能页一键安装／卸载；装载前逐个校验 SHA-256，装完把脚本回执写在卡片上，卸载即恢复原厂驱动与网络环境。
 - **按类型落盘**：照片与视频进 `DCIM/AirDrop`（相册直接扫得到），其余进 `Download/AirDrop`；也可指定单一目录。同名不覆盖，默认加编号另存。
 - **失败有话说**：对方拒绝、邀请过期、身份指纹不符、文件存不下，各是一句话，而不是笼统的「传输失败」。
@@ -54,9 +54,9 @@
 
 四颗的 `vermagic` 与原厂逐字符相同（`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`）。顶掉原厂而**不是**替换文件，靠 `insmod` 加符号 CRC 一致：`/vendor` 分毫未动，`rmmod` 或重启即回原厂，这是这条路线唯一的回滚保证。
 
-驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（49 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
+驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（51 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
 
-吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`AMSDU_MAX=8`、`AMSDU_BYTES=11454`、`collect_us=250`、`capacity=512 / lowmark=256`、`tid=5`、`awdld --he80`）、静默 AP RAW 硬件 DP TX（`passthru_fwtype=1`、`passthru_awdl_target_assoc=1`、`passthru_ndi_no_up=0`、`passthru_awdl_dp_tx=2`，自动下发 `DISABLE_CABQ` 与防休眠参数消除 30 s CABQ 停顿）与自动全频段 STA 共存（`passthru_sta_coexist=3`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行与动态 LMAC 重调，App 已无需手动「STA 共存」开关）；发现期 TX 保持 `1 0 1 1 7`（HT20 1SS MCS7），传输期 `ratewatch` 自动切 `2 2 1 2 9`（VHT80 2SS MCS9，866.7 Mbps，DP TX 下零黑屏），隧道拥塞控制采用 `cubic`（`hystart=0` + `fq flow_limit 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 4 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **iPhone → 一加 13 接收峰值 50+ MB/s**（`opairshare_native_raw_incomplete=0`），**一加 13 → iPhone 发送 469.5 MB（2.4G/5G DBS 下）持续均速 16.93 MB/s、峰值 24.72 MB/s**（空口 ACK 率 99.86%）。
+吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`AMSDU_MAX=8`、`AMSDU_BYTES=11454`、`collect_us=250`、`capacity=512 / lowmark=256`、`tid=5`、`awdld --he80`）、静默 AP RAW 硬件 DP TX（`passthru_fwtype=1`、`passthru_awdl_target_assoc=1`、`passthru_ndi_no_up=0`、`passthru_awdl_dp_tx=2`、`passthru_awdl_auto_rate=Y`，自动下发 `DISABLE_CABQ` 与防休眠参数消除 30 s CABQ 停顿）、`awdld` 二层 DMS 组播转单播（将 `ff02::fb` mDNS 与 NDP 封装为单播 802.11 QoS Data 帧绕开 AP 模式 CABQ 丢弃）与自动全频段 STA 共存（`passthru_sta_coexist=3`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行与动态 LMAC 重调，App 已无需手动「STA 共存」开关）；发现期保持 20 MHz + `auto_rate`，传输期 `ratewatch` 自动切 80 MHz 2SS + WCN7851 硬件原生 Smart RC（`WMI_FIXED_RATE_NONE=0xff`，DP TX 下零黑屏），隧道拥塞控制采用 `cubic`（`hystart=0` + `tcp_mtu_probing=0` + `fq flow_limit 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 4 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **iPhone → 一加 13 接收峰值 50+ MB/s**（`opairshare_native_raw_incomplete=0`），**一加 13 → iPhone 发送 469.5 MB（2.4G/5G DBS 下）持续均速 16.93 MB/s、峰值 24.72 MB/s**（空口 ACK 率 99.86%）。
 
 ## 使用入口
 
@@ -89,7 +89,7 @@
 
 - **全频段自动 STA 共存与 2.4 GHz 真双频 DBS**：驱动默认启用 `passthru_sta_coexist=3` 与 `passthru_fwtype=1`（AP vdev 原生支持固件自动在 `mac=0/1` 间迁移），并修复了 Peach v2 单 `rxdma_err_dst_ring[0]` 模式下 `mac=0` 误丢 `src_link_id=1` 5 GHz AWDL 帧的上游缺陷、`opairsharerx0` 动态 LMAC 重调与 2.4G STA RXDMA EAPOL 保护。实机验证 2.4 GHz ↔ 5 GHz 反复切换互不失联，2.4 GHz DBS 接收稳态 21.5–29.4 MB/s、零丢包不断网；5 GHz DFS 信道（52–144）可通过 `passthru_sta_coexist=4` 单独试验。
 - **发送端（一加 13 → iPhone）已达当前固件 RAW 物理最优**：实机探针 `opairshare_fw_caps` 及多轮实测证实：① 一加 13 原厂（`WLAN.GNG.1.0-03342…153`）及同平台小米 15 Android 17 固件均未开启 `WMI_SERVICE_WIFI_PASSTHRU (496)` / `wire_506_passthru_ampdu (506)`，在 `TX_ENCAP_TYPE=RAW (0)` 下锁定单 MPDU（`u_aggr_ppdus=0`）；而实测 `TX_ENCAP_TYPE=NATIVE_WIFI (1)` 虽能下发 TCL 硬件发出并获 iPhone MAC ACK（833/951），但 AP 硬件强制改写 802.11 帧头（`FromDS=1` / BSSID），iPhone AWDL 协议层全部拒收。② 默认静默 AP RAW + `passthru_awdl_target_assoc=1` + `passthru_awdl_dp_tx=2`（8 子帧 11.4 KB A-MSDU）+ VHT80 2SS MCS9 + `AC_VI (tid=5)` + `cubic` + 1 MiB `SO_SNDBUF`，在 2.4G/5G 真双频 DBS（5 GHz 射频独占 AWDL、无 MCC 切频空窗）下实测发送持续均速 **16.93 MB/s**、峰值 **24.72 MB/s**（5G MCC 共存场景 ~7–8.5 MB/s、**接收峰值 50+ MB/s**），已是当前固件下的物理最优解。
-- **按需休眠唤醒与省电已落地**：`AwdlPower` + `awdl-stack.sh sleep/wake` 已默认启用「10 分钟接收自动关闭（传输中顺延）+ 息屏无传输 1.5 s 自动休眠释放 `wlan_passthrough` 与 `monitor_mode_wakelock`、亮屏或开发送页 ~2.5 s 自动无感恢复且不断 Wi-Fi」；内核同步开启 `passthru_ap_no_ps=0` 允许固件浅休眠并移除热路径调试日志。
+- **按需休眠唤醒与省电已落地**：`AwdlPower` + `awdl-stack.sh sleep/wake` 已默认启用「10 分钟接收自动关闭（传输中顺延）+ 息屏或关面板无传输 1.2 s 自动休眠释放 `wlan_passthrough` 与 `monitor_mode_wakelock`、亮屏或开发送页 ~1–2 s 自动无感恢复且不断 Wi-Fi」；内核同步开启 `passthru_ap_no_ps=0` 允许固件浅休眠并移除热路径调试日志。
 - **每次重启后要重装一次驱动**（约15秒）。应用没有开机自启，重启后需重新打开接收；重装会把随包吞吐参数一并带回来。
 - **证书指纹「相符也照常发」那一支还没在真实 iPhone 上走过。**「不符就拒」已用错误指纹的握手验过，能给出可读原因。
 
@@ -106,7 +106,7 @@ repo-src/
 │   ├── airdrop/       三端点语义、客户端、服务端、收件箱
 │   ├── settings/      参数表：键、区间、文案三合一
 │   └── ffi/           C ABI 与 JNI，Java 侧唯一入口
-├── android/           Android 应用（Release 启用 R8 强混淆与资源压缩）
+├── android/           Android 应用（Release 启用 R8 强混淆，关闭 shrinkResources 以保留音频资源）
 │   ├── app/           根目录入口与按模块分包（live/ net/ send/ receive/ ui/ hook/）
 │   └── build.sh       一条命令出 APK：先 Rust，后 Gradle
 ├── kernel/            随包内核模块、驱动源码覆盖层与拉起脚本
@@ -129,7 +129,7 @@ bash android/build.sh assembleRelease
 bash android/build.sh clean
 
 # 全量测试
-cargo test --workspace          # 464 passed / 0 failed / 1 ignored
+cargo test --workspace          # 486 passed / 0 failed / 1 ignored
 bash crates/ffi/jvm/check.sh    # 395 条 ok，桌面 JVM + -Xcheck:jni
 
 # 门禁
@@ -145,6 +145,8 @@ JDK、SDK 与 Gradle 放在 `tools/` 下，脚本按名字取而不查 `PATH`，
 
 - [更新日志](CHANGELOG.md)：每个版本做了什么。
 - [内核载荷与驱动源码](kernel/README.md)：四个模块的来源、改动与复现方法。
+- [实况照片格式与收发规范](docs/LIVE-PHOTO.md)：iPhone / ColorOS / 微信三端实况结构、无损保真与老机型 HDR 兼容策略。
+- [EHT80 / VHT80 吞吐与链路攻关记录](docs/EHT80-VHT80-PLAN.md)：吞吐演进、AP RAW 硬件 A-MPDU 证伪与 L2 DMS 组播修复记录。
 - [许可证](LICENSE)：GPL-2.0 全文。
 
 ## 项目标识

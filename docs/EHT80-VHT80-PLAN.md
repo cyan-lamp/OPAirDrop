@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-05（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone XS Max 实机验证）。
+更新日期：2026-12-07（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone XS Max / iPhone 7 Plus 实机验证）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-05）
 
@@ -21,11 +21,14 @@
    - `Peers.setTransferring(true)` 在传输期间暂停超时清理、BLE 重敲与 `/Discover` 探测，且仅对真实 `ECONNREFUSED` 触发端口失效；
    - `SendActivity.java` 新增 `liveSendAddress`（抗 60 s mDNS 实例名轮换）与 `liveSendSnapshot` 保底锁（参考 `nekodrop` 的 `if (gone.Busy) break`），实机确认全程不闪烁消失。
 4. **Wi-Fi 关闭态秒唤醒**：`tools/awdl-stack.sh` 的 `link_up()` 仅在 `wifi_on=1 && wlan0=up` 时等待 STA（上限 2 s），消除 17 秒冷唤醒延迟。
+5. **AP 模式 CABQ 组播丢包与发现/撤回慢根治（2026-12-07，`f431892`）**：
+   - **根因**：`passthru_fwtype=1` 静默 AP RAW 模式下开启 `WMI_VDEV_PARAM_DISABLE_CABQ` 后，固件会将所有 802.11 组播帧（如 `33:33:00:00:00:fb` 的 `ff02::fb` mDNS 与 `33:33:ff:xx:xx:xx` 的 NDP）直接以 `status1=1196` 硬件丢弃，导致发送面板开启接收后对端迟迟无法发现，以及关闭接收后 `TTL=0` 撤回包根本发不出去（对端只能等 8 s 超时消失）。
+   - **解法**：`awdld` 在 L2 发送层实现标准 Wi-Fi DMS（Directed Multicast Service）组播转单播——检测到 `ff02::fb` mDNS 与 NDP 等组播帧时，**保留原始 IPv6 组播目的地址不变**，将外层 802.11 Addr1（RA/DA）封装为每个活跃 AWDL 对端的单播 MAC，并经带硬件 ACK 的 `dp_tx` 逐对端投递；配合 `DriverSetup.wake()` 自动同步最新 `awdld` / `awdl-stack.sh`、`AwdlPower` 统一 1.2 s 延迟休眠与接收关闭先发 3 轮 `TTL=0` 撤回包，实现开接收秒级互见、关接收秒级消失。
 
 ## 三、速率档位策略（硬件原生 Smart RC 自适应）
 
 - **已解锁 WCN7851 硬件原生自适应速率（`passthru_awdl_auto_rate=Y` / `WMI_FIXED_RATE_NONE=0xff`）**：此前通过 `wonder-ven rate` 锁死固定 MCS9 会关闭固件速率控制，在同频干扰环境下撞满 20 次重传导致收发双卡；驱动放开 `0xff` 后，固件基于 `WMI_PEER_ASSOC` 能力表按帧毫秒级在 VHT80 2SS MCS5–MCS9 间自主调节，同时禁用 ColorOS 17 默认 `tcp_mtu_probing=1`（防止 RTO 触发 PLPMTUD 将 MSS 压至 48 B）。
-- **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate` 确保 iPhone 发现槽稳定解码 mDNS 组播，传输开始后由 `ratewatch` 切至 80 MHz 2SS + `auto_rate`。
+- **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate`（叠加 `awdld` 二层 DMS 组播转单播确保 `ff02::fb` mDNS 帧获硬件 ACK 稳定送达 iPhone 发现槽），传输开始后由 `ratewatch` 切至 80 MHz 2SS + `auto_rate`。
 - **多设备并发锚点对齐**：`awdld` 在检测到与某一对端持续收发单播数据时，自动将时隙调度锚点切换至该对端，避免多台 Apple 设备同时在线时锚点错位引发高重传。
 - **未来 HE80 / EHT80 TX 升级前提**：必须先解析对端 AWDL presence 帧中的能力 TLV，仅对确认支持 HE/EHT 的对端动态启用更高档位，绝不能写死覆盖 Wi-Fi 5 对端。
 

@@ -12,7 +12,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 082 264 | 5 292 651 | `862c6d18f95e3119b5959c71ccf500f0e3c2229f1779d73558f004b83c9fb214` | qcacld-3.0，**自建 2.4G 真双频 DBS + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX + 省电精简版（现役，2026-12-05）**。在 `bd794950` 之上新增：① 移除 `dp_rx_mon_dest_1.0.c` 热路径 `OPAIRSHARERX: mon-dst mpdu` 调试日志消除 klogd 唤醒；② `wma_utils.c` 新增 `passthru_ap_no_ps` 可控参数并实测 `0`（仅 `DISABLE_CABQ 0x86=1` + keepalive，允许固件浅休眠）120+ 秒 / 4,495 帧零停顿；③ `wma_opairshare_awdl_target.h` + `dp_tx.c` 补齐 `passthru_tx_encap`（默认 `0=RAW`，已完成 `1=NATIVE_WIFI` 证伪实验）；配合 `awdl-stack.sh sleep/wake` 释放 `wlan_passthrough` 与 `monitor_mode_wakelock`。`__versions` 600/600 零差异（+1 KMI `mod_delayed_work_on`）、导出 2/2 零差异。gz sha256 `23e8e87c8a33848bf5506998f57b803c56d2babfc92a3cb22f4177beafbcaf5e` |
+| `qca_cld3_peach_v2.ko.gz` | 20 083 784 | 5 293 319 | `71a7cacbd8c452ac574fd2f8880771ec248a1f4469829be6a104a8bdbd851138` | qcacld-3.0，**自建 2.4G 真双频 DBS + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX + 硬件 Smart RC 自适应速率 + 省电精简版（现役，2026-12-05 `8b223b5`）**。在 `862c6d18` 之上新增 `wlan_hdd_wondertap.c` + `wma_opairshare_awdl_target.h` 的 `passthru_awdl_auto_rate=Y`（向固件下发 `WMI_FIXED_RATE_NONE=0xff`，解锁 WCN7851 硬件原生 Smart RC 自适应速率控制）；并保留此前 `dp_rx_mon_dest_1.0.c` 热路径日志清理、`passthru_ap_no_ps=0` 固件浅休眠与 `passthru_tx_encap`（默认 `0=RAW`）诊断开关。`__versions` 600/600 零差异（+1 KMI `mod_delayed_work_on`）、导出 2/2 零差异。gz sha256 `38ec3a0034c1833d8a93c40ceb5414aee1006ce624fcca0fb027c12a4987e797` |
 | `mac80211.ko.gz` | 17 659 760 | 5 932 779 | `5fb77cc711c94b344be691a5f06d8dc0d382df7aff9b37d42beb024382da9645` | mac80211，将 minstrel_ht 编入模块本身 |
 | `wonder.ko.gz` | 78 432 | 21 694 | `f06bf8f1db32226a6f7be79af035c097cdace372bf77097daef7a03de8a6184f` | `wonder0` 的驱动，一个 mac80211 驱动 |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
@@ -25,9 +25,9 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 原厂模块取自设备 `/vendor/lib/modules`。随包四颗的 `vermagic` 逐字符相同：`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`，因此与原厂比较的是内容而非版本。
 
-**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 082 264 B）
+**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 083 784 B）
 
-版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`）→ 自建 20 042 032 B（`48623ef9…`，修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）→ 自建 20 042 248 B（`e56ae395…`，补修 `dp_be_rx.c` RAW scatter 首包 `len==0` 与 NAPI 末尾切裂丢包）→ 自建 20 056 704 B（`1b36a939…`，补全 5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 基础设施）→ 自建 20 062 304 B（`d6ccaa50…`，2.4 GHz DBS `opairsharerx0` 动态 LMAC 迁移及 `dp_rxdma_ring_sel_cfg` EAPOL 保护）→ 自建 20 080 648 B（`bd794950…`，修复 Peach v2 2.4G DBS 共享 RXDMA 环 `src_link_id` 误丢、AP `DISABLE_CABQ` 30s 防停顿与 `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX）→ **现役自建 20 082 264 B（`862c6d18…`，2026-12-05 移除 `mon-dst mpdu` 热路径日志、开放 `passthru_ap_no_ps=0` 固件浅休眠与 `passthru_tx_encap` 诊断开关）**，与载荷表第一行一致。
+版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ 自建 `eac00ca0…`（20 037 200 B）→ 20 038 648 B（`dev_hold` 强制归还）→ 20 039 576 B（`passthru_aux_wide`）→ 随包供应商版 20 050 688 B（`152b93ad…`，不含 `passthru_awdl_ba_amsdu`）→ 自建 20 042 032 B（`48623ef9…`，修复 `dp_rx.c` RAW A-MSDU 多段放行、SG 拼装与线性化）→ 自建 20 042 248 B（`e56ae395…`，补修 `dp_be_rx.c` RAW scatter 首包 `len==0` 与 NAPI 末尾切裂丢包）→ 自建 20 056 704 B（`1b36a939…`，补全 5G MCC / STA+MON / 漫游 PCL 全频段共存 + `opairshare_fw_caps` + DP TX 基础设施）→ 自建 20 062 304 B（`d6ccaa50…`，2.4 GHz DBS `opairsharerx0` 动态 LMAC 迁移及 `dp_rxdma_ring_sel_cfg` EAPOL 保护）→ 自建 20 080 648 B（`bd794950…`，修复 Peach v2 2.4G DBS 共享 RXDMA 环 `src_link_id` 误丢、AP `DISABLE_CABQ` 30s 防停顿与 `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX）→ 自建 20 082 264 B（`862c6d18…`，移除 `mon-dst mpdu` 热路径日志、开放 `passthru_ap_no_ps=0` 固件浅休眠与 `passthru_tx_encap` 诊断开关）→ **现役自建 20 083 784 B（`71a7cacb…`，2026-12-05 `8b223b5` 新增 `passthru_awdl_auto_rate=Y` 解锁 WCN7851 硬件原生 Smart RC 自适应速率）**，与载荷表第一行一致。
 
 - 符号 CRC：`__versions` 600 条，其中 588 条与原厂逐条相同，0 条不一致，0 条只存在于原厂，其余 12 条为新增依赖。这是本模块可 `insmod` 的根本原因：`MODVERSIONS=y` 时 `same_magic()` 只比较第一段之后的部分，release 串不同也照装，真正的门槛是符号 CRC。
 - 新增 12 条依赖：`cnss_set_vendor_wonder_priv_data`、`dev_add_pack`、`dev_close`、`dev_open`、`dev_remove_pack`、`get_random_u32`、`kstrtobool`、`module_put`、`param_get_bool`、`param_get_uint`、`schedule_timeout`、`try_module_get`，均为标准 KMI 导出。
@@ -49,7 +49,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 路径 | 内容 |
 | --- | --- |
-| `source/driver/` | 49 个覆盖文件；`source-map.json` 逐条给出平台树落点与 sha256 |
+| `source/driver/` | 51 个覆盖文件；`source-map.json` 逐条给出平台树落点与 sha256 |
 | `source/wonder/` | wonder 驱动与所需 mac80211 接口，23 个文件 |
 | `source/provider/` | provider 与绑定探针，4 个文件 |
 | `source/patches/` | 11 个编号补丁（`0001`–`0011`）+ 1 个废弃候选 `0007-session-dp-candidate.patch`（仅供 diff，脚本自动跳过）；新增头文件靠覆盖层拷入 |
@@ -114,7 +114,7 @@ gzip -9 -n -c stripped.ko > kernel/qca_cld3_peach_v2.ko.gz   # -n 保证可复�
 bash tools/kernel/verify-reproduce.sh
 # total 115  same 113  diff 0  missing 0  expected-absent 2   （EXIT=0 才算过）
 python3 kernel/check-map.py
-# .c listed: 22   .c dead: 0
+# .c listed: 26   .c dead: 0
 ```
 
 `verify-reproduce.sh` 从 git HEAD 导出干净树 → 运行 `apply-source.sh` → 与实际构建树逐字节比较。
@@ -131,7 +131,7 @@ python3 kernel/check-map.py
   1. `source/driver/dp_rx_mon_dest_1.0.c`：修复 Peach v2（`!rxdma1_enable`）双 MAC 共享 `rxdma_err_dst_ring[0]` 时，`mac=0` 将 `src_link_id=1`（5 GHz AWDL）帧全部提前丢弃的上游缺陷；先读 `src_link_id`，若归属另一已激活 monitor LMAC 则直接 `QDF_STATUS_E_INVAL` 放行。
   2. `source/driver/dp_mon_filter.c` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_policy_mgr_core.c`：精确追踪 `opairshare_mon_armed_lmac`，2.4G ↔ 5G 切换时经无锁 `opairshare_aux_dbs_work` 先清频再重设 `5745 MHz`（修复 `-EINVAL`），并在 STA RXDMA 切回时守护 4 次握手 EAPOL。
   3. `source/driver/wma_utils.c`：`WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `WMI_VDEV_PARAM_DISABLE_CABQ (0x86=1)` 与 keepalive/sleep 参数，并将 `0x43=0` 收敛为可控开关 `passthru_ap_no_ps`（默认 `0`，允许固件浅休眠），根治 30 秒 CABQ 堆积导致 `Descriptor freelist empty`。
-  4. `source/driver/wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c`：落地 `passthru_awdl_dp_tx=2`（将 7–8 个 TCP 段拼成单帧 ≤11,454 B QoS A-MSDU 直送 `dp_tx_send_passthru`）与单播 DP TX 统计，并清理热路径调试日志。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `862c6d18…`，gz sha `23e8e87c…`）实机验证 **RX 峰值 50+ MB/s**、**TX 2.4G/5G DBS 下 469.5 MB 持续均速 16.93 MB/s / 峰值 24.72 MB/s（5G MCC 场景 7.10–8.45 MB/s，99.86% ACK）**、**2.4G DBS 稳态互见不断网**。
+  4. `source/driver/wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c` + `wlan_hdd_wondertap.c`：落地 `passthru_awdl_dp_tx=2`（将 7–8 个 TCP 段拼成单帧 ≤11,454 B QoS A-MSDU 直送 `dp_tx_send_passthru`）、`passthru_awdl_auto_rate=Y`（下发 `WMI_FIXED_RATE_NONE=0xff` 解锁 WCN7851 硬件原生 Smart RC 自适应速率）与单播 DP TX 统计，并清理热路径调试日志。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `71a7cacb…`，gz sha `38ec3a00…`）实机验证 **RX 峰值 50+ MB/s**、**TX 2.4G/5G DBS 下 469.5 MB 持续均速 16.93 MB/s / 峰值 24.72 MB/s（5G MCC 场景 7.10–8.45 MB/s，99.86% ACK）**、**2.4G DBS 稳态互见不断网**。
 
 ## 新环境一键复现与打包流程
 
@@ -142,7 +142,7 @@ export OPAIRSHARE_BUILD_ROOT=/mnt/opairshare-build   # 必须位于 ext4 卷
 bash tools/kernel/sync-source.sh                     # 1. 拉取钉死 commit 的官方基线
 bash tools/kernel/apply-source.sh                    # 2. 先打 10 个补丁，再铺覆盖层
 bash tools/kernel/verify-reproduce.sh                # 3. 门禁：total 115 same 113 diff 0 missing 0
-python3 kernel/check-map.py                          # 4. 门禁：.c listed: 22 .c dead: 0
+python3 kernel/check-map.py                          # 4. 门禁：.c listed: 26 .c dead: 0
 bash tools/kernel/build-wlan-baseline.sh             # 5. Bazel 编译 qca_cld3_peach_v2.ko
 
 # 6. Strip 调试段（注意使用 clang-r*/bin/llvm-strip，不要用可能悬空的 llvm-binutils-stable 软链）

@@ -1,19 +1,26 @@
 # OPAirDrop 更新日志
 
-## 1.0.1（2026-12-06）
+## 1.0.1（2026-12-07）
 
-- **旧版 iOS（iOS 15 / 16）AirDrop 1.0 发送兼容与唤醒诊断**：默认继续走 AirDrop 2.0 `/Ask`；当旧版 iOS 接收端在 `< 500 ms` 内秒回 `401` 拒绝 AirDrop 2.0 字段时，自动换新连接以 AirDrop 1.0 格式（12 位小写十六进制 `SenderID`、省略 `TransferID`/`TransferType`/空 `Items`、逐文件 `ConvertMediaFormats`）重试（实测 iOS 15.8.8 收发通过，对现代 iOS 人工点拒绝无影响）。同步补充 `/Discover` 的 `IsAirDropable` 日志与 `AwdlPower` 休眠/唤醒失败的脚本尾部输出，便于排查外机 `wake failed`。
-- **发送面板设备分类图标与动态本机副标题**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与非苹果/未知设备（默认联系人头像），采用圆形矢量徽章并完整适配浅色/深色模式；标题下方「本设备」副标题改为动态读取「设备名（厂商市场机型）」。
+### 发现与协议兼容
 - **AirDrop 开关秒显与瞬间消失（二层 DMS + RFC 6762 原生对齐）**：
-  - `awdld` 新增二层 Directed Multicast Service（DMS），在保持三层 IPv6 目标为 `ff02::fb`（满足 iOS `mDNSResponder` 对 `TTL=0` goodbye 的防欺骗校验）的同时，二层封装为面向活跃 AWDL 对端 MAC 的 802.11 单播 QoS Data 帧走硬件 ACK 送达，绕开 AP 模式 CABQ 组播丢弃；配合 `service-state` 双向递增非零 `sui` 与 50 ms 轮询实时触发 PSF/MIF 刷新。
-  - `crates/mdns` 与 `crates/ffi/src/respond.rs` 对齐 iOS 原生报文布局：正常公告改为 `1/0/4`（`PTR` 放 Answer，`SRV/TXT/AAAA/NSEC` 放 Additional 并置 RFC 6762 §10.2 Cache-Flush 位 `0x8001`）；撤回时发三层 `ff02::fb` 组播 `TTL=0` 全记录。
-  - 修复发送面板与接收端共用 `5353` 时的回环自应答饿死与单播抢占问题：`Responder` 入口过滤本机地址并双向转发远端 mDNS 报文给 `Peers`，开启接收时强制轮换全新 3 字节 BLE tag 立即唤醒对端重查；`DriverSetup.wake()` 自动同步更新包内 `awdld` 与 `awdl-stack.sh`。实测无论发送面板是否打开，关闭 AirDrop 接收后 iPhone 分享面板均**瞬间清除**本机，开启接收后 1–3 秒显示。
+  - `awdld` 新增二层 Directed Multicast Service（DMS），在保持三层 IPv6 目标为 `ff02::fb`（满足 iOS `mDNSResponder` 对 `TTL=0` goodbye 的防欺骗校验）的同时，二层封装为面向活跃 AWDL 对端 MAC 的 802.11 单播 QoS Data 帧走硬件 ACK 送达，彻底绕开 AP 模式 CABQ 组播丢弃；配合 `service-state` 双向递增非零 `sui`、50 ms 轮询实时触发 PSF/MIF 刷新，以及 `sleep`/`wake` 间持久化设备名（`boot-name`）与锁屏前 450 ms 撤回排空窗口。
+  - `crates/mdns` 与 `crates/ffi/src/respond.rs` 对齐 iOS 原生报文布局：常规公告改为 `1/0/4`（共享 `PTR` 放 Answer，唯一 `SRV/TXT/AAAA/NSEC` 放 Additional 并置 RFC 6762 §10.2 Cache-Flush 位 `0x8001`）；撤回时发三层 `ff02::fb` 组播 `TTL=0` 全记录（全部置于 Answer）。
+  - 修复发送面板与接收端共用 `5353` 时的回环自应答饿死与单播抢占问题：`Responder` 入口过滤本机地址并双向转发远端 mDNS 报文给 `Peers`，开启接收时强制轮换全新 3 字节 BLE tag 立即唤醒对端重查，关闭接收时若发送面板仍开则保留其 BLE 广播；`DriverSetup.wake()` 自动热同步包内 `awdld` 与 `awdl-stack.sh`。实测无论发送面板是否打开，关闭 AirDrop 接收后 iPhone 分享面板均**瞬间清除**本机，开启接收后 1–3 秒显示。
+- **旧版 iOS（iOS 15 / 16）AirDrop 1.0 发送兼容与唤醒诊断**：默认继续走 AirDrop 2.0 `/Ask`；当旧版 iOS 接收端在 `< 500 ms` 内秒回 `401` 拒绝 AirDrop 2.0 字段时，自动换新连接以 AirDrop 1.0 格式（12 位小写十六进制 `SenderID`、省略 `TransferID`/`TransferType`/空 `Items`、逐文件 `ConvertMediaFormats`）重试（实测 iOS 15.8.8 收发通过，对现代 iOS 人工点拒绝无影响）。同步补充 `/Discover` 的 `IsAirDropable` 日志与 `AwdlPower` 休眠/唤醒失败的脚本尾部输出，便于排查外机 `wake failed`。
 - **接收发现与弹窗响应优化**：缓存接收端设置解析与 HANS 检查并移出 `accept()` 非必要阻塞，加快来件弹窗速度。
-- **跨版本实况照片落库兼容**：`Publish.insert()` 捕获 MediaStore `Invalid column`（如部分 ColorOS / Android 版本缺失 `o_video_width`、`o_video_height` 等 Oplus 扩展列）时自动逐列降级重试并保留受支持列，避免已合成的 Motion Photo 落库失败。
-- **流体云进度条动画加速与导航栏修复**：通过静态 `ValueAnimator` Hook 缩短 ColorOS 流体云确定进度条插值时长（兼容 LSPosed Xposed API 调用保护），解决小文件进度条视觉滞后；修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
+
+### 实况照片与落盘
 - **老款 iPhone 实况零转码兼容**：基于 `/Discover` 返回的 `ReceiverMediaCapabilities`（`VTMaxDecodeLevel < 180` 或 `VTIsHDRAllowedOnDevice = false`）自动识别老一代硬件解码机型（如 A12 机型）；仅对高像素大图（`> 8 MB`）或单关键帧长 GOP（`stss <= 1`）的 HLG 实况视频就地覆写 6 字节 `colr nclx`（BT.2020 HLG → BT.709），零转码解决长按播放透明问题，现代 iPhone 与普通分辨率实况完整保留原版 10-bit HLG HDR。
-- **流体云进度刷新优化**：将收发两侧进度节流由 `1000 ms` / `1600 ms` 调整为 `150 ms` 自适应刷新（含 2% 增量门槛与 500 ms 保底刷新），并修复接收侧收尾计算未使用实际已绘百分比的问题。
-- **小文件收尾提速**：收紧进度卡切至独立终态完成卡的等待窗口（小文件短窗口 `220 ms`，大文件 `180–550 ms`），显著减少小文件传输完成后的界面滞后，同时保持进度卡与完成卡分离避免重叠。
+- **跨版本实况照片落库兼容**：`Publish.insert()` 捕获 MediaStore `Invalid column`（如部分 ColorOS / Android 版本缺失 `o_video_width`、`o_video_height` 等 Oplus 扩展列）时自动逐列降级重试并保留受支持列，避免已合成的 Motion Photo 落库失败。
+
+### 界面与流体云
+- **发送面板设备分类图标与动态本机副标题**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与非苹果/未知设备（默认联系人头像），采用圆形矢量徽章并完整适配浅色/深色模式；标题下方「本设备」副标题改为动态读取「设备名（厂商市场机型）」。
+- **流体云进度刷新与动画提速**：将收发两侧进度节流由 `1000 ms` / `1600 ms` 调整为 `150 ms` 自适应刷新（含 2% 增量门槛与 500 ms 保底刷新），修复接收侧收尾计算未使用实际已绘百分比的问题；通过静态 `ValueAnimator` Hook 将 ColorOS 流体云确定进度条插值时长缩短至 `80 ms`（兼容 LSPosed Xposed API 调用保护）；收紧小文件进度卡切至终态完成卡的等待窗口（小文件 `220 ms`、大文件 `180–550 ms`），显著减少传输结束后的界面滞后。
+- **导航栏交互修复**：修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
+
+### 构建与工程
+- **CI 与代码规范收口**：适配分包后的 `crates/ffi/jvm/check.sh` 路径检查，规范化 GitHub Actions 中 Android 17（API 37）`source.properties` 并跳过 AGP 8.9 对 `libxposed` `CheckAarMetadataTask` 的误报，全部通过 `rustfmt` 与全平台 `clippy` 门禁。
 
 ## 1.0.0（2026-12-06）
 

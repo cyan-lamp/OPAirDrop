@@ -1,9 +1,9 @@
 # 实况照片：格式、判据与收发处理
 
-2026-12-06 修订（新增基于 `ReceiverMediaCapabilities` 的老款 iPhone 实况零转码 `colr` 兼容策略；合并三端识别结构对照、四类实况精确矩阵、无损保真规则以及一加相机实况发 iPhone 单 `mdat` 重建方案）。
+2026-12-07 修订（补充 `Publish.insert()` 跨系统版本 MediaStore 扩展列动态回退策略、基于 `ReceiverMediaCapabilities` 的老款 iPhone 实况零转码 `colr` 兼容策略，以及更新单 `mdat` 重建验收状态）。
 
 **当前状态一句话**
-- **接收**：iPhone 后置无损重封装、前置拍平与无 `ftyp`（`wide` 开头）MOV 自动补头均已落地，输出 ColorOS 17 相册与微信双兼容宽 `ftyp`（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）Motion Photo；
+- **接收**：iPhone 后置无损重封装、前置拍平与无 `ftyp`（`wide` 开头）MOV 自动补头均已落地，输出 ColorOS 17 相册与微信双兼容宽 `ftyp`（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）Motion Photo；`Publish.insert()` 自动识别并回退不支持的 Oplus MediaStore 扩展列，兼容不同系统版本落库；
 - **发送**：干净单 `mdat` QuickTime（`ftyp=qt  `）+ 对齐时基与视频轨 ID 的单条 `still-image-time` `mebx` 轨 + 仅含 `content.identifier` 的干净 `moov/meta` + 标准 QuickTime `mp4a` v1 `wave` 音频头 + 保留静图 HDR GainMap；并通过 `/Discover` 能力表（`VTMaxDecodeLevel < 180`）对老款 A12 iPhone 的高像素 / 单关键帧 HLG 实况做 6 字节就地 `colr` 降级（BT.2020 HLG → BT.709），零转码消除长按透明，现代机型与常规分辨率实况完整保留 10-bit HLG HDR。
 
 ---
@@ -652,7 +652,9 @@ fixed10（四家全通）  size=32  minor=512  compatible=[isom, iso2, avc1, mp4
 `MotionPhotoPairTest` 8 条覆盖：整包配对、无 plist 不配、两包同名各配各的、AppleDouble 不配、
 同包不同 stem 不配、只有 plist、扩展名大小写、HEIC 也算图。
 
-### 8.3 状态
+### 8.3 历史快照（2026-12-02 分包迁移记录，现已全部提交并完成实机验收）
+
+> 注：下表保留为 2026-12-02 拆分 `com.oshare.airdrop.live` 包时的现场快照；`live/` 包、单 `mdat` QuickTime 重建（`38cd011`）、老机型 `colr` 零转码降级（`99f3353`）与 MediaStore 扩展列兼容（`8dc94b8`）均已合入主线并完成实机双向验证。
 
 | 项 | 状态 |
 | --- | --- |
@@ -709,14 +711,14 @@ AAC 音频样本原样复制。
    `IllegalArgumentException: Invalid column ...`。`Publish.insert()` 捕获后逐列剔除不被
    当前系统识别的扩展列并重试（保留受支持列，必要时回退标准列），确保已合成的 Motion
    Photo 仍可正常落库。
-9. **`metadata.plist` 只能有一个键**（256 B）。多写 `PairidIdentifier` / `TimingInfo` 会让
-   iOS 不认这个补充包，表现是「iPhone 只收到一个文件」。
-10. **`next_track_ID` 必须大于所有轨号**。补完 mebx 轨不抬它，AVFoundation 会丢轨。
-11. **遍历 box 时，`child()` 扫完整 box 从 8 开始、扫子 box 拼接从 0**。写错的后果不是报错，
+10. **`metadata.plist` 只能有一个键**（256 B）。多写 `PairidIdentifier` / `TimingInfo` 会让
+    iOS 不认这个补充包，表现是「iPhone 只收到一个文件」。
+11. **`next_track_ID` 必须大于所有轨号**。补完 mebx 轨不抬它，AVFoundation 会丢轨。
+12. **遍历 box 时，`child()` 扫完整 box 从 8 开始、扫子 box 拼接从 0**。写错的后果不是报错，
     而是「找不到 → 静默返回 None → 整段功能悄悄没生效」（日志里只看到 `mebx=false`）。
-12. **box 链校验不能只看长度**：相机私有段那 8 字节可能是「长度刚好到文件尾、类型是浮点字节」，
+13. **box 链校验不能只看长度**：相机私有段那 8 字节可能是「长度刚好到文件尾、类型是浮点字节」，
     只看长度会把它当合法 box，新追加的东西就落在它后面。类型必须是四个可打印 ASCII。
-13. **`ffmpeg` 能解码 ≠ iOS 能播**。ffmpeg 会扫着找 box、对不一致很宽容；AVFoundation 顺序解析、
+14. **`ffmpeg` 能解码 ≠ iOS 能播**。ffmpeg 会扫着找 box、对不一致很宽容；AVFoundation 顺序解析、
     遇到可疑就停。今天有三次都是「ffmpeg 说没问题」而 iPhone 白屏。
 
 ---
@@ -755,7 +757,7 @@ rustc 跑了 11 分钟、CPU 只有 2.9 秒  → 在等锁，不是在算
 
 | 优先级 | 项 | 判据 |
 | --- | --- | --- |
-| 1 | **相机实况白屏：按 Apple 形状整体重建视频** | 单 `mdat`（原样本 + mebx 样本）、`moov` 在末尾、丢掉 `comm`、`stco/co64` 按位移重算；发到 iPhone 能播 |
+| 1 | ~~**相机实况白屏：按 Apple 形状整体重建视频**~~ | **已完成（`38cd011`）**：单 `mdat`（原样本 + mebx 样本）、`moov` 在末尾、丢掉 `comm`、`stco/co64` 按位移重算 + QuickTime `mp4a` v1 音频头，实机发往 iPhone 可播 |
 | 2 | `ftyp` 三组对照实验（`compatible` / `minor`） | 发微信，看能否显示实况 |
 | 3 | 发送侧 AVC 转码（若要统一成苹果的 `qt` + `avc1`） | 前置 Main10 会掉 HDR，需先确认取舍 |
 | 4 | 接收侧：`Ori=7` 会抛异常退化成图 + mov | 收一张多图实况，四个 App 都验 |

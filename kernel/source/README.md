@@ -6,7 +6,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `driver/` | 49 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256；`driver/legacy/` 另有 2 个不参与编译、不进 `source-map.json` 的物证文件 |
+| `driver/` | 51 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256；`driver/legacy/` 另有 2 个不参与编译、不进 `source-map.json` 的物证文件 |
 | `wonder/` | wonder 驱动与 mac80211 接口，23 个文件 |
 | `provider/` | provider 与绑定探针，4 个文件；Bazel 目标 `//opairshare-route-b-provider:opairshare_wonder_provider`、`:opairshare_route_b_probe` |
 | `patches/` | 11 个编号补丁（`0001`–`0011`）+ 废弃候选 `0007-session-dp-candidate.patch` |
