@@ -144,14 +144,18 @@ public final class GlassDialog {
     }
 
     /**
-     * 将 {@code content} 包装进自适应高度的同窗口 GPU 实时高斯模糊 {@link Dialog}（与主界面标题胶囊
-     * 同一套 {@link RealtimeBlurView} 引擎，模糊半径 36px，液态毛玻璃染色对齐标题胶囊）。
+     * 将 {@code content} 包装进自适应高度的独立实时动态 GPU 高斯模糊 {@link Dialog}：
+     * 复用与「日志级别」浮窗一致的上下细高光 + 左右单层细淡柔边外阴影边界效果。
      */
     public static Dialog create(Activity host, Chrome chrome, View content,
                                 boolean cancelableOutside, float widthFraction,
                                 int windowHeight) {
         Scheme S = chrome.scheme();
         int radius = chrome.dp(RADIUS_DP);
+        int shadowPadX = chrome.dp(12);
+        int shadowPadY = chrome.dp(6);
+        int cardWidth = (int) (host.getResources().getDisplayMetrics().widthPixels * widthFraction);
+        float density = host.getResources().getDisplayMetrics().density;
 
         Dialog dialog = new Dialog(host);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -159,9 +163,8 @@ public final class GlassDialog {
 
         FrameLayout card = newBlurCard(host);
         card.setBackground(null);
-        card.setForeground(borderForeground(chrome, S, radius));
+        card.setForeground(popupEdgeForeground(radius, density, S.light));
         pinRoundOutline(card, radius);
-        card.setAlpha(0f);
 
         installBlur(host, card, S, radius);
 
@@ -172,11 +175,42 @@ public final class GlassDialog {
         card.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, contentH));
 
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+        View outerShadow = newPopupOuterShadow(host, radius, shadowPadX, shadowPadY, S.light);
+        FrameLayout shadowHost = new FrameLayout(host) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int cardWSpec = MeasureSpec.makeMeasureSpec(cardWidth, MeasureSpec.EXACTLY);
+                int cardHSpec = windowHeight == ViewGroup.LayoutParams.WRAP_CONTENT
+                        ? heightSpec
+                        : MeasureSpec.makeMeasureSpec(windowHeight, MeasureSpec.EXACTLY);
+                card.measure(cardWSpec, cardHSpec);
+                int totalW = cardWidth + shadowPadX * 2;
+                int totalH = card.getMeasuredHeight() + shadowPadY * 2;
+                setMeasuredDimension(totalW, totalH);
+                outerShadow.measure(
+                        MeasureSpec.makeMeasureSpec(totalW, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY));
+            }
+
+            @Override
+            protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                outerShadow.layout(0, 0, getMeasuredWidth(), getMeasuredHeight());
+                card.layout(shadowPadX, shadowPadY,
+                        shadowPadX + card.getMeasuredWidth(),
+                        shadowPadY + card.getMeasuredHeight());
+            }
+        };
+        shadowHost.setClipChildren(false);
+        shadowHost.setClipToPadding(false);
+        shadowHost.setAlpha(0f);
+        shadowHost.addView(outerShadow);
+        shadowHost.addView(card);
+
+        shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
-                card.removeOnAttachStateChangeListener(this);
-                card.postOnAnimation(() -> card.animate()
+                shadowHost.removeOnAttachStateChangeListener(this);
+                shadowHost.postOnAnimation(() -> shadowHost.animate()
                         .alpha(1f)
                         .setDuration(150)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
@@ -187,8 +221,11 @@ public final class GlassDialog {
             public void onViewDetachedFromWindow(View v) {}
         });
 
-        dialog.setContentView(card, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, contentH));
+        int hostH = windowHeight == ViewGroup.LayoutParams.WRAP_CONTENT
+                ? ViewGroup.LayoutParams.WRAP_CONTENT
+                : windowHeight + shadowPadY * 2;
+        dialog.setContentView(shadowHost, new ViewGroup.LayoutParams(
+                cardWidth + shadowPadX * 2, hostH));
 
         Window window = dialog.getWindow();
         if (window != null) {
@@ -196,11 +233,21 @@ public final class GlassDialog {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(S.light ? 0.20f : 0.42f);
-            int width = (int) (host.getResources().getDisplayMetrics().widthPixels * widthFraction);
-            window.setLayout(width, windowHeight);
+            window.setLayout(cardWidth + shadowPadX * 2, hostH);
         }
 
         return dialog;
+    }
+
+    /** 浮窗统一前景边：上下 0.85dp 细腻高光 + 左右轻微暗边立体过渡，适配浅色/深色。 */
+    public static Drawable popupEdgeForeground(float radiusPx, float density, boolean light) {
+        return new PopupEdgeDrawable(radiusPx, density, light);
+    }
+
+    /** 浮窗统一单层细淡柔边外阴影视图，无重影且适配浅色/深色。 */
+    public static View newPopupOuterShadow(Activity host, float radiusPx,
+                                           int padX, int padY, boolean light) {
+        return new PopupOuterShadowView(host, radiusPx, padX, padY, light);
     }
 
     private static View resolveCaptureRoot(Activity host) {
@@ -244,10 +291,10 @@ public final class GlassDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（44px 高斯半径 + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
+    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（53px 高斯半径 [+20%] + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
     private static final class DynamicBlurBackdrop extends View {
-        private static final float BLUR_PX = 44f;
-        private static final int PAD = 64;
+        private static final float BLUR_PX = 53f;
+        private static final int PAD = 76;
 
         private final View captureRoot;
         private final Scheme S;
@@ -503,6 +550,103 @@ public final class GlassDialog {
         @SuppressWarnings("deprecation")
         public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** 所有浮窗统一前景边：上下 0.85dp 细腻高光 + 左右轻微暗边立体过渡，适配浅色/深色。 */
+    private static final class PopupEdgeDrawable extends Drawable {
+        private final float radiusPx;
+        private final float density;
+        private final boolean light;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        PopupEdgeDrawable(float radiusPx, float density, boolean light) {
+            this.radiusPx = radiusPx;
+            this.density = density;
+            this.light = light;
+            paint.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            int w = getBounds().width();
+            int h = getBounds().height();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float stroke = 0.85f * density;
+            float half = stroke / 2f;
+            float r = Math.max(0f, radiusPx - half);
+            rect.set(half, half, w - half, h - half);
+            paint.setStrokeWidth(stroke);
+
+            int hiTop = light ? 0xD9FFFFFF : 0x73FFFFFF;
+            int hiBot = light ? 0xB8FFFFFF : 0x52FFFFFF;
+            paint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h,
+                    new int[]{hiTop, 0x00FFFFFF, 0x00FFFFFF, hiBot},
+                    new float[]{0f, 0.24f, 0.76f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, r, r, paint);
+
+            int sideDark = light ? 0x1F000000 : 0x4D000000;
+            paint.setShader(new LinearGradient(
+                    0f, 0f, w, 0f,
+                    new int[]{sideDark, 0x00000000, 0x00000000, sideDark},
+                    new float[]{0f, 0.14f, 0.86f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, r, r, paint);
+            paint.setShader(null);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** 所有浮窗统一单层细淡柔边外阴影：仅在卡片外缘画一层自然羽化阴影，无重影。 */
+    private static final class PopupOuterShadowView extends View {
+        private final float radiusPx;
+        private final int padX;
+        private final int padY;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        PopupOuterShadowView(Activity host, float radiusPx, int padX, int padY, boolean light) {
+            super(host);
+            this.radiusPx = radiusPx;
+            this.padX = padX;
+            this.padY = padY;
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+            float blur = Math.max(4f, padX * 0.72f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(light ? 0x1A000000 : 0x42000000);
+            paint.setMaskFilter(new android.graphics.BlurMaskFilter(
+                    blur, android.graphics.BlurMaskFilter.Blur.OUTER));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= padX * 2 || h <= padY * 2) {
+                return;
+            }
+            rect.set(padX, padY, w - padX, h - padY);
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
         }
     }
 }

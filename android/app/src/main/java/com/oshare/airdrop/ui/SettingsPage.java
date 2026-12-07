@@ -207,10 +207,11 @@ public final class SettingsPage {
         // 日志级别浮窗：上下细高光 + 一层细淡柔边外阴影（外层预留阴影留白，且按 card 高度自适应测量）。
         FrameLayout card = GlassDialog.newBlurCard(host);
         card.setBackground(null);
-        card.setForeground(new DropdownEdgeDrawable(radius, host.getResources().getDisplayMetrics().density, S.light));
+        card.setForeground(GlassDialog.popupEdgeForeground(
+                radius, host.getResources().getDisplayMetrics().density, S.light));
         GlassDialog.pinRoundOutline(card, radius);
 
-        View sideShadow = new DropdownSideShadowView(host, radius, shadowPadX, shadowPadY, S.light);
+        View sideShadow = GlassDialog.newPopupOuterShadow(host, radius, shadowPadX, shadowPadY, S.light);
         FrameLayout shadowHost = new FrameLayout(host) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
@@ -728,105 +729,5 @@ public final class SettingsPage {
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
                 () -> host.startActivity(new Intent(host, AboutActivity.class)));
         return card;
-    }
-
-    /** 日志级别浮窗前景边：上下 0.85dp 细腻高光 + 左右轻微暗边立体过渡，适配浅色/深色。 */
-    private static final class DropdownEdgeDrawable extends android.graphics.drawable.Drawable {
-        private final float radiusPx;
-        private final float density;
-        private final boolean light;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-
-        DropdownEdgeDrawable(float radiusPx, float density, boolean light) {
-            this.radiusPx = radiusPx;
-            this.density = density;
-            this.light = light;
-            paint.setStyle(Paint.Style.STROKE);
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            int w = getBounds().width();
-            int h = getBounds().height();
-            if (w <= 0 || h <= 0) {
-                return;
-            }
-            float stroke = 0.85f * density;
-            float half = stroke / 2f;
-            float r = Math.max(0f, radiusPx - half);
-            rect.set(half, half, w - half, h - half);
-            paint.setStrokeWidth(stroke);
-
-            // 1. 上下细腻高光（中部淡出，仅突出上下沿）
-            int hiTop = light ? 0xD9FFFFFF : 0x73FFFFFF;
-            int hiBot = light ? 0xB8FFFFFF : 0x52FFFFFF;
-            paint.setShader(new android.graphics.LinearGradient(
-                    0f, 0f, 0f, h,
-                    new int[]{hiTop, 0x00FFFFFF, 0x00FFFFFF, hiBot},
-                    new float[]{0f, 0.24f, 0.76f, 1f},
-                    android.graphics.Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(rect, r, r, paint);
-
-            // 2. 左右微暗边（增强左右阴影衔接立体感）
-            int sideDark = light ? 0x1F000000 : 0x4D000000;
-            paint.setShader(new android.graphics.LinearGradient(
-                    0f, 0f, w, 0f,
-                    new int[]{sideDark, 0x00000000, 0x00000000, sideDark},
-                    new float[]{0f, 0.14f, 0.86f, 1f},
-                    android.graphics.Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(rect, r, r, paint);
-            paint.setShader(null);
-        }
-
-        @Override
-        public void setAlpha(int alpha) {
-            paint.setAlpha(alpha);
-        }
-
-        @Override
-        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
-            paint.setColorFilter(colorFilter);
-        }
-
-        @Override
-        @SuppressWarnings("deprecation")
-        public int getOpacity() {
-            return android.graphics.PixelFormat.TRANSLUCENT;
-        }
-    }
-
-    /** 日志级别浮窗单层细淡柔边外阴影：仅在卡片外缘画一层自然羽化阴影，无重影且随浮窗开关同步动画。 */
-    private static final class DropdownSideShadowView extends View {
-        private final float radiusPx;
-        private final int padX;
-        private final int padY;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-
-        DropdownSideShadowView(android.content.Context context, float radiusPx,
-                               int padX, int padY, boolean light) {
-            super(context);
-            this.radiusPx = radiusPx;
-            this.padX = padX;
-            this.padY = padY;
-            setLayerType(LAYER_TYPE_SOFTWARE, null);
-            float blur = Math.max(4f, padX * 0.72f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(light ? 0x1A000000 : 0x42000000);
-            paint.setMaskFilter(new android.graphics.BlurMaskFilter(
-                    blur, android.graphics.BlurMaskFilter.Blur.OUTER));
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int w = getWidth();
-            int h = getHeight();
-            if (w <= padX * 2 || h <= padY * 2) {
-                return;
-            }
-            rect.set(padX, padY, w - padX, h - padY);
-            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
-        }
     }
 }
