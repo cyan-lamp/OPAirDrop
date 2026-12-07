@@ -190,8 +190,8 @@ public final class SendPanel {
             return;
         }
         glass = panel;
-        // 优先套用一加互传 IOSShareActivity 同款 OplusBlurParam 材质参数（blurType=2 + blend/mix + smoothCorner）。
-        boolean material = panel.applyMaterial(host.light());
+        // 使用标准圆角模式（smoothCorner=false），与 sheet 的圆角 Outline 与边界描边逐像素对齐，消除顶角错位。
+        boolean material = panel.applyMaterial(host.light(), false);
         boolean round = panel.corners(topCornerPx, 0f);
         boolean blur = panel.radius(dp(BLUR_DP));
         sheet.setBackground(panel.drawable());
@@ -219,7 +219,7 @@ public final class SendPanel {
     public void refreshTheme() {
         applyWindowBars();
         if (glass != null) {
-            glass.applyMaterial(host.light());
+            glass.applyMaterial(host.light(), false);
             sheet.invalidate();
         }
         sheet.setForeground(GlassDialog.sheetBorderForeground(density, host.light(), topCornerPx));

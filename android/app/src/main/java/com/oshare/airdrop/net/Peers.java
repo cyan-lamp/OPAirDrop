@@ -104,7 +104,7 @@ public final class Peers {
      * 之间只隔 400 ms，端口偶发一次拒绝就会让一台在身边的 iPhone 闪一下。三次把窗口拉到
      * 1.2 秒，而用户要的 1~2 秒仍然满足。
      */
-    private static final int KNOCK_FAILS = 3;
+    private static final int KNOCK_FAILS = 4;
 
     /**
      * 端口守望多久问一次 8770。
