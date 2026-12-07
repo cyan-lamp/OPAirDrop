@@ -10,7 +10,8 @@
     <color name="confirm_card">#FFFFFFFF</color>
     <!-- 描边：一层极淡的墨，让卡片压在浅色桌面上时不至于糊成一片。 -->
     <color name="confirm_stroke">#14000000</color>
-    <!-- 发送面板设备图标配色（浅色）：圆形徽章与默认头像共用同一套配色。 -->
+    <!-- 发送面板设备图标配色（浅色）：圆形徽章与默认头像共用底色，人像前景用柔和中性灰。 -->
     <color name="peer_badge_bg">#FFE6E8EB</color>
     <color name="peer_badge_fg">#FF000000</color>
+    <color name="peer_other_fg">#FF8E95A0</color>
 </resources>
