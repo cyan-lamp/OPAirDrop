@@ -6,6 +6,10 @@ import com.oshare.airdrop.ui.Scheme;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -24,6 +28,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -54,9 +59,12 @@ public final class AppUpdater {
     private static final int TIMEOUT_MS = 8000;
     private static final int DOWNLOAD_TIMEOUT_MS = 20000;
     private static final int MAX_REDIRECTS = 6;
+    private static final String UPDATE_CHANNEL_ID = "app_update_download";
+    private static final int UPDATE_NOTIFY_ID = 0x4F505550;
 
     private static volatile boolean coldStartChecked;
     private static final AtomicBoolean downloading = new AtomicBoolean(false);
+    private static final AtomicBoolean bgNotify = new AtomicBoolean(false);
     private static volatile File pendingInstallApk;
     private static volatile WeakReference<Activity> activeHostRef = new WeakReference<>(null);
 
@@ -299,11 +307,15 @@ public final class AppUpdater {
         actions.addView(updateBtn, chrome.mm(0, chrome.dp(46), 1f));
         content.addView(actions, chrome.margins(18, 0));
 
+        final long[] lastProgress = {0L, release.apkSize};
         TextView bgBtn = chrome.ghostButton("后台下载", v -> {
+            bgNotify.set(true);
+            postProgressNotification(host.getApplicationContext(), release.tag,
+                    lastProgress[0], lastProgress[1]);
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
-            chrome.say("已转入后台下载，完成后自动提示安装");
+            say(host, chrome, "已转入后台下载，可在通知栏查看进度");
         });
         GlassDialog.styleGhost(chrome, S, bgBtn, 16);
         bgBtn.setVisibility(View.GONE);
@@ -323,26 +335,29 @@ public final class AppUpdater {
                 return;
             }
             if (!downloading.compareAndSet(false, true)) {
-                chrome.say("已有更新正在下载中");
+                say(host, chrome, "已有更新正在下载中");
                 return;
             }
+            bgNotify.set(false);
             heading.setText("正在下载 " + release.tag);
             progressBox.setVisibility(View.VISIBLE);
             actions.setVisibility(View.GONE);
             bgBtn.setVisibility(View.VISIBLE);
 
-            startDownload(host, chrome, release, dialog, progressLabel, track, fill);
+            startDownload(host, chrome, release, dialog, progressLabel, track, fill, lastProgress);
         });
 
         dialog.show();
     }
 
     private static void startDownload(Activity host, Chrome chrome, Release release, Dialog dialog,
-                                      TextView progressLabel, FrameLayout track, View fill) {
+                                      TextView progressLabel, FrameLayout track, View fill,
+                                      long[] lastProgress) {
         Context app = host.getApplicationContext();
         new Thread(() -> {
             File outFile = null;
             String error = null;
+            long[] lastNotifyAt = {0L};
             try {
                 File dir = ApkProvider.updatesDir(app);
                 String safeName = sanitizeFileName(release.apkName != null
@@ -361,6 +376,17 @@ public final class AppUpdater {
                     }
                 }
                 downloadWithRedirects(release.apkUrl, part, release.apkSize, (done, total) -> {
+                    lastProgress[0] = done;
+                    if (total > 0) {
+                        lastProgress[1] = total;
+                    }
+                    if (bgNotify.get()) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastNotifyAt[0] >= 350 || (total > 0 && done >= total)) {
+                            lastNotifyAt[0] = now;
+                            postProgressNotification(app, release.tag, done, total);
+                        }
+                    }
                     host.runOnUiThread(() -> {
                         if (!dialog.isShowing()) {
                             return;
@@ -384,7 +410,10 @@ public final class AppUpdater {
                     throw new IOException("无法写入目标文件 " + target.getName());
                 }
                 outFile = target;
+                Log.i("OPAirDrop", "updater| download complete: " + target.getName()
+                        + " (" + target.length() + " B)");
             } catch (Exception failed) {
+                Log.w("OPAirDrop", "updater| download failed", failed);
                 error = failed.getMessage() != null
                         ? failed.getMessage()
                         : failed.getClass().getSimpleName();
@@ -394,6 +423,7 @@ public final class AppUpdater {
 
             final File readyApk = outFile;
             final String failMsg = error;
+            final boolean wasBg = bgNotify.getAndSet(false);
             host.runOnUiThread(() -> {
                 if (dialog.isShowing()) {
                     dialog.dismiss();
@@ -403,16 +433,123 @@ public final class AppUpdater {
                     targetHost = host;
                 }
                 if (readyApk == null) {
-                    chrome.say("下载失败：" + failMsg);
+                    if (wasBg) {
+                        postFailedNotification(app, release.tag, failMsg);
+                    }
+                    say(targetHost, chrome, "下载失败：" + failMsg);
                     return;
                 }
                 if (targetHost.isFinishing() || targetHost.isDestroyed()) {
                     pendingInstallApk = readyApk;
+                    postCompleteNotification(app, release.tag, readyApk);
                     return;
+                }
+                if (wasBg) {
+                    cancelUpdateNotification(app);
                 }
                 installOrRequestPermission(targetHost, chrome, readyApk);
             });
         }, "opairdrop-apk-download").start();
+    }
+
+    private static void say(Activity host, Chrome chrome, String message) {
+        if (host instanceof MainActivity) {
+            chrome.say(message);
+        } else if (host != null && !host.isFinishing() && !host.isDestroyed()) {
+            Toast.makeText(host, message, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static NotificationManager updateNotificationManager(Context app) {
+        NotificationManager nm = app.getSystemService(NotificationManager.class);
+        if (nm == null) {
+            return null;
+        }
+        if (nm.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
+            NotificationChannel ch = new NotificationChannel(
+                    UPDATE_CHANNEL_ID, "应用更新", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("后台下载应用更新时的进度与完成通知");
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+        return nm;
+    }
+
+    private static void postProgressNotification(Context app, String tag, long done, long total) {
+        NotificationManager nm = updateNotificationManager(app);
+        if (nm == null) {
+            return;
+        }
+        boolean determinate = total > 0;
+        int pct = determinate ? (int) Math.min(100, (done * 100L) / total) : 0;
+        String text = determinate
+                ? "已下载 " + pct + "% · " + formatBytes(done) + " / " + formatBytes(total)
+                : "正在下载… " + formatBytes(done);
+        Notification n = new Notification.Builder(app, UPDATE_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("正在下载 OPAirDrop " + tag)
+                .setContentText(text)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setProgress(100, pct, !determinate)
+                .build();
+        try {
+            nm.notify(UPDATE_NOTIFY_ID, n);
+        } catch (SecurityException ignored) {
+            // 未授通知权限时静默忽略
+        }
+    }
+
+    private static void postCompleteNotification(Context app, String tag, File apkFile) {
+        NotificationManager nm = updateNotificationManager(app);
+        if (nm == null) {
+            return;
+        }
+        Intent install = new Intent(Intent.ACTION_VIEW);
+        install.setDataAndType(ApkProvider.uriFor(app, apkFile),
+                "application/vnd.android.package-archive");
+        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(app, 0, install,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(app, UPDATE_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("OPAirDrop " + tag + " 下载完成")
+                .setContentText("点击安装新版本")
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .build();
+        try {
+            nm.notify(UPDATE_NOTIFY_ID, n);
+        } catch (SecurityException ignored) {
+            // ignore
+        }
+    }
+
+    private static void postFailedNotification(Context app, String tag, String why) {
+        NotificationManager nm = updateNotificationManager(app);
+        if (nm == null) {
+            return;
+        }
+        Notification n = new Notification.Builder(app, UPDATE_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle("OPAirDrop " + tag + " 下载失败")
+                .setContentText(why == null ? "请稍后重试" : why)
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .build();
+        try {
+            nm.notify(UPDATE_NOTIFY_ID, n);
+        } catch (SecurityException ignored) {
+            // ignore
+        }
+    }
+
+    private static void cancelUpdateNotification(Context app) {
+        NotificationManager nm = app.getSystemService(NotificationManager.class);
+        if (nm != null) {
+            nm.cancel(UPDATE_NOTIFY_ID);
+        }
     }
 
     private interface ProgressCallback {
