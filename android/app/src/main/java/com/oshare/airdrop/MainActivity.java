@@ -366,7 +366,6 @@ public final class MainActivity extends Activity {
                 () -> {
                     Notices.markVisualAsked(this);
                     visualDialog = null;
-                    refreshHome();
                 },
                 () -> {
                     visualDialog = null;
