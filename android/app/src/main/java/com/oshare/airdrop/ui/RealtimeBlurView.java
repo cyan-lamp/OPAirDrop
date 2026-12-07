@@ -1236,6 +1236,12 @@ public final class RealtimeBlurView extends View {
      *  black-fringed halos. sat > 1 pushes the chroma of the result up
      *  (liquid glass): applied on the unpremultiplied values around the
      *  luma, which keeps hue and brightness relationships intact. */
+    /** 供同包静态毛玻璃浮窗（GlassDialog）使用的一次性全图均匀高斯模糊入口，杜绝跨窗 RenderNode 分带异常。 */
+    static void blurBitmap(Bitmap bmp, float radius, float sat, int lift) {
+        if (bmp == null || bmp.getWidth() <= 0 || bmp.getHeight() <= 0) return;
+        StackBlur.process(bmp, radius, sat, lift, 0, bmp.getHeight() - 1);
+    }
+
     private static final class StackBlur {
         /** reusable scratch planes, grown to the largest bitmap seen. The
          *  blur runs on the UI thread every frame, so allocating ~5 MB of

@@ -4,6 +4,7 @@ import com.oshare.airdrop.Log;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -12,6 +13,7 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -113,7 +115,8 @@ public final class GlassDialog {
                 int maxH = 0;
                 for (int i = 0; i < getChildCount(); i++) {
                     View child = getChildAt(i);
-                    if (child instanceof RealtimeBlurView || child.getVisibility() == GONE) {
+                    if (child instanceof StaticBlurBackdrop || child instanceof RealtimeBlurView
+                            || child.getVisibility() == GONE) {
                         continue;
                     }
                     measureChildWithMargins(child, widthSpec, 0, heightSpec, 0);
@@ -128,7 +131,8 @@ public final class GlassDialog {
                 int exactH = MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY);
                 for (int i = 0; i < getChildCount(); i++) {
                     View child = getChildAt(i);
-                    if (child instanceof RealtimeBlurView && child.getVisibility() != GONE) {
+                    if ((child instanceof StaticBlurBackdrop || child instanceof RealtimeBlurView)
+                            && child.getVisibility() != GONE) {
                         child.measure(exactW, exactH);
                     }
                 }
@@ -212,8 +216,10 @@ public final class GlassDialog {
     }
 
     /**
-     * 给浮窗卡片装入应用内 GPU 实时高斯模糊（{@link RealtimeBlurView}），复用宿主纯净的 {@code blurRoot()}
-     * （不包含任何子 {@code RealtimeBlurView}，彻底杜绝嵌套 RenderNode 递归导致 GPU 句柄耗尽卡死）。
+     * 给浮窗卡片装入应用内独立高斯模糊底板（{@link StaticBlurBackdrop}）：
+     * 对宿主纯净 {@code blurRoot()} 做 1/4 尺度带边距整块采样并执行单次连续高斯模糊（等效 44px），
+     * 叠标题胶囊同款液态饱和度 2.2、浅色提亮 +8 与 30% #F0F1F3/#1F1F1F 中性染色。
+     * 不跨窗口共享 RenderNode，彻底消除横向分带不一致、切后台丢模糊与 GPU 句柄泄漏。
      */
     public static void installBlur(Activity host, FrameLayout card, Scheme S, int radiusPx) {
         pinRoundOutline(card, radiusPx);
@@ -225,19 +231,111 @@ public final class GlassDialog {
             card.setBackground(fallback);
             return;
         }
-        RealtimeBlurView blur = new RealtimeBlurView(host);
-        blur.setCaptureRoot(captureRoot);
-        blur.setFill(S.bg);
-        blur.setLiquidGlass(true);
-        blur.setBlurRadius(RealtimeBlurView.RADIUS_44PX);
-        blur.setSheen(S.light ? 0x1FFFFFFF : 0x26FFFFFF);
-        blur.setGlassLift(S.light ? 8 : 0);
-        blur.setOpacity(255);
-        blur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        blur.setCornerRadius(radiusPx);
+        StaticBlurBackdrop blur = new StaticBlurBackdrop(host, captureRoot, S);
         pinRoundOutline(blur, radiusPx);
         card.addView(blur, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** 浮窗专用独立整块高斯模糊底板：整张浮窗一次连续模糊，全区域完全均匀无分带。 */
+    private static final class StaticBlurBackdrop extends View {
+        private static final int SCALE = 4;
+        private static final int PAD = 16;
+        private static final float BLUR_R = 11f; // 11 × 4 = 44px 等效高斯模糊
+
+        private final View captureRoot;
+        private final Scheme S;
+        private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        private final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Rect srcRect = new Rect();
+        private final Rect dstRect = new Rect();
+        private final int[] myLoc = new int[2];
+        private final int[] rootLoc = new int[2];
+        private Bitmap blurred;
+        private int lastW, lastH, lastOffX = Integer.MIN_VALUE, lastOffY = Integer.MIN_VALUE;
+
+        StaticBlurBackdrop(Activity host, View captureRoot, Scheme S) {
+            super(host);
+            this.captureRoot = captureRoot;
+            this.S = S;
+            tintPaint.setColor((S.navTint & 0x00FFFFFF) | (0x4D << 24));
+        }
+
+        private void ensureSnapshot(int w, int h) {
+            if (w <= 0 || h <= 0 || captureRoot.getWidth() <= 0 || captureRoot.getHeight() <= 0) {
+                return;
+            }
+            getLocationOnScreen(myLoc);
+            captureRoot.getLocationOnScreen(rootLoc);
+            int offX = myLoc[0] - rootLoc[0];
+            int offY = myLoc[1] - rootLoc[1];
+            if (blurred != null && !blurred.isRecycled()
+                    && w == lastW && h == lastH && offX == lastOffX && offY == lastOffY) {
+                return;
+            }
+            lastW = w;
+            lastH = h;
+            lastOffX = offX;
+            lastOffY = offY;
+
+            int coreW = Math.max(1, (w + SCALE - 1) / SCALE);
+            int coreH = Math.max(1, (h + SCALE - 1) / SCALE);
+            int bw = coreW + PAD * 2;
+            int bh = coreH + PAD * 2;
+            if (blurred != null && !blurred.isRecycled()
+                    && (blurred.getWidth() != bw || blurred.getHeight() != bh)) {
+                blurred.recycle();
+                blurred = null;
+            }
+            if (blurred == null) {
+                blurred = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            }
+            Canvas c = new Canvas(blurred);
+            c.drawColor(S.bg | 0xFF000000);
+            c.save();
+            c.translate(PAD, PAD);
+            c.scale(1f / SCALE, 1f / SCALE);
+            c.translate(-(offX + captureRoot.getScrollX()), -(offY + captureRoot.getScrollY()));
+            captureRoot.draw(c);
+            c.restore();
+
+            RealtimeBlurView.blurBitmap(blurred, BLUR_R, 2.2f, S.light ? 8 : 0);
+            srcRect.set(PAD, PAD, PAD + coreW, PAD + coreH);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            ensureSnapshot(w, h);
+            dstRect.set(0, 0, w, h);
+            if (blurred != null && !blurred.isRecycled()) {
+                canvas.drawBitmap(blurred, srcRect, dstRect, bmpPaint);
+            } else {
+                canvas.drawColor(S.card);
+            }
+            canvas.drawRect(dstRect, tintPaint);
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) {
+                lastOffX = Integer.MIN_VALUE;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (blurred != null && !blurred.isRecycled()) {
+                blurred.recycle();
+            }
+            blurred = null;
+        }
     }
 
     /**
