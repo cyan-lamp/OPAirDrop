@@ -326,10 +326,18 @@ public final class MainActivity extends Activity {
      * {@code force=true} 用于用户主动点击首页提示行时立刻弹出。
      */
     public void showNotificationGuide() {
-        maybeAskVisual(true);
+        maybeAskVisual(true, null);
+    }
+
+    public void showNotificationGuide(View anchorRow) {
+        maybeAskVisual(true, anchorRow);
     }
 
     private void maybeAskVisual(boolean force) {
+        maybeAskVisual(force, null);
+    }
+
+    private void maybeAskVisual(boolean force, View anchorRow) {
         if (isFinishing() || isDestroyed()) {
             return;
         }
@@ -337,7 +345,7 @@ public final class MainActivity extends Activity {
             return;
         }
         LiveCard.prepareChannels(this);
-        if (Notices.visualReady(this)) {
+        if (!force && Notices.visualReady(this)) {
             return;
         }
         if (!force && !Notices.unseenVisual(this)) {
@@ -365,6 +373,10 @@ public final class MainActivity extends Activity {
                     returningFromVisualSettings = true;
                     Notices.openNotificationDisplay(this);
                 });
+        if (anchorRow != null) {
+            com.oshare.airdrop.ui.GlassDialog.bindRowHighlight(
+                    visualDialog, anchorRow, chrome, S, Scheme.CORNERS_TOP);
+        }
     }
 
     @Override

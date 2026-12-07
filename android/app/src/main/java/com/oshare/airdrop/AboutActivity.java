@@ -101,6 +101,10 @@ public final class AboutActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         int diameter = measureTopCapsuleHeight(chrome, S);
+        RealtimeBlurView frostVeil = createTopFrostVeil(this, chrome, lightMode, scroll);
+        root.addView(frostVeil, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+
         LinearLayout header = buildGlassHeader(this, chrome, lightMode, scroll, "关于", diameter);
         FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -118,10 +122,50 @@ public final class AboutActivity extends Activity {
                 lp.topMargin = topMargin;
                 header.setLayoutParams(lp);
             }
+            syncTopFrostVeil(frostVeil, topMargin, diameter);
             scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
             return insets;
         });
         setContentView(root);
+    }
+
+    /** 关于页 & 开源许可页共用顶部全宽渐隐霜面（与主界面顶部渐隐霜面参数一致，随滚动淡入）。 */
+    static RealtimeBlurView createTopFrostVeil(Activity host, Chrome chrome,
+                                               boolean lightMode, ScrollView scroll) {
+        Scheme S = chrome.scheme();
+        RealtimeBlurView veil = new RealtimeBlurView(host);
+        veil.setCaptureRoot(scroll);
+        veil.setFill(S.bg);
+        veil.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+        veil.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
+        veil.setGlassLift(lightMode ? 8 : 0);
+        veil.setOpacity(255);
+        veil.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
+        veil.setLiquidGlass(true);
+        veil.setCornerRadius(0f);
+        veil.setBackingEnabled(false);
+        veil.setFrostStrength(0f);
+        float fadeSpan = Math.max(1f, chrome.dp(24));
+        scroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+            float t = Math.min(1f, Math.max(0f, sy / fadeSpan));
+            veil.setFrostStrength(t);
+        });
+        return veil;
+    }
+
+    static void syncTopFrostVeil(RealtimeBlurView veil, int topMargin, int diameter) {
+        if (veil == null || diameter <= 0) {
+            return;
+        }
+        int veilH = Math.round(topMargin + diameter * 2.25f);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) veil.getLayoutParams();
+        if (lp.height != veilH) {
+            lp.height = veilH;
+            veil.setLayoutParams(lp);
+        }
+        if (veilH > 0) {
+            veil.setVerticalFade((topMargin + diameter) / (float) veilH, 1f);
+        }
     }
 
     /** 精确测量主界面标题胶囊高度，作为圆形返回按钮的直径，确保两页位置与尺寸严格一致。 */
@@ -155,17 +199,33 @@ public final class AboutActivity extends Activity {
             }
         };
 
+        int padX = chrome.dp(10);
+        int padY = chrome.dp(6);
+        float density = host.getResources().getDisplayMetrics().density;
+
+        FrameLayout backWrap = new FrameLayout(host);
+        backWrap.setClipChildren(false);
+        backWrap.setClipToPadding(false);
+
+        View outerShadow = com.oshare.airdrop.ui.GlassDialog.newPopupOuterShadow(
+                host, diameter / 2f, padX, padY, lightMode);
+        FrameLayout.LayoutParams shadowLp = new FrameLayout.LayoutParams(
+                diameter + padX * 2, diameter + padY * 2);
+        shadowLp.setMargins(-padX, -padY, -padX, -padY);
+        backWrap.addView(outerShadow, shadowLp);
+
         FrameLayout backBtn = new FrameLayout(host);
         backBtn.setBackground(null);
-        backBtn.setClipToOutline(false);
+        backBtn.setForeground(com.oshare.airdrop.ui.GlassDialog.popupEdgeForeground(
+                diameter / 2f, density, lightMode));
         backBtn.setOutlineProvider(circleOutline);
-        backBtn.setElevation(chrome.dp(12));
+        backBtn.setClipToOutline(true);
 
         RealtimeBlurView backBlur = new RealtimeBlurView(host);
         backBlur.setCaptureRoot(captureRoot);
         backBlur.setFill(S.bg);
         backBlur.setLiquidGlass(true);
-        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_58PX);
+        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_70PX);
         backBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         backBlur.setGlassLift(lightMode ? 8 : 0);
         backBlur.setOpacity(245);
@@ -181,9 +241,10 @@ public final class AboutActivity extends Activity {
         int arrowSize = Math.round(diameter * 0.50f);
         backBtn.addView(arrow, new FrameLayout.LayoutParams(arrowSize, arrowSize, Gravity.CENTER));
 
-        backBtn.setOnClickListener(view -> host.finish());
-        chrome.pressable(backBtn);
-        row.addView(backBtn, new LinearLayout.LayoutParams(diameter, diameter));
+        backWrap.addView(backBtn, new FrameLayout.LayoutParams(diameter, diameter));
+        backWrap.setOnClickListener(view -> host.finish());
+        chrome.pressable(backWrap);
+        row.addView(backWrap, new LinearLayout.LayoutParams(diameter, diameter));
 
         TextView title = chrome.text(titleText, 20, true, S.text);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(

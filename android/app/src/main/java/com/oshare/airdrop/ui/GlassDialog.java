@@ -28,6 +28,7 @@ import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -143,9 +144,120 @@ public final class GlassDialog {
         };
     }
 
+    /** 浮窗内正文内容区底色（10% 透明版，用于「通知与流体云」与版本更新浮窗）：浅色 10% 透明 #FFFFFF，深色 10% 透明 #5A5A5A。 */
+    public static GradientDrawable innerBoxBgWhite(Chrome chrome, Scheme S, int radiusDp) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(chrome.dp(radiusDp));
+        bg.setColor(S.light ? 0xE6FFFFFF : 0xE65A5A5A);
+        return bg;
+    }
+
+    /** 浮窗左侧次级按钮（纯白版，用于「通知与流体云」与版本更新浮窗）：全圆角，浅色不透明 #FFFFFF、深色不透明 #5A5A5A，文字加粗。 */
+    public static void styleGhostWhite(Chrome chrome, Scheme S, TextView button, int radiusDp) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(chrome.dp(999));
+        bg.setColor(S.light ? 0xFFFFFFFF : 0xFF5A5A5A);
+        button.setBackground(bg);
+        button.setTextColor(titleColor(S));
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+    }
+
+    /** 绑定触发行的按压高亮：浮窗打开期间保持整行高亮，随浮窗关闭动画同步淡出。 */
+    public static void bindRowHighlight(Dialog dialog, View rowView, Chrome chrome, Scheme S, float[] cornerDp) {
+        if (dialog == null || rowView == null) {
+            return;
+        }
+        GradientDrawable highlight = new GradientDrawable();
+        if (cornerDp != null) {
+            highlight.setCornerRadii(new float[]{
+                    chrome.dp(cornerDp[0]), chrome.dp(cornerDp[0]),
+                    chrome.dp(cornerDp[1]), chrome.dp(cornerDp[1]),
+                    chrome.dp(cornerDp[2]), chrome.dp(cornerDp[2]),
+                    chrome.dp(cornerDp[3]), chrome.dp(cornerDp[3])});
+        }
+        highlight.setColor(S.ripple);
+        highlight.setAlpha(255);
+        rowView.setForeground(highlight);
+        if (dialog instanceof AnimatedGlassDialog) {
+            ((AnimatedGlassDialog) dialog).setCloseProgressListener(fraction -> {
+                highlight.setAlpha(Math.round(255f * (1f - fraction)));
+                rowView.invalidateDrawable(highlight);
+            }, () -> rowView.setForeground(null));
+        } else {
+            dialog.setOnDismissListener(d -> rowView.setForeground(null));
+        }
+    }
+
+    /** 支持统一展开/关闭缩放淡入淡出动画的浮窗 Dialog。 */
+    private static final class AnimatedGlassDialog extends Dialog {
+        interface ProgressCallback {
+            void onProgress(float fraction);
+        }
+
+        private View animTarget;
+        private boolean dismissing;
+        private ProgressCallback progressCb;
+        private Runnable doneCb;
+
+        AnimatedGlassDialog(Activity host) {
+            super(host);
+        }
+
+        void setAnimTarget(View target) {
+            this.animTarget = target;
+        }
+
+        void setCloseProgressListener(ProgressCallback progressCb, Runnable doneCb) {
+            this.progressCb = progressCb;
+            this.doneCb = doneCb;
+        }
+
+        private void animateClose(Runnable after) {
+            if (dismissing) {
+                return;
+            }
+            if (animTarget == null || !isShowing()) {
+                if (doneCb != null) doneCb.run();
+                after.run();
+                return;
+            }
+            dismissing = true;
+            animTarget.animate()
+                    .alpha(0f)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .setDuration(140)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .setUpdateListener(anim -> {
+                        if (progressCb != null) {
+                            progressCb.onProgress(anim.getAnimatedFraction());
+                        }
+                    })
+                    .withEndAction(() -> {
+                        if (doneCb != null) doneCb.run();
+                        after.run();
+                    })
+                    .start();
+        }
+
+        @Override
+        public void cancel() {
+            animateClose(super::cancel);
+        }
+
+        @Override
+        public void dismiss() {
+            if (dismissing) {
+                super.dismiss();
+                return;
+            }
+            animateClose(super::dismiss);
+        }
+    }
+
     /**
      * 将 {@code content} 包装进自适应高度的独立实时动态 GPU 高斯模糊 {@link Dialog}：
-     * 复用与「日志级别」浮窗一致的上下细高光 + 左右单层细淡柔边外阴影边界效果。
+     * 复用与「日志级别」浮窗一致的上下细高光 + 左右单层细淡柔边外阴影边界效果，并自带展开/关闭动画。
      */
     public static Dialog create(Activity host, Chrome chrome, View content,
                                 boolean cancelableOutside, float widthFraction,
@@ -157,7 +269,7 @@ public final class GlassDialog {
         int cardWidth = (int) (host.getResources().getDisplayMetrics().widthPixels * widthFraction);
         float density = host.getResources().getDisplayMetrics().density;
 
-        Dialog dialog = new Dialog(host);
+        AnimatedGlassDialog dialog = new AnimatedGlassDialog(host);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCanceledOnTouchOutside(cancelableOutside);
 
@@ -203,8 +315,11 @@ public final class GlassDialog {
         shadowHost.setClipChildren(false);
         shadowHost.setClipToPadding(false);
         shadowHost.setAlpha(0f);
+        shadowHost.setScaleX(0.92f);
+        shadowHost.setScaleY(0.92f);
         shadowHost.addView(outerShadow);
         shadowHost.addView(card);
+        dialog.setAnimTarget(shadowHost);
 
         shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -212,8 +327,10 @@ public final class GlassDialog {
                 shadowHost.removeOnAttachStateChangeListener(this);
                 shadowHost.postOnAnimation(() -> shadowHost.animate()
                         .alpha(1f)
-                        .setDuration(150)
-                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(170)
+                        .setInterpolator(new DecelerateInterpolator(1.8f))
                         .start());
             }
 
@@ -291,10 +408,10 @@ public final class GlassDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（80px 高斯半径 [再+50%] + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
+    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（96px 高斯半径 [再+20%] + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
     private static final class DynamicBlurBackdrop extends View {
-        private static final float BLUR_PX = 80f;
-        private static final int PAD = 110;
+        private static final float BLUR_PX = 96f;
+        private static final int PAD = 128;
 
         private final View captureRoot;
         private final Scheme S;

@@ -216,7 +216,7 @@ public final class HomePage {
         chrome.addRow(card, visualRow, chrome.rowHeight());
         chrome.setRowAction(visualRow, true, Scheme.CORNERS_TOP, () -> {
             if (host instanceof MainActivity) {
-                ((MainActivity) host).showNotificationGuide();
+                ((MainActivity) host).showNotificationGuide(visualRow);
             } else {
                 Notices.openNotificationDisplay(host);
             }

@@ -246,7 +246,7 @@ public final class AppUpdater {
         // 更新日志区（限高可滚动，浅/深色统一半透明底）
         ScrollView notesScroll = new ScrollView(host);
         notesScroll.setVerticalScrollBarEnabled(true);
-        notesScroll.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
+        notesScroll.setBackground(GlassDialog.innerBoxBgWhite(chrome, S, 14));
         notesScroll.setPadding(chrome.dp(14), chrome.dp(12), chrome.dp(14), chrome.dp(12));
 
         String notes = release.body == null || release.body.isEmpty()
@@ -296,7 +296,7 @@ public final class AppUpdater {
                 ref[0].dismiss();
             }
         });
-        GlassDialog.styleGhost(chrome, S, later, 16);
+        GlassDialog.styleGhostWhite(chrome, S, later, 16);
 
         TextView updateBtn = chrome.mainButton("立即更新", null);
         GlassDialog.stylePrimary(chrome, S, updateBtn, 16);
@@ -317,7 +317,7 @@ public final class AppUpdater {
             }
             say(host, chrome, "已转入后台下载，可在通知栏查看进度");
         });
-        GlassDialog.styleGhost(chrome, S, bgBtn, 16);
+        GlassDialog.styleGhostWhite(chrome, S, bgBtn, 16);
         bgBtn.setVisibility(View.GONE);
         LinearLayout.LayoutParams bgLp = chrome.mm(
                 ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(46), 0f);
@@ -644,7 +644,7 @@ public final class AppUpdater {
                 ref[0].dismiss();
             }
         });
-        GlassDialog.styleGhost(chrome, S, cancel, 16);
+        GlassDialog.styleGhostWhite(chrome, S, cancel, 16);
 
         TextView grant = chrome.mainButton("前往授权", v -> {
             if (ref[0] != null) {

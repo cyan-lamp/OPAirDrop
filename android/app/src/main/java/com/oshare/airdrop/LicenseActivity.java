@@ -85,6 +85,11 @@ public final class LicenseActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         int diameter = AboutActivity.measureTopCapsuleHeight(chrome, S);
+        com.oshare.airdrop.ui.RealtimeBlurView frostVeil =
+                AboutActivity.createTopFrostVeil(this, chrome, lightMode, scroll);
+        root.addView(frostVeil, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+
         LinearLayout header = AboutActivity.buildGlassHeader(this, chrome, lightMode, scroll, "开源许可", diameter);
         FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -102,6 +107,7 @@ public final class LicenseActivity extends Activity {
                 lp.topMargin = topMargin;
                 header.setLayoutParams(lp);
             }
+            AboutActivity.syncTopFrostVeil(frostVeil, topMargin, diameter);
             scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
             return insets;
         });

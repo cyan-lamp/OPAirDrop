@@ -36,7 +36,7 @@ public final class NotificationGuideDialog {
         content.addView(intro, chrome.margins(8, 0));
 
         LinearLayout items = chrome.column();
-        items.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
+        items.setBackground(GlassDialog.innerBoxBgWhite(chrome, S, 14));
         items.setPadding(chrome.dp(14), chrome.dp(4), chrome.dp(14), chrome.dp(4));
 
         items.addView(statusRow(chrome, S, titleColor, subColor, "流体云显示实时活动",
@@ -64,7 +64,7 @@ public final class NotificationGuideDialog {
                 onOpenSettings.run();
             }
         });
-        GlassDialog.styleGhost(chrome, S, later, 16);
+        GlassDialog.styleGhostWhite(chrome, S, later, 16);
         GlassDialog.stylePrimary(chrome, S, open, 16);
 
         LinearLayout.LayoutParams laterLp = chrome.mm(0, chrome.dp(46), 1f);
