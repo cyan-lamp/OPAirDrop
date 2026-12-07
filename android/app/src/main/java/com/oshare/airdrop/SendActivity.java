@@ -2208,41 +2208,20 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     }
 
     /**
-     * 通过 root 读取 {@code /data/data/com.coloros.oshare/shared_prefs/share_config.xml} 中的
+     * 通过 root 读取 {@code /data/user/0/com.coloros.oshare/shared_prefs/share_config.xml} 中的
      * {@code key_account} JSON，逻辑与 {@code AccountManger.D()} 保持一致。
      */
     private static String readOshareAccountName() {
-        Process process = null;
+        String xml = runSuCat("/data/user/0/com.coloros.oshare/shared_prefs/share_config.xml");
+        if (xml == null || xml.isEmpty()) {
+            xml = runSuCat("/data/data/com.coloros.oshare/shared_prefs/share_config.xml");
+        }
+        if (xml == null || xml.isEmpty()) {
+            return null;
+        }
         try {
-            process = new ProcessBuilder("su", "-c",
-                    "cat /data/data/com.coloros.oshare/shared_prefs/share_config.xml")
-                    .redirectErrorStream(false).start();
-            final Process proc = process;
-            final StringBuilder xml = new StringBuilder();
-            Thread reader = new Thread(() -> {
-                try (java.io.BufferedReader in = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(proc.getInputStream(),
-                                java.nio.charset.StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = in.readLine()) != null) {
-                        xml.append(line).append('\n');
-                    }
-                } catch (Exception ignored) {
-                    // 进程超时销毁或流关闭。
-                }
-            }, "opairdrop-oshare-account-read");
-            reader.setDaemon(true);
-            reader.start();
-            if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                return null;
-            }
-            reader.join(500);
-            if (process.exitValue() != 0 || xml.length() == 0) {
-                return null;
-            }
             org.xmlpull.v1.XmlPullParser parser = android.util.Xml.newPullParser();
-            parser.setInput(new java.io.StringReader(xml.toString()));
+            parser.setInput(new java.io.StringReader(xml));
             String rawJson = null;
             for (int event = parser.getEventType();
                  event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT;
@@ -2267,13 +2246,57 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 chosen = modified ? accountName : userName;
             }
             return chosen;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.w(TAG, "oshare account parse failed: " + err.getClass().getSimpleName());
             return null;
-        } finally {
-            if (process != null) {
-                process.destroy();
+        }
+    }
+
+    /** 以全局挂载命名空间（-mm）执行 su 读取跨应用配置文件，退回普通 su -c。 */
+    private static String runSuCat(String path) {
+        String[][] attempts = {
+                {"su", "-mm", "-c", "cat " + path},
+                {"su", "-c", "cat " + path},
+        };
+        for (String[] cmd : attempts) {
+            Process process = null;
+            try {
+                process = new ProcessBuilder(cmd).redirectErrorStream(false).start();
+                final Process proc = process;
+                final StringBuilder out = new StringBuilder();
+                Thread reader = new Thread(() -> {
+                    try (java.io.BufferedReader in = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(proc.getInputStream(),
+                                    java.nio.charset.StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = in.readLine()) != null) {
+                            out.append(line).append('\n');
+                        }
+                    } catch (Exception ignored) {
+                        // 进程超时销毁或流关闭。
+                    }
+                }, "opairdrop-oshare-account-read");
+                reader.setDaemon(true);
+                reader.start();
+                if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    continue;
+                }
+                reader.join(500);
+                if (process.exitValue() == 0 && out.length() > 0) {
+                    return out.toString();
+                }
+                Log.w(TAG, "oshare account su exit=" + process.exitValue()
+                        + " len=" + out.length() + " cmd=" + cmd[1]);
+            } catch (Throwable err) {
+                Log.w(TAG, "oshare account su error: " + err.getClass().getSimpleName());
+            } finally {
+                if (process != null) {
+                    process.destroy();
+                }
             }
         }
+        return null;
     }
 
     /** 我在这台机器上的名字：设置里的 {@code device.name}，没设就用系统设备名。 */
