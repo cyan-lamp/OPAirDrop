@@ -624,7 +624,7 @@ public final class MainActivity extends Activity {
         frostVeil.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         frostVeil.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         frostVeil.setGlassLift(lightMode ? 8 : 0);
-        frostVeil.setOpacity(240);
+        frostVeil.setOpacity(255);
         frostVeil.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         frostVeil.setLiquidGlass(true);
         frostVeil.setCornerRadius(0f);
@@ -757,7 +757,7 @@ public final class MainActivity extends Activity {
         topBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         // 深色下任何提亮都会让玻璃比页面亮，把边界重新画出来，所以那里保持中性
         topBlur.setGlassLift(lightMode ? 8 : 0);
-        topBlur.setOpacity(240);
+        topBlur.setOpacity(255);
         topBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         topBlur.setGlow(true, lightMode ? 0x30000000 : 0x4DFFFFFF);
         topBlur.setSoftEdge(!lightMode, lightMode ? 0 : dp(14));
@@ -818,7 +818,7 @@ public final class MainActivity extends Activity {
         navBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         navBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         navBlur.setGlassLift(lightMode ? 8 : 0);
-        navBlur.setOpacity(240);
+        navBlur.setOpacity(255);
         navBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         // 按下时那团淡蓝色光：贴着手指走，松手淡出。范围 ×2。
         navBlur.setGlow(true, lightMode ? 0x597EC8FF : 0x5980D0FF);

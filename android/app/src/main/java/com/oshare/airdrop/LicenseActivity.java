@@ -42,6 +42,11 @@ public final class LicenseActivity extends Activity {
 
     private Chrome chrome;
     private Scheme S;
+    private ScrollView pageScroll;
+
+    public View blurRoot() {
+        return pageScroll;
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -74,6 +79,7 @@ public final class LicenseActivity extends Activity {
         }
 
         ScrollView scroll = chrome.scroller(body);
+        pageScroll = scroll;
         scroll.setClipToPadding(false);
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

@@ -196,15 +196,28 @@ public final class GlassDialog {
         return dialog;
     }
 
+    private static View resolveCaptureRoot(Activity host) {
+        if (host instanceof com.oshare.airdrop.MainActivity) {
+            return ((com.oshare.airdrop.MainActivity) host).blurRoot();
+        }
+        if (host instanceof com.oshare.airdrop.AboutActivity) {
+            return ((com.oshare.airdrop.AboutActivity) host).blurRoot();
+        }
+        if (host instanceof com.oshare.airdrop.LicenseActivity) {
+            return ((com.oshare.airdrop.LicenseActivity) host).blurRoot();
+        }
+        return host.getWindow() != null
+                ? host.getWindow().getDecorView().findViewById(android.R.id.content)
+                : null;
+    }
+
     /**
-     * 给浮窗卡片装入应用内 GPU 实时高斯模糊（{@link RealtimeBlurView}），捕获宿主 Activity 内容根，
-     * 参数完全对齐主界面标题胶囊：26px 高斯半径、液态饱和度 2.2、30% #F0F1F3/#1F1F1F、浅色提亮 +8。
+     * 给浮窗卡片装入应用内 GPU 实时高斯模糊（{@link RealtimeBlurView}），复用宿主纯净的 {@code blurRoot()}
+     * （不包含任何子 {@code RealtimeBlurView}，彻底杜绝嵌套 RenderNode 递归导致 GPU 句柄耗尽卡死）。
      */
     public static void installBlur(Activity host, FrameLayout card, Scheme S, int radiusPx) {
         pinRoundOutline(card, radiusPx);
-        View captureRoot = host.getWindow() != null
-                ? host.getWindow().getDecorView().findViewById(android.R.id.content)
-                : null;
+        View captureRoot = resolveCaptureRoot(host);
         if (captureRoot == null) {
             GradientDrawable fallback = new GradientDrawable();
             fallback.setCornerRadius(radiusPx);
@@ -216,7 +229,7 @@ public final class GlassDialog {
         blur.setCaptureRoot(captureRoot);
         blur.setFill(S.bg);
         blur.setLiquidGlass(true);
-        blur.setBlurRadius(RealtimeBlurView.RADIUS_80PX);
+        blur.setBlurRadius(RealtimeBlurView.RADIUS_44PX);
         blur.setSheen(S.light ? 0x1FFFFFFF : 0x26FFFFFF);
         blur.setGlassLift(S.light ? 8 : 0);
         blur.setOpacity(255);

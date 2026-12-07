@@ -61,10 +61,12 @@ public final class RealtimeBlurView extends View {
 
     /** 对应 GPU 高斯模糊精确 26 px 的 API 半径（26 / (FACTOR × GPU_BLUR_SCALE) ≈ 7.2222）。 */
     public static final float RADIUS_26PX = 26f / (FACTOR * Hub.GPU_BLUR_SCALE);
+    /** 对应 GPU 高斯模糊精确 32 px 的 API 半径（关于页/许可页返回按钮：柔和透色不发死）。 */
+    public static final float RADIUS_32PX = 32f / (FACTOR * Hub.GPU_BLUR_SCALE);
     /** 对应 GPU 高斯模糊精确 36 px 的 API 半径（36 / (FACTOR × GPU_BLUR_SCALE) = 10.0）。 */
     public static final float RADIUS_36PX = 36f / (FACTOR * Hub.GPU_BLUR_SCALE);
-    /** 对应 GPU 高斯模糊精确 80 px 的 API 半径（80 / (FACTOR × GPU_BLUR_SCALE) ≈ 22.2222，4×屏约 20dp，标准厚磨砂高斯模糊）。 */
-    public static final float RADIUS_80PX = 80f / (FACTOR * Hub.GPU_BLUR_SCALE);
+    /** 对应 GPU 高斯模糊精确 44 px 的 API 半径（悬浮窗：柔和厚磨砂高斯模糊且低 GPU 负载）。 */
+    public static final float RADIUS_44PX = 44f / (FACTOR * Hub.GPU_BLUR_SCALE);
 
     /** one capture pipeline per distinct capture root */
     private static final java.util.WeakHashMap<View, Hub> HUBS = new java.util.WeakHashMap<>();
@@ -895,15 +897,27 @@ public final class RealtimeBlurView extends View {
             dirty = false;
         }
 
-        /** (Re)build the blur+saturation+lift effect chain for a recipe. */
-        private void ensureEffect(float radius, float sat, int lift) {
-            if (radius == gRadius && sat == gSat && lift == gLift) return;
-            gRadius = radius; gSat = sat; gLift = lift;
-            // the API radius is in scratch px (software fallback); at full
-            // GPU resolution the on-screen spread is radius × FACTOR
+        /** (Re)build the blur+saturation+lift effect chain for a recipe.
+         *  Multi-pass split: for gr > 15px, splitting a single coarse Skia blur into
+         *  N chained passes of sigma = gr / sqrt(N) (each <= 15px, N <= 3) gives the
+         *  exact same Gaussian spread while preventing Skia's 1/8 power-of-2 decimation
+         *  aliasing that makes 1-2px text/icons shimmer during slow scrolling. */
+        private RenderEffect buildEffect(float radius, float sat, int lift) {
             float rpx = Math.max(1f, radius * FACTOR);
-            gBlurPx = rpx;
             float gr = rpx * GPU_BLUR_SCALE;
+            RenderEffect blur;
+            if (gr > 15f) {
+                int passes = gr > 22f ? 3 : 2;
+                float step = (float) (gr / Math.sqrt(passes));
+                blur = RenderEffect.createBlurEffect(step, step, Shader.TileMode.CLAMP);
+                for (int i = 1; i < passes; i++) {
+                    blur = RenderEffect.createChainEffect(
+                        RenderEffect.createBlurEffect(step, step, Shader.TileMode.CLAMP),
+                        blur);
+                }
+            } else {
+                blur = RenderEffect.createBlurEffect(gr, gr, Shader.TileMode.CLAMP);
+            }
             if (sat != 1f || lift != 0) {
                 ColorMatrix cm = new ColorMatrix();
                 cm.setSaturation(sat);
@@ -914,18 +928,20 @@ public final class RealtimeBlurView extends View {
                     0, 0, 1, 0, o,
                     0, 0, 0, 1, 0});
                 ColorMatrix both = new ColorMatrix();
-                both.setConcat(lm, cm); // saturate, then lift
-                // chain: colorMatrix ∘ blur (outer applied last). The SDK
-                // exposes no createColorMatrixEffect — ColorFilter route.
-                node.setRenderEffect(RenderEffect.createChainEffect(
+                both.setConcat(lm, cm);
+                return RenderEffect.createChainEffect(
                     RenderEffect.createColorFilterEffect(
                         new android.graphics.ColorMatrixColorFilter(both)),
-                    RenderEffect.createBlurEffect(gr, gr,
-                        Shader.TileMode.CLAMP)));
-            } else {
-                node.setRenderEffect(RenderEffect.createBlurEffect(
-                    gr, gr, Shader.TileMode.CLAMP));
+                    blur);
             }
+            return blur;
+        }
+
+        private void ensureEffect(float radius, float sat, int lift) {
+            if (radius == gRadius && sat == gSat && lift == gLift) return;
+            gRadius = radius; gSat = sat; gLift = lift;
+            gBlurPx = Math.max(1f, radius * FACTOR);
+            node.setRenderEffect(buildEffect(radius, sat, lift));
         }
 
         /** GPU draw path: record the root if dirty, then draw the blurred

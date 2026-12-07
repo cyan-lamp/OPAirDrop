@@ -43,6 +43,12 @@ public final class AboutActivity extends Activity {
     private Chrome chrome;
     private Scheme S;
     private boolean lightMode;
+    private ScrollView pageScroll;
+
+    /** 供应用内浮窗（GlassDialog）复用的纯净捕获根，不包含顶部模糊视图，杜绝嵌套递归。 */
+    public View blurRoot() {
+        return pageScroll;
+    }
 
     /** 本机版本号（只有 {@code versionName}，不带 versionCode），比较版本时用。 */
     private String currentVersion = "";
@@ -89,6 +95,7 @@ public final class AboutActivity extends Activity {
         body.addView(updateCard(), chrome.margins(0, 16));
 
         ScrollView scroll = chrome.scroller(body);
+        pageScroll = scroll;
         scroll.setClipToPadding(false);
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -158,10 +165,10 @@ public final class AboutActivity extends Activity {
         backBlur.setCaptureRoot(captureRoot);
         backBlur.setFill(S.bg);
         backBlur.setLiquidGlass(true);
-        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_80PX);
+        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_32PX);
         backBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         backBlur.setGlassLift(lightMode ? 8 : 0);
-        backBlur.setOpacity(255);
+        backBlur.setOpacity(245);
         backBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
         backBlur.setCornerRadius(diameter / 2f);
         // 硬件圆角轮廓裁剪（setRoundRect r=w/2 保证 canClip()=true，彻底杜绝浅色模式下模糊方角溢出）
