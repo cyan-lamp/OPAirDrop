@@ -168,11 +168,11 @@ public final class SettingsPage {
                 IconView.NO_ICON, "日志级别", describeLevel(current), trailing, subOut);
         logLevelSubtitle = subOut[0];
         chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showLogLevelDropdown(card));
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showLogLevelDropdown(card, row));
         return card;
     }
 
-    private void showLogLevelDropdown(View anchor) {
+    private void showLogLevelDropdown(View anchor, View rowView) {
         if (host.isFinishing() || host.isDestroyed()) {
             return;
         }
@@ -241,6 +241,15 @@ public final class SettingsPage {
         LinearLayout list = chrome.column();
         list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
 
+        // 保持「日志级别」整行按压高亮不消失，直到浮窗关闭动画结束时一并淡出。
+        GradientDrawable rowHighlight = new GradientDrawable();
+        rowHighlight.setCornerRadius(chrome.dp(22));
+        rowHighlight.setColor(S.ripple);
+        rowHighlight.setAlpha(255);
+        if (rowView != null) {
+            rowView.setForeground(rowHighlight);
+        }
+
         String current = currentLogLevel();
         Runnable closePopup = () -> {
             if (dismissing[0]) {
@@ -253,7 +262,16 @@ public final class SettingsPage {
                     .scaleY(0.90f)
                     .setDuration(140)
                     .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .setUpdateListener(anim -> {
+                        if (rowView != null) {
+                            rowHighlight.setAlpha(Math.round(255f * (1f - anim.getAnimatedFraction())));
+                            rowView.invalidateDrawable(rowHighlight);
+                        }
+                    })
                     .withEndAction(() -> {
+                        if (rowView != null) {
+                            rowView.setForeground(null);
+                        }
                         if (popup.isShowing()) {
                             popup.dismiss();
                         }
@@ -346,6 +364,11 @@ public final class SettingsPage {
             window.setAttributes(lp);
         }
 
+        popup.setOnDismissListener(d -> {
+            if (rowView != null) {
+                rowView.setForeground(null);
+            }
+        });
         popup.show();
     }
 
