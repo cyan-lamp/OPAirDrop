@@ -93,8 +93,9 @@ public final class SendPanel {
     /** 面板顶部的圆角（对齐一加互传 IOSShareActivity 实测 180px @ 640dpi = 45dp）。 */
     private static final float CORNER_DP = 45f;
 
-    /** 面板背景的实时模糊半径（对齐主界面标题胶囊 26px 视觉模糊强度）。 */
-    private static final float BLUR_DP = 36f;
+    /** 面板背景的实时模糊半径：浅色减少 50%（18dp），深色提高 50%（54dp）。 */
+    private static final float BLUR_LIGHT_DP = 18f;
+    private static final float BLUR_DARK_DP = 54f;
 
     /** 面板外顶部遮罩最大透明度（对齐 COUIBottomSheetDialog 柔和暗罩）。 */
     private static final float SCRIM_ALPHA = 0.28f;
@@ -182,6 +183,10 @@ public final class SendPanel {
      * <p>拿不到就什么也不做，面板保持 {@link Host#sheetColor()} 那个不透明页底：一块实心的纸，
      * 不是玻璃，但读得清、拖得动。
      */
+    private float blurDp() {
+        return host.light() ? BLUR_LIGHT_DP : BLUR_DARK_DP;
+    }
+
     private void installGlass() {
         PanelGlass panel = PanelGlass.attach(sheet);
         if (panel == null) {
@@ -193,13 +198,14 @@ public final class SendPanel {
         // 使用标准圆角模式（smoothCorner=false），与 sheet 的圆角 Outline 与边界描边逐像素对齐，消除顶角错位。
         boolean material = panel.applyMaterial(host.light(), false);
         boolean round = panel.corners(topCornerPx, 0f);
-        boolean blur = panel.radius(dp(BLUR_DP));
+        int radiusPx = dp(blurDp());
+        boolean blur = panel.radius(radiusPx);
         sheet.setBackground(panel.drawable());
         tintSheet();
         sheet.invalidateOutline();
         Log.i("OPAirDrop", "panel glass: " + panel.source()
                 + " material=" + material
-                + " radius=" + dp(BLUR_DP) + (blur ? "" : "(rejected)")
+                + " radius=" + radiusPx + (blur ? "" : "(rejected)")
                 + " corner=" + Math.round(topCornerPx) + (round ? "" : "(rejected)"));
     }
 
@@ -215,11 +221,12 @@ public final class SendPanel {
         controller.setSystemBarsAppearance(host.light() ? mask : 0, mask);
     }
 
-    /** 换配色时重刷材质、染色层与系统栏；没有玻璃时它就是不透明的页底。 */
+    /** 换配色时重刷材质、模糊半径、染色层与系统栏；没有玻璃时它就是不透明的页底。 */
     public void refreshTheme() {
         applyWindowBars();
         if (glass != null) {
             glass.applyMaterial(host.light(), false);
+            glass.radius(dp(blurDp()));
             sheet.invalidate();
         }
         sheet.setForeground(GlassDialog.sheetBorderForeground(density, host.light(), topCornerPx));
