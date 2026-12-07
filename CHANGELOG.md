@@ -29,13 +29,14 @@
   - 修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏、变形半透明及切回后模糊截断问题；修复 `HomePage` 点击「root 权限」刷新时的整页重绘闪烁与残影，改用原地更新与首帧前 `scrollY` 恢复。
   - 修复 `RealtimeBlurView.Hub` 在 GPU 路径下未清零 `dirty` 且在 600 ms 跟帧分支里每帧自续期 `captureUntil` 导致主界面静止时持续 120 FPS 全屏重录烧电的死循环（实机静止 CPU 由 `50%` 降至 `0.0%`、GPU 由 `38%` 降至 `0%`）。
   - 统一全应用毛玻璃视觉语言：主界面顶部渐隐霜面、标题胶囊、底部导航胶囊与底部提示条统一 `26 px` 多级串联 GPU 高斯模糊消除慢滑文字/图标闪烁，关于页与开源许可页接入同款顶部渐隐霜面、圆形毛玻璃返回按钮（`70 px`）及单文件整合的开源许可展示（`res/raw/open_source_licenses.txt`），关于页新增「开发作者」板块与应用内自更新下载进度通知支持；所有应用内悬浮窗改用独占 `RenderNode` 的实时动态 GPU 高斯模糊（`96 px`）、统一 `28 dp` 大圆角、上下细高光与单层外阴影、同步缩放淡入淡出及触发行高亮随关动画、全圆角胶囊按钮与 10%/15% 透明内框底色，并修复后台恢复后 `RenderNode` display list 丢失导致模糊消失的问题。
-- **5 GHz 异频（非 149）/ DFS 传输期按需独占射频**：功能页新增「无线共存 → 异频 5G 传输期独占射频」开关（默认关闭）。开启后，发现与空闲期仍保持 Wi-Fi 不断开；当收发文件（不限大小）开始时，若检测到 `wlan0` 处于非 149 信道的 5 GHz（含 DFS）网络，自动临时断开 `wlan0` 独占 5 GHz 射频提速，传输结束/取消后自动恢复 Wi-Fi 重连（2.4 GHz DBS 与 5 GHz 149 信道 SCC 不受影响）。
+- **5 GHz 异频（非 149）/ DFS 传输期按需独占射频（`ed2fbf7`, `fddc93e`）**：功能页新增「无线共存 → 异频 5G 传输期独占射频」（默认关闭，采用与设置页「日志级别」一致的毛玻璃下拉选项弹窗，静默生效无 Toast）。开启后，发现与空闲期仍保持 Wi-Fi 不断开；当收发文件（不限大小）开始时，若检测到 `wlan0` 处于非 149 信道的 5 GHz（含 DFS）网络，自动临时断开 `wlan0` 独占 5 GHz 射频提速，传输结束/取消后自动恢复 Wi-Fi 重连（2.4 GHz DBS 与 5 GHz 149 信道 SCC 不受影响）。
 - **2.4 GHz DBS 真双频双向不可见根治（`6d58f80`）**：修复 `wlan0` 位于 2.4 GHz、`wondertap0` 位于 5 GHz `mac=1` 时，`opairshare_coexist_sync_lmac()` 传入 `0xff` 导致辅助监控接口 `opairsharerx0` 错绑在 2.4 GHz `lmac=0` 的缺陷；新增 `policy_mgr_opairshare_pas_mac()` 实时对齐 `PM_PASSTHRU_MODE` 所在硬件 MAC，实机确认 2.4 GHz DBS 下秒级互见与满速收发。
-- **驱动冷启动防僵尸 `awdld` 竞态修复**：`tools/awdl-stack.sh` 在 `cmd_boot` 重建链路期间增加 `boot-running` 状态锁，阻止后台 `cmd_guard` 抢跑拉起旧进程，并在冷启动或重建 `wonder0` 后强制清理旧 `awdld` 再重新拉起，杜绝重启/重装驱动后新旧守护进程绑定错位导致的双向不可见。
+- **驱动冷启动防僵尸 `awdld` 竞态与 `-EOPNOTSUPP` / `wonder0` 丢失自愈（`512c757`）**：`tools/awdl-stack.sh` 在 `cmd_boot` 重建链路期间增加 `boot-running` 状态锁，并在冷启动或重建 `wonder0` 后强制清理旧 `awdld`；当系统 Wi-Fi 开关/HAL 重建 wiphy 清空 `wondertap` vendor ops 导致 `ip link set wonder0 up` 报 `Operation not supported on transport endpoint` 时，`cmd_boot` 与 `cmd_wake` 自动卸载旧栈并全量重绑（恢复原 Wi-Fi 开关状态），彻底根治重装驱动卡在「一半」（`stack partial`）的问题；`cmd_guard` 新增 `revive_link()`，监听期间若 `wonder0` 意外消失自动触发重建。
+- **发送端全量零拷贝与大文件准备状态机（`d0522ee`）**：`ShareIntake` 不限文件大小优先通过 `ParcelFileDescriptor` + `/proc/self/fd/<fd>` 校验直读原文件（0 拷贝、0 额外缓存占用、传输与日志仅使用纯文件名不暴露本地目录），10 GB+ 视频可秒开即发；纯虚拟流/受限 URI 自动回退至独立会话子目录的 1 MiB 可取消流式拷贝；`SendActivity` 新增准备中进度提示与提前点击设备自动排队续发，关闭/重进面板时取消旧拷贝线程，彻底修复大视频拷贝期间点击发送误报「没有可发送的内容」及并发清空缓存目录的问题。
 
 ### 构建与工程
 - **驱动运行目录迁入应用私有目录**：`DriverSetup` 与 `tools/awdl-stack.sh` 直接在 `/data/user/0/com.oshare.airdrop/files/kernel/` 下运行（不再向 `/data/local/tmp/opairdrop` 额外复制一份 38 MB 载荷），卸载应用即彻底清理无残留；首次升级运行时自动迁移历史 `state/` 并清理 `/data/local/tmp/opairdrop` 中的旧运行文件。
-- **纯应用侧「开机自动加载驱动」**：功能页新增「开机自动加载驱动」开关（默认关闭，不依赖 APatch / KernelSU / Magisk 开机脚本）。开启并允许应用自启动后，系统首次解锁投递 `BOOT_COMPLETED` 时由 `BootReceiver` 调度短时 `BootDriverJob`（延迟等待 `wlan0` 就绪后后台静默执行 `DriverSetup.boot`），加载完成立即交由 `AwdlPower` 按需休眠释放内核唤醒锁，兼顾开机即用与零额外待机耗电。
+- **纯应用侧「开机自动加载驱动」（`2354aaa`）**：功能页新增「开机自动加载驱动」（默认关闭，统一改为毛玻璃下拉选项弹窗，不依赖 APatch / KernelSU / Magisk 开机脚本）。开启并允许应用自启动后，系统首次解锁投递 `BOOT_COMPLETED` 时由 `BootReceiver` 调度短时 `BootDriverJob`（延迟等待 `wlan0` 就绪后后台静默执行 `DriverSetup.boot`），加载完成立即交由 `AwdlPower` 按需休眠释放内核唤醒锁，兼顾开机即用与零额外待机耗电。
 - **CI 与代码规范收口**：适配分包后的 `crates/ffi/jvm/check.sh` 路径检查，规范化 GitHub Actions 中 Android 17（API 37）`source.properties` 并跳过 AGP 8.9 对 `libxposed` `CheckAarMetadataTask` 的误报，全部通过 `rustfmt` 与全平台 `clippy` 门禁。
 
 ## 1.0.0（2026-12-06）
