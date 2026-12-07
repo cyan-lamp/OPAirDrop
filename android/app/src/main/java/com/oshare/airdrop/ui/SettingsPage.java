@@ -192,7 +192,7 @@ public final class SettingsPage {
         int popupW = chrome.dp(178);
 
         // 悬浮窗四周不做描边、流光与高光，直接以实时高斯模糊与大圆角区分边界。
-        FrameLayout card = new FrameLayout(host);
+        FrameLayout card = GlassDialog.newBlurCard(host);
         card.setBackground(null);
         card.setForeground(null);
         GlassDialog.pinRoundOutline(card, radius);
@@ -460,8 +460,13 @@ public final class SettingsPage {
         TextView close = chrome.text("关闭", 13.5f, true, titleColor);
         close.setGravity(Gravity.CENTER);
         close.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
-        // 与浮窗左侧按钮取色保持一致（浅色近白、深色中灰）
-        GlassDialog.styleGhost(chrome, S, close, 12);
+        // 运行日志右上角关闭按钮：全圆角胶囊，浅色 15% 透明 #EEEEEE、深色 15% 透明 #5A5A5A
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setCornerRadius(chrome.dp(999));
+        closeBg.setColor(S.light ? 0xD9EEEEEE : 0xD95A5A5A);
+        close.setBackground(closeBg);
+        close.setTextColor(titleColor);
+        close.setTypeface(Typeface.DEFAULT_BOLD);
         close.setOnClickListener(v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();

@@ -61,6 +61,8 @@ public final class RealtimeBlurView extends View {
 
     /** 对应 GPU 高斯模糊精确 26 px 的 API 半径（26 / (FACTOR × GPU_BLUR_SCALE) ≈ 7.2222）。 */
     public static final float RADIUS_26PX = 26f / (FACTOR * Hub.GPU_BLUR_SCALE);
+    /** 对应 GPU 高斯模糊精确 36 px 的 API 半径（36 / (FACTOR × GPU_BLUR_SCALE) = 10.0）。 */
+    public static final float RADIUS_36PX = 36f / (FACTOR * Hub.GPU_BLUR_SCALE);
 
     /** one capture pipeline per distinct capture root */
     private static final java.util.WeakHashMap<View, Hub> HUBS = new java.util.WeakHashMap<>();
@@ -89,7 +91,7 @@ public final class RealtimeBlurView extends View {
     private final Path clipPath = new Path();
     private final RectF bounds = new RectF();
 
-    private float cornerRadius = 0f;
+    private float cornerRadius = -1f;
     /** progressive dark/light veil towards the top edge (胶囊渐进模糊) */
     private int topFadeColor = Color.TRANSPARENT;
     private boolean topFade;
@@ -443,9 +445,8 @@ public final class RealtimeBlurView extends View {
         int w = getWidth(), h = getHeight();
         if (w == 0 || h == 0) return;
 
-        // the pane is a full capsule: never let a caller-set radius exceed
-        // half the height, or the rounded path self-intersects
-        float radius = Math.min(cornerRadius > 0 ? cornerRadius : h / 2f, h / 2f);
+        // cornerRadius < 0 means auto-capsule (h / 2f); explicit 0f means sharp rectangle (no corner clipping)
+        float radius = cornerRadius < 0f ? h / 2f : Math.min(cornerRadius, h / 2f);
         bounds.set(0, 0, w, h);
 
         // soft edge: render into an offscreen layer, clip to the capsule AND

@@ -55,11 +55,11 @@ public final class GlassDialog {
         return S.light ? 0xFF475569 : 0xFFCBD5E1;
     }
 
-    /** 浮窗内正文内容区底色：无描边与高光，浅色 20% 透明 #EEEEEE（80% 不透明），深色 20% 透明 #5A5A5A（80% 不透明）。 */
+    /** 浮窗内正文内容区底色：无描边与高光，浅色 15% 透明 #EEEEEE（85% 不透明），深色 15% 透明 #5A5A5A（85% 不透明）。 */
     public static GradientDrawable innerBoxBg(Chrome chrome, Scheme S, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0xCCEEEEEE : 0xCC5A5A5A);
+        bg.setColor(S.light ? 0xD9EEEEEE : 0xD95A5A5A);
         return bg;
     }
 
@@ -104,9 +104,41 @@ public final class GlassDialog {
         view.setClipToOutline(true);
     }
 
+    /** 自适应高度的毛玻璃卡片容器：测量高度只统计内容子视图，再将底层模糊视图同步到最终宽高。 */
+    public static FrameLayout newBlurCard(Activity host) {
+        return new FrameLayout(host) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int maxW = 0;
+                int maxH = 0;
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    if (child instanceof RealtimeBlurView || child.getVisibility() == GONE) {
+                        continue;
+                    }
+                    measureChildWithMargins(child, widthSpec, 0, heightSpec, 0);
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) child.getLayoutParams();
+                    maxW = Math.max(maxW, child.getMeasuredWidth() + lp.leftMargin + lp.rightMargin);
+                    maxH = Math.max(maxH, child.getMeasuredHeight() + lp.topMargin + lp.bottomMargin);
+                }
+                int w = resolveSize(maxW + getPaddingLeft() + getPaddingRight(), widthSpec);
+                int h = resolveSize(maxH + getPaddingTop() + getPaddingBottom(), heightSpec);
+                setMeasuredDimension(w, h);
+                int exactW = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY);
+                int exactH = MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY);
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    if (child instanceof RealtimeBlurView && child.getVisibility() != GONE) {
+                        child.measure(exactW, exactH);
+                    }
+                }
+            }
+        };
+    }
+
     /**
      * 将 {@code content} 包装进自适应高度的同窗口 GPU 实时高斯模糊 {@link Dialog}（与主界面标题胶囊
-     * 完全同一套 {@link RealtimeBlurView} 引擎与 26px 液态毛玻璃参数，不再使用跨窗口系统合成器模糊）。
+     * 同一套 {@link RealtimeBlurView} 引擎，模糊半径 36px，液态毛玻璃染色对齐标题胶囊）。
      */
     public static Dialog create(Activity host, Chrome chrome, View content,
                                 boolean cancelableOutside, float widthFraction,
@@ -118,7 +150,7 @@ public final class GlassDialog {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCanceledOnTouchOutside(cancelableOutside);
 
-        FrameLayout card = new FrameLayout(host);
+        FrameLayout card = newBlurCard(host);
         card.setBackground(null);
         card.setForeground(borderForeground(chrome, S, radius));
         pinRoundOutline(card, radius);
@@ -184,7 +216,7 @@ public final class GlassDialog {
         blur.setCaptureRoot(captureRoot);
         blur.setFill(S.bg);
         blur.setLiquidGlass(true);
-        blur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+        blur.setBlurRadius(RealtimeBlurView.RADIUS_36PX);
         blur.setSheen(S.light ? 0x1FFFFFFF : 0x26FFFFFF);
         blur.setGlassLift(S.light ? 8 : 0);
         blur.setOpacity(240);
