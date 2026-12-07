@@ -182,7 +182,18 @@ public final class SettingsPage {
         int anchorHeight = anchor.getHeight();
         int screenH = host.getResources().getDisplayMetrics().heightPixels;
 
-        Dialog popup = new Dialog(host);
+        final boolean[] dismissing = {false};
+        final Runnable[] closeRef = new Runnable[1];
+        Dialog popup = new Dialog(host) {
+            @Override
+            public void cancel() {
+                if (closeRef[0] != null) {
+                    closeRef[0].run();
+                } else {
+                    super.cancel();
+                }
+            }
+        };
         popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
         popup.setCanceledOnTouchOutside(true);
 
@@ -193,7 +204,7 @@ public final class SettingsPage {
         int shadowPadX = chrome.dp(12);
         int shadowPadY = chrome.dp(6);
 
-        // 日志级别浮窗：上下细高光 + 左右柔和外阴影（外层预留阴影留白，且按 card 高度自适应测量）。
+        // 日志级别浮窗：上下细高光 + 一层细淡柔边外阴影（外层预留阴影留白，且按 card 高度自适应测量）。
         FrameLayout card = GlassDialog.newBlurCard(host);
         card.setBackground(null);
         card.setForeground(new DropdownEdgeDrawable(radius, host.getResources().getDisplayMetrics().density, S.light));
@@ -224,12 +235,13 @@ public final class SettingsPage {
         shadowHost.setClipChildren(false);
         shadowHost.setClipToPadding(false);
         shadowHost.setAlpha(0f);
+        shadowHost.setScaleX(0.90f);
+        shadowHost.setScaleY(0.90f);
 
         LinearLayout list = chrome.column();
         list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
 
         String current = currentLogLevel();
-        final boolean[] dismissing = {false};
         Runnable closePopup = () -> {
             if (dismissing[0]) {
                 return;
@@ -237,8 +249,10 @@ public final class SettingsPage {
             dismissing[0] = true;
             shadowHost.animate()
                     .alpha(0f)
-                    .setDuration(130)
-                    .setInterpolator(new AccelerateInterpolator())
+                    .scaleX(0.90f)
+                    .scaleY(0.90f)
+                    .setDuration(140)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
                     .withEndAction(() -> {
                         if (popup.isShowing()) {
                             popup.dismiss();
@@ -246,6 +260,7 @@ public final class SettingsPage {
                     })
                     .start();
         };
+        closeRef[0] = closePopup;
 
         for (int i = 0; i < LOG_ORDER.length; i++) {
             if (i > 0) {
@@ -294,11 +309,17 @@ public final class SettingsPage {
             @Override
             public void onViewAttachedToWindow(View v) {
                 shadowHost.removeOnAttachStateChangeListener(this);
-                shadowHost.postOnAnimation(() -> shadowHost.animate()
-                        .alpha(1f)
-                        .setDuration(145)
-                        .setInterpolator(new DecelerateInterpolator(1.6f))
-                        .start());
+                shadowHost.postOnAnimation(() -> {
+                    shadowHost.setPivotX(shadowPadX + popupW);
+                    shadowHost.setPivotY(openUp ? Math.max(shadowPadY, shadowHost.getHeight() - shadowPadY) : shadowPadY);
+                    shadowHost.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(170)
+                            .setInterpolator(new DecelerateInterpolator(1.8f))
+                            .start();
+                });
             }
 
             @Override
@@ -752,12 +773,11 @@ public final class SettingsPage {
         }
     }
 
-    /** 日志级别浮窗左右外阴影层：分层柔和扩散，避免上下发脏，浅色轻盈、深色沉稳。 */
+    /** 日志级别浮窗单层细淡柔边外阴影：仅在卡片外缘画一层自然羽化阴影，无重影且随浮窗开关同步动画。 */
     private static final class DropdownSideShadowView extends View {
         private final float radiusPx;
         private final int padX;
         private final int padY;
-        private final boolean light;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
@@ -767,8 +787,12 @@ public final class SettingsPage {
             this.radiusPx = radiusPx;
             this.padX = padX;
             this.padY = padY;
-            this.light = light;
-            paint.setStyle(Paint.Style.STROKE);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+            float blur = Math.max(4f, padX * 0.72f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(light ? 0x1A000000 : 0x42000000);
+            paint.setMaskFilter(new android.graphics.BlurMaskFilter(
+                    blur, android.graphics.BlurMaskFilter.Blur.OUTER));
         }
 
         @Override
@@ -778,27 +802,8 @@ public final class SettingsPage {
             if (w <= padX * 2 || h <= padY * 2) {
                 return;
             }
-            // 用 6 层由近及远递增宽度、递减透明度的左右渐变描边，形成平滑自然的左右外阴影。
-            final int layers = 6;
-            int maxAlpha = light ? 18 : 42;
-            float maxSpread = padX * 0.85f;
-            for (int i = 0; i < layers; i++) {
-                float frac = (i + 1f) / layers;
-                float outX = maxSpread * frac;
-                float outY = padY * 0.25f * frac;
-                int a = Math.max(1, Math.round(maxAlpha * (1f - frac * 0.82f)));
-                int edgeColor = a << 24;
-                paint.setStrokeWidth(Math.max(1.5f, maxSpread / layers * 1.6f));
-                paint.setShader(new android.graphics.LinearGradient(
-                        0f, 0f, w, 0f,
-                        new int[]{edgeColor, 0x00000000, 0x00000000, edgeColor},
-                        new float[]{0f, 0.22f, 0.78f, 1f},
-                        android.graphics.Shader.TileMode.CLAMP));
-                rect.set(padX - outX, padY - outY, w - padX + outX, h - padY + outY);
-                float r = radiusPx + outX * 0.6f;
-                canvas.drawRoundRect(rect, r, r, paint);
-            }
-            paint.setShader(null);
+            rect.set(padX, padY, w - padX, h - padY);
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
         }
     }
 }
