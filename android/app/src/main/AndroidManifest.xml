@@ -76,6 +76,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 应用内下载新版本 APK 后拉起系统安装器所需权限。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 「开机自动加载驱动」开关开启时，接收系统解锁后投递的开机完成广播。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".App"
@@ -232,6 +234,20 @@
             android:authorities="${applicationId}.apkprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- 开机自动加载驱动：仅在用户打开开关时调度短时 BootDriverJob，解锁后延迟等待 wlan0 就绪再加载。 -->
+        <receiver
+            android:name=".net.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".net.BootDriverJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
     </application>
 

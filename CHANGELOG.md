@@ -28,6 +28,8 @@
 - **导航栏交互修复**：修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
 
 ### 构建与工程
+- **驱动运行目录迁入应用私有目录**：`DriverSetup` 与 `tools/awdl-stack.sh` 直接在 `/data/user/0/com.oshare.airdrop/files/kernel/` 下运行（不再向 `/data/local/tmp/opairdrop` 额外复制一份 38 MB 载荷），卸载应用即彻底清理无残留；首次升级运行时自动迁移历史 `state/` 并清理 `/data/local/tmp/opairdrop` 中的旧运行文件。
+- **纯应用侧「开机自动加载驱动」**：功能页新增「开机自动加载驱动」开关（默认关闭，不依赖 APatch / KernelSU / Magisk 开机脚本）。开启并允许应用自启动后，系统首次解锁投递 `BOOT_COMPLETED` 时由 `BootReceiver` 调度短时 `BootDriverJob`（延迟等待 `wlan0` 就绪后后台静默执行 `DriverSetup.boot`），加载完成立即交由 `AwdlPower` 按需休眠释放内核唤醒锁，兼顾开机即用与零额外待机耗电。
 - **CI 与代码规范收口**：适配分包后的 `crates/ffi/jvm/check.sh` 路径检查，规范化 GitHub Actions 中 Android 17（API 37）`source.properties` 并跳过 AGP 8.9 对 `libxposed` `CheckAarMetadataTask` 的误报，全部通过 `rustfmt` 与全平台 `clippy` 门禁。
 
 ## 1.0.0（2026-12-06）

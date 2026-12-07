@@ -1,0 +1,107 @@
+package com.oshare.airdrop.net;
+
+import com.oshare.airdrop.Log;
+import com.oshare.airdrop.SettingsScreen;
+import com.oshare.airdrop.StackState;
+import com.oshare.airdrop.ui.SettingsFile;
+
+import android.app.job.JobParameters;
+import android.app.job.JobService;
+import android.content.Context;
+
+import java.io.File;
+
+/**
+ * 开机自动加载驱动的短时后台任务。
+ *
+ * <p>使用 {@link JobService} 既避免 BroadcastReceiver 10 秒超时，又不受 Android 15+
+ * 开机广播限制直接拉起前台服务的影响；加载完成后立即交由 {@link AwdlPower#evaluate}
+ * 按需休眠释放内核唤醒锁。
+ */
+public final class BootDriverJob extends JobService {
+    private static final String TAG = "OPAirDrop";
+    private static final int WLAN_WAIT_ATTEMPTS = 14;
+    private static final long WLAN_POLL_MS = 1_500L;
+
+    private volatile boolean cancelled;
+
+    @Override
+    public boolean onStartJob(JobParameters params) {
+        cancelled = false;
+        Context app = getApplicationContext();
+        Thread worker = new Thread(() -> runBringUp(app, params), "opairdrop-boot-driver");
+        worker.setDaemon(true);
+        worker.start();
+        return true;
+    }
+
+    @Override
+    public boolean onStopJob(JobParameters params) {
+        cancelled = true;
+        return false;
+    }
+
+    private void runBringUp(Context app, JobParameters params) {
+        try {
+            if (!BootDriver.enabled(app)) {
+                Log.i(TAG, "boot-driver| skipped: toggle disabled");
+                return;
+            }
+            if (DriverSetup.running()) {
+                Log.i(TAG, "boot-driver| skipped: bring-up already running");
+                return;
+            }
+            StackState.State current = StackState.read(app.getFilesDir());
+            if (current.up() && !BootDriver.uninstalled(app)) {
+                Log.i(TAG, "boot-driver| skipped: stack already up this boot");
+                return;
+            }
+
+            waitForWlan0();
+            if (cancelled || !BootDriver.enabled(app)) {
+                return;
+            }
+
+            String name = readPeerName(app);
+            Log.i(TAG, "boot-driver| starting DriverSetup.boot name="
+                    + (name.isEmpty() ? "<system>" : name));
+            DriverSetup.Result result = DriverSetup.boot(app, name);
+            Log.i(TAG, "boot-driver| finished code=" + result.code()
+                    + " subtitle=" + result.subtitle());
+            if (result.code() == 0 && result.state().up()) {
+                BootDriver.setUninstalled(app, false);
+                // 驱动已驻留内核；若此时未开启接收且未打开发送页，立即按需休眠释放唤醒锁。
+                AwdlPower.evaluate(app);
+            }
+        } catch (Throwable failed) {
+            Log.w(TAG, "boot-driver| unexpected error", failed);
+        } finally {
+            jobFinished(params, false);
+        }
+    }
+
+    private void waitForWlan0() {
+        File wlan0 = new File("/sys/class/net/wlan0");
+        for (int i = 0; i < WLAN_WAIT_ATTEMPTS && !cancelled; i++) {
+            if (wlan0.exists()) {
+                return;
+            }
+            try {
+                Thread.sleep(WLAN_POLL_MS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static String readPeerName(Context app) {
+        try {
+            SettingsScreen screen = SettingsScreen.open(SettingsFile.of(app).toPath());
+            SettingsScreen.Setting setting = screen.setting("device.name");
+            return setting == null ? "" : setting.value().trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+}

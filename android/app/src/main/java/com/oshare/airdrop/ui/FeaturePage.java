@@ -4,6 +4,7 @@ import com.oshare.airdrop.SettingsScreen;
 import com.oshare.airdrop.StackState;
 
 import com.oshare.airdrop.App;
+import com.oshare.airdrop.net.BootDriver;
 import com.oshare.airdrop.net.DriverSetup;
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.Log;
@@ -138,6 +139,7 @@ public final class FeaturePage {
         // 的链路。放在最底下的话，最要紧的那件事要滚过三张「此刻没有链路」的卡才找得到。
         body.addView(chrome.sectionTitle("驱动"));
         body.addView(driverCard(), chrome.margins(0, 8));
+        body.addView(autoBootCard(), chrome.margins(0, 8));
 
         // STA 共存已由驱动层自动处理（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC，
         // 不再断开用户 Wi-Fi），功能页无需手动「STA 共存」开关。
@@ -352,21 +354,32 @@ public final class FeaturePage {
         uninstallButton.postDelayed(() -> followUninstall(seconds + 1), 1000);
     }
 
-    /**
-     * 「人按过卸载且成功」的标记。stop 不清 stack-state 回执，只能靠这个把徽章从「已就绪」改回
-     * 「未安装」；写进 SharedPreferences，重启应用也不会把卸载后的状态记回「已就绪」。
-     */
-    private static final String PREFS_DRIVER = "driver_state";
-    private static final String KEY_UNINSTALLED = "uninstalled";
+    private View autoBootCard() {
+        LinearLayout card = chrome.rowCard();
+        boolean on = BootDriver.enabled(host);
+        Toggle toggle = new Toggle(host, S, on);
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON,
+                "开机自动加载驱动",
+                "开机解锁后自动在后台加载驱动，完成后自动休眠省电",
+                toggle);
+        toggle.setOnChange((t, checked) -> {
+            BootDriver.setEnabled(host, checked);
+            chrome.say(checked
+                    ? "已开启开机自动加载，请确保系统已允许本应用自启动"
+                    : "已关闭开机自动加载驱动");
+        });
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, toggle::performClick);
+        return card;
+    }
 
     private boolean uninstalled() {
-        return host.getSharedPreferences(PREFS_DRIVER, android.content.Context.MODE_PRIVATE)
-                .getBoolean(KEY_UNINSTALLED, false);
+        return BootDriver.uninstalled(host);
     }
 
     private void setUninstalled(boolean value) {
-        host.getSharedPreferences(PREFS_DRIVER, android.content.Context.MODE_PRIVATE)
-                .edit().putBoolean(KEY_UNINSTALLED, value).apply();
+        BootDriver.setUninstalled(host, value);
     }
 
     /** 卸载收尾：不论成败都整页重画——盘面（原厂驱动）已经变了，就地改四个控件改不完。 */

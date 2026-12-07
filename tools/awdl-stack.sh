@@ -128,7 +128,8 @@
 # the HAL down. Four retries at three seconds were not enough on that run; the
 # loop in `load_stack` now allows six with a backoff and reports free memory.
 
-BASE=${BASE:-/data/local/tmp/opairdrop}
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BASE=${BASE:-$SCRIPT_DIR}
 STATE=$BASE/state
 AWDL_IF=wonder0
 

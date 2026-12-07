@@ -162,7 +162,7 @@ bash tools/verify-payload.sh
 
 装载前先比对，不以「看起来能跑」为准：
 
-1. **是否同一批字节**：设备侧 `su -c sha256sum /data/local/tmp/opairdrop/*.ko`，与载荷表对照；APK 在装载前亦按 SHA-256 逐个核对，核不过即不装。仓库侧可运行 `bash tools/verify-payload.sh`，按 `kernel/PAYLOAD.sha256` 核五份载荷。
+1. **是否同一批字节**：设备侧 `su -c sha256sum /data/user/0/com.oshare.airdrop/files/kernel/*.ko`，与载荷表对照；APK 在装载前亦按 SHA-256 逐个核对，核不过即不装。仓库侧可运行 `bash tools/verify-payload.sh`，按 `kernel/PAYLOAD.sha256` 核五份载荷。
 2. **符号 CRC**：`python3 source/tools/module_abi.py check --stock <原厂.ko> --symvers <Module.symvers>`。退出码 `0` 并非「通过」，仅表示「CRC 一致」，对 KCFI、结构体布局、GKI 访问或固件兼容不作结论；`INCOMPLETE` 亦非失败——缺的 104 条为 `cnss_*` / `cld80211_*`，内核 `Module.symvers` 中 `grep -c cnss_` 即为 0，兄弟模块之间的符号不会出现在该文件；判据是 ko↔ko 直比（`__versions` 600/600 零差异）。
 3. **装载后**：`dmesg` 不应出现 `disagrees about version`、`Unknown symbol`、`invalid module format`、`KCFI`、`BUG:`、`Oops` 中任一条；`lsmod` 四行俱在；`iw dev wonder0 info` 报 `channel 149 (5745 MHz), width: 80 MHz, center1: 5775 MHz`，`dmesg` 报 `OPAIRSHARE final start: vdev=0 freq=5745 phy=26 tx_ss=2 rx_ss=2`。
 4. **回滚**：`/vendor` 全程未动；`rmmod` 四个自建模块，或直接重启，即回原厂。

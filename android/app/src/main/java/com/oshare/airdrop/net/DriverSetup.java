@@ -54,10 +54,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * here invents one.
  */
 public final class DriverSetup {
-    /** Where the modules are unpacked for the app to see. */
+    /** 应用私有运行目录（/data/user/0/<pkg>/files/kernel），卸载自动清理，不再复制一份到 /data/local/tmp。 */
     private static final String ASSETS = "kernel";
-    /** The one place the kernel will let us load modules from. */
-    private static final String PAYLOAD = "/data/local/tmp/opairdrop";
+    /** 旧版运行目录：首次在新目录运行成功后顺手清理其中的旧运行载荷（不碰用户手工抓包文件）。 */
+    private static final String LEGACY_PAYLOAD = "/data/local/tmp/opairdrop";
     /** The manifest staged next to the modules; see {@code stageKernelAssets} in build.gradle. */
     private static final String MANIFEST = "SHA256SUMS";
     /**
@@ -200,63 +200,50 @@ public final class DriverSetup {
     }
 
     /**
-     * Runs {@code awdl-stack.sh <arguments>} through {@code su}.
-     *
-     * <p>Separate from {@link #boot} so the other subcommands ({@code stop}, {@code link},
-     * {@code status}) can be driven by the page without a second copy of this plumbing.
+     * Runs {@code awdl-stack.sh <arguments>} through {@code su} directly from the app-private
+     * {@code files/kernel} directory (no duplicate copy into {@code /data/local/tmp}).
      */
     public static Result run(String arguments, Context context) {
-        return exec(command(PAYLOAD, dir(context).getAbsolutePath(), arguments), context);
+        String runtimeDir = dir(context).getAbsolutePath();
+        return exec(command(runtimeDir, runtimeDir, arguments), context);
     }
 
-    /**
-     * Starts the freeze guard, and nothing else.
-     *
-     * <p>Deliberately not {@link #run}: this is called every time the person turns listening on,
-     * and that method's preamble checks a 38 MB payload against its manifest first. The guard
-     * needs exactly one file -- the script -- and if the script is not there then the stack was
-     * never built, which is a state the guard has nothing to say about (the tile already refuses
-     * to go green without a link). Skipping the check also means a stale payload cannot make
-     * turning listening on slow; the next {@code boot} is what refreshes it.
-     */
     /** Alias for {@link #running()} used by {@link AwdlPower} to avoid overlapping boot. */
     public static boolean busy() {
         return running();
     }
 
     public static Result watch(Context context) {
-        return exec("exec sh " + PAYLOAD + "/awdl-stack.sh watch", context);
+        return runRuntime("watch", context);
     }
 
     /** Lightweight suspend: tears down wonder0/opairsharerx0/awdld to release wakelocks. */
     public static Result sleep(Context context) {
-        return exec("exec sh " + PAYLOAD + "/awdl-stack.sh sleep", context);
+        return runRuntime("sleep", context);
     }
 
     /** Lightweight resume: brings wonder0/opairsharerx0/awdld back in ~1 s without rmmod,
      * refreshing userspace `awdld` / `awdl-stack.sh` if the APK was updated via `install -r`. */
     public static Result wake(Context context) {
+        return runRuntime("wake", context);
+    }
+
+    private static Result runRuntime(String action, Context context) {
         File local = dir(context);
-        boolean synced = false;
         try {
             unpackRuntimeOnly(context, local);
-            synced = true;
         } catch (IOException ignored) {
-            // Fall back to existing payload in /data/local/tmp/opairdrop if assets cannot unpack.
+            // Fall back to existing script/daemon in files/kernel if assets cannot unpack.
         }
-        if (synced) {
-            String src = local.getAbsolutePath();
-            String cmd = "D=" + PAYLOAD + "\n"
-                    + "S=" + src + "\n"
-                    + "for f in awdl-stack.sh awdld; do\n"
-                    + "  if [ -f \"$S/$f\" ] && ! cmp -s \"$S/$f\" \"$D/$f\" 2>/dev/null; then\n"
-                    + "    cp -f \"$S/$f\" \"$D/$f\" && chmod 755 \"$D/$f\"\n"
-                    + "  fi\n"
-                    + "done\n"
-                    + "exec sh \"$D/awdl-stack.sh\" wake\n";
-            return exec(cmd, context);
-        }
-        return exec("exec sh " + PAYLOAD + "/awdl-stack.sh wake", context);
+        String d = local.getAbsolutePath();
+        String cmd = "D=" + quote(d) + "\n"
+                + "L=" + quote(LEGACY_PAYLOAD) + "\n"
+                + "if [ ! -d \"$D/state\" ] && [ -d \"$L/state\" ]; then\n"
+                + "  mkdir -p \"$D/state\" && cp -af \"$L/state\"/. \"$D/state\"/ 2>/dev/null || true\n"
+                + "fi\n"
+                + "chmod 755 \"$D/awdl-stack.sh\" \"$D/awdld\" 2>/dev/null || true\n"
+                + "BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" " + action + "\n";
+        return exec(cmd, context);
     }
 
     /**
@@ -369,14 +356,30 @@ public final class DriverSetup {
      * tap rather than about the file.
      */
     public static String command(String payload, String source, String arguments) {
-        return "D=" + payload + "\n"
-                + "S=" + source + "\n"
-                + "mkdir -p \"$D\" || exit 90\n"
-                + "if ! (cd \"$D\" && sha256sum -c \"$S/" + MANIFEST + "\" >/dev/null 2>&1); then\n"
-                + "  cp -f \"$S\"/* \"$D\"/ || exit 91\n"
-                + "  chmod 755 \"$D/awdl-stack.sh\" \"$D/wonder-ven\" \"$D/awdld\" || exit 92\n"
-                + "fi\n"
-                + "exec sh \"$D/awdl-stack.sh\" " + arguments + "\n";
+        StringBuilder sb = new StringBuilder();
+        sb.append("D=").append(quote(payload)).append("\n");
+        sb.append("S=").append(quote(source)).append("\n");
+        sb.append("L=").append(quote(LEGACY_PAYLOAD)).append("\n");
+        sb.append("mkdir -p \"$D\" || exit 90\n");
+        if (!payload.equals(source)) {
+            sb.append("if ! (cd \"$D\" && sha256sum -c \"$S/").append(MANIFEST).append("\" >/dev/null 2>&1); then\n");
+            sb.append("  cp -f \"$S\"/* \"$D\"/ || exit 91\n");
+            sb.append("fi\n");
+        } else {
+            // 首次从旧目录 /data/local/tmp/opairdrop 迁入 App 私有目录时，顺手迁走 state 并清理旧运行载荷。
+            sb.append("if [ -d \"$L\" ] && [ \"$D\" != \"$L\" ]; then\n");
+            sb.append("  if [ ! -d \"$D/state\" ] && [ -d \"$L/state\" ]; then\n");
+            sb.append("    mkdir -p \"$D/state\" && cp -af \"$L/state\"/. \"$D/state\"/ 2>/dev/null || true\n");
+            sb.append("  fi\n");
+            sb.append("  rm -rf \"$L/state\" \"$L/awdl-stack.sh\" \"$L/awdld\" \"$L/wonder-ven\" ")
+                    .append("\"$L/SHA256SUMS\" \"$L/link-freq\" \"$L/qca_cld3_peach_v2.ko\" ")
+                    .append("\"$L/mac80211.ko\" \"$L/opairshare_wonder_provider.ko\" \"$L/wonder.ko\" 2>/dev/null || true\n");
+            sb.append("  rmdir \"$L\" 2>/dev/null || true\n");
+            sb.append("fi\n");
+        }
+        sb.append("chmod 755 \"$D/awdl-stack.sh\" \"$D/wonder-ven\" \"$D/awdld\" || exit 92\n");
+        sb.append("BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" ").append(arguments).append("\n");
+        return sb.toString();
     }
 
     /**
@@ -411,6 +414,10 @@ public final class DriverSetup {
             if (target.isFile() && hash.equals(sha256(target))) {
                 continue;
             }
+            // 父目录归属本应用，先 unlink 可避免历史 root:root 属主文件导致 FileOutputStream EACCES。
+            if (target.exists()) {
+                target.delete();
+            }
             try (InputStream in = context.getAssets().open(ASSETS + "/" + name);
                  FileOutputStream out = new FileOutputStream(target)) {
                 copy(in, out);
@@ -444,6 +451,10 @@ public final class DriverSetup {
             File target = new File(local, name);
             if (target.isFile() && hash.equals(sha256(target))) {
                 continue;
+            }
+            // 父目录归属本应用，先 unlink 可避免历史 root:root 属主文件导致 FileOutputStream EACCES。
+            if (target.exists()) {
+                target.delete();
             }
             try (InputStream in = context.getAssets().open(ASSETS + "/" + name);
                  FileOutputStream out = new FileOutputStream(target)) {
