@@ -291,10 +291,10 @@ public final class GlassDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（53px 高斯半径 [+20%] + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
+    /** 浮窗专用独立实时动态 GPU 高斯模糊底板（80px 高斯半径 [再+50%] + 液态饱和度 2.2 + 浅色提亮 +8 + 30% 中性染色）。 */
     private static final class DynamicBlurBackdrop extends View {
-        private static final float BLUR_PX = 53f;
-        private static final int PAD = 76;
+        private static final float BLUR_PX = 80f;
+        private static final int PAD = 110;
 
         private final View captureRoot;
         private final Scheme S;

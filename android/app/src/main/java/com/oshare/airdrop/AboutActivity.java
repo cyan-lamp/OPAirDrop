@@ -165,7 +165,7 @@ public final class AboutActivity extends Activity {
         backBlur.setCaptureRoot(captureRoot);
         backBlur.setFill(S.bg);
         backBlur.setLiquidGlass(true);
-        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_32PX);
+        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_58PX);
         backBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         backBlur.setGlassLift(lightMode ? 8 : 0);
         backBlur.setOpacity(245);

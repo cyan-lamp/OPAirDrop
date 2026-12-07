@@ -67,6 +67,8 @@ public final class RealtimeBlurView extends View {
     public static final float RADIUS_36PX = 36f / (FACTOR * Hub.GPU_BLUR_SCALE);
     /** 对应 GPU 高斯模糊精确 44 px 的 API 半径（悬浮窗：柔和厚磨砂高斯模糊且低 GPU 负载）。 */
     public static final float RADIUS_44PX = 44f / (FACTOR * Hub.GPU_BLUR_SCALE);
+    /** 对应 GPU 高斯模糊精确 58 px 的 API 半径（关于页/许可页返回按钮：32px 基础上提升 80%）。 */
+    public static final float RADIUS_58PX = 58f / (FACTOR * Hub.GPU_BLUR_SCALE);
 
     /** one capture pipeline per distinct capture root */
     private static final java.util.WeakHashMap<View, Hub> HUBS = new java.util.WeakHashMap<>();
