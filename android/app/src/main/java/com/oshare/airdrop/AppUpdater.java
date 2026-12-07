@@ -1,7 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.ui.Chrome;
-import com.oshare.airdrop.ui.PanelGlass;
+import com.oshare.airdrop.ui.GlassDialog;
 import com.oshare.airdrop.ui.Scheme;
 
 import android.app.Activity;
@@ -220,21 +220,8 @@ public final class AppUpdater {
         }
         activeHostRef = new WeakReference<>(host);
         Scheme S = chrome.scheme();
-        int radius = chrome.dp(22);
-        int titleColor = S.light ? 0xFF0F172A : S.text;
-        int subColor = S.light ? 0xFF475569 : S.textDim;
-
-        Dialog dialog = new Dialog(host);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCanceledOnTouchOutside(false);
-
-        FrameLayout card = new FrameLayout(host);
-        GradientDrawable base = new GradientDrawable();
-        base.setCornerRadius(radius);
-        base.setColor(S.card);
-        card.setBackground(base);
-        com.oshare.airdrop.ui.GlassDialog.pinRoundOutline(card, radius);
-        card.setElevation(chrome.dp(12));
+        int titleColor = GlassDialog.titleColor(S);
+        int subColor = GlassDialog.subColor(S);
 
         LinearLayout content = chrome.column();
         content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
@@ -248,13 +235,10 @@ public final class AppUpdater {
         sub.setPadding(0, chrome.dp(4), 0, 0);
         content.addView(sub);
 
-        // 更新日志区（限高可滚动）
+        // 更新日志区（限高可滚动，浅/深色统一半透明底）
         ScrollView notesScroll = new ScrollView(host);
         notesScroll.setVerticalScrollBarEnabled(true);
-        GradientDrawable notesBg = new GradientDrawable();
-        notesBg.setCornerRadius(chrome.dp(14));
-        notesBg.setColor(S.light ? 0xCCEEF2F6 : 0xB30F172A);
-        notesScroll.setBackground(notesBg);
+        notesScroll.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
         notesScroll.setPadding(chrome.dp(14), chrome.dp(12), chrome.dp(14), chrome.dp(12));
 
         String notes = release.body == null || release.body.isEmpty()
@@ -297,13 +281,17 @@ public final class AppUpdater {
         content.addView(progressBox, progLp);
 
         // 按钮行：初始为「暂不更新 / 立即更新」，下载中切换为「后台下载」
+        final Dialog[] ref = new Dialog[1];
         LinearLayout actions = chrome.row();
-        TextView later = chrome.ghostButton("暂不更新", v -> dialog.dismiss());
-        later.setTextColor(titleColor);
-        washControl(chrome, later, S.light ? 0xFFE2E8F0 : S.cardHi, 16);
+        TextView later = chrome.ghostButton("暂不更新", v -> {
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
+        });
+        GlassDialog.styleGhost(chrome, S, later, 16);
 
         TextView updateBtn = chrome.mainButton("立即更新", null);
-        washControl(chrome, updateBtn, S.accent, 16);
+        GlassDialog.stylePrimary(chrome, S, updateBtn, 16);
 
         LinearLayout.LayoutParams laterLp = chrome.mm(0, chrome.dp(46), 1f);
         laterLp.rightMargin = chrome.dp(10);
@@ -312,16 +300,21 @@ public final class AppUpdater {
         content.addView(actions, chrome.margins(18, 0));
 
         TextView bgBtn = chrome.ghostButton("后台下载", v -> {
-            dialog.dismiss();
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
             chrome.say("已转入后台下载，完成后自动提示安装");
         });
-        bgBtn.setTextColor(titleColor);
-        washControl(chrome, bgBtn, S.light ? 0xFFE2E8F0 : S.cardHi, 16);
+        GlassDialog.styleGhost(chrome, S, bgBtn, 16);
         bgBtn.setVisibility(View.GONE);
         LinearLayout.LayoutParams bgLp = chrome.mm(
                 ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(46), 0f);
         bgLp.topMargin = chrome.dp(16);
         content.addView(bgBtn, bgLp);
+
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.88f,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ref[0] = dialog;
 
         updateBtn.setOnClickListener(v -> {
             if (release.apkUrl == null || release.apkUrl.isEmpty()) {
@@ -340,33 +333,6 @@ public final class AppUpdater {
 
             startDownload(host, chrome, release, dialog, progressLabel, track, fill);
         });
-
-        card.addView(content, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View v) {
-                card.removeOnAttachStateChangeListener(this);
-                card.post(() -> com.oshare.airdrop.ui.GlassDialog.applyGlass(
-                        card, content, chrome, S, radius, com.oshare.airdrop.ui.GlassDialog.POPUP_BLUR_DP));
-            }
-
-            @Override
-            public void onViewDetachedFromWindow(View v) {}
-        });
-
-        dialog.setContentView(card, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.45f);
-            int width = (int) (host.getResources().getDisplayMetrics().widthPixels * 0.88f);
-            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
 
         dialog.show();
     }
@@ -520,21 +486,8 @@ public final class AppUpdater {
 
     private static void showInstallPermissionDialog(Activity host, Chrome chrome) {
         Scheme S = chrome.scheme();
-        int radius = chrome.dp(22);
-        int titleColor = S.light ? 0xFF0F172A : S.text;
-        int subColor = S.light ? 0xFF475569 : S.textDim;
-
-        Dialog dialog = new Dialog(host);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCanceledOnTouchOutside(false);
-
-        FrameLayout card = new FrameLayout(host);
-        GradientDrawable base = new GradientDrawable();
-        base.setCornerRadius(radius);
-        base.setColor(S.card);
-        card.setBackground(base);
-        com.oshare.airdrop.ui.GlassDialog.pinRoundOutline(card, radius);
-        card.setElevation(chrome.dp(12));
+        int titleColor = GlassDialog.titleColor(S);
+        int subColor = GlassDialog.subColor(S);
 
         LinearLayout content = chrome.column();
         content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
@@ -546,16 +499,20 @@ public final class AppUpdater {
         intro.setLineSpacing(0f, 1.3f);
         content.addView(intro, chrome.margins(10, 0));
 
+        final Dialog[] ref = new Dialog[1];
         LinearLayout actions = chrome.row();
         TextView cancel = chrome.ghostButton("取消", v -> {
             pendingInstallApk = null;
-            dialog.dismiss();
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
         });
-        cancel.setTextColor(titleColor);
-        washControl(chrome, cancel, S.light ? 0xFFE2E8F0 : S.cardHi, 16);
+        GlassDialog.styleGhost(chrome, S, cancel, 16);
 
         TextView grant = chrome.mainButton("前往授权", v -> {
-            dialog.dismiss();
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
             try {
                 Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + host.getPackageName()));
@@ -564,7 +521,7 @@ public final class AppUpdater {
                 chrome.say("无法打开安装权限设置页，请手动在系统设置中开启");
             }
         });
-        washControl(chrome, grant, S.accent, 16);
+        GlassDialog.stylePrimary(chrome, S, grant, 16);
 
         LinearLayout.LayoutParams leftLp = chrome.mm(0, chrome.dp(46), 1f);
         leftLp.rightMargin = chrome.dp(10);
@@ -572,30 +529,9 @@ public final class AppUpdater {
         actions.addView(grant, chrome.mm(0, chrome.dp(46), 1f));
         content.addView(actions, chrome.margins(18, 0));
 
-        card.addView(content, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View v) {
-                card.removeOnAttachStateChangeListener(this);
-                card.post(() -> com.oshare.airdrop.ui.GlassDialog.applyGlass(
-                        card, content, chrome, S, radius, com.oshare.airdrop.ui.GlassDialog.POPUP_BLUR_DP));
-            }
-
-            @Override
-            public void onViewDetachedFromWindow(View v) {}
-        });
-
-        dialog.setContentView(card, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.45f);
-            int width = (int) (host.getResources().getDisplayMetrics().widthPixels * 0.86f);
-            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.86f,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ref[0] = dialog;
         dialog.show();
     }
 
@@ -617,33 +553,6 @@ public final class AppUpdater {
         } catch (ActivityNotFoundException ignored) {
             // ignore
         }
-    }
-
-    private static void installGlass(FrameLayout card, View tintLayer, Chrome chrome, Scheme S,
-                                     int radiusPx) {
-        PanelGlass glass = PanelGlass.attach(card);
-        if (glass == null) {
-            return;
-        }
-        boolean material = glass.applyMaterial(S.light);
-        glass.corners(radiusPx, radiusPx);
-        glass.radius(chrome.dp(material ? 60f : 20f));
-        card.setBackground(glass.drawable());
-        if (material) {
-            tintLayer.setBackground(null);
-        } else {
-            GradientDrawable tint = new GradientDrawable();
-            tint.setCornerRadius(radiusPx);
-            tint.setColor(S.light ? 0xE6FFFFFF : 0xCC111827);
-            tintLayer.setBackground(tint);
-        }
-    }
-
-    private static void washControl(Chrome chrome, View control, int color, int radiusDp) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor((color & 0x00FFFFFF) | 0xD9 << 24);
-        control.setBackground(bg);
     }
 
     /** {@code tag} 是否严格大于 {@code current}（仅比较数字版本段）。 */
