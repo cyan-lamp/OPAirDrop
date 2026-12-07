@@ -161,8 +161,6 @@ public final class SendPanel {
         this.topCornerPx = dp(CORNER_DP);
         this.backdrop = new FrameLayout(context);
         this.scrim = new View(context);
-        this.scrim.setBackgroundColor(android.graphics.Color.BLACK);
-        this.scrim.setAlpha(0f);
         this.scrim.setOnClickListener(view -> close());
         this.sheet = new Sheet(context);
     }
@@ -326,6 +324,10 @@ public final class SendPanel {
             window.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
             // 面板会移到屏幕下方再滑上来，布局不能把它裁在窗口里。
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+            // 用窗口级 FLAG_DIM_BEHIND 做暗罩（与 COUIBottomSheetDialog 一致），避免同窗口内铺黑色
+            // View 叠进 sheet 的缓冲导致毛玻璃发灰。
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(SCRIM_ALPHA);
         }
         dialog.setContentView(backdrop);
         // 顶部 40dp 空白区点击关闭由 scrim 的 OnClickListener 走滑出动画，不走 Dialog 瞬时 dismiss。
@@ -413,11 +415,16 @@ public final class SendPanel {
      * 用掉它：那一刻画面还没位移，慢一点也看不出来。
      */
     private void layer(boolean on) {
-        sheet.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        // 只把内容子树（content）提升为硬件层，不提升挂着 BackgroundBlurDrawable 的 sheet 本身：
+        // 把 sheet 放进 LAYER_TYPE_HARDWARE 会让 ColorOS 原生 OplusBlurParam 脱离 SurfaceFlinger
+        // 实时模糊通道，导致上滑/下滑拖动过程中整块玻璃变成纯灰色。
+        if (content != null) {
+            content.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        }
         // 建层的那一刻就停雷达，不是等第一次 MOVE。
         //
-        // 层里的任何一次 invalidate 都要把整块 1440×3168 的纹理重画一遍。雷达每 32ms 叫一次，
-        // 于是只要「层已建好、雷达还在转」，就已经是每秒三十次全屏重绘——拖动再叠上来，读起来
+        // 层里的任何一次 invalidate 都要把整块内容纹理重画一遍。雷达每 32ms 叫一次，
+        // 于是只要「层已建好、雷达还在转」，就已经是每秒三十次重绘——拖动再叠上来，读起来
         // 就是整个界面在抖。按下到第一次移动之间通常有几十毫秒，正好够它抖一下。
         dragging = on;
         if (!on) {
@@ -426,7 +433,9 @@ public final class SendPanel {
             // 只 invalidate 面板不够：层里的子 View 各自有一份已经录好的显示列表，父容器重放
             // 一遍并不会重新调它们的 onDraw，于是雷达那个「画完再排下一帧」的自我续命就没被
             // 挂回去——手指抬起来了，环却停在上一次画到的那一圈。见 {@link SendViews.Radar#wake}。
-            sheet.invalidate();
+            if (content != null) {
+                content.invalidate();
+            }
             // Radar.wake 内部统一走带去重的 schedule()：只有一条心跳，叫几次都不会加速。
             // 层切换吞掉的那次 invalidate 由它补上，不必再 post 第二遍。
             host.radarWake();
@@ -762,9 +771,6 @@ public final class SendPanel {
         // top 就只能取整：走三帧才动一像素，读起来是「一格一格地跳」。这不到一像素的余量交给
         // translationY，合成器按亚像素插值，位移就是连续的。
         sheet.setTranslationY((float) (placed - floor));
-        int height = sheet.getHeight();
-        float progress = height > 0 ? Math.max(0f, Math.min(1f, 1f - placed / height)) : 0f;
-        scrim.setAlpha(SCRIM_ALPHA * progress);
     }
 
     /** 面板此刻真正画在哪。就是 {@link #placed}——不读 {@code getTop()}，理由见那里。 */
