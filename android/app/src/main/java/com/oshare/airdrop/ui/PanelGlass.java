@@ -139,15 +139,14 @@ public final class PanelGlass {
             Class<?> paramClass = Class.forName("com.oplus.graphics.OplusBlurParam");
             Object param = paramClass.getConstructor().newInstance();
             paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
-            int blendMode = light ? 3 : 2;
-            float[] blendColor;
-            float[] mixColor;
-            // 统一对齐主界面标题胶囊的中性液态毛玻璃染色（浅色 #F0F1F3 / 深色 #1F1F1F）
-            blendColor = light
-                    ? new float[]{0.941f, 0.945f, 0.953f, 0.22f}
+            // 浅色模式禁用 blendMode=3（高亮减淡会把浅色背景过曝成纯白糊平模糊纹理），
+            // 统一使用与深色一致的 blendMode=2，并降低浅色叠白权重，使浅色/深色呈现同等清晰的实时高斯模糊。
+            int blendMode = 2;
+            float[] blendColor = light
+                    ? new float[]{0.92f, 0.93f, 0.94f, 0.14f}
                     : new float[]{0.122f, 0.122f, 0.122f, 0.36f};
-            mixColor = light
-                    ? new float[]{0.941f, 0.945f, 0.953f, 0.42f}
+            float[] mixColor = light
+                    ? new float[]{0.94f, 0.95f, 0.96f, 0.24f}
                     : new float[]{0.122f, 0.122f, 0.122f, 0.48f};
             paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
                     .invoke(param, blendMode, blendColor, mixColor);
