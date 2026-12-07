@@ -18,10 +18,13 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -107,6 +110,7 @@ public final class FeaturePage {
     private TextView uninstallButton;
     private TextView driverButton;
     private TextView driverReceipt;
+    private TextView exclusive5gValue;
 
     /** 卸载在跑。和安装互斥：两个都动内核模块，一起来只会把回执写乱。 */
     private boolean uninstallBusy;
@@ -382,21 +386,242 @@ public final class FeaturePage {
     private View exclusive5gCard() {
         LinearLayout card = chrome.rowCard();
         boolean on = RadioSession.transferExclusive5gEnabled(host);
-        Toggle toggle = new Toggle(host, S, on);
+
+        LinearLayout trailing = chrome.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        exclusive5gValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        trailing.addView(exclusive5gValue);
+
+        SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
+                chrome.dp(14), chrome.dp(18));
+        chevronLp.leftMargin = chrome.dp(6);
+        trailing.addView(chevron, chevronLp);
+
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 "异频 5G 传输期独占射频",
-                "连在非 149 信道 5 GHz / DFS Wi-Fi 时，收发文件期间临时断开 Wi-Fi 提速，传完自动回连（2.4 GHz 与 149 信道不受影响）",
-                toggle);
-        toggle.setOnChange((t, checked) -> {
-            RadioSession.setTransferExclusive5g(host, checked);
-            chrome.say(checked
-                    ? "已开启异频 5G 传输期独占，传输时临时断 Wi-Fi 提速、传完自动回连"
-                    : "已关闭异频 5G 传输期独占");
-        });
+                "非 149 信道 5G 传输时按需断网提速",
+                trailing);
         chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, toggle::performClick);
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showExclusive5gDropdown(card, row));
         return card;
+    }
+
+    private void showExclusive5gDropdown(View anchor, View rowView) {
+        if (host.isFinishing() || host.isDestroyed()) {
+            return;
+        }
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        int anchorWidth = anchor.getWidth();
+        int anchorHeight = anchor.getHeight();
+        int screenH = host.getResources().getDisplayMetrics().heightPixels;
+
+        final boolean[] dismissing = {false};
+        final Runnable[] closeRef = new Runnable[1];
+        Dialog popup = new Dialog(host) {
+            @Override
+            public void cancel() {
+                if (closeRef[0] != null) {
+                    closeRef[0].run();
+                } else {
+                    super.cancel();
+                }
+            }
+        };
+        popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        popup.setCanceledOnTouchOutside(true);
+
+        int radius = chrome.dp(26);
+        int titleColor = GlassDialog.titleColor(S);
+        int bodyColor = S.textDim;
+        int dividerColor = S.light ? 0x1A000000 : 0x1AFFFFFF;
+        int popupW = chrome.dp(256);
+        int shadowPadX = chrome.dp(12);
+        int shadowPadY = chrome.dp(6);
+
+        FrameLayout card = GlassDialog.newBlurCard(host);
+        card.setBackground(null);
+        card.setForeground(GlassDialog.popupEdgeForeground(
+                radius, host.getResources().getDisplayMetrics().density, S.light));
+        GlassDialog.pinRoundOutline(card, radius);
+
+        View sideShadow = GlassDialog.newPopupOuterShadow(host, radius, shadowPadX, shadowPadY, S.light);
+        FrameLayout shadowHost = new FrameLayout(host) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int cardWSpec = MeasureSpec.makeMeasureSpec(popupW, MeasureSpec.EXACTLY);
+                card.measure(cardWSpec, heightSpec);
+                int totalW = popupW + shadowPadX * 2;
+                int totalH = card.getMeasuredHeight() + shadowPadY * 2;
+                setMeasuredDimension(totalW, totalH);
+                sideShadow.measure(
+                        MeasureSpec.makeMeasureSpec(totalW, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY));
+            }
+
+            @Override
+            protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                sideShadow.layout(0, 0, getMeasuredWidth(), getMeasuredHeight());
+                card.layout(shadowPadX, shadowPadY,
+                        shadowPadX + card.getMeasuredWidth(),
+                        shadowPadY + card.getMeasuredHeight());
+            }
+        };
+        shadowHost.setClipChildren(false);
+        shadowHost.setClipToPadding(false);
+        shadowHost.setAlpha(0f);
+        shadowHost.setScaleX(0.90f);
+        shadowHost.setScaleY(0.90f);
+
+        LinearLayout list = chrome.column();
+        list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
+
+        GradientDrawable rowHighlight = new GradientDrawable();
+        rowHighlight.setCornerRadius(chrome.dp(22));
+        rowHighlight.setColor(S.ripple);
+        rowHighlight.setAlpha(255);
+        if (rowView != null) {
+            rowView.setForeground(rowHighlight);
+        }
+
+        boolean current = RadioSession.transferExclusive5gEnabled(host);
+        Runnable closePopup = () -> {
+            if (dismissing[0]) {
+                return;
+            }
+            dismissing[0] = true;
+            shadowHost.animate()
+                    .alpha(0f)
+                    .scaleX(0.90f)
+                    .scaleY(0.90f)
+                    .setDuration(140)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .setUpdateListener(anim -> {
+                        if (rowView != null) {
+                            rowHighlight.setAlpha(Math.round(255f * (1f - anim.getAnimatedFraction())));
+                            rowView.invalidateDrawable(rowHighlight);
+                        }
+                    })
+                    .withEndAction(() -> {
+                        if (rowView != null) {
+                            rowView.setForeground(null);
+                        }
+                        if (popup.isShowing()) {
+                            popup.dismiss();
+                        }
+                    })
+                    .start();
+        };
+        closeRef[0] = closePopup;
+
+        boolean[] values = {false, true};
+        String[] labels = {"关闭（默认）", "打开"};
+        String[] descs = {
+                "全程保持 Wi-Fi 不断开，异频 5G 走共存模式",
+                "非 149 信道 5G / DFS 收发期间临时断网提速，传完自动回连（2.4G 与 149 信道不受影响）"
+        };
+
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                View div = new View(host);
+                div.setBackgroundColor(dividerColor);
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, chrome.dp(0.6f)));
+                divLp.leftMargin = chrome.dp(18);
+                divLp.rightMargin = chrome.dp(18);
+                list.addView(div, divLp);
+            }
+            boolean opt = values[i];
+            boolean selected = (opt == current);
+
+            LinearLayout item = chrome.row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(chrome.dp(18), chrome.dp(12), chrome.dp(16), chrome.dp(12));
+
+            LinearLayout textCol = chrome.column();
+            TextView tv = chrome.text(labels[i], 15f, selected, titleColor);
+            TextView sub = chrome.text(descs[i], 12f, false, bodyColor);
+            sub.setPadding(0, chrome.dp(3), 0, 0);
+            sub.setLineSpacing(chrome.dp(2), 1f);
+            textCol.addView(tv);
+            textCol.addView(sub);
+            item.addView(textCol, chrome.mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView check = chrome.text(selected ? "✓" : "", 15.5f, true, titleColor);
+            check.setPadding(chrome.dp(10), 0, 0, 0);
+            item.addView(check);
+
+            item.setOnClickListener(v -> {
+                RadioSession.setTransferExclusive5g(host, opt);
+                if (exclusive5gValue != null) {
+                    exclusive5gValue.setText(opt ? "打开" : "关闭");
+                }
+                closePopup.run();
+            });
+            chrome.pressable(item);
+            list.addView(item);
+        }
+
+        GlassDialog.installBlur(host, card, S, radius);
+        card.addView(list, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        shadowHost.addView(sideShadow);
+        shadowHost.addView(card);
+
+        int estHeight = chrome.dp(170);
+        boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
+
+        shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                shadowHost.removeOnAttachStateChangeListener(this);
+                shadowHost.postOnAnimation(() -> {
+                    shadowHost.setPivotX(shadowPadX + popupW);
+                    shadowHost.setPivotY(openUp
+                            ? Math.max(shadowPadY, shadowHost.getHeight() - shadowPadY)
+                            : shadowPadY);
+                    shadowHost.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(170)
+                            .setInterpolator(new DecelerateInterpolator(1.8f))
+                            .start();
+                });
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {}
+        });
+
+        popup.setContentView(shadowHost, new ViewGroup.LayoutParams(
+                popupW + shadowPadX * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Window window = popup.getWindow();
+        if (window != null) {
+            window.setWindowAnimations(0);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX);
+            lp.y = (openUp
+                    ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
+                    : loc[1]) - shadowPadY;
+            lp.width = popupW + shadowPadX * 2;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            window.setAttributes(lp);
+        }
+
+        popup.setOnDismissListener(d -> {
+            if (rowView != null) {
+                rowView.setForeground(null);
+            }
+        });
+        popup.show();
     }
 
     private boolean uninstalled() {

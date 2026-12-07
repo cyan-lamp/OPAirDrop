@@ -418,7 +418,7 @@ public final class SettingsPage {
     }
 
     /** 类似 ColorOS 设置项右侧的静态上下双箭头（∧ ∨）。 */
-    private static final class DoubleChevronView extends View {
+    static final class DoubleChevronView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Path path = new android.graphics.Path();
 
