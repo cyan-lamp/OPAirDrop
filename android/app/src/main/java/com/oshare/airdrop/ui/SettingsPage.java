@@ -190,15 +190,40 @@ public final class SettingsPage {
         int titleColor = GlassDialog.titleColor(S);
         int dividerColor = S.light ? 0x1A000000 : 0x1AFFFFFF;
         int popupW = chrome.dp(178);
+        int shadowPadX = chrome.dp(12);
+        int shadowPadY = chrome.dp(6);
 
-        // 悬浮窗四周不做描边、流光与高光，直接以实时高斯模糊与大圆角区分边界。
+        // 日志级别浮窗：上下细高光 + 左右柔和外阴影（外层预留阴影留白，且按 card 高度自适应测量）。
         FrameLayout card = GlassDialog.newBlurCard(host);
         card.setBackground(null);
-        card.setForeground(null);
+        card.setForeground(new DropdownEdgeDrawable(radius, host.getResources().getDisplayMetrics().density, S.light));
         GlassDialog.pinRoundOutline(card, radius);
-        card.setAlpha(0f);
-        card.setScaleX(0.94f);
-        card.setScaleY(0.92f);
+
+        View sideShadow = new DropdownSideShadowView(host, radius, shadowPadX, shadowPadY, S.light);
+        FrameLayout shadowHost = new FrameLayout(host) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int cardWSpec = MeasureSpec.makeMeasureSpec(popupW, MeasureSpec.EXACTLY);
+                card.measure(cardWSpec, heightSpec);
+                int totalW = popupW + shadowPadX * 2;
+                int totalH = card.getMeasuredHeight() + shadowPadY * 2;
+                setMeasuredDimension(totalW, totalH);
+                sideShadow.measure(
+                        MeasureSpec.makeMeasureSpec(totalW, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY));
+            }
+
+            @Override
+            protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                sideShadow.layout(0, 0, getMeasuredWidth(), getMeasuredHeight());
+                card.layout(shadowPadX, shadowPadY,
+                        shadowPadX + card.getMeasuredWidth(),
+                        shadowPadY + card.getMeasuredHeight());
+            }
+        };
+        shadowHost.setClipChildren(false);
+        shadowHost.setClipToPadding(false);
+        shadowHost.setAlpha(0f);
 
         LinearLayout list = chrome.column();
         list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
@@ -210,10 +235,8 @@ public final class SettingsPage {
                 return;
             }
             dismissing[0] = true;
-            card.animate()
+            shadowHost.animate()
                     .alpha(0f)
-                    .scaleX(0.92f)
-                    .scaleY(0.90f)
                     .setDuration(130)
                     .setInterpolator(new AccelerateInterpolator())
                     .withEndAction(() -> {
@@ -261,16 +284,17 @@ public final class SettingsPage {
         card.addView(list, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        shadowHost.addView(sideShadow);
+        shadowHost.addView(card);
+
         int estHeight = chrome.dp(196);
         boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
-        card.setScaleX(1f);
-        card.setScaleY(1f);
 
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+        shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
-                card.removeOnAttachStateChangeListener(this);
-                card.postOnAnimation(() -> card.animate()
+                shadowHost.removeOnAttachStateChangeListener(this);
+                shadowHost.postOnAnimation(() -> shadowHost.animate()
                         .alpha(1f)
                         .setDuration(145)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
@@ -281,8 +305,8 @@ public final class SettingsPage {
             public void onViewDetachedFromWindow(View v) {}
         });
 
-        popup.setContentView(card, new ViewGroup.LayoutParams(
-                popupW, ViewGroup.LayoutParams.WRAP_CONTENT));
+        popup.setContentView(shadowHost, new ViewGroup.LayoutParams(
+                popupW + shadowPadX * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Window window = popup.getWindow();
         if (window != null) {
@@ -291,12 +315,12 @@ public final class SettingsPage {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.gravity = Gravity.TOP | Gravity.START;
-            // 右对齐贴着「日志级别」右侧选项区展开（不屏幕居中）。
-            lp.x = Math.max(chrome.dp(12), loc[0] + anchorWidth - popupW);
-            lp.y = openUp
+            // 右对齐贴着「日志级别」右侧选项区展开（扣除外层阴影留白，卡片位置不变）。
+            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX);
+            lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
-                    : loc[1];
-            lp.width = popupW;
+                    : loc[1]) - shadowPadY;
+            lp.width = popupW + shadowPadX * 2;
             lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
             window.setAttributes(lp);
         }
@@ -660,5 +684,121 @@ public final class SettingsPage {
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
                 () -> host.startActivity(new Intent(host, AboutActivity.class)));
         return card;
+    }
+
+    /** 日志级别浮窗前景边：上下 0.85dp 细腻高光 + 左右轻微暗边立体过渡，适配浅色/深色。 */
+    private static final class DropdownEdgeDrawable extends android.graphics.drawable.Drawable {
+        private final float radiusPx;
+        private final float density;
+        private final boolean light;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        DropdownEdgeDrawable(float radiusPx, float density, boolean light) {
+            this.radiusPx = radiusPx;
+            this.density = density;
+            this.light = light;
+            paint.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            int w = getBounds().width();
+            int h = getBounds().height();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float stroke = 0.85f * density;
+            float half = stroke / 2f;
+            float r = Math.max(0f, radiusPx - half);
+            rect.set(half, half, w - half, h - half);
+            paint.setStrokeWidth(stroke);
+
+            // 1. 上下细腻高光（中部淡出，仅突出上下沿）
+            int hiTop = light ? 0xD9FFFFFF : 0x73FFFFFF;
+            int hiBot = light ? 0xB8FFFFFF : 0x52FFFFFF;
+            paint.setShader(new android.graphics.LinearGradient(
+                    0f, 0f, 0f, h,
+                    new int[]{hiTop, 0x00FFFFFF, 0x00FFFFFF, hiBot},
+                    new float[]{0f, 0.24f, 0.76f, 1f},
+                    android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, r, r, paint);
+
+            // 2. 左右微暗边（增强左右阴影衔接立体感）
+            int sideDark = light ? 0x1F000000 : 0x4D000000;
+            paint.setShader(new android.graphics.LinearGradient(
+                    0f, 0f, w, 0f,
+                    new int[]{sideDark, 0x00000000, 0x00000000, sideDark},
+                    new float[]{0f, 0.14f, 0.86f, 1f},
+                    android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, r, r, paint);
+            paint.setShader(null);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** 日志级别浮窗左右外阴影层：分层柔和扩散，避免上下发脏，浅色轻盈、深色沉稳。 */
+    private static final class DropdownSideShadowView extends View {
+        private final float radiusPx;
+        private final int padX;
+        private final int padY;
+        private final boolean light;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+
+        DropdownSideShadowView(android.content.Context context, float radiusPx,
+                               int padX, int padY, boolean light) {
+            super(context);
+            this.radiusPx = radiusPx;
+            this.padX = padX;
+            this.padY = padY;
+            this.light = light;
+            paint.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= padX * 2 || h <= padY * 2) {
+                return;
+            }
+            // 用 6 层由近及远递增宽度、递减透明度的左右渐变描边，形成平滑自然的左右外阴影。
+            final int layers = 6;
+            int maxAlpha = light ? 18 : 42;
+            float maxSpread = padX * 0.85f;
+            for (int i = 0; i < layers; i++) {
+                float frac = (i + 1f) / layers;
+                float outX = maxSpread * frac;
+                float outY = padY * 0.25f * frac;
+                int a = Math.max(1, Math.round(maxAlpha * (1f - frac * 0.82f)));
+                int edgeColor = a << 24;
+                paint.setStrokeWidth(Math.max(1.5f, maxSpread / layers * 1.6f));
+                paint.setShader(new android.graphics.LinearGradient(
+                        0f, 0f, w, 0f,
+                        new int[]{edgeColor, 0x00000000, 0x00000000, edgeColor},
+                        new float[]{0f, 0.22f, 0.78f, 1f},
+                        android.graphics.Shader.TileMode.CLAMP));
+                rect.set(padX - outX, padY - outY, w - padX + outX, h - padY + outY);
+                float r = radiusPx + outX * 0.6f;
+                canvas.drawRoundRect(rect, r, r, paint);
+            }
+            paint.setShader(null);
+        }
     }
 }
