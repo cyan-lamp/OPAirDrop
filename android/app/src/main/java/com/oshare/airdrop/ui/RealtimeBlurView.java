@@ -853,11 +853,24 @@ public final class RealtimeBlurView extends View {
          *  no FACTOR-px stepping; the CPU only records draw commands. */
         public RenderNode node;
         public boolean nodeValid;
-        /** active GPU recipe, so the effect chain is rebuilt only on change */
-        public float gRadius = -1f, gSat = -1f;
-        public int gLift = -1;
-        /** gaussian blur radius (px) baked into the cached RenderEffect */
-        public float gBlurPx = -1f;
+        /** active GPU recipe cache: each distinct (radius, sat, lift) gets its own
+         *  RenderNode wrapper around the shared raw `node` so panes with different
+         *  radii (e.g. 26px top frostVeil + 70px circular backBlur on About/License)
+         *  never overwrite each other's RenderEffect on the same RenderNode. */
+        private static final class GpuRecipe {
+            final float radius, sat;
+            final int lift;
+            final RenderNode wrapper;
+            int w, h;
+            GpuRecipe(float radius, float sat, int lift, RenderEffect effect) {
+                this.radius = radius;
+                this.sat = sat;
+                this.lift = lift;
+                this.wrapper = new RenderNode("frost-effect");
+                this.wrapper.setRenderEffect(effect);
+            }
+        }
+        private final java.util.ArrayList<GpuRecipe> gpuRecipes = new java.util.ArrayList<>();
         /** gaussian-vs-box conversion: the CPU recipe's box radius R spreads
          *  content over ~2R px; a gaussian with radius R needs ~1.8R to
          *  match its visual spread. Tuned against screenshots. */
@@ -910,8 +923,8 @@ public final class RealtimeBlurView extends View {
             float rpx = Math.max(1f, radius * FACTOR);
             float gr = rpx * GPU_BLUR_SCALE;
             RenderEffect blur;
-            if (gr > 15f) {
-                int passes = gr > 22f ? 3 : 2;
+            if (gr > 14f) {
+                int passes = gr > 24f ? 4 : (gr > 18f ? 3 : 2);
                 float step = (float) (gr / Math.sqrt(passes));
                 blur = RenderEffect.createBlurEffect(step, step, Shader.TileMode.CLAMP);
                 for (int i = 1; i < passes; i++) {
@@ -941,11 +954,35 @@ public final class RealtimeBlurView extends View {
             return blur;
         }
 
-        private void ensureEffect(float radius, float sat, int lift) {
-            if (radius == gRadius && sat == gSat && lift == gLift) return;
-            gRadius = radius; gSat = sat; gLift = lift;
-            gBlurPx = Math.max(1f, radius * FACTOR);
-            node.setRenderEffect(buildEffect(radius, sat, lift));
+        private RenderNode acquireGpuNode(float radius, float sat, int lift, int rw, int rh) {
+            GpuRecipe match = null;
+            for (int i = 0; i < gpuRecipes.size(); i++) {
+                GpuRecipe r = gpuRecipes.get(i);
+                if (r.radius == radius && r.sat == sat && r.lift == lift) {
+                    match = r;
+                    break;
+                }
+            }
+            if (match == null) {
+                if (gpuRecipes.size() >= 4) {
+                    GpuRecipe evicted = gpuRecipes.remove(0);
+                    evicted.wrapper.discardDisplayList();
+                }
+                match = new GpuRecipe(radius, sat, lift, buildEffect(radius, sat, lift));
+                gpuRecipes.add(match);
+            }
+            if (!match.wrapper.hasDisplayList() || match.w != rw || match.h != rh) {
+                match.w = rw;
+                match.h = rh;
+                match.wrapper.setPosition(0, 0, rw, rh);
+                Canvas wc = match.wrapper.beginRecording(rw, rh);
+                try {
+                    wc.drawRenderNode(node);
+                } finally {
+                    match.wrapper.endRecording();
+                }
+            }
+            return match.wrapper;
         }
 
         /** GPU draw path: record the root if dirty, then draw the blurred
@@ -1001,7 +1038,7 @@ public final class RealtimeBlurView extends View {
             if (dirty) {
                 pane.postInvalidateOnAnimation();
             }
-            ensureEffect(radius, sat, lift);
+            RenderNode gpuNode = acquireGpuNode(radius, sat, lift, rw, rh);
             offsetRelativeToRoot(pane, root, HERE);
             // content px p (viewport) lands at pane-local p - (paneOffset
             // - rootOffset), 1:1, no resampling, immune to ancestor scaleX/scaleY
@@ -1012,7 +1049,7 @@ public final class RealtimeBlurView extends View {
                     pane.getHeight(), alpha);
             }
             c.translate(-HERE[0], -HERE[1]);
-            c.drawRenderNode(node);
+            c.drawRenderNode(gpuNode);
             if (layer >= 0) c.restoreToCount(layer); else c.restore();
             return true;
         }

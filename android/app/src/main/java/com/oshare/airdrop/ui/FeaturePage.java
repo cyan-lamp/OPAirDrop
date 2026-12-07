@@ -693,7 +693,7 @@ public final class FeaturePage {
         field.setSelection(field.getText().length());
         field.setTextColor(GlassDialog.titleColor(S));
         field.setHintTextColor(GlassDialog.subColor(S));
-        field.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
+        field.setBackground(GlassDialog.innerBoxBgWhite(chrome, S, 14));
 
         LinearLayout content = chrome.column();
         content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
@@ -713,7 +713,7 @@ public final class FeaturePage {
             }
             saveSetting(key, field.getText().toString(), onSaved);
         });
-        GlassDialog.styleGhost(chrome, S, cancel, 16);
+        GlassDialog.styleGhostWhite(chrome, S, cancel, 16);
         GlassDialog.stylePrimary(chrome, S, save, 16);
 
         LinearLayout.LayoutParams cancelLp = chrome.mm(0, chrome.dp(46), 1f);

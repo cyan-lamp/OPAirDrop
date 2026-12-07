@@ -529,10 +529,10 @@ public final class SettingsPage {
         TextView close = chrome.text("关闭", 13.5f, true, titleColor);
         close.setGravity(Gravity.CENTER);
         close.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
-        // 运行日志右上角关闭按钮：全圆角胶囊，浅色 15% 透明 #EEEEEE、深色 15% 透明 #5A5A5A
+        // 运行日志右上角关闭按钮：全圆角胶囊，浅色 10% 透明 #FFFFFF、深色 10% 透明 #5A5A5A
         GradientDrawable closeBg = new GradientDrawable();
         closeBg.setCornerRadius(chrome.dp(999));
-        closeBg.setColor(S.light ? 0xD9EEEEEE : 0xD95A5A5A);
+        closeBg.setColor(S.light ? 0xE6FFFFFF : 0xE65A5A5A);
         close.setBackground(closeBg);
         close.setTextColor(titleColor);
         close.setTypeface(Typeface.DEFAULT_BOLD);
@@ -546,8 +546,7 @@ public final class SettingsPage {
         content.addView(header);
 
         FrameLayout logBox = new FrameLayout(host);
-        // 浮窗正文区域不做描边高光，统一 75% 浅灰/深灰
-        logBox.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
+        logBox.setBackground(GlassDialog.innerBoxBgWhite(chrome, S, 14));
 
         ScrollView scroller = new ScrollView(host);
         scroller.setVerticalScrollBarEnabled(false);
@@ -597,13 +596,18 @@ public final class SettingsPage {
         }, "opairdrop-log-view").start();
     }
 
-    /** 右侧四角圆润、支持按住直接拖动的滚动滑块。 */
+    /** 右侧四角圆润、带上下指示箭头且支持按住直接拖动的滚动滑块（高度 1.5×）。 */
     private static final class DraggableScrollThumbView extends View {
         private final ScrollView scroller;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path arrowPath = new android.graphics.Path();
         private final RectF thumbRect = new RectF();
         private final float thumbW;
         private final float padV;
+        private final float arrowZone;
+        private final float arrowHalfW;
+        private final float arrowH;
         private final float minThumbH;
         private final float padRight;
         private final int idleColor;
@@ -615,12 +619,20 @@ public final class SettingsPage {
             super(context);
             this.scroller = scroller;
             this.thumbW = chrome.dp(4.5f);
-            this.padV = chrome.dp(8);
-            this.minThumbH = chrome.dp(36);
+            this.padV = chrome.dp(6);
+            this.arrowZone = chrome.dp(15);
+            this.arrowHalfW = chrome.dp(3.4f);
+            this.arrowH = chrome.dp(3.2f);
+            this.minThumbH = chrome.dp(54); // 原 36dp × 1.5
             this.padRight = chrome.dp(5);
             this.idleColor = S.light ? 0x6664748B : 0x73CBD5E1;
             this.activeColor = S.light ? 0xA6334155 : 0xB3E2E8F0;
             paint.setStyle(Paint.Style.FILL);
+            arrowPaint.setStyle(Paint.Style.STROKE);
+            arrowPaint.setStrokeWidth(chrome.dp(1.4f));
+            arrowPaint.setStrokeCap(Paint.Cap.ROUND);
+            arrowPaint.setStrokeJoin(Paint.Join.ROUND);
+            arrowPaint.setColor(idleColor);
         }
 
         private int scrollRange() {
@@ -632,6 +644,14 @@ public final class SettingsPage {
                     + scroller.getPaddingBottom() - scroller.getHeight());
         }
 
+        private float trackTop() {
+            return padV + arrowZone;
+        }
+
+        private float trackHeight() {
+            return Math.max(1f, getHeight() - (padV + arrowZone) * 2f);
+        }
+
         private boolean computeThumb() {
             int range = scrollRange();
             int viewH = getHeight();
@@ -639,13 +659,13 @@ public final class SettingsPage {
             if (range <= 0 || viewH <= 0 || child == null) {
                 return false;
             }
-            float trackH = Math.max(1f, viewH - padV * 2f);
+            float trackH = trackHeight();
             int totalH = child.getHeight() + scroller.getPaddingTop() + scroller.getPaddingBottom();
-            float thumbH = Math.max(minThumbH, Math.min(trackH,
-                    trackH * scroller.getHeight() / (float) Math.max(1, totalH)));
+            float baseH = trackH * scroller.getHeight() / (float) Math.max(1, totalH);
+            float thumbH = Math.max(minThumbH, Math.min(trackH * 0.85f, baseH * 1.5f));
             float maxTravel = Math.max(1f, trackH - thumbH);
             float frac = Math.max(0f, Math.min(1f, scroller.getScrollY() / (float) range));
-            float top = padV + maxTravel * frac;
+            float top = trackTop() + maxTravel * frac;
             float right = getWidth() - padRight;
             thumbRect.set(right - thumbW, top, right, top + thumbH);
             return true;
@@ -656,6 +676,26 @@ public final class SettingsPage {
             if (!computeThumb()) {
                 return;
             }
+            float cx = thumbRect.centerX();
+            arrowPaint.setColor(dragging ? activeColor : idleColor);
+
+            // 上指示箭头（∧）
+            float upCy = padV + arrowZone * 0.45f;
+            arrowPath.reset();
+            arrowPath.moveTo(cx - arrowHalfW, upCy + arrowH * 0.5f);
+            arrowPath.lineTo(cx, upCy - arrowH * 0.5f);
+            arrowPath.lineTo(cx + arrowHalfW, upCy + arrowH * 0.5f);
+            canvas.drawPath(arrowPath, arrowPaint);
+
+            // 下指示箭头（∨）
+            float dnCy = getHeight() - padV - arrowZone * 0.45f;
+            arrowPath.reset();
+            arrowPath.moveTo(cx - arrowHalfW, dnCy - arrowH * 0.5f);
+            arrowPath.lineTo(cx, dnCy + arrowH * 0.5f);
+            arrowPath.lineTo(cx + arrowHalfW, dnCy - arrowH * 0.5f);
+            canvas.drawPath(arrowPath, arrowPaint);
+
+            // 圆润滑块
             paint.setColor(dragging ? activeColor : idleColor);
             float r = thumbW / 2f;
             canvas.drawRoundRect(thumbRect, r, r, paint);
@@ -672,11 +712,19 @@ public final class SettingsPage {
                     if (!computeThumb()) {
                         return false;
                     }
+                    float y = event.getY();
+                    if (y < trackTop()) {
+                        scroller.smoothScrollBy(0, -Math.max(1, scroller.getHeight() / 2));
+                        return true;
+                    }
+                    if (y > getHeight() - trackTop()) {
+                        scroller.smoothScrollBy(0, Math.max(1, scroller.getHeight() / 2));
+                        return true;
+                    }
                     dragging = true;
                     if (getParent() != null) {
                         getParent().requestDisallowInterceptTouchEvent(true);
                     }
-                    float y = event.getY();
                     if (y >= thumbRect.top && y <= thumbRect.bottom) {
                         dragOffsetY = y - thumbRect.top;
                     } else {
@@ -710,10 +758,10 @@ public final class SettingsPage {
         }
 
         private void scrollToThumbTop(float desiredTop, int range) {
-            float trackH = Math.max(1f, getHeight() - padV * 2f);
+            float trackH = trackHeight();
             float thumbH = thumbRect.height();
             float maxTravel = Math.max(1f, trackH - thumbH);
-            float frac = Math.max(0f, Math.min(1f, (desiredTop - padV) / maxTravel));
+            float frac = Math.max(0f, Math.min(1f, (desiredTop - trackTop()) / maxTravel));
             scroller.scrollTo(0, Math.round(frac * range));
         }
     }
@@ -723,7 +771,7 @@ public final class SettingsPage {
     private View aboutCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "关于 OPAirDrop", "源代码与许可、版本更新",
+                IconView.NO_ICON, "关于 OPAirDrop", "源代码与许可、开发者、版本更新",
                 chrome.text("›", 20, true, S.textDim));
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
