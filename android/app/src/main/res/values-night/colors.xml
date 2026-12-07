@@ -8,9 +8,7 @@
     <color name="confirm_card">#FF1C1C1E</color>
     <!-- 描边：一层极淡的亮线，压在暗底上起轮廓作用。 -->
     <color name="confirm_stroke">#1FFFFFFF</color>
-    <!-- 发送面板设备图标配色（深色）：深灰圆底 + 柔和浅色线框/字样与默认头像。 -->
+    <!-- 发送面板设备图标配色（深色）：深灰圆底 + 柔和浅色线框/字样与默认头像共用。 -->
     <color name="peer_badge_bg">#FF32363D</color>
     <color name="peer_badge_fg">#FFF0F2F5</color>
-    <color name="peer_avatar_bg">#FF3A3E45</color>
-    <color name="peer_avatar_fg">#FFC8CDD6</color>
 </resources>
