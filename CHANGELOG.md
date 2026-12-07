@@ -29,6 +29,7 @@
   - 修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏、变形半透明及切回后模糊截断问题；修复 `HomePage` 点击「root 权限」刷新时的整页重绘闪烁与残影，改用原地更新与首帧前 `scrollY` 恢复。
   - 修复 `RealtimeBlurView.Hub` 在 GPU 路径下未清零 `dirty` 且在 600 ms 跟帧分支里每帧自续期 `captureUntil` 导致主界面静止时持续 120 FPS 全屏重录烧电的死循环（实机静止 CPU 由 `50%` 降至 `0.0%`、GPU 由 `38%` 降至 `0%`）。
   - 统一全应用毛玻璃视觉语言：主界面顶部渐隐霜面、标题胶囊、底部导航胶囊与底部提示条统一 `26 px` 多级串联 GPU 高斯模糊消除慢滑文字/图标闪烁，关于页与开源许可页接入同款顶部渐隐霜面、圆形毛玻璃返回按钮（`70 px`）及单文件整合的开源许可展示（`res/raw/open_source_licenses.txt`），关于页新增「开发作者」板块与应用内自更新下载进度通知支持；所有应用内悬浮窗改用独占 `RenderNode` 的实时动态 GPU 高斯模糊（`96 px`）、统一 `28 dp` 大圆角、上下细高光与单层外阴影、同步缩放淡入淡出及触发行高亮随关动画、全圆角胶囊按钮与 10%/15% 透明内框底色，并修复后台恢复后 `RenderNode` display list 丢失导致模糊消失的问题。
+- **2.4 GHz DBS 真双频双向不可见根治（`6d58f80`）**：修复 `wlan0` 位于 2.4 GHz、`wondertap0` 位于 5 GHz `mac=1` 时，`opairshare_coexist_sync_lmac()` 传入 `0xff` 导致辅助监控接口 `opairsharerx0` 错绑在 2.4 GHz `lmac=0` 的缺陷；新增 `policy_mgr_opairshare_pas_mac()` 实时对齐 `PM_PASSTHRU_MODE` 所在硬件 MAC，实机确认 2.4 GHz DBS 下秒级互见与满速收发。
 - **驱动冷启动防僵尸 `awdld` 竞态修复**：`tools/awdl-stack.sh` 在 `cmd_boot` 重建链路期间增加 `boot-running` 状态锁，阻止后台 `cmd_guard` 抢跑拉起旧进程，并在冷启动或重建 `wonder0` 后强制清理旧 `awdld` 再重新拉起，杜绝重启/重装驱动后新旧守护进程绑定错位导致的双向不可见。
 
 ### 构建与工程

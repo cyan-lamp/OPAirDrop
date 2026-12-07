@@ -1,15 +1,15 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-07（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone XS Max / iPhone 7 Plus 实机验证）。
+更新日期：2026-12-08（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone 实机验证）。
 
-## 一、实测基线演进（2026-12-01 → 2026-12-05）
+## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
-| 方向 / 场景 | 早期基线 (12-01) | 现役实测 (12-05) | 关键机制 |
+| 方向 / 场景 | 早期基线 (12-01) | 现役实测 (12-08) | 关键机制 |
 | --- | --- | --- | --- |
 | **接收**（iPhone → OnePlus 13） | 0.61 MB/s | **44–50+ MB/s** | 接收拆线程解 `app_limited` + AWDL TLV 12 HE80 能力通告 + `dp_rx` BE RAW A-MSDU 散列修复 + 硬件 RX Block Ack (`tid=0/1, win=64`) |
-| **发送 — 2.4 GHz AP（DBS 真双频）** | 3.24 MB/s | **21.54 MB/s 稳态**（247.87 MB / 11.59 s） | 静默 AP RAW 8-subframe A-MSDU DP TX (`2 2 1 2 9` VHT80 2SS MCS9) + 跨信道 slot 8 护栏 (`OFF_CHAN_START_TU=6` / `OFF_CHAN_LAST_TU=48`) + 封死 `live_override` 跨槽泄漏 |
-| **发送 — 5 GHz ch149 同频 AP（SCC）** | — | **8–11.5 MB/s** | 与 20 MHz AP 共享 5 GHz 射频与主信道，`cwnd` 已放开至 609、重传率 0.13%，受同频空口竞争与固件单射频并发调度制约 |
-| **发送 — 5 GHz 非 DFS MCC / DFS** | — | 待测（待路由器就位） | 计划实测 ch36–48 / ch153–165 非 DFS MCC 与 ch52–144 DFS 共存，按需补 DFS-only 会话回退 |
+| **发送 — 2.4 GHz AP（DBS 真双频）** | 3.24 MB/s | **21.54 MB/s 稳态**（247.87 MB / 11.59 s） | 静默 AP RAW 8-subframe A-MSDU DP TX (`2 2 1 2 9` VHT80 2SS MCS9) + 跨信道 slot 8 护栏 + `opairsharerx0` 跟随 `pas_mac` 动态 LMAC 迁移（`6d58f80` 根治 2.4G DBS 双向不可见） |
+| **发送 — 5 GHz ch149 同频 AP（SCC）** | — | **8–11.5 MB/s** | 与 20 MHz/80 MHz AP 共享 5 GHz 射频与主信道，`cwnd` 已放开、Smart RC 自适应降重传，受同频空口竞争与固件单射频并发调度制约 |
+| **发送 — 5 GHz 异频（非 149）/ DFS** | — | **实机证伪 ch 44 / ch 6**；采用传输期按需独占兜底 | 详见§五实测定论：固件不自动对 `PM_PASSTHRU_MODE` + 5G STA 拆双 5G SBS，国内 iPhone 槽位无 ch 44，2.4G ch 6 触发固件崩溃；采用应用层「传输阶段临时断开冲突 5G AP、传完自动回连」方案 |
 
 ## 二、已彻底解决的核心问题
 
@@ -51,8 +51,15 @@
    - 空口帧虽获 L2 ACK，但 AP 模式 TCL 硬件封装会改写 `FromDS=1`，破坏苹果 AWDL 要求的 `ToDS=0, FromDS=0` 帧头，导致 iPhone 在 AWDL 层全部丢弃。
 3. **结论**：在商用 `peach/amss20.bin` 上，现役 **AP RAW 8-subframe A-MSDU（2.4G DBS 实测 21.54 MB/s）** 已是 RAW 路径的硬件天花板；理论上仅剩的未证伪缝隙为 **NDI vdev（天然 `ToDS=0, FromDS=0`）+ `NATIVE_WIFI`**，留待后续专项评估。
 
-## 五、后续路线图
+## 五、多信道共存实机定论与后续路线图（2026-12-08）
 
-1. **5 GHz 路由器多频段共存实测**：实测非 DFS MCC（ch 36–48 / ch 153–165）与 DFS（ch 52–144）双向吞吐；若固件拒绝 DFS MCC，在 `RadioSession.java` 补充 DFS-only 独占回退。
+### 1. 2026-12-08 实机定论（已全部闭环）
+1. **2.4 GHz DBS 双向不可见根治（`6d58f80`）**：此前进入 2.4G DBS 时 `wlan0` 占 `mac=0`、`wondertap0` 占 `mac=1`，但 `wlan_policy_mgr_core.c` 与 `wlan_hdd_opairshare_aux_rx.h` 传给 `opairshare_coexist_sync_lmac()` 的 `target_lmac = 0xff` 回退到了 monitor 自身的 `old_lmac=0`，导致 `opairsharerx0` 错绑在 2.4 GHz 环上收不到 5745 MHz 帧（`rx=0p / other=0`）。新增 `policy_mgr_opairshare_pas_mac()` 后，实机确认 `OPAIRSHARECOEXLMAC` 将 `opairsharerx0` 准确迁至 `lmac=1`，2.4G DBS 双向发现与高速传输恢复正常。
+2. **5 GHz ch 44（`5220 MHz`）实验证伪**：放开驱动 4 处 `5745` 限制后，`wonder0` 在 `5220 MHz 80 MHz (center1: 5210)` 下可正常拉起且正常发包（`OPAIRSHAREBRIDGECOMP: status=0`），但实机抓包确认两点：①高通固件对 `PM_PASSTHRU_MODE` + 5G STA 不会自动拆成双 5G SBS（`wlan0=5745` 与 `pas=5220` 仍共落 `mac=0`）；②国内/常规环境 iPhone 的 16 个 AWDL 槽位全程为 `15×149 + 1×6`，不含 `44`，停留在 ch 44 期间收不到对端帧、互不可见。
+3. **2.4 GHz ch 6（`2437 MHz`）实验证伪**：以 `WIDE=0`（HT20）+ `2437 MHz` 拉起 `wonder0` 后，WCN7851 商用 `amss20.bin` 固件在 2.4 GHz PASSTHRU/RAW + 辅助 monitor 路径下直接触发固件崩溃与整机重启，确认 2.4 GHz 不可用于 `wondertap0`。
+4. **最终共存策略**：2.4 GHz AP 走真 DBS（满速），5 GHz ch 149 走 SCC 同频，5 GHz 异频（非 149）与 DFS 信道采用**应用层传输期按需独占方案**（发现期保持 Wi-Fi 不断开；功能页提供可选开关，开启后在收发传输阶段若检测到 `wlan0` 位于非 149 的 5 GHz 信道则临时断开 `wlan0` 独占 5 GHz 射频，传完自动恢复重连）。
+
+### 2. 后续路线图
+1. **5 GHz 异频 / DFS 传输期按需独占开关**：在功能页提供开关并与 `RadioSession` + 收发传输生命周期联动，覆盖任意大小文件的收发传输。
 2. **NDI vdev + `NATIVE_WIFI` 硬件 A-MPDU 评估**：验证 NDI 天然 `ToDS=0, FromDS=0` 帧头下是否可在商用固件上解锁硬件 TX A-MPDU。
 3. **老款 iOS 实况低采样率音轨兼容**：针对 16 kHz 单声道 AAC 在老机型上的兼容边角，按需引入轻量音频升采样至 44.1 kHz AAC-LC（视频轨保持无损直通）。
