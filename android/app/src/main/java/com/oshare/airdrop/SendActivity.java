@@ -60,6 +60,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.SSLSocket;
 
@@ -204,9 +205,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     /** 玻璃壳与手势。内容域留在 Activity，通过 {@link SendPanel.Host} 与它接缝。 */
     private SendPanel panel;
 
-    /** 要发的东西。复制到 cache 之后才进这个列表。 */
+    /** 要发的东西。零拷贝直读或兜底复制到独立缓存目录后进这个列表。 */
     private final List<File> files = new ArrayList<>();
     private long totalBytes;
+    private volatile boolean intakePending;
+    private AtomicBoolean intakeCancel;
+    private Peers.Peer queuedPeer;
 
     /**
      * {@link #senderId()} 算过一次之后留在这里。
@@ -510,7 +514,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 2026-11-29：卡片上不再有【重试】，所以这条入口连同 ACTION_RETRY 一起删掉了。
         // 重来的路在面板上：文件还选着、设备还在列表里，再点一次那一台就是新的开始。
         if (shared(source)) {
-            new Thread(() -> intake(source), "opairdrop-intake").start();
+            startIntake(source);
         } else {
             // 空手来的（首页「发送文件」）：先把文件选出来，再谈发给谁。
             requestFiles();
@@ -531,7 +535,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             return;
         }
         setIntent(intent);
-        new Thread(() -> intake(intent), "opairdrop-intake").start();
+        startIntake(intent);
     }
 
     /**
@@ -595,7 +599,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 换成那条 intent 再走一遍：下面所有代码只有「读这条 intent 里的文件」一种说法，
         // 不会出现「选出来的文件」和「分享进来的文件」两套处理。
         setIntent(share);
-        new Thread(() -> intake(share), "opairdrop-intake").start();
+        startIntake(share);
     }
 
     /** 选择器的结果拼成一条我们认识的 {@code SEND_MULTIPLE}；一个文件都没有时返回 {@code null}。 */
@@ -664,6 +668,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             Log.i(TAG, "leaving the panel while still waiting for the peer: cancelling");
             cancelSend();
         }
+        if (intakeCancel != null) {
+            intakeCancel.set(true);
+        }
+        intakePending = false;
+        queuedPeer = null;
         pageGone = true;
         if (phase == SendPhase.IDLE) {
             SendHost.unregister(cardCancel);
@@ -1454,9 +1463,45 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     // ------------------------------------------------------------------ 传输
 
-    private void intake(Intent source) {
-        ShareIntake.Batch batch = ShareIntake.resolve(this, source);
+    private void startIntake(Intent source) {
+        if (intakeCancel != null) {
+            intakeCancel.set(true);
+        }
+        AtomicBoolean cancel = new AtomicBoolean(false);
+        intakeCancel = cancel;
+        intakePending = true;
+        queuedPeer = null;
+        files.clear();
+        totalBytes = 0;
+        subtitleText = "正在准备文件…";
+        if (subtitle != null) {
+            subtitle.setText(subtitleText);
+        }
+        new Thread(() -> intake(source, cancel), "opairdrop-intake").start();
+    }
+
+    private void intake(Intent source, AtomicBoolean cancel) {
+        ShareIntake.Progress progress = (copied, total) -> runOnUiThread(() -> {
+            if (cancel.get() || intakeCancel != cancel || isDestroyed() || isFinishing()) {
+                return;
+            }
+            if (total > 0) {
+                int pct = (int) Math.min(99L, (copied * 100L) / total);
+                subtitleText = "正在准备文件… " + pct + "% (" + size(copied) + " / " + size(total) + ")";
+            } else {
+                subtitleText = "正在准备文件… " + size(copied);
+            }
+            if (subtitle != null) {
+                subtitle.setText(subtitleText);
+            }
+        });
+        ShareIntake.Batch batch = ShareIntake.resolve(this, source, cancel, progress);
         runOnUiThread(() -> {
+            if (cancel.get() || batch.cancelled || intakeCancel != cancel
+                    || isDestroyed() || isFinishing()) {
+                return;
+            }
+            intakePending = false;
             files.clear();
             files.addAll(batch.files);
             totalBytes = 0;
@@ -1464,12 +1509,22 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 totalBytes += file.length();
             }
             Log.i(TAG, "intake: " + files.size() + " file(s), " + totalBytes + " bytes"
+                    + " (zeroCopy=" + batch.zeroCopyCount + ", copied=" + batch.copiedCount + ")"
                     + (batch.problem == null ? "" : ", problem: " + batch.problem));
             subtitleText = files.isEmpty()
                     ? (batch.problem == null ? "没有可发送的内容" : batch.problem)
                     : files.size() + " 个文件 · " + size(totalBytes);
             if (subtitle != null) {
                 subtitle.setText(subtitleText);
+            }
+            if (queuedPeer != null) {
+                Peers.Peer pending = queuedPeer;
+                queuedPeer = null;
+                if (!files.isEmpty() && phase == SendPhase.IDLE) {
+                    send(pending);
+                } else if (files.isEmpty()) {
+                    status(pending, batch.problem == null ? "没有可发送的内容" : batch.problem);
+                }
             }
         });
     }
@@ -1491,6 +1546,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             trail.append(entry[i].getMethodName()).append(" <- ");
         }
         Log.i(TAG, "send() entered, phase was IDLE, caller: " + trail);
+        if (intakePending) {
+            queuedPeer = peer;
+            status(peer, "正在准备文件…");
+            return;
+        }
         if (files.isEmpty()) {
             status(peer, "没有可发送的内容");
             return;

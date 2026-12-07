@@ -7,57 +7,75 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.system.Os;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 把一次「分享」变成一个能发出的文件清单。
  *
- * <p># 为什么先落盘
+ * <p># 零拷贝优先 + 虚拟流 1 MiB 拷贝兜底
  *
- * <p>分享出来的东西是 {@code content://} 一个 URI，授权只在这个进程收到这次 Intent 的期间
- * 有效。发送要跑几十秒到几分钟，中间可能还要重试一次，所以文件必须先复制到自己能打开的地方：
- * 拿着一个过期的 URI 去发，会在传输中途以一句「Permission denial」结束，而那时对面已经弹过
- * 接收确认了。
+ * <p>不管文件大小，优先通过 {@link ParcelFileDescriptor} + {@code /proc/self/fd/<fd>} 检查底层
+ * 真实本地文件是否可由本进程直接只读打开，且文件名与展示名一致；可读则直接引用原文件（0 拷贝、
+ * 0 额外空间占用、10 GB 视频也能秒开）。网络协议和日志均只使用纯文件名，不暴露本地目录结构。
  *
- * <p># 为什么落在 cacheDir
- *
- * <p>cache 是系统在空间紧张时唯一敢自己删的地方，也正是这些副本该有的待遇——发完就没用了。
- * 每次进来先清空上一次的残留：一个 4 GB 的视频副本留在那里，用户下一次看到的「存储空间不足」
- * 就是自己造成的。
- *
- * <p># 为什么纯文本也变成文件
- *
- * <p>{@code EXTRA_TEXT} 是最常见的分享形态（分享一段话、一个链接）。AirDrop 只收文件，
- * 所以文字落成一个 {@code .txt}。这不是权宜：对面收到的就是一份能存下来的文本，而不是一个
- * 打不开的「剪贴板」。
+ * <p>仅当 URI 为纯虚拟流、无直读权限或底层为无扩展名哈希缓存文件时，才回退到独立会话子目录
+ * （{@code cacheDir/outgoing/<session>/}）以 1 MiB 缓冲区流式拷贝，并支持取消与进度回调。
  */
 public final class ShareIntake {
 
     private static final String TAG = "OPAirDrop";
 
-    /** 复制出来的文件都放这里，随用随清。 */
+    /** 兜底复制出来的文件放这里，按会话分子目录隔离，随用随清。 */
     private static final String DIRECTORY = "outgoing";
+
+    /** 兜底流式拷贝缓冲区：1 MiB，比旧 8 KiB 减少 128 倍系统调用。 */
+    private static final int COPY_BUFFER_BYTES = 1024 * 1024;
+
+    /** 进度回调最小间隔，避免主线程高频刷 UI。 */
+    private static final long PROGRESS_INTERVAL_MS = 180L;
+
+    /** 兜底拷贝进度回调。 */
+    public interface Progress {
+        void onProgress(long copiedBytes, long totalBytes);
+    }
 
     /** 一次分享的结果：文件，或者为什么一个都没有。 */
     public static final class Batch {
         public final List<File> files = new ArrayList<>();
+        public int zeroCopyCount;
+        public int copiedCount;
+        public boolean cancelled;
         public String problem;
     }
 
     private ShareIntake() {}
 
     /**
-     * 解析一条 {@code SEND}/{@code SEND_MULTIPLE} 意图并复制文件。会读写磁盘，不要在主线程调用。
+     * 解析一条 {@code SEND}/{@code SEND_MULTIPLE} 意图。不要在主线程调用。
      */
     public static Batch resolve(Context context, Intent intent) {
+        return resolve(context, intent, null, null);
+    }
+
+    /**
+     * 解析一条 {@code SEND}/{@code SEND_MULTIPLE} 意图：优先零拷贝直读原文件，不可直读时
+     * 以 1 MiB 缓冲区流式拷贝到独立会话缓存目录，支持取消与进度上报。不要在主线程调用。
+     */
+    public static Batch resolve(Context context, Intent intent,
+                                AtomicBoolean cancelled, Progress progress) {
         Batch batch = new Batch();
         if (intent == null) {
             batch.problem = "没有可发送的内容";
@@ -88,21 +106,63 @@ public final class ShareIntake {
             return batch;
         }
 
-        File directory = new File(context.getCacheDir(), DIRECTORY);
-        // 若当前已有发送在跑，不清空旧暂存目录，避免把正在等待确认或尚未打开的待发文件删掉。
+        File rootDir = new File(context.getCacheDir(), DIRECTORY);
+        // 仅在无发送活跃时清理旧残留目录；新会话使用独立子目录，绝不踩踏并发中的拷贝。
         if (!SendSession.busy()) {
-            clear(directory);
+            pruneOldSessions(rootDir);
         }
-        if (!directory.isDirectory() && !directory.mkdirs()) {
-            batch.problem = "无法创建临时目录";
-            return batch;
+        File sessionDir = null;
+
+        // 预先估算总字节数（仅用于兜底拷贝进度百分比展示）。
+        long estimatedTotal = 0;
+        for (Uri uri : uris) {
+            long sz = querySize(context, uri);
+            if (sz > 0) {
+                estimatedTotal += sz;
+            }
         }
+        long[] copiedSoFar = new long[]{0L};
 
         for (Uri uri : uris) {
+            if (isCancelled(cancelled)) {
+                batch.cancelled = true;
+                deleteQuietly(sessionDir);
+                return batch;
+            }
+            String displayName = name(context, uri);
+            File direct = tryDirectFile(context, uri, displayName);
+            if (direct != null) {
+                batch.files.add(direct);
+                batch.zeroCopyCount++;
+                copiedSoFar[0] += direct.length();
+                continue;
+            }
+            if (sessionDir == null) {
+                sessionDir = new File(rootDir, "s-" + System.currentTimeMillis() + "-"
+                        + UUID.randomUUID().toString().substring(0, 8));
+                if (!sessionDir.isDirectory() && !sessionDir.mkdirs()) {
+                    batch.problem = "无法创建临时目录";
+                    return batch;
+                }
+            }
             try {
-                batch.files.add(copy(context, uri, directory));
+                File copied = copy(context, uri, displayName, sessionDir,
+                        cancelled, progress, copiedSoFar, estimatedTotal);
+                if (copied == null || isCancelled(cancelled)) {
+                    batch.cancelled = true;
+                    deleteQuietly(sessionDir);
+                    return batch;
+                }
+                batch.files.add(copied);
+                batch.copiedCount++;
             } catch (Exception failed) {
-                Log.w(TAG, "cannot take " + uri + ": " + failed);
+                if (isCancelled(cancelled)) {
+                    batch.cancelled = true;
+                    deleteQuietly(sessionDir);
+                    return batch;
+                }
+                Log.w(TAG, "cannot take uri: " + failed.getClass().getSimpleName()
+                        + ": " + failed.getMessage());
                 // 一张图坏了不该让其余九张发不出去，但也不能悄悄少发：问题记下来，页面会说。
                 batch.problem = "有一个文件读不出来，已跳过";
             }
@@ -111,14 +171,78 @@ public final class ShareIntake {
             batch.problem = "没有文件能读出来";
         }
 
-        if (text != null && text.length() > 0) {
+        if (text != null && text.length() > 0 && !isCancelled(cancelled)) {
+            if (sessionDir == null) {
+                sessionDir = new File(rootDir, "s-" + System.currentTimeMillis() + "-"
+                        + UUID.randomUUID().toString().substring(0, 8));
+                if (!sessionDir.isDirectory() && !sessionDir.mkdirs()) {
+                    batch.problem = "无法创建临时目录";
+                    return batch;
+                }
+            }
             try {
-                batch.files.add(write(directory, "分享的文字.txt", text.toString().getBytes(StandardCharsets.UTF_8)));
+                batch.files.add(write(sessionDir, "分享的文字.txt", text.toString().getBytes(StandardCharsets.UTF_8)));
+                batch.copiedCount++;
             } catch (Exception failed) {
                 batch.problem = "文字存不下来：" + failed.getMessage();
             }
         }
         return batch;
+    }
+
+    private static boolean isCancelled(AtomicBoolean cancelled) {
+        return cancelled != null && cancelled.get();
+    }
+
+    /**
+     * 尝试零拷贝直读：解析底层真实文件路径并验证本进程可直接只读打开，同时保证文件名与展示名一致
+     * （避免把无扩展名的哈希缓存文件名发给对端）。不打印任何目录路径。
+     */
+    private static File tryDirectFile(Context context, Uri uri, String displayName) {
+        try {
+            if (ContentResolver.SCHEME_FILE.equals(uri.getScheme())) {
+                String path = uri.getPath();
+                if (path != null && !path.isEmpty()) {
+                    return verifyDirectReadable(new File(path), displayName);
+                }
+                return null;
+            }
+            try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+                if (pfd == null) {
+                    return null;
+                }
+                String target = Os.readlink("/proc/self/fd/" + pfd.getFd());
+                if (target == null || !target.startsWith("/") || target.endsWith(" (deleted)")) {
+                    return null;
+                }
+                // Android FUSE / MediaProvider 下 /mnt/pass_through/... 或 /storage/emulated/... 均可尝试直读
+                return verifyDirectReadable(new File(target), displayName);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static File verifyDirectReadable(File candidate, String displayName) {
+        if (!candidate.isFile() || !candidate.canRead()) {
+            return null;
+        }
+        String realName = candidate.getName();
+        if (realName.isEmpty()) {
+            return null;
+        }
+        // 若系统报了明确的展示名，要求与底层文件名一致（或展示名本身是缺省名“文件”），
+        // 避免把第三方应用无扩展名的随机缓存文件名发给对端。
+        if (displayName != null && !displayName.equals("文件")
+                && !realName.equalsIgnoreCase(displayName)) {
+            return null;
+        }
+        // 实测能以 FileInputStream 直接打开（排除 FUSE/SELinux 假 canRead）。
+        try (FileInputStream ignored = new FileInputStream(candidate)) {
+            return candidate;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static void add(List<Uri> uris, Uri uri) {
@@ -127,24 +251,57 @@ public final class ShareIntake {
         }
     }
 
-    /** 复制一个 URI 到临时目录，名字取系统报的那个。 */
-    private static File copy(Context context, Uri uri, File directory) throws Exception {
-        String name = name(context, uri);
+    /** 兜底：以 1 MiB 缓冲区流式复制一个 URI 到临时目录，支持取消与进度上报。 */
+    private static File copy(Context context, Uri uri, String name, File directory,
+                             AtomicBoolean cancelled, Progress progress,
+                             long[] copiedSoFar, long estimatedTotal) throws Exception {
         File target = unique(directory, name);
         ContentResolver resolver = context.getContentResolver();
+        long lastReport = 0L;
         try (InputStream in = resolver.openInputStream(uri);
              OutputStream out = new FileOutputStream(target)) {
             if (in == null) {
                 throw new IllegalStateException("打开后没有内容");
             }
-            // 8 KiB：小到不会为一张 20 KB 的图浪费内存，大到一条 4 GB 的视频也只有几千次系统调用。
-            byte[] chunk = new byte[8 * 1024];
+            byte[] chunk = new byte[COPY_BUFFER_BYTES];
             int read;
             while ((read = in.read(chunk)) > 0) {
+                if (isCancelled(cancelled)) {
+                    out.close();
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                    return null;
+                }
                 out.write(chunk, 0, read);
+                copiedSoFar[0] += read;
+                if (progress != null) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastReport >= PROGRESS_INTERVAL_MS) {
+                        lastReport = now;
+                        progress.onProgress(copiedSoFar[0], estimatedTotal);
+                    }
+                }
             }
+        } catch (Exception e) {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+            throw e;
+        }
+        if (progress != null && !isCancelled(cancelled)) {
+            progress.onProgress(copiedSoFar[0], estimatedTotal);
         }
         return target;
+    }
+
+    private static long querySize(Context context, Uri uri) {
+        try (android.database.Cursor cursor = context.getContentResolver().query(
+                uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                return cursor.getLong(0);
+            }
+        } catch (Exception ignored) {
+        }
+        return -1L;
     }
 
     private static File write(File directory, String name, byte[] content) throws Exception {
@@ -205,16 +362,37 @@ public final class ShareIntake {
         return new File(directory, System.currentTimeMillis() + "-" + name);
     }
 
-    /** 清掉上一次的副本。删不掉就算了——cache 里的东西系统迟早会收走。 */
-    private static void clear(File directory) {
-        File[] stale = directory.listFiles();
-        if (stale == null) {
+    /**
+     * 清掉上一次残留的临时副本（保留最近 30 秒内仍在写入的会话目录，避免并发重开面板互踩）。
+     */
+    private static void pruneOldSessions(File root) {
+        File[] entries = root.listFiles();
+        if (entries == null) {
             return;
         }
-        for (File file : stale) {
-            if (!file.delete()) {
-                Log.w(TAG, "stale copy kept: " + file);
+        long now = System.currentTimeMillis();
+        for (File entry : entries) {
+            if (entry.isDirectory() && now - entry.lastModified() < 30_000L) {
+                continue;
             }
+            deleteQuietly(entry);
+        }
+    }
+
+    private static void deleteQuietly(File target) {
+        if (target == null || !target.exists()) {
+            return;
+        }
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteQuietly(child);
+                }
+            }
+        }
+        if (!target.delete()) {
+            Log.w(TAG, "stale copy kept: " + target.getName());
         }
     }
 }
