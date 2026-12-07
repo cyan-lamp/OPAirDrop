@@ -15,6 +15,29 @@ bool policy_mgr_opairshare_sta_coexist_enabled(void)
 	return mode >= 1 && mode <= 4;
 }
 
+uint8_t policy_mgr_opairshare_pas_mac(struct wlan_objmgr_psoc *psoc)
+{
+	struct policy_mgr_psoc_priv_obj *pm_ctx;
+	uint32_t i;
+	uint8_t mac = 0xff;
+
+	if (!psoc || !policy_mgr_opairshare_sta_coexist_enabled())
+		return 0xff;
+	pm_ctx = policy_mgr_get_context(psoc);
+	if (!pm_ctx)
+		return 0xff;
+	qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+	for (i = 0; i < MAX_NUMBER_OF_CONC_CONNECTIONS; i++) {
+		if (pm_conc_connection_list[i].in_use &&
+		    pm_conc_connection_list[i].mode == PM_PASSTHRU_MODE) {
+			mac = pm_conc_connection_list[i].mac;
+			break;
+		}
+	}
+	qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+	return mac;
+}
+
 /* Snapshot frequencies under the native list lock; never retain list indices
  * across an unlock. Only a single STA/PAS pair is eligible. Other concurrency
  * combinations continue through the native tables and restrictions.

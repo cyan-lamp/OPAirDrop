@@ -1030,7 +1030,7 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 			if (pas_mac < 2)
 				opairshare_coexist_sync_lmac(
 					wlan_psoc_get_dp_handle(psoc),
-					0xff, false);
+					pas_mac, false);
 		}
 	}
 #endif

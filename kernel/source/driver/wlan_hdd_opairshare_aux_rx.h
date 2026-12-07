@@ -92,6 +92,7 @@ MODULE_PARM_DESC(passthru_sta_rx_probe,
 extern int opairshare_coexist_rx_probe(void *handle, unsigned int action);
 extern int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 					bool force_rearm);
+extern uint8_t policy_mgr_opairshare_pas_mac(struct wlan_objmgr_psoc *psoc);
 
 static int opairshare_aux_rx_probe(const char *phase, unsigned int action)
 {
@@ -231,7 +232,11 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 			atomic_read(&opairshare_aux_dbs_sta_2g));
 		soc = cds_get_context(QDF_MODULE_ID_SOC);
 		if (!ret && soc) {
-			opairshare_coexist_sync_lmac(soc, 0xff, false);
+			uint8_t pas_mac = mon->hdd_ctx
+				? policy_mgr_opairshare_pas_mac(mon->hdd_ctx->psoc)
+				: 0xff;
+			opairshare_coexist_sync_lmac(
+				soc, pas_mac < 2 ? pas_mac : 0xff, false);
 			if (opairshare_aux_native_ring_active())
 				opairshare_coexist_rx_probe(soc, 1);
 		}
@@ -454,10 +459,12 @@ static int opairshare_aux_start(struct hdd_context *hdd_ctx,
 	osif_vdev_sync_trans_stop(sync);
 	if (ret)
 		goto fail;
-	if (policy_mgr_opairshare_sta_coexist_enabled())
+	if (policy_mgr_opairshare_sta_coexist_enabled()) {
+		uint8_t pas_mac = policy_mgr_opairshare_pas_mac(hdd_ctx->psoc);
 		opairshare_coexist_sync_lmac(
 			cds_get_context(QDF_MODULE_ID_SOC),
-			0xff, false);
+			pas_mac < 2 ? pas_mac : 0xff, false);
+	}
 	ret = opairshare_aux_rx_probe("after-channel", 0);
 	if (ret)
 		goto fail;
