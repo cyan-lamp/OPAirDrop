@@ -617,34 +617,24 @@ public final class GlassDialog {
             if (w <= 0 || h <= 0) {
                 return;
             }
-            // 1. 仅顶部极细高光描边（0.75dp），中心对称：正中最亮，向左右圆角平滑淡出。
+            // 仅顶部极细高光描边（0.75dp）：平直顶边保持高光，进入左右圆角区域（topR）开始对称淡化至透明。
             float topStroke = 0.75f * density;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(topStroke);
-            int hiCenter = light ? 0xD9FFFFFF : 0x6BFFFFFF;
-            int hiSide = light ? 0x26FFFFFF : 0x12FFFFFF;
+            int hiTop = light ? 0xD9FFFFFF : 0x6BFFFFFF;
+            int hiMid = light ? 0x59FFFFFF : 0x2BFFFFFF;
+            float cornerStop = Math.min(0.45f, topR / Math.max(1f, w));
+            float midStop = cornerStop * 0.45f;
             paint.setShader(new LinearGradient(
                     0f, 0f, w, 0f,
-                    new int[]{0x00FFFFFF, hiSide, hiCenter, hiSide, 0x00FFFFFF},
-                    new float[]{0f, 0.16f, 0.50f, 0.84f, 1f},
+                    new int[]{0x00FFFFFF, hiMid, hiTop, hiTop, hiMid, 0x00FFFFFF},
+                    new float[]{0f, midStop, cornerStop, 1f - cornerStop, 1f - midStop, 1f},
                     Shader.TileMode.CLAMP));
             canvas.save();
             canvas.clipRect(0f, 0f, w, topR + 2f * density);
             buildPath(topStroke / 2f, w, h);
             canvas.drawPath(path, paint);
             canvas.restore();
-
-            // 2. 左右两面柔化阴影（对称淡化过渡，不延伸成硬线条）
-            float sideShadeW = 3.0f * density;
-            paint.setStrokeWidth(sideShadeW);
-            int sideShadow = light ? 0x16000000 : 0x38000000;
-            paint.setShader(new LinearGradient(
-                    0f, 0f, w, 0f,
-                    new int[]{sideShadow, 0x00000000, 0x00000000, sideShadow},
-                    new float[]{0f, 0.08f, 0.92f, 1f},
-                    Shader.TileMode.CLAMP));
-            buildPath(sideShadeW / 2f, w, h);
-            canvas.drawPath(path, paint);
             paint.setShader(null);
         }
 
