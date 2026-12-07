@@ -617,39 +617,34 @@ public final class GlassDialog {
             if (w <= 0 || h <= 0) {
                 return;
             }
-            // 1. 柔和内缘漫射高光（模拟 COUIShadowEdgeDrawable 内缘光晕）
-            float glowW = (light ? 3.2f : 2.6f) * density;
-            paint.setStrokeWidth(glowW);
+            // 1. 仅顶部极细高光描边（0.75dp），中心对称：正中最亮，向左右圆角平滑淡出。
+            float topStroke = 0.75f * density;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(topStroke);
+            int hiCenter = light ? 0xD9FFFFFF : 0x6BFFFFFF;
+            int hiSide = light ? 0x26FFFFFF : 0x12FFFFFF;
             paint.setShader(new LinearGradient(
-                    0f, 0f, 0f, h,
-                    light ? new int[]{0x38FFFFFF, 0x10FFFFFF, 0x26FFFFFF}
-                          : new int[]{0x18FFFFFF, 0x05FFFFFF, 0x10FFFFFF},
-                    new float[]{0f, 0.5f, 1f},
+                    0f, 0f, w, 0f,
+                    new int[]{0x00FFFFFF, hiSide, hiCenter, hiSide, 0x00FFFFFF},
+                    new float[]{0f, 0.16f, 0.50f, 0.84f, 1f},
                     Shader.TileMode.CLAMP));
-            buildPath(glowW / 2f, w, h);
+            canvas.save();
+            canvas.clipRect(0f, 0f, w, topR + 2f * density);
+            buildPath(topStroke / 2f, w, h);
             canvas.drawPath(path, paint);
+            canvas.restore();
 
-            // 2. 光感主描边（顶部亮、两侧柔、底部微亮）
-            float rimW = (light ? 1.5f : 1.3f) * density;
-            paint.setStrokeWidth(rimW);
+            // 2. 左右两面柔化阴影（对称淡化过渡，不延伸成硬线条）
+            float sideShadeW = 3.0f * density;
+            paint.setStrokeWidth(sideShadeW);
+            int sideShadow = light ? 0x16000000 : 0x38000000;
             paint.setShader(new LinearGradient(
-                    0f, 0f, 0f, h,
-                    light ? new int[]{0xE6FFFFFF, 0x59FFFFFF, 0xB3FFFFFF}
-                          : new int[]{0x66FFFFFF, 0x18FFFFFF, 0x42FFFFFF},
-                    new float[]{0f, 0.48f, 1f},
+                    0f, 0f, w, 0f,
+                    new int[]{sideShadow, 0x00000000, 0x00000000, sideShadow},
+                    new float[]{0f, 0.08f, 0.92f, 1f},
                     Shader.TileMode.CLAMP));
-            buildPath(rimW / 2f, w, h);
+            buildPath(sideShadeW / 2f, w, h);
             canvas.drawPath(path, paint);
-
-            // 3. 浅色下极细外缘定义线，避免白边融进浅色背景
-            if (light) {
-                float hair = Math.max(1f, 0.55f * density);
-                paint.setShader(null);
-                paint.setColor(0x14000000);
-                paint.setStrokeWidth(hair);
-                buildPath(hair / 2f, w, h);
-                canvas.drawPath(path, paint);
-            }
             paint.setShader(null);
         }
 
