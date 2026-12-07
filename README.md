@@ -10,7 +10,7 @@
 
 ## 功能
 
-- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。毛玻璃面板上方左右圆角自适应对齐屏幕物理圆角，副标题动态展示本机名称与厂商市场机型，列表按设备类型区分图标（iPhone / iPad / MacBook / iMac / 其他设备），点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。支持 iOS 15/16 等老设备 AirDrop 1.0 `/Ask` 兼容回退（500 ms 内 `401` 自动补全发送端标志重试）。
+- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。底部面板高度、圆角、ColorOS 原生 `OplusBlurParam` 实时毛玻璃材质及「本设备」副标题均与一加互传 `IOSShareActivity` 对齐，设备列表按类型区分图标（iPhone / iPad / MacBook / iMac / 其他设备）并在多设备超出时支持上下滚动，点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。支持 iOS 15/16 等老设备 AirDrop 1.0 `/Ask` 兼容回退（500 ms 内 `401` 自动补全发送端标志重试），并由 LSPosed `system_server` 模块单独为发送面板豁免系统「浮窗分享」小窗化。
 - **双向实况照片**：支持与 iPhone 双向互传实况照片，保留 EXIF/GPS 与 HDR GainMap；接收端支持 iPhone 后置无损重封装、前置镜像拍平与无 `ftyp`（`wide` 开头）MOV 自动补头，输出 ColorOS 17 相册与微信双兼容的宽 `ftyp` Motion Photo，并在 `Publish.insert()` 中按版本自动兼容 MediaStore 扩展列差异；发送端自动重建干净单 `mdat` QuickTime（含 `still-image-time` 轨与 QuickTime `mp4a` v1 音频头），并按 `/Discover` 解码能力表对老款 iPhone 的高像素 / 单关键帧 HLG 实况做 6 字节零转码 `colr`（BT.2020 HLG → BT.709）降级避免长按透明。
 - **接收文件**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后进度卡上那颗键变成【取消接收】。
 - **控制中心磁贴与按需省电**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关），常驻通知标题显示 `AirDrop`、内容实时按 `mm:ss` 倒计时（息屏暂停刷新省电，亮屏立刻同步）。关闭接收时通过二层 DMS 单播投递 `ff02::fb` `TTL=0` 撤回包，iPhone 分享面板瞬间清除本机；息屏或关闭接收/发送面板且无活跃传输 **1.2 秒**后，自动执行轻量 `sleep`（耗时 ~0.5 s，不卸载内核模块、不断 Wi-Fi），释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 两把内核永久唤醒锁并停掉 BLE 广播让手机进入正常深度休眠；满足「亮屏且 AirDrop 开关开启」或「打开发送面板」任一条件时，约 1–2 秒内自动恢复 AWDL 链路并同步最新 `awdld` / `awdl-stack.sh`、持久化 `boot-name` 与重绑 mDNS/BLE 广播。
@@ -28,7 +28,7 @@
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37`   |
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
-| 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免） |
+| 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免 + 发送面板防浮窗分享） |
 | 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，**接收峰值 50+ MB/s**（稳态 39–44 MB/s），**发送稳态 15–21.5 MB/s**（2.4G/5G 真双频 DBS + `passthru_fwtype=1` 静默 AP RAW + `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX + **`passthru_awdl_auto_rate=Y` WCN7851 硬件原生 Smart RC 自适应速率** + `tcp_mtu_probing=0` + 多设备活跃对端自动切锚点 + TCP `cubic`）；默认全频段自动 STA 共存（`passthru_sta_coexist=3`） |
 | 蓝牙     | 需要 BLE 广播：iPhone 先要听到这条广播，才会把 AWDL 上的 AirDrop 服务拉起来 |
 

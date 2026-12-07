@@ -15,7 +15,11 @@
 - **跨版本实况照片落库兼容**：`Publish.insert()` 捕获 MediaStore `Invalid column`（如部分 ColorOS / Android 版本缺失 `o_video_width`、`o_video_height` 等 Oplus 扩展列）时自动逐列降级重试并保留受支持列，避免已合成的 Motion Photo 落库失败。
 
 ### 界面与流体云
-- **发送面板设备分类图标与动态本机副标题**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与非苹果/未知设备（默认联系人头像），采用圆形矢量徽章并完整适配浅色/深色模式；标题下方「本设备」副标题改为动态读取「设备名（厂商市场机型）」。
+- **发送面板对齐一加互传 `IOSShareActivity` 与滚动兼容**：
+  - **几何、材质与描边**：面板距顶 `40 dp`、顶部双角 `45 dp`、内部顶距 `10 dp`，通过 `ViewRootManager.setBlurParams(OplusBlurParam)` 套用 ColorOS 原生实时毛玻璃材质（`radius=100 dp`、`blurType=2`、`smoothCornerType=1`、`smoothCornerWeight=3.0`，深/浅色实时切换），移除外围亮白描边并改用窗口级 `FLAG_DIM_BEHIND` 柔和暗罩；拖动/滑入/滑出时仅对 `content` 子树启用硬件层，避免 `sheet` 脱离 SurfaceFlinger 实时模糊通道而发灰。
+  - **设备列表滚动与本机副标题**：多设备超出可视区时支持上下滚动并在列表刷新时保留滚动位置，`SendPanel` 下滑手势在列表未滚回顶部时自动让行；标题下方「本设备」副标题对齐 `IOSShareActivity`（通过 `su -mm` 读取一加互传账号名 + 蓝牙/系统设备名，显示 `本设备：账号名（设备名）` 或 `本设备：设备名`）。
+  - **发送面板设备分类图标**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与其他设备，采用圆形矢量徽章并适配浅色/深色模式。
+  - **单独禁用发送面板浮窗分享**：LSPosed `system_server` 模块（`KeepAlive.hookSendNoZoom`）新增针对 `FlexibleWindowUtils.isSupportFlexibleWindow` 与 `OplusZoomWindowConfig.isSupportZoomMode` 的精确拦截，仅对 `com.oshare.airdrop/.SendActivity` 返回 `false`；即使系统开启「自由浮窗 → 浮窗分享」，发送面板仍以原生全屏底部面板打开，主界面及其他应用不受影响。
 - **流体云进度刷新与动画提速**：将收发两侧进度节流由 `1000 ms` / `1600 ms` 调整为 `150 ms` 自适应刷新（含 2% 增量门槛与 500 ms 保底刷新），修复接收侧收尾计算未使用实际已绘百分比的问题；通过静态 `ValueAnimator` Hook 将 ColorOS 流体云确定进度条插值时长缩短至 `80 ms`（兼容 LSPosed Xposed API 调用保护）；收紧小文件进度卡切至终态完成卡的等待窗口（小文件 `220 ms`、大文件 `180–550 ms`），显著减少传输结束后的界面滞后。
 - **导航栏交互修复**：修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
 
