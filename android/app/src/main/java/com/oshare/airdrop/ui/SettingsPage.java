@@ -12,10 +12,12 @@ import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -157,7 +159,7 @@ public final class SettingsPage {
 
         DoubleChevronView chevron = new DoubleChevronView(host, S.textDim);
         LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
-                chrome.dp(14), chrome.dp(16));
+                chrome.dp(14), chrome.dp(18));
         chevronLp.leftMargin = chrome.dp(6);
         trailing.addView(chevron, chevronLp);
 
@@ -372,10 +374,11 @@ public final class SettingsPage {
             }
             paint.setStrokeWidth(Math.max(2f, w * 0.11f));
             float cx = w / 2f;
-            float dx = w * 0.27f;
-            float dy = h * 0.14f;
-            float topTip = h * 0.24f;
-            float botTip = h * 0.76f;
+            // 收窄张开角度、拉大上下两箭头顶点间距
+            float dx = w * 0.22f;
+            float dy = h * 0.19f;
+            float topTip = h * 0.12f;
+            float botTip = h * 0.88f;
 
             path.reset();
             path.moveTo(cx - dx, topTip + dy);
@@ -459,10 +462,8 @@ public final class SettingsPage {
         TextView close = chrome.text("关闭", 13.5f, true, titleColor);
         close.setGravity(Gravity.CENTER);
         close.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
-        GradientDrawable closeBg = new GradientDrawable();
-        closeBg.setCornerRadius(chrome.dp(12));
-        closeBg.setColor(S.light ? 0x220F172A : 0x28FFFFFF);
-        close.setBackground(closeBg);
+        // 与浮窗左侧按钮取色保持一致（浅色近白、深色中灰）
+        GlassDialog.styleGhost(chrome, S, close, 12);
         close.setOnClickListener(v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
@@ -472,14 +473,14 @@ public final class SettingsPage {
         header.addView(close);
         content.addView(header);
 
+        FrameLayout logBox = new FrameLayout(host);
+        // 浮窗正文区域不做描边高光，统一 75% 浅灰/深灰
+        logBox.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
+
         ScrollView scroller = new ScrollView(host);
-        scroller.setVerticalScrollBarEnabled(true);
-        GradientDrawable boxBg = new GradientDrawable();
-        boxBg.setCornerRadius(chrome.dp(14));
-        // 半透明日志底，让浮窗毛玻璃质感自然透出。
-        boxBg.setColor(S.light ? 0x59FFFFFF : 0x450B1220);
-        scroller.setBackground(boxBg);
-        scroller.setPadding(chrome.dp(12), chrome.dp(10), chrome.dp(12), chrome.dp(10));
+        scroller.setVerticalScrollBarEnabled(false);
+        scroller.setPadding(chrome.dp(12), chrome.dp(10), chrome.dp(20), chrome.dp(10));
+        scroller.setClipToPadding(false);
 
         TextView logText = new TextView(host);
         logText.setText("正在读取日志…");
@@ -490,10 +491,19 @@ public final class SettingsPage {
         logText.setTextIsSelectable(true);
         scroller.addView(logText, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        logBox.addView(scroller, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        content.addView(scroller, chrome.mm(
+        DraggableScrollThumbView thumb = new DraggableScrollThumbView(host, scroller, chrome, S);
+        logBox.addView(thumb, new FrameLayout.LayoutParams(
+                chrome.dp(20), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
+
+        scroller.setOnScrollChangeListener((v, sx, sy, osx, osy) -> thumb.invalidate());
+        logText.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> thumb.invalidate());
+
+        content.addView(logBox, chrome.mm(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        ((LinearLayout.LayoutParams) scroller.getLayoutParams()).topMargin = chrome.dp(12);
+        ((LinearLayout.LayoutParams) logBox.getLayoutParams()).topMargin = chrome.dp(12);
 
         int h = (int) (host.getResources().getDisplayMetrics().heightPixels * 0.72f);
         Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.90f, h);
@@ -507,9 +517,133 @@ public final class SettingsPage {
                     return;
                 }
                 logText.setText(text.isEmpty() ? "暂无日志记录。" : text);
-                scroller.post(() -> scroller.fullScroll(View.FOCUS_DOWN));
+                scroller.post(() -> {
+                    scroller.fullScroll(View.FOCUS_DOWN);
+                    thumb.invalidate();
+                });
             });
         }, "opairdrop-log-view").start();
+    }
+
+    /** 右侧四角圆润、支持按住直接拖动的滚动滑块。 */
+    private static final class DraggableScrollThumbView extends View {
+        private final ScrollView scroller;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF thumbRect = new RectF();
+        private final float thumbW;
+        private final float padV;
+        private final float minThumbH;
+        private final float padRight;
+        private final int idleColor;
+        private final int activeColor;
+        private boolean dragging;
+        private float dragOffsetY;
+
+        DraggableScrollThumbView(Context context, ScrollView scroller, Chrome chrome, Scheme S) {
+            super(context);
+            this.scroller = scroller;
+            this.thumbW = chrome.dp(4.5f);
+            this.padV = chrome.dp(8);
+            this.minThumbH = chrome.dp(36);
+            this.padRight = chrome.dp(5);
+            this.idleColor = S.light ? 0x6664748B : 0x73CBD5E1;
+            this.activeColor = S.light ? 0xA6334155 : 0xB3E2E8F0;
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        private int scrollRange() {
+            View child = scroller.getChildAt(0);
+            if (child == null) {
+                return 0;
+            }
+            return Math.max(0, child.getHeight() + scroller.getPaddingTop()
+                    + scroller.getPaddingBottom() - scroller.getHeight());
+        }
+
+        private boolean computeThumb() {
+            int range = scrollRange();
+            int viewH = getHeight();
+            View child = scroller.getChildAt(0);
+            if (range <= 0 || viewH <= 0 || child == null) {
+                return false;
+            }
+            float trackH = Math.max(1f, viewH - padV * 2f);
+            int totalH = child.getHeight() + scroller.getPaddingTop() + scroller.getPaddingBottom();
+            float thumbH = Math.max(minThumbH, Math.min(trackH,
+                    trackH * scroller.getHeight() / (float) Math.max(1, totalH)));
+            float maxTravel = Math.max(1f, trackH - thumbH);
+            float frac = Math.max(0f, Math.min(1f, scroller.getScrollY() / (float) range));
+            float top = padV + maxTravel * frac;
+            float right = getWidth() - padRight;
+            thumbRect.set(right - thumbW, top, right, top + thumbH);
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (!computeThumb()) {
+                return;
+            }
+            paint.setColor(dragging ? activeColor : idleColor);
+            float r = thumbW / 2f;
+            canvas.drawRoundRect(thumbRect, r, r, paint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int range = scrollRange();
+            if (range <= 0) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (!computeThumb()) {
+                        return false;
+                    }
+                    dragging = true;
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    float y = event.getY();
+                    if (y >= thumbRect.top && y <= thumbRect.bottom) {
+                        dragOffsetY = y - thumbRect.top;
+                    } else {
+                        dragOffsetY = thumbRect.height() / 2f;
+                        scrollToThumbTop(y - dragOffsetY, range);
+                    }
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (dragging) {
+                        scrollToThumbTop(event.getY() - dragOffsetY, range);
+                        invalidate();
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragging) {
+                        dragging = false;
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(false);
+                        }
+                        invalidate();
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        private void scrollToThumbTop(float desiredTop, int range) {
+            float trackH = Math.max(1f, getHeight() - padV * 2f);
+            float thumbH = thumbRect.height();
+            float maxTravel = Math.max(1f, trackH - thumbH);
+            float frac = Math.max(0f, Math.min(1f, (desiredTop - padV) / maxTravel));
+            scroller.scrollTo(0, Math.round(frac * range));
+        }
     }
 
     // ------------------------------------------------------------ 关于
@@ -517,7 +651,7 @@ public final class SettingsPage {
     private View aboutCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "关于 OPAirDrop", "版本、源代码与开源许可",
+                IconView.NO_ICON, "关于 OPAirDrop", "源代码与许可、版本更新",
                 chrome.text("›", 20, true, S.textDim));
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL,

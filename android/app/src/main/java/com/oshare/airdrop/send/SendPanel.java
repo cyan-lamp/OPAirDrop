@@ -1,6 +1,7 @@
 package com.oshare.airdrop.send;
 
 import com.oshare.airdrop.Log;
+import com.oshare.airdrop.ui.GlassDialog;
 import com.oshare.airdrop.ui.PanelGlass;
 import com.oshare.airdrop.R;
 import com.oshare.airdrop.ui.Scheme;
@@ -221,6 +222,7 @@ public final class SendPanel {
             glass.applyMaterial(host.light());
             sheet.invalidate();
         }
+        sheet.setForeground(GlassDialog.sheetBorderForeground(density, host.light(), topCornerPx));
         tintSheet();
     }
 
@@ -250,6 +252,7 @@ public final class SendPanel {
     /** 搭壳。内容由 {@link Host#onShellReady()} 回填——那是 Activity 的账。 */
     public void build() {
         sheet.setBackground(shape(host.sheetColor()));
+        sheet.setForeground(GlassDialog.sheetBorderForeground(density, host.light(), topCornerPx));
 
         // 圆角只有一个来源：这个裁剪（对齐一加互传 IOSShareActivity 顶部 45dp 大圆角）。
         sheet.setClipToOutline(true);

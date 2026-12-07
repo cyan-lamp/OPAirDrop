@@ -4,9 +4,18 @@ import com.oshare.airdrop.Log;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,7 +41,7 @@ import android.widget.TextView;
 public final class GlassDialog {
     private static final String TAG = "OPAirDrop";
     public static final float RADIUS_DP = 22f;
-    public static final float POPUP_BLUR_DP = 40f;
+    public static final float POPUP_BLUR_DP = 56f;
 
     private GlassDialog() {}
 
@@ -44,30 +53,33 @@ public final class GlassDialog {
         return S.light ? 0xFF475569 : 0xFFCBD5E1;
     }
 
-    /** 浮窗内次级容器半透明底色（通知状态列表、保存位置/名字输入框、更新日志框，浅/深色均通透）。 */
+    /** 浮窗内正文内容区底色：不做描边与高光，统一 75% 浅灰（浅色）或 75% 深灰（深色）。 */
     public static GradientDrawable innerBoxBg(Chrome chrome, Scheme S, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0x38FFFFFF : 0x330B1220);
-        bg.setStroke(Math.max(1, chrome.dp(0.6f)), S.light ? 0x16000000 : 0x1AFFFFFF);
+        bg.setColor(S.light ? 0xBFE8ECF0 : 0xBF242830);
         return bg;
     }
 
-    /** 浮窗边界细线（0.5dp，浅色微暗 / 深色柔和微亮，对齐 FusionUpdater 边界区分度，不刺眼）。 */
-    public static GradientDrawable borderForeground(Chrome chrome, Scheme S, int radiusPx) {
-        GradientDrawable border = new GradientDrawable();
-        border.setCornerRadius(radiusPx);
-        border.setColor(Color.TRANSPARENT);
-        int strokePx = Math.max(1, chrome.dp(0.6f));
-        border.setStroke(strokePx, S.light ? 0x16000000 : 0x1CFFFFFF);
-        return border;
+    /**
+     * ColorOS 17 设置浮窗同款四周光感边界效果（对应 {@code COUIShadowEdgeDrawable}：
+     * 顶部/底部双端亮白光感渐变描边 + 柔和内缘漫射高光，浅色额外加极细外缘轮廓线）。
+     */
+    public static Drawable borderForeground(Chrome chrome, Scheme S, int radiusPx) {
+        float density = chrome.dp(100) / 100f;
+        return new GlassEdgeDrawable(radiusPx, radiusPx, density, S.light);
     }
 
-    /** 浮窗内次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）。 */
+    /** 发送面板同款光感边界（上两角圆、下两角贴底不圆）。 */
+    public static Drawable sheetBorderForeground(float density, boolean light, float topRadiusPx) {
+        return new GlassEdgeDrawable(topRadiusPx, 0f, density, light);
+    }
+
+    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）：浅色近白、深色中灰，与浮窗背景清晰区分。 */
     public static void styleGhost(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0x99E2E8F0 : 0x8F2B3340);
+        bg.setColor(S.light ? 0xF2FAFAFC : 0xD94A4F5A);
         button.setBackground(bg);
         button.setTextColor(titleColor(S));
     }
@@ -183,6 +195,103 @@ public final class GlassDialog {
             fallbackTint.setCornerRadius(radiusPx);
             fallbackTint.setColor(S.light ? 0xE6FFFFFF : 0xD9111827);
             content.setBackground(fallbackTint);
+        }
+    }
+
+    /**
+     * ColorOS 17 {@code COUIShadowEdgeDrawable} 风格的四周光感边界：
+     * <ul>
+     *   <li>外圈柔和漫射内缘光晕（对应 {@code SHADOW_STYLE_2}）；</li>
+     *   <li>上下亮、两侧柔和过渡的光感白边（对应 {@code EDGE_STYLE_2}，深色 40% 白 / 浅色 90% 白）；</li>
+     *   <li>浅色下叠加一条极细暗边（0.6dp，8% 黑）确保在浅底上轮廓清晰。</li>
+     * </ul>
+     */
+    private static final class GlassEdgeDrawable extends Drawable {
+        private final float topR;
+        private final float botR;
+        private final float density;
+        private final boolean light;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF rect = new RectF();
+
+        GlassEdgeDrawable(float topR, float botR, float density, boolean light) {
+            this.topR = topR;
+            this.botR = botR;
+            this.density = density;
+            this.light = light;
+            paint.setStyle(Paint.Style.STROKE);
+        }
+
+        private void buildPath(float inset, float w, float h) {
+            path.reset();
+            float rTop = Math.max(0f, topR - inset);
+            float rBot = Math.max(0f, botR - inset);
+            // 当底部贴边（botR == 0）时，把下边延伸到视图外，避免底边出现多余横线。
+            float bottom = botR > 0f ? h - inset : h + inset + 8f * density;
+            rect.set(inset, inset, w - inset, bottom);
+            path.addRoundRect(rect, new float[]{
+                    rTop, rTop, rTop, rTop, rBot, rBot, rBot, rBot
+            }, Path.Direction.CW);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            int w = getBounds().width();
+            int h = getBounds().height();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            // 1. 柔和内缘漫射高光（模拟 COUIShadowEdgeDrawable 内缘光晕）
+            float glowW = (light ? 3.2f : 2.6f) * density;
+            paint.setStrokeWidth(glowW);
+            paint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h,
+                    light ? new int[]{0x38FFFFFF, 0x10FFFFFF, 0x26FFFFFF}
+                          : new int[]{0x18FFFFFF, 0x05FFFFFF, 0x10FFFFFF},
+                    new float[]{0f, 0.5f, 1f},
+                    Shader.TileMode.CLAMP));
+            buildPath(glowW / 2f, w, h);
+            canvas.drawPath(path, paint);
+
+            // 2. 光感主描边（顶部亮、两侧柔、底部微亮）
+            float rimW = (light ? 1.5f : 1.3f) * density;
+            paint.setStrokeWidth(rimW);
+            paint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h,
+                    light ? new int[]{0xE6FFFFFF, 0x59FFFFFF, 0xB3FFFFFF}
+                          : new int[]{0x66FFFFFF, 0x18FFFFFF, 0x42FFFFFF},
+                    new float[]{0f, 0.48f, 1f},
+                    Shader.TileMode.CLAMP));
+            buildPath(rimW / 2f, w, h);
+            canvas.drawPath(path, paint);
+
+            // 3. 浅色下极细外缘定义线，避免白边融进浅色背景
+            if (light) {
+                float hair = Math.max(1f, 0.55f * density);
+                paint.setShader(null);
+                paint.setColor(0x14000000);
+                paint.setStrokeWidth(hair);
+                buildPath(hair / 2f, w, h);
+                canvas.drawPath(path, paint);
+            }
+            paint.setShader(null);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
         }
     }
 }
