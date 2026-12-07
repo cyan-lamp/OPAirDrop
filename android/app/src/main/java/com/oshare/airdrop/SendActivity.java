@@ -947,6 +947,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 只有发起停下的那个人，而它手上只有这个字段（见 {@link #radarWake()}）。
      */
     private SendViews.Radar radarView;
+    /** 标题下方「本设备：……」那一行，异步拿到一加互传账号昵称后原位刷新。 */
+    private TextView selfLine;
+    /** 进程内缓存的一加互传账号展示名（与 OShare share_config.xml key_account 一致）。 */
+    private static volatile String cachedOshareAccount;
+    private static final java.util.concurrent.atomic.AtomicBoolean loadingOshareAccount =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     // ------------------------------------------------------------------ 顶部
 
@@ -986,7 +992,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         self.setTextColor(S.textDim);
         self.setPadding(0, dp(3), 0, 0);
         self.setText(selfSubtitle());
+        selfLine = self;
         titles.addView(self);
+        refreshOshareAccount();
 
         bar.addView(titles);
         return bar;
@@ -2124,48 +2132,147 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         return DeviceKind.classify(peer.model, label(peer), appleCert);
     }
 
-    /** 发送面板标题下方的「本设备：设备名（机型）」。 */
+    /**
+     * 发送面板标题下方的「本设备：……」：与一加互传 {@code IOSShareActivity}（{@code ShareActivity.W0}）
+     * 保持完全一致。
+     *
+     * <ul>
+     *   <li>账号名（{@code %1$s}）：读取一加互传 {@code share_config.xml} 的 {@code key_account}，
+     *       {@code nameModified=true} 取 {@code userName}，否则取 {@code accountName}；</li>
+     *   <li>设备名（{@code %2$s}）：优先取蓝牙名称（与 {@code com.oplus.oshare.utils.y.h} 一致），
+     *       拿不到时回退系统设备名与 {@link android.os.Build#MODEL}；</li>
+     *   <li>有账号名时显示「本设备：账号名（设备名）」，无账号名时显示「本设备：设备名」。</li>
+     * </ul>
+     */
     private String selfSubtitle() {
-        String name = senderName();
-        String model = marketModelName();
-        if (model.isEmpty() || model.equalsIgnoreCase(name)) {
-            return "本设备：" + name;
+        String device = oshareDeviceName();
+        String account = cachedOshareAccount;
+        if (account != null && !account.isEmpty()) {
+            return "本设备：" + account + "（" + device + "）";
         }
-        return "本设备：" + name + "（" + model + "）";
+        return "本设备：" + device;
     }
 
-    /** 优先读厂商市场机型名（如一加/OPPO/小米），拿不到回退 {@link #modelName()}。 */
-    private static String marketModelName() {
-        boolean zh = Locale.getDefault().getLanguage().startsWith("zh");
-        String[] keys = zh
-                ? new String[] {
-                        "ro.vendor.oplus.market.name",
-                        "ro.product.marketname",
-                        "ro.product.odm.marketname",
-                        "ro.vendor.oplus.market.enname"
-                }
-                : new String[] {
-                        "ro.vendor.oplus.market.enname",
-                        "ro.product.marketname",
-                        "ro.product.odm.marketname",
-                        "ro.vendor.oplus.market.name"
-                };
-        for (String key : keys) {
-            String value = systemProperty(key);
-            if (!value.isEmpty()) {
-                return value;
-            }
-        }
-        return modelName();
-    }
-
-    private static String systemProperty(String key) {
+    /** 对齐一加互传 {@code com.oplus.oshare.utils.y.h(Context)}：蓝牙名称 → 系统设备名 → Build.MODEL。 */
+    private String oshareDeviceName() {
         try {
-            Class<?> sp = Class.forName("android.os.SystemProperties");
-            Object result = sp.getMethod("get", String.class, String.class).invoke(null, key, "");
-            return result instanceof String ? ((String) result).trim() : "";
+            android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+            if (adapter != null
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                            == PackageManager.PERMISSION_GRANTED) {
+                String btName = adapter.getName();
+                if (btName != null && !btName.trim().isEmpty()) {
+                    return btName.trim();
+                }
+            }
         } catch (Throwable ignored) {
-            return "";
+            // 权限受限或系统蓝牙服务暂不可用时回退系统设置项。
+        }
+        try {
+            String global = android.provider.Settings.Global.getString(getContentResolver(), "device_name");
+            if (global != null && !global.trim().isEmpty()) {
+                return global.trim();
+            }
+            String secure = android.provider.Settings.Secure.getString(getContentResolver(), "bluetooth_name");
+            if (secure != null && !secure.trim().isEmpty()) {
+                return secure.trim();
+            }
+        } catch (Throwable ignored) {
+            // 忽略设置项读取异常。
+        }
+        return android.os.Build.MODEL != null && !android.os.Build.MODEL.trim().isEmpty()
+                ? android.os.Build.MODEL.trim()
+                : modelName();
+    }
+
+    /** 后台读取一加互传本地账号缓存，拿回后刷新标题下方「本设备：……」一行。 */
+    private void refreshOshareAccount() {
+        if (!loadingOshareAccount.compareAndSet(false, true)) {
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String name = readOshareAccountName();
+                if (name != null) {
+                    cachedOshareAccount = name;
+                    runOnUiThread(() -> {
+                        if (!pageGone && !isFinishing() && selfLine != null) {
+                            selfLine.setText(selfSubtitle());
+                        }
+                    });
+                }
+            } finally {
+                loadingOshareAccount.set(false);
+            }
+        }, "opairdrop-oshare-account").start();
+    }
+
+    /**
+     * 通过 root 读取 {@code /data/data/com.coloros.oshare/shared_prefs/share_config.xml} 中的
+     * {@code key_account} JSON，逻辑与 {@code AccountManger.D()} 保持一致。
+     */
+    private static String readOshareAccountName() {
+        Process process = null;
+        try {
+            process = new ProcessBuilder("su", "-c",
+                    "cat /data/data/com.coloros.oshare/shared_prefs/share_config.xml")
+                    .redirectErrorStream(false).start();
+            final Process proc = process;
+            final StringBuilder xml = new StringBuilder();
+            Thread reader = new Thread(() -> {
+                try (java.io.BufferedReader in = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(proc.getInputStream(),
+                                java.nio.charset.StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = in.readLine()) != null) {
+                        xml.append(line).append('\n');
+                    }
+                } catch (Exception ignored) {
+                    // 进程超时销毁或流关闭。
+                }
+            }, "opairdrop-oshare-account-read");
+            reader.setDaemon(true);
+            reader.start();
+            if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            reader.join(500);
+            if (process.exitValue() != 0 || xml.length() == 0) {
+                return null;
+            }
+            org.xmlpull.v1.XmlPullParser parser = android.util.Xml.newPullParser();
+            parser.setInput(new java.io.StringReader(xml.toString()));
+            String rawJson = null;
+            for (int event = parser.getEventType();
+                 event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT;
+                 event = parser.next()) {
+                if (event == org.xmlpull.v1.XmlPullParser.START_TAG
+                        && "string".equals(parser.getName())
+                        && "key_account".equals(parser.getAttributeValue(null, "name"))) {
+                    rawJson = parser.nextText();
+                    break;
+                }
+            }
+            if (rawJson == null || rawJson.trim().isEmpty()) {
+                return "";
+            }
+            org.json.JSONObject json = new org.json.JSONObject(rawJson);
+            boolean modified = json.optBoolean("nameModified",
+                    "true".equalsIgnoreCase(json.optString("nameModified")));
+            String userName = json.optString("userName", "").trim();
+            String accountName = json.optString("accountName", "").trim();
+            String chosen = modified ? userName : accountName;
+            if (chosen.isEmpty()) {
+                chosen = modified ? accountName : userName;
+            }
+            return chosen;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (process != null) {
+                process.destroy();
+            }
         }
     }
 
