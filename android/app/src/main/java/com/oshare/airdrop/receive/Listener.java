@@ -6,6 +6,7 @@ import com.oshare.airdrop.SettingsScreen;
 
 import com.oshare.airdrop.net.Announcer;
 import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.BuildConfig;
 import com.oshare.airdrop.ui.Explains;
 import com.oshare.airdrop.hook.HansGuard;
@@ -973,6 +974,7 @@ public final class Listener {
         // 卡住的时候取一次栈（见 {@link Stall}）。只在 {@code serveWatched} 那一段里开着：
         // 收完之后 {@code Publish} 搬文件也可能要几秒，那时「线安静」是正常的，不该报。
         Stall stall = null;
+        boolean[] radioTransferEntered = new boolean[1];
         try {
             staged = Publish.stage(context);
             stall = new Stall(meter, Explains.where(peer));
@@ -1051,7 +1053,12 @@ public final class Listener {
                         // 前一条传输异常结束时这一条会永远等下去——真机现象是「界面停在正在接收、
                         // 但 ss 里 conn 为空、rx 一个字节不涨」。超时后如实回 503 让对端失败，
                         // 界面也就不会挂着一张永远不会动的卡。
-                        return attempt.decide(summary);
+                        boolean accepted = attempt.decide(summary);
+                        if (accepted) {
+                            radioTransferEntered[0] = true;
+                            RadioSession.enterTransfer(context);
+                        }
+                        return accepted;
                     },
                     meter);
             // 字节已经收完了，接下来的安静属于搬文件，不属于这条线。
@@ -1158,6 +1165,9 @@ public final class Listener {
             // 像其余出口那样把卡撤掉（见 ReceiveHost.Attempt#failed）。
             attempt.failed(because);
         } finally {
+            if (radioTransferEntered[0]) {
+                RadioSession.leaveTransfer(context);
+            }
             // 这一次接待结束了，把卡交出去，下一条邀请才能问出口。用 isHeldByCurrentThread
             // 而不是另设一个标志位：这把锁有没有被这条线程拿过，它自己知道；多一个变量就是
             // 多一个会和它不一致的地方。握手失败、设置读不出来的那些连接从来没拿到过，

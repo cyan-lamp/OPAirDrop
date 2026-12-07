@@ -7,6 +7,7 @@ import com.oshare.airdrop.ReceiveService;
 import com.oshare.airdrop.SendActivity;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -17,6 +18,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 「STA 共存」的会话控制器：什么时候该对 AP 连接做什么。
@@ -127,7 +130,142 @@ public final class RadioSession {
     /** wlan0 的名字。ColorOS 的 STA 接口固定是它（共享模式也在这上面关联）。 */
     private static final String STA_IF = "wlan0";
 
+    private static final String PREFS = "radio_coex";
+    private static final String KEY_TRANSFER_EXCLUSIVE_5G = "transfer_exclusive_5g";
+    private static final Pattern IW_FREQ_PATTERN = Pattern.compile("\\((\\d{4})\\s*MHz\\)");
+
+    /** 活跃传输引用计数（发送 + 接收合计）。 */
+    private static final AtomicInteger ACTIVE_TRANSFERS = new AtomicInteger(0);
+    /** 是否因本次冲突 5 GHz 传输由本类主动断开了 wlan0（确保只恢复自己断开的接口）。 */
+    private static volatile boolean pausedForTransfer;
+
     private RadioSession() {}
+
+    /** 功能页开关：连在非 149 信道 5 GHz（含 DFS）Wi-Fi 时，是否在收发传输期间临时断开 Wi-Fi 独占射频。 */
+    public static boolean transferExclusive5gEnabled(Context context) {
+        if (context == null) {
+            return false;
+        }
+        SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_TRANSFER_EXCLUSIVE_5G, false);
+    }
+
+    public static void setTransferExclusive5g(Context context, boolean enabled) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        appContext = app;
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_TRANSFER_EXCLUSIVE_5G, enabled)
+                .apply();
+        Log.i("OPAirDrop", "射频共存：异频 5G 传输期独占=" + enabled);
+        if (!enabled) {
+            submit(() -> {
+                if (pausedForTransfer) {
+                    stopWatchdog();
+                    pausedForTransfer = false;
+                    action("已关闭传输期独占：恢复 Wi-Fi 连接");
+                    bringUp();
+                }
+            });
+        } else if (ACTIVE_TRANSFERS.get() > 0) {
+            submit(() -> maybePauseConflicting5g(app));
+        }
+    }
+
+    /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS）。2.4 GHz 与 5745 MHz 返回 false。 */
+    static boolean isConflicting5gMhz(int mhz) {
+        return mhz >= 5000 && mhz != 5745;
+    }
+
+    /** 收发传输开始时调用（不限文件大小），必须与 {@link #leaveTransfer} 成对调用。 */
+    public static void enterTransfer(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        appContext = app;
+        int count = ACTIVE_TRANSFERS.incrementAndGet();
+        Log.i("OPAirDrop", "射频共存：enterTransfer active=" + count);
+        if (!transferExclusive5gEnabled(app)) {
+            return;
+        }
+        submit(() -> {
+            if (ACTIVE_TRANSFERS.get() <= 0 || !transferExclusive5gEnabled(app)) {
+                return;
+            }
+            maybePauseConflicting5g(app);
+        });
+    }
+
+    /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后自动恢复 Wi-Fi。 */
+    public static void leaveTransfer(Context context) {
+        int count = ACTIVE_TRANSFERS.updateAndGet(v -> v > 0 ? v - 1 : 0);
+        Log.i("OPAirDrop", "射频共存：leaveTransfer active=" + count);
+        if (count > 0) {
+            return;
+        }
+        submit(() -> {
+            if (ACTIVE_TRANSFERS.get() > 0) {
+                return;
+            }
+            if (pausedForTransfer) {
+                stopWatchdog();
+                pausedForTransfer = false;
+                action("传输结束：自动恢复 5G Wi-Fi 连接");
+                bringUp();
+            }
+        });
+    }
+
+    private static void maybePauseConflicting5g(Context app) {
+        if (pausedForTransfer) {
+            return;
+        }
+        if (isDown()) {
+            return;
+        }
+        int mhz = readLiveStaMhz(app);
+        if (!isConflicting5gMhz(mhz)) {
+            Log.i("OPAirDrop", "射频共存：当前 STA=" + mhz + " MHz，无需断开（2.4G DBS / 5G 149 SCC / 未连接）");
+            return;
+        }
+        pausedForTransfer = true;
+        action("传输期独占：检测到冲突 5G AP（" + mhz + " MHz），临时断开 Wi-Fi 提速");
+        startWatchdog();
+    }
+
+    /** 优先实时读取 iw dev wlan0 info 的当前关联频率，拿不到时回退磁盘回执。 */
+    private static int readLiveStaMhz(Context app) {
+        try {
+            Process process = new ProcessBuilder("su", "-c", "iw dev " + STA_IF + " info").start();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.contains("channel")) {
+                        Matcher m = IW_FREQ_PATTERN.matcher(line);
+                        if (m.find()) {
+                            return Integer.parseInt(m.group(1));
+                        }
+                    }
+                }
+            } finally {
+                process.waitFor(2000, TimeUnit.MILLISECONDS);
+                process.destroy();
+            }
+        } catch (Throwable failed) {
+            Log.w("OPAirDrop", "实时读取 wlan0 频率失败，回退回执：" + failed);
+        }
+        try {
+            return RadioShare.read(app.getFilesDir()).staMhz();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
 
     /** SendActivity 的生命周期挂点。 */
     public static void setSendActive(Context context, boolean active) {
@@ -180,9 +318,13 @@ public final class RadioSession {
                 + " listen=" + listening + " (全频段保持 Wi-Fi 不断开)");
 
         // 全频段自动共存（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC）：
-        // 无论是否处于传输会话，都不再主动断开 wlan0；如果旧版本曾把 wlan0 down 过，
-        // 则将其拉回 UP，同时通知守护保持 share 模式。
+        // 发现与空闲期间保持 Wi-Fi 不断开；仅在「异频 5G 传输期独占」触发的活跃传输窗口内
+        // 允许保持 wlan0 DOWN，其余时刻如发现 wlan0 处于 DOWN 则自动拉回 UP。
+        if (pausedForTransfer && ACTIVE_TRANSFERS.get() > 0 && transferExclusive5gEnabled(app)) {
+            return;
+        }
         stopWatchdog();
+        pausedForTransfer = false;
         try {
             RadioShare.ask(dir, RadioShare.Want.SHARE);
         } catch (java.io.IOException failed) {

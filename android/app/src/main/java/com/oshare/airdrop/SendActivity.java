@@ -420,6 +420,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 不用再去翻任何一次 {@code flight}（那是每次发送的局部变量，销毁那一刻不一定还持有）。
      */
     private volatile boolean waitingForPeer;
+    private volatile boolean radioTransferActive;
 
     /**
      * 这一趟发给谁（mDNS 实例名）。
@@ -1400,6 +1401,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private void settle() {
         phase = SendPhase.IDLE;
         waitingForPeer = false;
+        if (radioTransferActive) {
+            radioTransferActive = false;
+            RadioSession.leaveTransfer(this);
+        }
         if (peers != null) {
             peers.setTransferring(false);
         }
@@ -1497,6 +1502,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         liveSendAddress = peer.address == null ? "" : Addresses.bare(peer.address);
         liveSendSnapshot = peer;
         phase = SendPhase.SENDING;
+        if (!radioTransferActive) {
+            radioTransferActive = true;
+            RadioSession.enterTransfer(this);
+        }
         if (peers != null) {
             peers.setTransferring(true);
         }

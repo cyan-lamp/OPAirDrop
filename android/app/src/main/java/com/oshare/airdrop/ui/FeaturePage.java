@@ -6,6 +6,7 @@ import com.oshare.airdrop.StackState;
 import com.oshare.airdrop.App;
 import com.oshare.airdrop.net.BootDriver;
 import com.oshare.airdrop.net.DriverSetup;
+import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.MainActivity;
@@ -141,8 +142,10 @@ public final class FeaturePage {
         body.addView(driverCard(), chrome.margins(0, 8));
         body.addView(autoBootCard(), chrome.margins(0, 8));
 
-        // STA 共存已由驱动层自动处理（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC，
-        // 不再断开用户 Wi-Fi），功能页无需手动「STA 共存」开关。
+        // STA 共存已由驱动层自动处理（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC）；
+        // 针对物理上无法避免的 5 GHz 异频（非 149）/ DFS 冲突，提供传输期按需独占射频开关。
+        body.addView(chrome.sectionTitle("无线共存"), chrome.margins(6, 0));
+        body.addView(exclusive5gCard(), chrome.margins(0, 8));
 
         // 接收文件保存位置原先在设置页的「接收」里。那一块撤了，但这一项是唯一还在用的接收设置，
         // 于是单独拎出来放在这里：它和驱动/射频一样是「按了就换行为」的东西，留一席之地。
@@ -370,6 +373,26 @@ public final class FeaturePage {
             chrome.say(checked
                     ? "已开启开机自动加载，请确保系统已允许本应用自启动"
                     : "已关闭开机自动加载驱动");
+        });
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, toggle::performClick);
+        return card;
+    }
+
+    private View exclusive5gCard() {
+        LinearLayout card = chrome.rowCard();
+        boolean on = RadioSession.transferExclusive5gEnabled(host);
+        Toggle toggle = new Toggle(host, S, on);
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON,
+                "异频 5G 传输期独占射频",
+                "连在非 149 信道 5 GHz / DFS Wi-Fi 时，收发文件期间临时断开 Wi-Fi 提速，传完自动回连（2.4 GHz 与 149 信道不受影响）",
+                toggle);
+        toggle.setOnChange((t, checked) -> {
+            RadioSession.setTransferExclusive5g(host, checked);
+            chrome.say(checked
+                    ? "已开启异频 5G 传输期独占，传输时临时断 Wi-Fi 提速、传完自动回连"
+                    : "已关闭异频 5G 传输期独占");
         });
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, toggle::performClick);
