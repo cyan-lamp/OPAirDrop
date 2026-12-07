@@ -1077,6 +1077,30 @@ public final class MainActivity extends Activity {
                 navBar.setScaleX(Math.max(tiny, Math.min(1.12f, sx)));
                 navBar.setScaleY(Math.max(tiny, Math.min(1.05f, sy)));
                 navBar.setAlpha(Math.min(1f, a0 + p * 1.6f));
+                if (navBlur != null) {
+                    navBlur.invalidate();
+                }
+            });
+            animator.addListener(new android.animation.AnimatorListenerAdapter() {
+                private boolean cancelled;
+
+                @Override
+                public void onAnimationCancel(android.animation.Animator animation) {
+                    cancelled = true;
+                }
+
+                @Override
+                public void onAnimationEnd(android.animation.Animator animation) {
+                    if (!cancelled && navShown && navBar != null) {
+                        navBar.setTranslationY(0f);
+                        navBar.setScaleX(1f);
+                        navBar.setScaleY(1f);
+                        navBar.setAlpha(1f);
+                        if (navBlur != null) {
+                            navBlur.refresh();
+                        }
+                    }
+                }
             });
         } else {
             animator.setDuration(320);

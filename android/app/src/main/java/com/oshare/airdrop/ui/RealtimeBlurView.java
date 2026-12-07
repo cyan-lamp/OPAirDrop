@@ -711,15 +711,61 @@ public final class RealtimeBlurView extends View {
         c.restoreToCount(base);
     }
 
+    /** Compute (pane.x - root.x, pane.y - root.y) in unscaled layout + translation
+     *  coordinates within the shared window, ignoring ancestor scaleX/scaleY (such
+     *  as navBar's bubble morph animation). Using getLocationOnScreen() while an
+     *  ancestor is scaled shifts the origin by pivot * (1 - scale), pushing the
+     *  blurred RenderNode past the pane's edge and leaving part of it unblurred. */
+    private static void offsetRelativeToRoot(View pane, View root, int[] out) {
+        if (pane.getRootView() == root.getRootView()) {
+            int px = 0, py = 0;
+            for (View v = pane; v != null; ) {
+                px += v.getLeft() + Math.round(v.getTranslationX());
+                py += v.getTop() + Math.round(v.getTranslationY());
+                android.view.ViewParent p = v.getParent();
+                if (p instanceof View) {
+                    View pv = (View) p;
+                    px -= pv.getScrollX();
+                    py -= pv.getScrollY();
+                    v = pv;
+                } else {
+                    break;
+                }
+            }
+            int rx = 0, ry = 0;
+            for (View v = root; v != null; ) {
+                rx += v.getLeft() + Math.round(v.getTranslationX());
+                ry += v.getTop() + Math.round(v.getTranslationY());
+                android.view.ViewParent p = v.getParent();
+                if (p instanceof View) {
+                    View pv = (View) p;
+                    rx -= pv.getScrollX();
+                    ry -= pv.getScrollY();
+                    v = pv;
+                } else {
+                    break;
+                }
+            }
+            out[0] = px - rx;
+            out[1] = py - ry;
+            return;
+        }
+        int[] rLoc = new int[2];
+        root.getLocationOnScreen(rLoc);
+        pane.getLocationOnScreen(HERE);
+        out[0] = HERE[0] - rLoc[0];
+        out[1] = HERE[1] - rLoc[1];
+    }
+
     /** Fetch this pane's blurred backdrop from the shared hub and record
      *  where the pane's content origin sits inside it (scratch px). */
     private Bitmap capture() {
         if (hub == null || hub.root.getWidth() == 0) return null;
         Bitmap b = hub.acquire(blurRadius, liquidSat, glassLift);
         if (b == null) return null;
-        getLocationOnScreen(HERE);
-        originX = (HERE[0] - hub.rootLoc[0]) / (float) FACTOR;
-        originY = (HERE[1] - hub.rootLoc[1]) / (float) FACTOR;
+        offsetRelativeToRoot(this, hub.root, HERE);
+        originX = HERE[0] / (float) FACTOR;
+        originY = HERE[1] / (float) FACTOR;
         return b;
     }
 
@@ -868,7 +914,7 @@ public final class RealtimeBlurView extends View {
             if (recording) return false;
             int rw = root.getWidth(), rh = root.getHeight();
             if (rw == 0 || rh == 0) return false;
-            if (dirty || !nodeValid
+            if (!nodeValid
                 || node.getWidth() != rw || node.getHeight() != rh) {
                 // NEVER draw() the root from inside a live frame: on this
                 // ColorOS/Android 15 build several ancestors of the panes
@@ -900,19 +946,24 @@ public final class RealtimeBlurView extends View {
                 }
                 return false;
             }
-            if (!nodeValid) return false;
+            // If dirty was set mid-frame (e.g. by OnScrollChangedListener during
+            // performDraw), keep drawing the valid GPU RenderNode so the pane
+            // never flashes blank/unblurred, and schedule the next frame so
+            // OnPreDrawListener records fresh content cleanly before draw.
+            if (dirty) {
+                pane.postInvalidateOnAnimation();
+            }
             ensureEffect(radius, sat, lift);
-            root.getLocationOnScreen(rootLoc);
-            pane.getLocationOnScreen(HERE);
-            // content px p (viewport) lands at pane-local p - (paneOnScreen
-            // - rootOnScreen), 1:1, no resampling
+            offsetRelativeToRoot(pane, root, HERE);
+            // content px p (viewport) lands at pane-local p - (paneOffset
+            // - rootOffset), 1:1, no resampling, immune to ancestor scaleX/scaleY
             c.save();
             int layer = -1;
             if (alpha < 255) {
                 layer = c.saveLayerAlpha(0, 0, pane.getWidth(),
                     pane.getHeight(), alpha);
             }
-            c.translate(-(HERE[0] - rootLoc[0]), -(HERE[1] - rootLoc[1]));
+            c.translate(-HERE[0], -HERE[1]);
             c.drawRenderNode(node);
             if (layer >= 0) c.restoreToCount(layer); else c.restore();
             return true;
@@ -929,14 +980,14 @@ public final class RealtimeBlurView extends View {
 
         public Hub(View root) {
             this.root = root;
-            // 页面纵向滚动或横向翻页时标脏并通知可见毛玻璃重绘，确保导航栏胶囊实时跟随底层内容，
-            // 停止滚动 600 ms 后自动回到零功耗稳态。
+            // 页面纵向滚动或横向翻页时标脏并排下一帧重绘，让 OnPreDrawListener 在下一帧
+            // 绘制前同步重录，停止滚动 600 ms 后自动回到零功耗稳态。
             root.getViewTreeObserver().addOnScrollChangedListener(() -> {
                 dirty = true;
                 for (int i = 0; i < views.size(); i++) {
                     RealtimeBlurView v = views.get(i).get();
                     if (v != null && v.isAttachedToWindow() && v.getVisibility() == VISIBLE) {
-                        v.invalidate();
+                        v.postInvalidateOnAnimation();
                     }
                 }
             });
@@ -1082,10 +1133,10 @@ public final class RealtimeBlurView extends View {
                 if (!v.isAttachedToWindow() || v.getVisibility() != VISIBLE
                     || v.getWidth() == 0 || v.getHeight() == 0
                     || v.frostScale <= 0f) continue;
-                v.getLocationOnScreen(HERE);
+                offsetRelativeToRoot(v, root, HERE);
                 int m = v.pad + 1;
-                addBand((HERE[1] - rootLoc[1]) / (float) FACTOR - m,
-                        (HERE[1] - rootLoc[1] + v.getHeight()) / (float) FACTOR + m);
+                addBand(HERE[1] / (float) FACTOR - m,
+                        (HERE[1] + v.getHeight()) / (float) FACTOR + m);
             }
             if (bands.isEmpty()) return;
             raw.eraseColor(fill);
