@@ -962,18 +962,28 @@ public final class RealtimeBlurView extends View {
                 // dirty 时拍会冻在动画的中间帧上——用户看到的就是「模糊圆角一直跳变」
                 // （冻着的帧与实际内容错位，偶尔一次重拍又跳到别的帧）。窗口一过回到
                 // 只按 dirty 拍，稳态零成本不变。
-                boolean follow = android.os.SystemClock.uptimeMillis() < captureUntil;
-                if (dirty || w != lastW || h != lastH || follow) {
-                    dirty = true;
+                long now = android.os.SystemClock.uptimeMillis();
+                boolean changed = dirty || w != lastW || h != lastH;
+                boolean follow = now < captureUntil;
+                if (changed || follow) {
                     record(w, h);
+                    // GPU 路径不经过 acquire()，必须在此清掉 dirty；软件路径靠 rawValid=false 同步刷新。
+                    dirty = false;
+                    rawValid = false;
                     lastW = w;
                     lastH = h;
-                    captureUntil = android.os.SystemClock.uptimeMillis() + 600;
-                    for (int i = 0; i < views.size(); i++) {
-                        RealtimeBlurView v = views.get(i).get();
-                        if (v != null && v.isAttachedToWindow()
-                            && v.getVisibility() == VISIBLE) {
-                            v.postInvalidateOnAnimation();
+                    // 仅在真正有新变更时开启 600 ms 跟帧窗口，绝不在 follow 分支自续期，
+                    // 否则稳态画面会自激成 120 FPS 无限全屏重录烧电。
+                    if (changed) {
+                        captureUntil = now + 600;
+                    }
+                    if (now < captureUntil) {
+                        for (int i = 0; i < views.size(); i++) {
+                            RealtimeBlurView v = views.get(i).get();
+                            if (v != null && v.isAttachedToWindow()
+                                && v.getVisibility() == VISIBLE) {
+                                v.postInvalidateOnAnimation();
+                            }
                         }
                     }
                 }

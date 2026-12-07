@@ -25,7 +25,7 @@
   - **发送面板设备分类图标**：按对端 `model`、设备昵称及 8770 端口 Apple CA TLS 证书链自动区分 `iPhone`、`iPad`、`MacBook`、`iMac` 与其他设备，采用圆形矢量徽章并适配浅色/深色模式。
   - **单独禁用发送面板浮窗分享**：LSPosed `system_server` 模块（`KeepAlive.hookSendNoZoom`）新增针对 `FlexibleWindowUtils.isSupportFlexibleWindow` 与 `OplusZoomWindowConfig.isSupportZoomMode` 的精确拦截，仅对 `com.oshare.airdrop/.SendActivity` 返回 `false`；即使系统开启「自由浮窗 → 浮窗分享」，发送面板仍以原生全屏底部面板打开，主界面及其他应用不受影响。
 - **流体云进度刷新与动画提速**：将收发两侧进度节流由 `1000 ms` / `1600 ms` 调整为 `150 ms` 自适应刷新（含 2% 增量门槛与 500 ms 保底刷新），修复接收侧收尾计算未使用实际已绘百分比的问题；通过静态 `ValueAnimator` Hook 将 ColorOS 流体云确定进度条插值时长缩短至 `80 ms`（兼容 LSPosed Xposed API 调用保护）；收紧小文件进度卡切至终态完成卡的等待窗口（小文件 `220 ms`、大文件 `180–550 ms`），显著减少传输结束后的界面滞后。
-- **导航栏交互修复**：修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题。
+- **导航栏交互与主界面功耗修复**：修复首页快速上下滑动时底部导航栏胶囊 `scaleX` 累积拉伸出屏的问题；修复 `RealtimeBlurView.Hub` 在 GPU 路径下未清零 `dirty` 且在 600 ms 跟帧分支里每帧自续期 `captureUntil` 导致主界面静止时持续 120 FPS 全屏重录烧电的死循环（实机静止 CPU 由 `50%` 降至 `0.0%`、GPU 由 `38%` 降至 `0%`）。
 
 ### 构建与工程
 - **驱动运行目录迁入应用私有目录**：`DriverSetup` 与 `tools/awdl-stack.sh` 直接在 `/data/user/0/com.oshare.airdrop/files/kernel/` 下运行（不再向 `/data/local/tmp/opairdrop` 额外复制一份 38 MB 载荷），卸载应用即彻底清理无残留；首次升级运行时自动迁移历史 `state/` 并清理 `/data/local/tmp/opairdrop` 中的旧运行文件。
