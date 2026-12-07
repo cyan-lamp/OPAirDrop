@@ -1074,9 +1074,12 @@ public final class MainActivity extends Activity {
                 float rise = 1f - (1f - r) * (1f - r);
                 navBar.setTranslationY(ty0 * (1f - rise)
                         - dp(5) * (float) Math.sin(Math.PI * p));
+                float clampedSy = Math.max(tiny, Math.min(1.05f, sy));
                 navBar.setScaleX(Math.max(tiny, Math.min(1.12f, sx)));
-                navBar.setScaleY(Math.max(tiny, Math.min(1.05f, sy)));
-                navBar.setAlpha(Math.min(1f, a0 + p * 1.6f));
+                navBar.setScaleY(clampedSy);
+                // 透明度直接绑定竖向缩放：只要胶囊展开超过 36% 就保持完全不透明，
+                // 绝不在快速上下滑动打断动画时停在半透明态。
+                navBar.setAlpha(Math.min(1f, Math.max(0f, (clampedSy - tiny) / 0.35f)));
                 if (navBlur != null) {
                     navBlur.invalidate();
                 }
@@ -1118,10 +1121,29 @@ public final class MainActivity extends Activity {
                 float widen = Math.max(0f, baseSx - tiny) * 0.10f
                         * (float) Math.sin(Math.PI * Math.min(1f, p / 0.4f));
                 float sx = sx0 + (tiny - sx0) * hcurve + widen;
+                float clampedSy = Math.max(tiny, Math.min(1.05f, sy));
                 navBar.setTranslationY(ty0 + (tyMax - ty0) * p * p);
                 navBar.setScaleX(Math.max(tiny, Math.min(1.10f, sx)));
-                navBar.setScaleY(Math.max(tiny, Math.min(1.05f, sy)));
-                navBar.setAlpha(a0 * (1f - Math.min(1f, p * 1.8f)));
+                navBar.setScaleY(clampedSy);
+                // 仅在最后压扁收尾阶段淡出，避免中途变半透明
+                navBar.setAlpha(Math.min(1f, Math.max(0f, (clampedSy - tiny) / 0.35f)));
+            });
+            animator.addListener(new android.animation.AnimatorListenerAdapter() {
+                private boolean cancelled;
+
+                @Override
+                public void onAnimationCancel(android.animation.Animator animation) {
+                    cancelled = true;
+                }
+
+                @Override
+                public void onAnimationEnd(android.animation.Animator animation) {
+                    if (!cancelled && !navShown && navBar != null) {
+                        navBar.setScaleX(tiny);
+                        navBar.setScaleY(tiny);
+                        navBar.setAlpha(0f);
+                    }
+                }
             });
         }
         navMorph = animator;
@@ -1296,9 +1318,25 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyPageInsets();
         if (top > 0 && content instanceof android.widget.ScrollView sc) {
-            // lambda 只能捕获 effectively-final 的局部变量，这里 top 已经被赋过两次。
+            // 在首帧绘制前恢复滚动位置（OnPreDrawListener），避免先画一帧 scrollY=0 再跳回造成的整页闪烁与残影。
             final int restoreTo = top;
-            sc.post(() -> sc.scrollTo(0, restoreTo));
+            sc.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            sc.getViewTreeObserver().removeOnPreDrawListener(this);
+                            if (sc.getScrollY() != restoreTo) {
+                                if (sc instanceof com.oshare.airdrop.ui.BounceScrollView bsv) {
+                                    bsv.restoreScrollY(restoreTo);
+                                } else {
+                                    sc.scrollTo(0, restoreTo);
+                                }
+                            }
+                            updateTopEdge();
+                            refreshGlass();
+                            return true;
+                        }
+                    });
         }
         refreshGlass();
     }

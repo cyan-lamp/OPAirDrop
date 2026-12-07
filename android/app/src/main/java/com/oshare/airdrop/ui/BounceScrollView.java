@@ -44,11 +44,26 @@ public final class BounceScrollView extends ScrollView {
     private static final float FLING_GAIN = 0.06f;
     /** 甩出冲击的下潜动画。 */
     private ValueAnimator rubberOut;
+    /** 程序恢复滚动位置期间置 true，避免被外层滚动方向钩子误判为用户手动上滑。 */
+    private boolean restoring;
 
     public BounceScrollView(Context context) {
         super(context);
         flingScroller = new OverScroller(context);
         setOverScrollMode(OVER_SCROLL_NEVER);
+    }
+
+    public boolean isRestoring() {
+        return restoring;
+    }
+
+    public void restoreScrollY(int y) {
+        restoring = true;
+        try {
+            scrollTo(0, y);
+        } finally {
+            restoring = false;
+        }
     }
 
     private void stopRubberAnims() {

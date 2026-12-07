@@ -249,19 +249,42 @@ public final class HomePage {
             subtitle = "请在管理器授予 root 权限";
         }
         TextView rootPill = chrome.statusPill(pill, pillColor);
+        TextView[] rootSubOut = new TextView[1];
         LinearLayout rootRow = chrome.featureRow(
-                IconView.TERMINAL, "root 权限", subtitle, rootPill);
+                IconView.TERMINAL, "root 权限", subtitle, rootPill, rootSubOut);
         chrome.addRow(card, rootRow, chrome.rowHeight());
+        // 原地更新这一行的副标题与胶囊，不再整页重建（避免点击刷新时整页闪烁与残影）。
+        Runnable applyRootInPlace = () -> {
+            RootInfo.Snapshot latest = RootInfo.get();
+            if (!latest.checked) {
+                chrome.setPill(rootPill, "检测中", S.gray);
+                if (rootSubOut[0] != null) {
+                    rootSubOut[0].setText("正在读取 root 授权状态");
+                }
+            } else if (latest.granted) {
+                chrome.setPill(rootPill, "已获取", S.green);
+                if (rootSubOut[0] != null) {
+                    rootSubOut[0].setText(latest.manager.isEmpty()
+                            ? "已获得 root 授权"
+                            : latest.manager + (latest.version.isEmpty() ? "" : " · " + latest.version));
+                }
+            } else {
+                chrome.setPill(rootPill, "未获取", S.red);
+                if (rootSubOut[0] != null) {
+                    rootSubOut[0].setText("请在管理器授予 root 权限");
+                }
+            }
+        };
         // 可按压：点一下重新测一次授权（人刚在 KernelSU / Magisk 里点了授权，不必重启应用）。
         // root 行现在排在 LSPosed 之后，是这张卡的最后一行：按压高亮的圆角跟着换到下面两角。
         chrome.setRowAction(rootRow, true, Scheme.CORNERS_BOTTOM, () -> {
             chrome.say("正在重新检测 root 权限");
-            RootInfo.probe(host, onRootChecked);
+            RootInfo.probe(host, applyRootInPlace);
         });
 
         // 没测过就起一次；测过了但显示「未获取」也允许点行重测，这里不自动重跑。
         if (!root.checked) {
-            RootInfo.probe(host, onRootChecked);
+            RootInfo.probe(host, applyRootInPlace);
         }
         return card;
     }

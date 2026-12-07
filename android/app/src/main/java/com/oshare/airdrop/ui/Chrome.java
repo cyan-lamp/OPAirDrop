@@ -170,13 +170,23 @@ public final class Chrome {
         scroll.setBackgroundColor(Color.TRANSPARENT);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(body);
+        final int[] dirAccum = {0};
+        final int dirThreshold = dp(14);
         scroll.setOnScrollChangeListener((view, scrollX, scrollY, oldX, oldY) -> {
             int dy = scrollY - oldY;
             if (hooks != null) {
-                if (dy > dp(2)) {
-                    hooks.onScrollDirection(true);
-                } else if (dy < -dp(2)) {
-                    hooks.onScrollDirection(false);
+                if (!scroll.isRestoring() && dy != 0) {
+                    if ((dirAccum[0] > 0 && dy < 0) || (dirAccum[0] < 0 && dy > 0)) {
+                        dirAccum[0] = 0;
+                    }
+                    dirAccum[0] += dy;
+                    if (dirAccum[0] > dirThreshold) {
+                        dirAccum[0] = 0;
+                        hooks.onScrollDirection(true);
+                    } else if (dirAccum[0] < -dirThreshold) {
+                        dirAccum[0] = 0;
+                        hooks.onScrollDirection(false);
+                    }
                 }
                 hooks.onScrollChanged();
             }
