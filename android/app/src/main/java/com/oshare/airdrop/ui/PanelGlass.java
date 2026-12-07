@@ -67,6 +67,8 @@ public final class PanelGlass {
     private final Method setBlurRadius;
     private final Method setCornerRadius;
     private final Method setCornerRadiusOne;
+    private final Method setBlurParams;
+    private boolean materialApplied;
 
     private PanelGlass(Drawable drawable, String source, Object target) {
         this.drawable = drawable;
@@ -76,6 +78,7 @@ public final class PanelGlass {
         this.setCornerRadius = method(target, "setCornerRadius",
                 float.class, float.class, float.class, float.class);
         this.setCornerRadiusOne = method(target, "setCornerRadius", float.class);
+        this.setBlurParams = methodByName(target, "setBlurParams", 1);
     }
 
     /**
@@ -106,6 +109,43 @@ public final class PanelGlass {
     /** 设给面板的 background。它自己画模糊，不需要再包一层。 */
     public Drawable drawable() {
         return drawable;
+    }
+
+    /** 是否已成功套用 ColorOS 原生 {@code OplusBlurParam} 材质配方（此时无需额外叠 tint 层）。 */
+    public boolean hasMaterial() {
+        return materialApplied;
+    }
+
+    /**
+     * 套用与一加互传 {@code IOSShareActivity} 完全一致的 ColorOS 原生 {@code OplusBlurParam} 材质配方
+     * （实机 SurfaceFlinger 采得：`blurType=2`、`smoothCornerType=1`、`smoothCornerWeight=3.0`）。
+     */
+    public boolean applyMaterial(boolean light) {
+        if (setBlurParams == null) {
+            materialApplied = false;
+            return false;
+        }
+        try {
+            Class<?> paramClass = Class.forName("com.oplus.graphics.OplusBlurParam");
+            Object param = paramClass.getConstructor().newInstance();
+            paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
+            int blendMode = light ? 3 : 2;
+            float[] blendColor = light
+                    ? new float[]{0.431396f, 0.431396f, 0.431396f, 0.215698f}
+                    : new float[]{0.058838f, 0.058838f, 0.058838f, 0.702148f};
+            float[] mixColor = light
+                    ? new float[]{0.784180f, 0.784180f, 0.784180f, 0.862793f}
+                    : new float[]{0.317627f, 0.317627f, 0.317627f, 0.643066f};
+            paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
+                    .invoke(param, blendMode, blendColor, mixColor);
+            paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, 1);
+            paramClass.getMethod("setSmoothCornerWeight", float.class).invoke(param, 3.0f);
+            materialApplied = invoke(setBlurParams, param);
+            return materialApplied;
+        } catch (Throwable unsupported) {
+            materialApplied = false;
+            return false;
+        }
     }
 
     /** 模糊半径，屏幕像素。@return 这个 ROM 认不认这条参数 */
@@ -206,6 +246,23 @@ public final class PanelGlass {
                     candidate.setAccessible(true);
                     return candidate;
                 } catch (Throwable hidden) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Method methodByName(Object target, String name, int paramCount) {
+        if (target == null) {
+            return null;
+        }
+        for (Method candidate : target.getClass().getMethods()) {
+            if (candidate.getName().equals(name) && candidate.getParameterCount() == paramCount) {
+                try {
+                    candidate.setAccessible(true);
+                    return candidate;
+                } catch (Throwable ignored) {
                     return null;
                 }
             }

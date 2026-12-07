@@ -10,19 +10,13 @@ import com.oshare.airdrop.ui.Ui;
 import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Canvas;
 import android.graphics.Insets;
-import android.graphics.LinearGradient;
 import android.graphics.Outline;
-import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
-import android.view.Display;
 import android.view.MotionEvent;
-import android.view.RoundedCorner;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -92,11 +86,17 @@ public final class SendPanel {
      */
     private static final float FOLLOW = 0.5f;
 
-    /** 面板顶部的兜底圆角（读不到屏幕物理圆角时退回此值）。 */
-    private static final float CORNER_DP = 28f;
+    /** 面板顶部留空高度（对齐一加互传 IOSShareActivity 的 coui_panel_min_padding_top = 40dp）。 */
+    private static final float TOP_OFFSET_DP = 40f;
 
-    /** 面板顶部那圈模糊的半径。系统模糊，单位是屏幕像素。 */
-    private static final float BLUR_DP = 28f;
+    /** 面板顶部的圆角（对齐一加互传 IOSShareActivity 实测 180px @ 640dpi = 45dp）。 */
+    private static final float CORNER_DP = 45f;
+
+    /** 面板背景的实时模糊半径（对齐一加互传 IOSShareActivity 实测 radius=400px @ 640dpi = 100dp）。 */
+    private static final float BLUR_DP = 100f;
+
+    /** 面板外顶部遮罩最大透明度（对齐 COUIBottomSheetDialog 柔和暗罩）。 */
+    private static final float SCRIM_ALPHA = 0.28f;
 
     /**
      * 往下拖出去多远才算「要关」。按面板高度的比例算，不是固定像素——这块面板在不同分辨率上
@@ -114,6 +114,12 @@ public final class SendPanel {
     private final Context context;
     private final float density;
 
+    /** 全屏外层容器：承载顶部半透明暗罩（点空白可关闭）以及距顶 40dp 的面板本体。 */
+    private final FrameLayout backdrop;
+    /** 面板背后的半透明暗罩，随拖动/滑入滑出平滑淡入淡出。 */
+    private final View scrim;
+    /** 面板在父容器中的自然顶部偏移（40dp = 一加互传 coui_panel_min_padding_top）。 */
+    private final int baseTopPx;
     /** 根：负责下滑关闭与上滑进入。它在配置变更时**不**重建，重建的是它里面的内容。 */
     private final Sheet sheet;
     /** 内容容器。Activity 的 {@code rebuild} 清空它再填。 */
@@ -124,12 +130,10 @@ public final class SendPanel {
     private ValueAnimator slide;
     /** 面板背景的实时模糊；{@code null} 表示这台机器给不了，走纯色退路。 */
     private PanelGlass glass;
-    /** 盖在模糊之上的染色层。模糊只给「看到背后」，可读性由它保证。 */
+    /** 盖在模糊之上的染色层（无原生 OplusBlurParam 材质时的退路）。 */
     private View tint;
-    /** 顶部高亮描边层，圆角与屏幕上方左右圆角同步。 */
-    private Rim rim;
-    /** 面板上方左右圆角像素值，优先对齐屏幕物理圆角。 */
-    private float topCornerPx;
+    /** 面板上方左右圆角像素值（固定 45dp，对齐一加互传 IOSShareActivity）。 */
+    private final float topCornerPx;
 
     /**
      * 面板**应当**画在哪（相对它自己的自然位置 0）。位置只有这一个真相。
@@ -153,51 +157,18 @@ public final class SendPanel {
         this.context = context;
         this.host = host;
         this.density = host.density();
-        this.topCornerPx = resolveScreenCorner(null);
+        this.baseTopPx = dp(TOP_OFFSET_DP);
+        this.topCornerPx = dp(CORNER_DP);
+        this.backdrop = new FrameLayout(context);
+        this.scrim = new View(context);
+        this.scrim.setBackgroundColor(android.graphics.Color.BLACK);
+        this.scrim.setAlpha(0f);
+        this.scrim.setOnClickListener(view -> close());
         this.sheet = new Sheet(context);
     }
 
     private int dp(float value) {
         return Ui.dp(density, value);
-    }
-
-    /** 读取屏幕上方左右物理圆角（px）；读不到时退回 {@link #CORNER_DP}。 */
-    private float resolveScreenCorner(WindowInsets insets) {
-        int r = 0;
-        if (insets != null) {
-            RoundedCorner tl = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
-            RoundedCorner tr = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT);
-            if (tl != null) r = Math.max(r, tl.getRadius());
-            if (tr != null) r = Math.max(r, tr.getRadius());
-        }
-        if (r <= 0) {
-            Display display = context.getDisplay();
-            if (display != null) {
-                RoundedCorner tl = display.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
-                RoundedCorner tr = display.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT);
-                if (tl != null) r = Math.max(r, tl.getRadius());
-                if (tr != null) r = Math.max(r, tr.getRadius());
-            }
-        }
-        return r > 0 ? r : dp(CORNER_DP);
-    }
-
-    private void updateScreenCorner(WindowInsets insets) {
-        float next = resolveScreenCorner(insets);
-        if (Math.abs(next - topCornerPx) < 0.5f) {
-            return;
-        }
-        topCornerPx = next;
-        if (glass != null) {
-            glass.corners(topCornerPx, 0f);
-        } else {
-            sheet.setBackground(shape(host.sheetColor()));
-        }
-        tintSheet();
-        if (rim != null) {
-            rim.setRadius(topCornerPx);
-        }
-        sheet.invalidateOutline();
     }
 
     // ------------------------------------------------------------------ 窗口
@@ -220,19 +191,15 @@ public final class SendPanel {
             return;
         }
         glass = panel;
-        topCornerPx = resolveScreenCorner(sheet.getRootWindowInsets());
-        // 两条都靠反射，都可能被 ROM 静默拒掉；把结果打出来，省得下次又只能靠眼睛猜
-        // 「圆角是不是没生效」。
+        // 优先套用一加互传 IOSShareActivity 同款 OplusBlurParam 材质参数（blurType=2 + blend/mix + smoothCorner）。
+        boolean material = panel.applyMaterial(host.light());
         boolean round = panel.corners(topCornerPx, 0f);
         boolean blur = panel.radius(dp(BLUR_DP));
-        // 只设模糊，不染色：叠色自己盖一层 {@link #tint}（理由见 build() 里的注释）。
         sheet.setBackground(panel.drawable());
         tintSheet();
-        if (rim != null) {
-            rim.setRadius(topCornerPx);
-        }
         sheet.invalidateOutline();
         Log.i("OPAirDrop", "panel glass: " + panel.source()
+                + " material=" + material
                 + " radius=" + dp(BLUR_DP) + (blur ? "" : "(rejected)")
                 + " corner=" + Math.round(topCornerPx) + (round ? "" : "(rejected)"));
     }
@@ -249,15 +216,23 @@ public final class SendPanel {
         controller.setSystemBarsAppearance(host.light() ? mask : 0, mask);
     }
 
-    /** 换配色时重刷染色层与系统栏；没有玻璃时它就是不透明的页底。 */
+    /** 换配色时重刷材质、染色层与系统栏；没有玻璃时它就是不透明的页底。 */
     public void refreshTheme() {
         applyWindowBars();
+        if (glass != null) {
+            glass.applyMaterial(host.light());
+            sheet.invalidate();
+        }
         tintSheet();
     }
 
-    /** 叠在模糊之上的那层染色。 */
+    /** 叠在模糊之上的染色层：已套用 ColorOS 原生 OplusBlurParam 材质时不再二次叠色。 */
     private void tintSheet() {
         if (tint == null) {
+            return;
+        }
+        if (glass != null && glass.hasMaterial()) {
+            tint.setBackground(null);
             return;
         }
         tint.setBackground(shape(glass != null ? host.glassTint() : host.sheetColor()));
@@ -276,15 +251,9 @@ public final class SendPanel {
 
     /** 搭壳。内容由 {@link Host#onShellReady()} 回填——那是 Activity 的账。 */
     public void build() {
-        float radius = topCornerPx;
         sheet.setBackground(shape(host.sheetColor()));
 
-        // 圆角只有一个来源：这个裁剪。
-        //
-        // 模糊层（系统给的 Drawable）和染色层（{@link #tint}）之前各设了一套圆角，而
-        // BackgroundBlurDrawable 只认单一半径、面板要的是「上圆下方」——两边对不上，屏幕上
-        // 就是顶部两个角出现两条半径不同的弧。改成把 sheet 自己裁成那个轮廓，两层都不用再管
-        // 圆角，也再不可能对不上。
+        // 圆角只有一个来源：这个裁剪（对齐一加互传 IOSShareActivity 顶部 45dp 大圆角）。
         sheet.setClipToOutline(true);
         sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
             private final RectF box = new RectF();
@@ -303,11 +272,7 @@ public final class SendPanel {
             }
         });
 
-        // 染色层：盖在模糊之上、内容之下。
-        //
-        // 不用 BackgroundBlurDrawable.setColor 做这件事——那个方法在这台机器上没有任何效果
-        // （模糊出来了，叠色没上，深色主题的白字直接落在浅色壁纸上）。自己盖一层同名同义的
-        // 半透明页底，行为完全可控，也不再依赖那条反射是否被 ROM 实现。
+        // 染色层：仅在非原生材质退路下生效（原厂 OplusBlurParam 自带 blendColor/mixColor，无额外描边）。
         tint = new View(context);
         tint.setBackground(shape(host.sheetColor()));
         sheet.addView(tint, new FrameLayout.LayoutParams(
@@ -317,18 +282,21 @@ public final class SendPanel {
         sheet.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 一圈上亮下暗的描边，和屏幕顶部圆角同步。没有它，玻璃的边界只是一处颜色突变。
-        rim = new Rim(radius, dp(1.4f));
-        sheet.addView(rim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // 状态栏 / 导航条的高度进内边距，页面内容不压在系统栏底下；同时同步屏幕物理圆角。
+        // 面板顶部已距屏幕顶 40dp（对齐 IOSShareActivity coui_panel_min_padding_top），
+        // 内部顶部留白 10dp（合计 50dp = 200px，对齐 IOSShareActivity panel_content），底部避开导航栏。
         sheet.setOnApplyWindowInsetsListener((view, insets) -> {
-            updateScreenCorner(insets);
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-            content.setPadding(0, bars.top, 0, bars.bottom);
+            int topPad = Math.max(dp(10), bars.top - baseTopPx);
+            content.setPadding(0, topPad, 0, bars.bottom);
             return insets;
         });
+
+        backdrop.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        sheetLp.topMargin = baseTopPx;
+        backdrop.addView(sheet, sheetLp);
 
         host.onShellReady();
     }
@@ -359,8 +327,8 @@ public final class SendPanel {
             // 面板会移到屏幕下方再滑上来，布局不能把它裁在窗口里。
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
         }
-        dialog.setContentView(sheet);
-        // 点外面不关：这一页满屏，外面没有可点的地方；而且误触一下就把传输面板关掉很糟。
+        dialog.setContentView(backdrop);
+        // 顶部 40dp 空白区点击关闭由 scrim 的 OnClickListener 走滑出动画，不走 Dialog 瞬时 dismiss。
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(dismissed -> host.onPanelClosed());
         dialog.show();
@@ -613,9 +581,9 @@ public final class SendPanel {
                 case MotionEvent.ACTION_MOVE -> {
                     float dy = event.getRawY() - downRawY;
                     float dx = Math.abs(event.getRawX() - downRawX);
-                    // 只接管「明显向下、且比横向更竖」的移动。横向留给以后可能加的翻页，
-                    // 而点击（位移不到 slop）根本不进这里。
-                    if (dy > slop && dy > dx) {
+                    // 只接管「明显向下、且比横向更竖、且手指下方可滚容器已经滚到顶」的移动。
+                    // 如果设备列表 ScrollView 已经往下滚过，下拉优先滚回顶部，不误关面板。
+                    if (dy > slop && dy > dx && !canChildScrollUp(this, downRawX, downRawY)) {
                         track(event);
                         // 一旦确认是要拖，就把面板提升成硬件层：见 {@link SendPanel#layer}。
                         if (!moving) {
@@ -724,6 +692,25 @@ public final class SendPanel {
                 }
             }
         }
+        private static boolean canChildScrollUp(View view, float rawX, float rawY) {
+            if (view.getVisibility() != View.VISIBLE) {
+                return false;
+            }
+            int[] loc = new int[2];
+            view.getLocationOnScreen(loc);
+            if (rawX < loc[0] || rawX >= loc[0] + view.getWidth()
+                    || rawY < loc[1] || rawY >= loc[1] + view.getHeight()) {
+                return false;
+            }
+            if (view instanceof ViewGroup group) {
+                for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                    if (canChildScrollUp(group.getChildAt(i), rawX, rawY)) {
+                        return true;
+                    }
+                }
+            }
+            return view.canScrollVertically(-1);
+        }
     }
 
     private void springBack() {
@@ -757,15 +744,16 @@ public final class SendPanel {
     }
 
     /**
-     * 把 {@link #placed} 投影到 {@code top} 和 {@code translationY} 上。
+     * 把 {@link #placed} 投影到 {@code top}、{@code translationY} 与背景暗罩透明度上。
      *
-     * <p>布局之后必须再调一次：一次布局会把 {@code top} 摆回 0（面板在父容器里的自然位置）。
+     * <p>布局之后必须再调一次：一次布局会把 {@code top} 摆回 {@link #baseTopPx}（面板在父容器里的自然位置）。
      * {@link Sheet#onLayout} 里就干这件事。
      */
     private void apply() {
         // 整数部分给 top：模糊按视图的 bounds 采样，bounds 必须是整数像素，否则每帧都要替
         // 视图取一次整，模糊区域会在两个像素之间跳。
-        int whole = (int) Math.floor(placed);
+        double floor = Math.floor(placed);
+        int whole = baseTopPx + (int) floor;
         int delta = whole - sheet.getTop();
         if (delta != 0) {
             sheet.offsetTopAndBottom(delta);
@@ -773,7 +761,10 @@ public final class SendPanel {
         // 小数部分给渲染层。1400 像素高的面板，手指慢速拖动时每个事件只走零点几像素，全压进
         // top 就只能取整：走三帧才动一像素，读起来是「一格一格地跳」。这不到一像素的余量交给
         // translationY，合成器按亚像素插值，位移就是连续的。
-        sheet.setTranslationY(placed - whole);
+        sheet.setTranslationY((float) (placed - floor));
+        int height = sheet.getHeight();
+        float progress = height > 0 ? Math.max(0f, Math.min(1f, 1f - placed / height)) : 0f;
+        scrim.setAlpha(SCRIM_ALPHA * progress);
     }
 
     /** 面板此刻真正画在哪。就是 {@link #placed}——不读 {@code getTop()}，理由见那里。 */
@@ -807,60 +798,6 @@ public final class SendPanel {
             dialog.dismiss();
         } else {
             host.onPanelClosed();
-        }
-    }
-
-    // ------------------------------------------------------------------ 自绘
-
-    /** 一圈上亮下暗的描边，圆角跟着面板走。 */
-    private final class Rim extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final RectF box = new RectF();
-        private float radius;
-        private final float stroke;
-        /** 描边的渐变。按高度缓存：拖动时整页每帧重绘，每帧新建一个 shader 是白扔的分配。 */
-        private Shader shade;
-        private int shadeHeight = -1;
-        private boolean shadeLight;
-
-        public Rim(float radius, float stroke) {
-            super(context);
-            this.radius = radius;
-            this.stroke = stroke;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(stroke);
-        }
-
-        public void setRadius(float radius) {
-            if (Math.abs(this.radius - radius) >= 0.5f) {
-                this.radius = radius;
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int height = getHeight();
-            if (getWidth() <= 0 || height <= 0) {
-                return;
-            }
-            float half = stroke / 2f;
-            box.set(half, half, getWidth() - half, height - half);
-            path.reset();
-            path.addRoundRect(box,
-                    new float[]{radius, radius, radius, radius, 0f, 0f, 0f, 0f},
-                    Path.Direction.CW);
-            if (shade == null || shadeHeight != height || shadeLight != host.light()) {
-                shadeHeight = height;
-                shadeLight = host.light();
-                shade = new LinearGradient(0f, 0f, 0f, height,
-                        host.light() ? 0xB3FFFFFF : 0x73FFFFFF,
-                        host.light() ? 0x33FFFFFF : 0x1AFFFFFF,
-                        Shader.TileMode.CLAMP);
-            }
-            paint.setShader(shade);
-            canvas.drawPath(path, paint);
         }
     }
 }

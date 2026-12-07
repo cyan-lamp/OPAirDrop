@@ -1009,6 +1009,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (stage == null) {
             return;
         }
+        int prevScrollY = 0;
+        if (stage.getChildCount() == 1 && stage.getChildAt(0) instanceof ScrollView existing) {
+            prevScrollY = existing.getScrollY();
+        }
         stage.removeAllViews();
         // 上一帧的雷达已经随 removeAllViews 脱离窗口，它的帧循环由 onDetachedFromWindow 停掉；
         // 这里把引用也放掉，免得还回去的时候叫醒一个不在屏上的。
@@ -1070,14 +1074,20 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     cellW, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
 
-        // 设备可能比这一屏多（一间办公室里同时开着十几台）。能滚，但不越过边框。
+        // 设备可能比这一屏多（一间办公室里同时开着十几台）。能上下滚动，且列表刷新时保留滚动位置。
         ScrollView scroller = new ScrollView(this);
-        scroller.setVerticalScrollBarEnabled(false);
+        scroller.setVerticalScrollBarEnabled(true);
+        scroller.setScrollbarFadingEnabled(true);
         scroller.setClipToPadding(false);
+        scroller.setPadding(0, 0, 0, dp(8));
         scroller.addView(rows, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         stage.addView(scroller, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        if (prevScrollY > 0) {
+            final int restoreY = prevScrollY;
+            scroller.post(() -> scroller.scrollTo(0, restoreY));
+        }
     }
 
     @Override
