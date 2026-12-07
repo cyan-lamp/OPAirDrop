@@ -121,6 +121,16 @@ public final class PanelGlass {
      * （实机 SurfaceFlinger 采得：`blurType=2`、`smoothCornerType=1`、`smoothCornerWeight=3.0`）。
      */
     public boolean applyMaterial(boolean light) {
+        return applyMaterial(light, true);
+    }
+
+    /**
+     * 套用 ColorOS 原生 {@code OplusBlurParam} 材质配方。
+     *
+     * @param smoothCorner {@code true} 使用超椭圆平滑圆角（对齐全宽底部面板）；
+     *                     {@code false} 使用标准圆角（与浮窗 {@code Outline.setRoundRect} 像素级对齐）。
+     */
+    public boolean applyMaterial(boolean light, boolean smoothCorner) {
         if (setBlurParams == null) {
             materialApplied = false;
             return false;
@@ -130,16 +140,31 @@ public final class PanelGlass {
             Object param = paramClass.getConstructor().newInstance();
             paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
             int blendMode = light ? 3 : 2;
-            float[] blendColor = light
-                    ? new float[]{0.431396f, 0.431396f, 0.431396f, 0.215698f}
-                    : new float[]{0.058838f, 0.058838f, 0.058838f, 0.702148f};
-            float[] mixColor = light
-                    ? new float[]{0.784180f, 0.784180f, 0.784180f, 0.862793f}
-                    : new float[]{0.317627f, 0.317627f, 0.317627f, 0.643066f};
+            float[] blendColor;
+            float[] mixColor;
+            if (smoothCorner) {
+                // 全宽底部面板：对齐一加互传 IOSShareActivity 实机参数。
+                blendColor = light
+                        ? new float[]{0.431396f, 0.431396f, 0.431396f, 0.215698f}
+                        : new float[]{0.058838f, 0.058838f, 0.058838f, 0.702148f};
+                mixColor = light
+                        ? new float[]{0.784180f, 0.784180f, 0.784180f, 0.862793f}
+                        : new float[]{0.317627f, 0.317627f, 0.317627f, 0.643066f};
+            } else {
+                // 悬浮弹窗：浅色清透磨砂（适度降低 mixColor 透明度以明显透出高斯模糊）、深色通透炭灰磨砂。
+                blendColor = light
+                        ? new float[]{0.42f, 0.44f, 0.48f, 0.14f}
+                        : new float[]{0.10f, 0.11f, 0.13f, 0.44f};
+                mixColor = light
+                        ? new float[]{0.92f, 0.94f, 0.96f, 0.46f}
+                        : new float[]{0.28f, 0.30f, 0.34f, 0.56f};
+            }
             paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
                     .invoke(param, blendMode, blendColor, mixColor);
-            paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, 1);
-            paramClass.getMethod("setSmoothCornerWeight", float.class).invoke(param, 3.0f);
+            paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, smoothCorner ? 1 : 0);
+            if (smoothCorner) {
+                paramClass.getMethod("setSmoothCornerWeight", float.class).invoke(param, 3.0f);
+            }
             materialApplied = invoke(setBlurParams, param);
             return materialApplied;
         } catch (Throwable unsupported) {

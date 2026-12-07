@@ -42,8 +42,8 @@ public final class Log {
     private static final String KEY = "log.level";
     private static final String TAG_DEFAULT = "OPAirDrop";
 
-    /** 设置页保存之后会改它，而写入在别的线程上，所以是 volatile。 */
-    private static volatile int level = INFO;
+    /** 设置页修改后会立刻重读，而写入在别的线程上，所以是 volatile。默认 debug。 */
+    private static volatile int level = DEBUG;
 
     private Log() {}
 
@@ -53,28 +53,25 @@ public final class Log {
         reload(app);
     }
 
-    /** 重读 {@code log.level}。设置页保存成功后调它，否则改了要等下次启动才生效。 */
+    /** 重读 {@code log.level}。设置页切换后调它，立刻生效。 */
     public static void reload(Context app) {
         level = levelOf(app);
     }
 
     /**
-     * {@code log.level} 现在是哪一档。
-     *
-     * <p>读不出来（设置文件坏了、库拒了整份）就是默认值 {@code info}——见 {@link Tuning} 的类
-     * 注释：那份文件的粒度是整份，一行越界会让每一行都回落到默认值。
+     * {@code log.level} 现在是哪一档；读不出来时回落默认 {@code debug}。
      */
     public static int levelOf(Context app) {
         SettingsScreen screen = Tuning.read(app);
         if (screen == null) {
-            return INFO;
+            return DEBUG;
         }
         String value = screen.setting(KEY).value();
         switch (value) {
             case "off": return OFF;
             case "error": return ERROR;
-            case "debug": return DEBUG;
-            default: return INFO;
+            case "info": return INFO;
+            default: return DEBUG;
         }
     }
 

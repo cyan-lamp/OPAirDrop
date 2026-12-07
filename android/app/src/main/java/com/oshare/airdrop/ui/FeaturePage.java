@@ -50,13 +50,10 @@ import java.util.List;
 public final class FeaturePage {
     private static final String TAG = "OPAirDrop";
 
-    /**
-     * 换驱动那半分钟里，按钮下面那句话。
-     *
-     * <p>写清楚「Wi-Fi 会断」是这一句的全部目的：这半分钟里手机的 Wi-Fi 图标会消失，如果
-     * 页面上只说「正在装」，那个人会以为装坏了。
-     */
-    private static final String RUNNING_LINE = "正在换驱动并建链，大约半分钟，Wi-Fi 会断。";
+    /** 安装进行时的状态提示，告知用户 Wi-Fi 会短暂断开以免误以为异常。 */
+    private static final String RUNNING_LINE = "正在安装驱动并建链，约 15 秒，期间 Wi-Fi 会短暂断开…";
+    /** 驱动卡片内常驻副标题。 */
+    private static final String DRIVER_SUBTITLE = "安装约 15 秒，设备重启后需重新安装";
 
     /**
      * 输入浮窗那张卡的圆角，单位 dp。
@@ -140,11 +137,6 @@ public final class FeaturePage {
         // 最前面」那一段：冷启动之后 wonder0 根本不存在，下面每一张卡说的都是一个还没建起来
         // 的链路。放在最底下的话，最要紧的那件事要滚过三张「此刻没有链路」的卡才找得到。
         body.addView(chrome.sectionTitle("驱动"));
-        TextView driverHint = chrome.caption(
-                "把原厂的 qca 与 mac80211 换成打过补丁的两个，再装 wonder.ko 建链。约半分钟，"
-                        + "每次重启后要再按一次。");
-        driverHint.setPadding(chrome.dp(6), 0, chrome.dp(6), chrome.dp(8));
-        body.addView(driverHint);
         body.addView(driverCard(), chrome.margins(0, 8));
 
         // STA 共存已由驱动层自动处理（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC，
@@ -217,19 +209,30 @@ public final class FeaturePage {
         head.addView(driverPill);
         card.addView(head);
 
-        driverNote = chrome.text(
-                driverBusy ? RUNNING_LINE
-                        : uninstalled ? "已恢复原厂驱动与网络环境，需要时按【安装】重新建链"
-                        : state.subtitle(),
-                13.5f, false,
-                driverBusy ? S.textDim : uninstalled ? S.textDim : noteColor(state));
-        driverNote.setPadding(0, chrome.dp(8), 0, chrome.dp(12));
+        boolean installedNow = !uninstalled && state.up();
+        String noteText;
+        int noteInk;
+        if (driverBusy) {
+            noteText = RUNNING_LINE;
+            noteInk = S.textDim;
+        } else if (uninstallBusy) {
+            noteText = "正在卸载驱动、恢复原厂驱动与网络环境…";
+            noteInk = S.textDim;
+        } else if (!uninstalled && state.present() && !state.stale() && !state.up()) {
+            noteText = state.subtitle();
+            noteInk = noteColor(state);
+        } else {
+            noteText = DRIVER_SUBTITLE;
+            noteInk = S.textDim;
+        }
+        driverNote = chrome.text(noteText, 13.5f, false, noteInk);
+        driverNote.setPadding(0, chrome.dp(6), 0, chrome.dp(14));
         card.addView(driverNote);
 
         // 卸载在左、安装在右，同一行各占一半：卸载是「回到原厂」的退路，装是常规动作。
-        // 装/卸都会动内核模块，同一时刻只允许一个在跑，另一个跟着置灰。
+        // 未安装或装/卸进行中时禁用卸载按钮，防止误点或并发操作内核模块。
         LinearLayout actions = chrome.row();
-        uninstallButton = chrome.ghostButton("卸载", view -> startUninstall());
+        uninstallButton = chrome.ghostButton(uninstallBusy ? "正在卸…" : "卸载", view -> startUninstall());
         driverButton = chrome.mainButton(driverBusy ? "正在装…" : buttonLabel(state),
                 view -> startDriver());
         // mainButton 默认 padding 20/13、字 15sp，比 ghostButton 的 16/11、字 14sp 大一圈，
@@ -247,15 +250,18 @@ public final class FeaturePage {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 0f));
         boolean busy = driverBusy || uninstallBusy;
-        uninstallButton.setEnabled(!busy);
-        uninstallButton.setAlpha(busy ? 0.5f : 1f);
+        boolean canUninstall = !busy && installedNow;
+        uninstallButton.setEnabled(canUninstall);
+        uninstallButton.setAlpha(canUninstall ? 1f : 0.45f);
         driverButton.setEnabled(!busy);
         driverButton.setAlpha(busy ? 0.5f : 1f);
 
+        // 仅在异常/安装失败时展示底层回执原文，正常已就绪或未安装时保持卡片清爽。
+        boolean showReceipt = !uninstalled && state.present() && !state.stale() && !state.up();
         driverReceipt = chrome.caption(receiptText(state));
         driverReceipt.setTextColor(receiptColor(state));
         driverReceipt.setPadding(0, chrome.dp(10), 0, 0);
-        driverReceipt.setVisibility(state.present() ? View.VISIBLE : View.GONE);
+        driverReceipt.setVisibility(showReceipt ? View.VISIBLE : View.GONE);
         card.addView(driverReceipt);
 
         if (driverBusy) {
@@ -289,6 +295,10 @@ public final class FeaturePage {
         // started — which is what tells a stray press apart from the page running it itself.
         Log.i(TAG, "driver| press run=" + run);
 
+        if (uninstallButton != null) {
+            uninstallButton.setEnabled(false);
+            uninstallButton.setAlpha(0.45f);
+        }
         driverButton.setEnabled(false);
         driverButton.setAlpha(0.5f);
         driverButton.setText("正在装…");
@@ -326,11 +336,20 @@ public final class FeaturePage {
         }
         driverNote.setTextColor(S.textDim);
         driverNote.setText("正在卸载驱动、恢复原厂驱动与网络环境…");
+        followUninstall(0);
 
         new Thread(() -> {
             DriverSetup.Result result = DriverSetup.run("stop", host);
             host.runOnUiThread(() -> showUninstall(result));
         }, "opairdrop-uninstall").start();
+    }
+
+    private void followUninstall(int seconds) {
+        if (!uninstallBusy || uninstallButton == null || !uninstallButton.isAttachedToWindow()) {
+            return;
+        }
+        uninstallButton.setText("正在卸… " + seconds + " 秒");
+        uninstallButton.postDelayed(() -> followUninstall(seconds + 1), 1000);
     }
 
     /**
@@ -612,13 +631,13 @@ public final class FeaturePage {
         return card;
     }
 
-    /** 目录那行的副标题：填了就显示路径，空就说明默认行为。 */
+    /** 目录那行的副标题：填了就显示自定义路径，留空时展示当前默认保存目录。 */
     private String directoryLine() {
         // 现读盘，不依赖构造时那份 screen：保存之后要立刻显示新值，而 screen 是 final 的旧快照。
         SettingsScreen fresh = settingsNow();
         SettingsScreen.Setting setting = fresh == null ? null : fresh.setting("receive.directory");
         String value = setting == null ? "" : setting.value().trim();
-        return value.isEmpty() ? "留空：按文件类型分目录保存" : value;
+        return value.isEmpty() ? "DCIM/AirDrop（媒体）· Download/AirDrop（其他）" : value;
     }
 
     /** 弹一个输入框改保存位置；框里是存下来的原文，不是加了说明的副标题。 */
@@ -657,29 +676,44 @@ public final class FeaturePage {
         field.setInputType(InputType.TYPE_CLASS_TEXT);
         field.setText(stored == null ? "" : stored.value());
         field.setSelection(field.getText().length());
+        field.setTextColor(GlassDialog.titleColor(S));
+        field.setHintTextColor(GlassDialog.subColor(S));
+        field.setBackground(GlassDialog.innerBoxBg(chrome, S, 14));
 
-        Dialog dialog = new Dialog(host);
-        // 系统标题栏要关掉：这张卡片的标题由我们自己排，用的是这一页统一的那种小标题，
-        // 留着系统的会得到两行标题。
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        // 高度必须自己说一遍。{@code Dialog.setContentView(View)} 内部走的是
-        // {@code new LayoutParams(MATCH_PARENT, MATCH_PARENT)}——弹窗的内容区默认被撑满，
-        // 传 WRAP_CONTENT 进去，卡片才贴着内容。（还有一半原因在 sheet() 里：那层霜面也得
-        // 定住高度，否则它会替卡片把整个可用高度占掉。）
-        dialog.setContentView(sheet(title, field, key, onSaved, dialog),
-                new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout content = chrome.column();
+        content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
+        content.addView(chrome.text(title, 17, true, GlassDialog.titleColor(S)));
+        content.addView(field, chrome.margins(14, 0));
 
+        LinearLayout actions = chrome.row();
+        final Dialog[] ref = new Dialog[1];
+        TextView cancel = chrome.ghostButton("取消", view -> {
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
+        });
+        TextView save = chrome.mainButton("保存", view -> {
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
+            saveSetting(key, field.getText().toString(), onSaved);
+        });
+        GlassDialog.styleGhost(chrome, S, cancel, 16);
+        GlassDialog.stylePrimary(chrome, S, save, 16);
+
+        LinearLayout.LayoutParams cancelLp = chrome.mm(0, chrome.dp(46), 1f);
+        cancelLp.rightMargin = chrome.dp(10);
+        actions.addView(cancel, cancelLp);
+        actions.addView(save, chrome.mm(0, chrome.dp(46), 1f));
+        content.addView(actions, chrome.margins(18, 0));
+
+        Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.86f,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ref[0] = dialog;
         Window window = dialog.getWindow();
         if (window != null) {
-            // 窗口自己不画任何东西——连默认的那张白纸也不要，否则卡片的圆角外面会多一圈方角。
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.45f);
-            // 键盘顶起来的时候让窗口自己缩，卡片跟着往上走，而不是被键盘盖住下半截。
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-            window.setLayout(sheetWidth(), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
 
         dialog.setOnShowListener(shown -> {
@@ -837,6 +871,10 @@ public final class FeaturePage {
         if (!problems.isEmpty()) {
             chrome.say(problems.get(0));
             return;
+        }
+        if ("device.name".equals(key) && listener != null && listener.running()) {
+            // 接收端正在运行时同步刷新对外广播名，无需用户手动开关一次 AirDrop。
+            listener.rebindAnnouncing();
         }
         onSaved.run();
         chrome.say("已保存");

@@ -49,6 +49,8 @@ public final class IconView extends View {
     public static final int SLIDERS = 11;
     /** 首页「接收文件」：同一只托盘，箭头尖端朝下落进托盘（见 {@link #receive}）。 */
     public static final int RECEIVE = 15;
+    /** 首页「通知与流体云」：圆润铃铛加顶部提示点。 */
+    public static final int BELL = 16;
     /** 哨兵：这一行不要图标砖，文字从卡片左缘起笔（见 Chrome.featureRow）。 */
     public static final int NO_ICON = -1;
 
@@ -105,6 +107,9 @@ public final class IconView extends View {
                 break;
             case RECEIVE:
                 receive(c, cx, cy, w, h);
+                break;
+            case BELL:
+                bell(c, cx, cy, w, h);
                 break;
             case SHIELD:
                 shield(c, cx, cy, w, h, false);
@@ -203,6 +208,26 @@ public final class IconView extends View {
         // 两撇从箭尖往回斜上去，夹角与 arrow() 的两撇一致（同一组 0.19w / 0.19h 比例）。
         c.drawLine(cx, cy + h * 0.18f, cx - w * 0.19f, cy - h * 0.01f, paint);
         c.drawLine(cx, cy + h * 0.18f, cx + w * 0.19f, cy - h * 0.01f, paint);
+    }
+
+    /** 通知与流体云：圆润铃铛轮廓 + 底部铃舌。 */
+    private void bell(Canvas c, float cx, float cy, float w, float h) {
+        Path body = new Path();
+        float topY = cy - h * 0.30f;
+        float midY = cy + h * 0.06f;
+        float rimY = cy + h * 0.22f;
+        body.moveTo(cx - w * 0.24f, midY);
+        body.cubicTo(cx - w * 0.24f, topY - h * 0.02f, cx + w * 0.24f, topY - h * 0.02f,
+                cx + w * 0.24f, midY);
+        body.lineTo(cx + w * 0.31f, rimY);
+        body.lineTo(cx - w * 0.31f, rimY);
+        body.close();
+        c.drawPath(body, paint);
+        // 顶部小挂耳
+        c.drawLine(cx, topY - h * 0.08f, cx, topY - h * 0.01f, paint);
+        // 底部铃舌弧
+        RectF clapper = new RectF(cx - w * 0.10f, rimY - h * 0.02f, cx + w * 0.10f, rimY + h * 0.14f);
+        c.drawArc(clapper, 15f, 150f, false, paint);
     }
 
     /** 收发共用：开口朝上的托盘。 */

@@ -121,7 +121,13 @@ public final class AboutActivity extends Activity {
      * <p>它同时决定那一行按下去做什么：有它就去打开发行版页面，没有它就是再查一次。
      * 这样「有新版本」这件事只有一个落点，不必再弹一个框问人要不要去。
      */
-    private Release newer;
+    private AppUpdater.Release newer;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppUpdater.resumePendingInstall(this);
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -263,7 +269,7 @@ public final class AboutActivity extends Activity {
         };
         for (int i = 0; i < facts.length; i++) {
             if (i > 0) {
-                card.addView(chrome.divider(), chrome.margins(10, 10));
+                card.addView(chrome.divider(), chrome.fixedDivider(10, 10));
             }
             card.addView(fact(facts[i][0], facts[i][1]));
         }
@@ -306,26 +312,12 @@ public final class AboutActivity extends Activity {
      */
     private void onUpdateRow() {
         if (newer != null) {
-            open(newer.url);
+            AppUpdater.showUpdateDialog(this, chrome, newer, currentVersion);
             return;
         }
         check();
     }
 
-    /**
-     * 查一次。跑在后台线程上，结果回主线程。
-     *
-     * <p># 为什么要一个线程
-     *
-     * <p>Android 不许在主线程上发网络请求（{@code NetworkOnMainThreadException}），而且
-     * 就算许，8 秒的连接超时也会把界面冻住——那 8 秒里连「返回」都按不动。
-     *
-     * <p># 为什么 {@code checking} 在按下的瞬间就置位
-     *
-     * <p>一次检查要走一两秒，这期间那一行看起来和没按一样。人在这种时候会再按两下，而每
-     * 一下都是一个新线程、一个新请求——三个请求回来时抢着改同一行字，最后显示的是先到的
-     * 那个结果。挡住第二次按下比事后去重省事。
-     */
     private void check() {
         if (checking) {
             return;
@@ -334,22 +326,12 @@ public final class AboutActivity extends Activity {
         newer = null;
         updateLine.setText("正在检查…");
         new Thread(() -> {
-            Release result = fetchLatest();
+            AppUpdater.Release result = AppUpdater.fetchLatest(currentVersion);
             runOnUiThread(() -> settle(result));
         }, "opairdrop-update").start();
     }
 
-    /**
-     * 把查回来的结果写成一句话。
-     *
-     * <p>四种结果各有各的说法，因为它们要人做的事完全不同：连不上（检查网络）、没有发行版
-     * （等作者发）、已是最新（什么都不用做）、有新版本（去下载）。压成一句「检查失败」的话，
-     * 前两种就都变成了「再试一次」——而其中一种再试一百次也不会有发行版。
-     *
-     * <p>{@code isFinishing} 那一句是防崩：线程跑完时人可能已经返回离开了，这时 {@code
-     * updateLine} 还挂在已经拆掉的窗口上，改它就是 {@code IllegalStateException}。
-     */
-    private void settle(Release result) {
+    private void settle(AppUpdater.Release result) {
         checking = false;
         if (isFinishing() || isDestroyed()) {
             return;
@@ -359,16 +341,18 @@ public final class AboutActivity extends Activity {
             return;
         }
         if (result.tag == null) {
-            updateLine.setText("仓库里还没有发布过发行版");
+            updateLine.setText("暂无新版本");
             return;
         }
-        if (newerThan(result.tag, currentVersion)) {
+        if (AppUpdater.newerThan(result.tag, currentVersion)) {
             newer = result;
             updateLine.setText("发现新版本 " + result.tag
-                    + "（当前 " + currentVersion + "），点一下打开发行版页面");
+                    + "（当前 " + currentVersion + "），点此更新");
+            AppUpdater.showUpdateDialog(this, chrome, result, currentVersion);
             return;
         }
-        updateLine.setText("已是最新（" + result.tag + "）");
+        // 当前版本 >= 仓库最新发行版时，始终显示本机版本号而非落后的仓库 tag。
+        updateLine.setText("已是最新（" + currentVersion + "）");
     }
 
     /**

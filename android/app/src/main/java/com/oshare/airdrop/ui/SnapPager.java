@@ -243,21 +243,32 @@ public final class SnapPager extends HorizontalScrollView {
     }
 
     @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (!firstLayoutDone && pageWidth > 0) {
+            firstLayoutDone = true;
+            if (currentPage != 0) {
+                scrollTo(currentPage * pageWidth, 0);
+            }
+        }
+    }
+
+    @Override
     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
         firstLayoutDone = true;
-        // onMeasure 已经钉过页宽（旋转时还重新对过位）；这里兜住那些绕开 EXACTLY 测量的尺寸
-        // 变化。
-        if (width > 0 && width != pageWidth) {
+        if (width > 0) {
+            boolean changed = width != pageWidth;
             pageWidth = width;
-            // 正在跑的吸附动画是朝「旧页宽」的坐标去的，放着不管会停在两页中间
-            if (settle != null) {
-                settle.cancel();
+            if (changed) {
+                if (settle != null) {
+                    settle.cancel();
+                }
+                if (bounce != null) {
+                    bounce.cancel();
+                }
+                pinPageWidths(width);
             }
-            if (bounce != null) {
-                bounce.cancel();
-            }
-            pinPageWidths(width);
             scrollToPage(currentPage, false);
         }
     }

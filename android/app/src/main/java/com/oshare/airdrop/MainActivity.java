@@ -220,6 +220,8 @@ public final class MainActivity extends Activity {
         // 只显示中心点，撤掉时遮罩已经接上，点从未消失。
         if (state == null) {
             SplashOverlay.attach(this);
+            // 冷启动 1.5s 后自动后台检查新版本，避开开屏动画。
+            root.postDelayed(() -> AppUpdater.checkOnColdStart(this, chrome), 1500);
         }
         // 深色/浅色切换会让这个 Activity 整个重建（uiMode 不在 configChanges 里，也不该在：
         // 颜色、模糊配方、启动资源全都要跟着换）。不记住停在哪一页，人一换主题就被弹回首页。
@@ -378,6 +380,7 @@ public final class MainActivity extends Activity {
         // 停它。把这件事写成一个文件，是为了让 root 侧那个解冻看护能在人不需要它的时候退出：
         // 它每两秒写一次 cgroup.procs，那不是「看着手机」时该有的开销。
         markForeground(true);
+        AppUpdater.resumePendingInstall(this);
         // 从系统设置回来时，互传的范围可能已经变了，而设置文件也可能被改过——重新对齐一次
         // 比追着问哪一处变了便宜。重复调用只对齐、不重复注册观察者，见 ReceiveService.follow。
         ReceiveService.follow(this);
@@ -552,6 +555,8 @@ public final class MainActivity extends Activity {
 
         replacePage(0, new HomePage(this, chrome, listener, this::refreshHome).view());
         replacePage(1, featurePage());
+        settings = new SettingsPage(this, chrome);
+        replacePage(2, settings.view());
 
         root.addView(buildTopCapsule());
         root.addView(buildNavPill());
@@ -1208,23 +1213,9 @@ public final class MainActivity extends Activity {
      * 看到旧值，一按保存又把旧值写回去。
      */
     private void materializeSettingsAhead() {
-        if (pager == null || pager.pageWidth <= 0) {
-            return;
-        }
-        int x = pager.getScrollX();
-        int page = pager.pageWidth;
-        if (settings == null) {
-            if (x > page + page / 3) {
-                settings = new SettingsPage(this, chrome);
-                replacePage(2, settings.view());
-            }
-        } else if (x <= page && currentTab != 2) {
-            // 第 2 页的左缘正好贴在视口右缘以外：一个像素都看不见了，可以丢。
-            //
-            // 条件里那句 currentTab != 2 是给「带着未保存改动想切走、又问了一句『放弃吗』然后
-            // 选留下」这条路留的：那时手指已经把页拖走了，currentTab 却还是 2，页不能清空。
-            settings = null;
-            pages[2].removeAllViews();
+        if (settings == null && pages != null && pages.length > 2) {
+            settings = new SettingsPage(this, chrome);
+            replacePage(2, settings.view());
         }
     }
 

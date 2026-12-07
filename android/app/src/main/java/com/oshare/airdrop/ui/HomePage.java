@@ -189,33 +189,43 @@ public final class HomePage {
     private View envCard() {
         LinearLayout card = chrome.rowCard();
 
-        // 若通知总权限已开，但「流体云显示实时活动」或「横幅通知」仍未开，在环境板块顶部给一条
-        // 一键补开的入口；两项都开齐后自动隐去，不占界面空间。
-        boolean showVisual = Notices.allowed(host) && !Notices.visualReady(host);
-        if (showVisual) {
-            String visualGap = Notices.visualGap(host);
-            String visualPillText = Notices.shortVisualGap(host);
-            TextView visualPill = chrome.statusPill(
-                    visualPillText == null ? "未开启" : visualPillText, S.orange);
-            LinearLayout visualRow = chrome.featureRow(
-                    IconView.SHIELD,
-                    "通知与流体云",
-                    (visualGap == null ? "建议开启流体云与横幅通知" : visualGap) + "，点此开启",
-                    visualPill);
-            chrome.addRow(card, visualRow, chrome.rowHeight());
-            chrome.setRowAction(visualRow, true, Scheme.CORNERS_TOP, () -> {
-                if (host instanceof MainActivity) {
-                    ((MainActivity) host).showNotificationGuide();
-                } else {
-                    Notices.openNotificationDisplay(host);
-                }
-            });
-            card.addView(chrome.divider(), chrome.insetDivider());
+        // 「通知与流体云」常驻环境板块顶部，方便随时核对实时活动/横幅状态或跳转系统通知页。
+        boolean notifAllowed = Notices.allowed(host);
+        boolean visualReady = notifAllowed && Notices.visualReady(host);
+        String visualPillText;
+        int visualPillColor;
+        String visualSub;
+        if (!notifAllowed) {
+            visualPillText = "未开启";
+            visualPillColor = S.orange;
+            visualSub = "通知总权限未开启，点此前往开启";
+        } else if (!visualReady) {
+            String shortGap = Notices.shortVisualGap(host);
+            String fullGap = Notices.visualGap(host);
+            visualPillText = shortGap == null ? "未开启" : shortGap;
+            visualPillColor = S.orange;
+            visualSub = (fullGap == null ? "建议开启流体云与横幅通知" : fullGap) + "，点此开启";
+        } else {
+            visualPillText = "已开启";
+            visualPillColor = S.green;
+            visualSub = "流体云实时活动与横幅通知已开启";
         }
+        TextView visualPill = chrome.statusPill(visualPillText, visualPillColor);
+        LinearLayout visualRow = chrome.featureRow(
+                IconView.BELL, "通知与流体云", visualSub, visualPill);
+        chrome.addRow(card, visualRow, chrome.rowHeight());
+        chrome.setRowAction(visualRow, true, Scheme.CORNERS_TOP, () -> {
+            if (host instanceof MainActivity) {
+                ((MainActivity) host).showNotificationGuide();
+            } else {
+                Notices.openNotificationDisplay(host);
+            }
+        });
+        card.addView(chrome.divider(), chrome.insetDivider());
 
         // LSPosed 框架一行：流体云那一刀跑在 SystemUI 进程里，它的作用域勾没勾全直接
         // 决定卡片听不听话——这是环境的一部分，和 root 排在一起。
-        chrome.addRow(card, lspRow(!showVisual), chrome.rowHeight());
+        chrome.addRow(card, lspRow(false), chrome.rowHeight());
         card.addView(chrome.divider(), chrome.insetDivider());
 
         RootInfo.Snapshot root = RootInfo.get();

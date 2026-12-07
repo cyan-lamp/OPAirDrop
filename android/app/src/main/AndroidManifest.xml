@@ -74,6 +74,8 @@
          
          前台服务挡不住这一层：出事那次 dumpsys 里服务明确标着 fg-service，它照掐。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 应用内下载新版本 APK 后拉起系统安装器所需权限。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".App"
@@ -223,6 +225,13 @@
         <receiver
             android:name=".DecisionReceiver"
             android:exported="false" />
+
+        <!-- 向系统包安装器提供 cache/updates 下已下载 APK 的只读内容 URI。 -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="${applicationId}.apkprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
     </application>
 
