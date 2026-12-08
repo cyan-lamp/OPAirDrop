@@ -178,18 +178,22 @@ static struct packet_type opairshare_aux_tap;
 
 static void opairshare_aux_dbs_resync_fn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(opairshare_aux_dbs_work, opairshare_aux_dbs_resync_fn);
-static atomic_t opairshare_aux_dbs_sta_2g = ATOMIC_INIT(0);
+static atomic_t opairshare_aux_last_sta_freq = ATOMIC_INIT(0);
 
 void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq)
 {
-	int want_2g = (sta_freq >= 2412 && sta_freq <= 2484) ? 1 : 0;
-	int prev_2g;
+	int prev_freq;
 
 	if (!READ_ONCE(opairshare_aux_flags_owned) ||
 	    !READ_ONCE(opairshare_aux_forward_enabled))
 		return;
-	prev_2g = atomic_xchg(&opairshare_aux_dbs_sta_2g, want_2g);
-	if (!want_2g && !prev_2g)
+	prev_freq = atomic_xchg(&opairshare_aux_last_sta_freq, (int)sta_freq);
+	/* Skip redundant same-channel notifications on home 5745 MHz SCC or
+	 * disconnected 0 MHz; always resync on any channel change (including
+	 * 2.4G DBS <-> 5G and 5G SCC 5745 <-> 5G MCC 5220/5785 roam) or an
+	 * off-channel STA reconnect.
+	 */
+	if (prev_freq == (int)sta_freq && (sta_freq == 0 || sta_freq == 5745))
 		return;
 	mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
 			 msecs_to_jiffies(300));
@@ -227,9 +231,9 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 		ctx->freq = 5745;
 		ret = wlan_hdd_set_mon_chan(mon);
 		osif_vdev_sync_trans_stop(sync);
-		pr_info("OPAIRSHAREAUXDBS: retune mon_vdev=%u freq=5745 rc=%d sta_2g=%d\n",
+		pr_info("OPAIRSHAREAUXDBS: retune mon_vdev=%u freq=5745 rc=%d sta_freq=%d\n",
 			mon->deflink->vdev_id, ret,
-			atomic_read(&opairshare_aux_dbs_sta_2g));
+			atomic_read(&opairshare_aux_last_sta_freq));
 		soc = cds_get_context(QDF_MODULE_ID_SOC);
 		if (!ret && soc) {
 			uint8_t pas_mac = mon->hdd_ctx
@@ -304,6 +308,7 @@ static void opairshare_aux_route_stop_locked(void)
 	WRITE_ONCE(passthru_awdl_rx_ring_select, 0);
 	WRITE_ONCE(opairshare_aux_forward_enabled, false);
 	cancel_delayed_work(&opairshare_aux_dbs_work);
+	atomic_set(&opairshare_aux_last_sta_freq, 0);
 	if (opairshare_aux_tap_registered) {
 		dev_remove_pack(&opairshare_aux_tap); /* synchronize_net drains callbacks */
 		opairshare_aux_tap_registered = false;
