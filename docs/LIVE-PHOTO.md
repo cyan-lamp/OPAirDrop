@@ -87,7 +87,7 @@ moov
 我们只往 moov/meta 写了一个 `content.identifier`（`crates/ffi/src/livephoto.rs` 的
 `with_identifier`），**没有任何 mebx 轨，也没有 still-image-time** —— 这就是「能播放、不能导出」的原因。
 
-**参考样本**：`.workbuddy/tmp/live/apple.mov`（从 iPhone 15 Pro 实况里剥出的真 QuickTime，
+**参考样本**：`.work/tmp/live/apple.mov`（从 iPhone 15 Pro 实况里剥出的真 QuickTime，
 4,150,780 字节，三条 mebx 轨齐全）。**造的时候直接复用它，不要从零拼 box。**
 
 ### 1.3 Android / 通用 Motion Photo

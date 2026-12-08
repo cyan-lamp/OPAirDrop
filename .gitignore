@@ -17,7 +17,7 @@ android/keystore.properties
 # 临时文件、日志与 Python 缓存
 .tmp/
 # 开发机工作区（逆向样本、抓包、实验 .ko，GB 级），只在本机，不进仓库
-.workbuddy/
+.work/
 *.log
 __pycache__/
 *.pyc

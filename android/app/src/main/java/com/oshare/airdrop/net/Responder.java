@@ -170,7 +170,7 @@ public final class Responder {
      * before it is ever resolved, which is why this is not decoration.
      *
      * <p>Where {@code 0x33ff} comes from, and why it is copied verbatim rather than reasoned
-     * about: a capture of this device's own AWDL link ({@code .workbuddy/tmp/air1.pcap},
+     * about: a capture of this device's own AWDL link ({@code .work/tmp/air1.pcap},
      * frame 3) holds an Apple vendor-specific action frame — OUI {@code 00:17:f2}, category
      * {@code 0x7f}, transmitter {@code 86:b2:eb:36:35:3d} — whose TXT payload is
      * {@code flags=13311} next to the service UUID

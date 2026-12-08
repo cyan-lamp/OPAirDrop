@@ -23,7 +23,7 @@ import org.junit.Test;
 public class MotionPhotoCodecTest {
 
     private static final File ROOT =
-            new File("D:/Downloads/project/.workbuddy/tmp/live");
+            new File("D:/Downloads/project/.work/tmp/live");
 
     private static byte[] sample(String name) throws Exception {
         File file = new File(ROOT, name);

@@ -73,11 +73,11 @@ public class MirrorCoverTest {
             + "I//Z";
 
     /** 一份「主图 + 增益图」的相机样本，桌面上没有时跳过依赖它的那一条。 */
-    private static final File SAMPLE = new File("D:/Downloads/project/.workbuddy/tmp/live/mirror-fixed8.jpg");
+    private static final File SAMPLE = new File("D:/Downloads/project/.work/tmp/live/mirror-fixed8.jpg");
 
     @Test
     public void front_eight_images_rebuild_to_two_like_successful_sample() throws IOException {
-        File root = new File("D:/Downloads/project/.workbuddy/tmp/live");
+        File root = new File("D:/Downloads/project/.work/tmp/live");
         File input = new File(root, "IMG_1793.JPG");
         File expected = new File(root, "front-1793-dimensions.jpg");
         Assume.assumeTrue("前置样本不在本机，跳过", input.isFile() && expected.isFile());
@@ -130,7 +130,7 @@ public class MirrorCoverTest {
     @Test
     public void front_two_picture_sample_is_accepted_like_the_eight_picture_one()
             throws IOException {
-        File root = new File("D:/Downloads/project/.workbuddy/tmp/live");
+        File root = new File("D:/Downloads/project/.work/tmp/live");
         File input = new File(root, "IMG_8750.jpg");
         Assume.assumeTrue("2 图前置样本不在本机，跳过", input.isFile());
         byte[] source = Files.readAllBytes(input.toPath());
@@ -193,7 +193,7 @@ public class MirrorCoverTest {
      */
     @Test
     public void attached_pictures_are_detected_before_rewriting_exif() throws IOException {
-        File root = new File("D:/Downloads/project/.workbuddy/tmp/live");
+        File root = new File("D:/Downloads/project/.work/tmp/live");
         File whole = new File(root, "IMG_1793.JPG");
         File truncated = new File(root, "fail-IMG_8707.JPG");
         Assume.assumeTrue("样本不在本机，跳过", whole.isFile() && truncated.isFile());
@@ -302,7 +302,7 @@ public class MirrorCoverTest {
      */
     @Test
     public void flatten_then_compose_produces_a_playable_live_photo() throws IOException {
-        File root = new File("D:/Downloads/project/.workbuddy/tmp/live");
+        File root = new File("D:/Downloads/project/.work/tmp/live");
         File input = new File(root, "IMG_8750.jpg");
         Assume.assumeTrue("2 图前置样本不在本机，跳过", input.isFile());
         byte[] source = Files.readAllBytes(input.toPath());
@@ -445,7 +445,7 @@ public class MirrorCoverTest {
 
     @Test
     public void front_camera_signature_matches_real_iphone_samples() throws IOException {
-        File root = new File("D:/Downloads/project/.workbuddy/tmp/live");
+        File root = new File("D:/Downloads/project/.work/tmp/live");
         File front = new File(root, "IMG_1793.JPG");
         File front2 = new File(root, "IMG_0481.JPG");
         File back = new File(root, "IMG_0202.JPG");
