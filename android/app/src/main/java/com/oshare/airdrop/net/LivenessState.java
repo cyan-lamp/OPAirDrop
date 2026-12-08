@@ -178,7 +178,27 @@ public final class LivenessState {
      * 1.2 秒等待 + 两次敲门（实测一次 20 毫秒、一次 164 毫秒）= 两秒出头就能删掉一台关了
      * AirDrop 的 iPhone，而它在 {@link #CONNECTABLE_MS} 那条路上要 20 秒。
      */
-    public static final long KNOCK_EVERY_MS = 450;
+    public static final long KNOCK_EVERY_MS = 350;
+
+    /** BLE reknock 后等待首次 8770 复核的宽限（ms）：给蓝牙广播上空口、iOS 响应留出起步时间。 */
+    public static final long REKNOCK_GRACE_MS = 220;
+
+    /** 收到 goodbye 或首拒连并触发 BLE reknock 后，快速复核 8770 的探测间隔（ms）。 */
+    public static final long VERIFY_EVERY_MS = 250;
+
+    /**
+     * 收到 goodbye 或首拒连并触发 BLE reknock 后，允许对端重新拉起 8770 的确认窗口（ms）。
+     *
+     * <p>真机实测（2026-12-08）：iPhone 在「所有人（10 分钟）」状态下每 ~20.8 秒会自然结束一次
+     * AirDrop 会话——关闭 8770 端口并发送 mDNS TTL=0 goodbye；收到本端新 3 字节 tag 的 BLE reknock 后，
+     * 对端在 105–883 ms 内重新拉起 8770。取 1,150 ms 窗口并要求至少 {@link #VERIFY_MIN_PROBES} 次连续复核
+     * 失败：开着 AirDrop 的自然休眠 100% 吸收（屏幕零闪烁）；真正关闭 AirDrop / 切仅联系人 / 锁屏
+     * 在约 1.2 秒内确认离场并立刻清屏。
+     */
+    public static final long VERIFY_WINDOW_MS = 1_150;
+
+    /** 复核窗口内判定真正关停所需的最小连续失败次数（防单次 AWDL 时隙丢包误判）。 */
+    public static final int VERIFY_MIN_PROBES = 3;
     // 2026-11-30 02:36 实测：1.2 秒这一档在真机上是 **4 秒**才从列表消失，而不是注释里写的
     // 「两秒出头」。原因不是敲门慢，是 `lastHeard` 一直被 iPhone 的**缓存 mDNS 应答**续命
     // （`heard_ms=1470` 时第二下才落下）：关掉 AirDrop 之后那几秒，记录照答、端口已死，
@@ -359,7 +379,7 @@ public final class LivenessState {
      * 的是「提前知道」，不是「判死」——判死在拿到敲门结果之后。
      */
     public static boolean knockDue(Peers.Peer peer, long silence, long now) {
-        if (!peer.connectable() || peer.knocking) {
+        if (!peer.connectable() || peer.knocking || peer.reknockAt > 0) {
             return false;
         }
         // 2026-11-30 02:38：**不再要求「安静够久才敲」。**
@@ -382,7 +402,27 @@ public final class LivenessState {
      * 就早一秒出结果，等它毫无收益。
      */
     public static boolean knockOverdue(Peers.Peer peer, long now) {
-        return peer.connectable() && !peer.knocking && now - peer.knockedAt >= KNOCK_EVERY_MS;
+        return peer.connectable() && !peer.knocking && peer.reknockAt == 0
+                && now - peer.knockedAt >= KNOCK_EVERY_MS;
+    }
+
+    /**
+     * 计算下一次快速复核探测前的等待毫秒数；返回 {@code -1} 表示复核窗口已满且连续失败达标，
+     * 可正式判定对端已关闭 AirDrop（置 {@code gone = true} 立刻清屏）。
+     */
+    public static long verifyNextDelayMs(long reknockAt, int fails, long now) {
+        if (reknockAt <= 0) {
+            return -1;
+        }
+        long elapsed = Math.max(0, now - reknockAt);
+        if (fails >= VERIFY_MIN_PROBES && elapsed >= VERIFY_WINDOW_MS) {
+            return -1;
+        }
+        long remaining = VERIFY_WINDOW_MS - elapsed;
+        if (remaining <= 0) {
+            return VERIFY_EVERY_MS;
+        }
+        return Math.min(VERIFY_EVERY_MS, Math.max(120, remaining));
     }
 
     /**

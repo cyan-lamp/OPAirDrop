@@ -710,14 +710,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     /**
      * BLE 唤醒 tag 轮换周期：
-     * - 列表为空（雷达等待新设备开 AirDrop）：3.5 秒轮换新 3 字节随机 tag，防止 iPhone 在关闭态
-     *   已对旧 `(RPA, tag)` 去重、打开 AirDrop 后干等 12 秒才被叫醒；
+     * - 列表为空（雷达等待新设备开 AirDrop）：2 秒轮换新 3 字节随机 tag，防止 iPhone 在关闭态
+     *   已对旧 `(RPA, tag)` 去重、打开 AirDrop 后白等太久才被叫醒；
      * - 列表非空：6 秒低频轮换，确保多设备场景下第二台刚开 AirDrop 的 iPhone 也能被及时叫醒；
-     * - 端口首次拒连（miss 1）事件驱动 reknock 冷却：1.2 秒。
+     * - goodbye / 端口首拒连事件驱动 reknock 冷却：500 ms（合并同一轮休眠并发信号，不挡第二台设备）。
      */
-    private static final long BLE_REFRESH_EMPTY_MS = 3_500L;
+    private static final long BLE_REFRESH_EMPTY_MS = 2_000L;
     private static final long BLE_REFRESH_ACTIVE_MS = 6_000L;
-    private static final long BLE_REKNOCK_COOLDOWN_MS = 1_200L;
+    private static final long BLE_REKNOCK_COOLDOWN_MS = 500L;
     private volatile long lastReknockAt;
 
     private final Runnable bleRefresh = new Runnable() {
@@ -756,6 +756,19 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
         lastReknockAt = now;
         wakeQuietly();
+        // 事件驱动 reknock 刚换过新 tag：把周期性 bleRefresh 往后重置，避免几百毫秒后
+        // 再无意义地停/启一次 BLE 广播打断对端扫描窗口。
+        LinearLayout host = stage;
+        if (host != null) {
+            host.post(() -> {
+                if (!started || isFinishing() || isDestroyed() || stage == null) {
+                    return;
+                }
+                stage.removeCallbacks(bleRefresh);
+                long nextMs = found.isEmpty() ? BLE_REFRESH_EMPTY_MS : BLE_REFRESH_ACTIVE_MS;
+                stage.postDelayed(bleRefresh, nextMs);
+            });
+        }
     }
 
     private void wake() {
@@ -1195,7 +1208,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (phase != SendPhase.IDLE && !activePresent && liveSendSnapshot != null) {
             usable.add(liveSendSnapshot);
         }
+        boolean wasNonEmpty = !found.isEmpty();
         found = usable;
+        if (wasNonEmpty && found.isEmpty() && stage != null) {
+            // 最后一台设备刚确认离场、回到雷达搜索态：立刻将 BLE 轮换切回快档（2 秒），
+            // 避免沿用 6 秒慢档导致对方立刻重开 AirDrop 时白等 4~5 秒。
+            stage.removeCallbacks(bleRefresh);
+            stage.postDelayed(bleRefresh, BLE_REFRESH_EMPTY_MS);
+        }
 
         // 设备集合没变就不重建：重建会把正在跑的那圈进度丢掉一帧，而进度每秒来两次。
         if (!grid.tracked().equals(namesOf(usable))) {
@@ -2090,6 +2110,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     peer.serviceDown = false;
                     peer.gone = false;
                     peer.knocks = 0;
+                    peer.reknockAt = 0;
                     peer.portAt = okAt;
                     peer.seenAt = okAt;
                     PeerNames.put(peer, name);

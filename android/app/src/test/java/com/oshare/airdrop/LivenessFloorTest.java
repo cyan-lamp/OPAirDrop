@@ -173,4 +173,42 @@ public class LivenessFloorTest {
         assertFalse(SendActivity.listed(typed, null, now + SendActivity.NAME_HOLD_MS - 1));
         assertTrue(SendActivity.listed(typed, null, now + SendActivity.NAME_HOLD_MS));
     }
+
+    @Test
+    public void goodbye_verify_absorbs_20s_ios_sleep_and_hides_fast_when_really_off() {
+        long start = 10_000;
+        // 窗口未满前，即使连续多次 ECONNREFUSED 也必须继续等 iOS 唤醒（真机 105–883 ms），绝不闪退。
+        assertEquals(LivenessState.VERIFY_EVERY_MS,
+                LivenessState.verifyNextDelayMs(start, 1, start + 230));
+        assertEquals(LivenessState.VERIFY_EVERY_MS,
+                LivenessState.verifyNextDelayMs(start, 3, start + 750));
+        // 临近窗口尾声时收紧步长，精准贴齐 VERIFY_WINDOW_MS（不白多等整拍）。
+        assertEquals(150L,
+                LivenessState.verifyNextDelayMs(start, 4, start + LivenessState.VERIFY_WINDOW_MS - 150));
+        // 窗口已满但失败次数不够（例如前两次遇长超时），至少补足 VERIFY_MIN_PROBES 次防单次丢包误判。
+        assertEquals(LivenessState.VERIFY_EVERY_MS,
+                LivenessState.verifyNextDelayMs(start, LivenessState.VERIFY_MIN_PROBES - 1,
+                        start + LivenessState.VERIFY_WINDOW_MS + 100));
+        // 满窗口且连续失败达标：返回 -1 立刻清屏。
+        assertEquals(-1L,
+                LivenessState.verifyNextDelayMs(start, LivenessState.VERIFY_MIN_PROBES,
+                        start + LivenessState.VERIFY_WINDOW_MS));
+    }
+
+    @Test
+    public void verifying_peer_stays_visible_and_suppresses_duplicate_knocks() {
+        long start = 50_000;
+        Peers.Peer p = peer("sleepy", "fe80::9");
+        p.seenAt = start - 3_800;
+        p.portAt = start - 3_800;
+        p.reknockAt = start;
+        // 复核期间保持上屏，不因 4 秒 SERVICE_WINDOW 边界误闪，也不被 expire/watch 重复敲门。
+        assertTrue(p.serviceAlive(start + 500));
+        assertFalse(LivenessState.knockDue(p, 500, start + 500));
+        assertFalse(LivenessState.knockOverdue(p, start + 500));
+        // 一旦复核确认关闭（gone=true），立刻下屏。
+        p.reknockAt = 0;
+        p.gone = true;
+        assertFalse(p.serviceAlive(start + 1_200));
+    }
 }

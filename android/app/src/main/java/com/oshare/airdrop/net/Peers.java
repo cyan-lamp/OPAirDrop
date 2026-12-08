@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 找附近能收 AirDrop 的对端。
@@ -135,7 +137,7 @@ public final class Peers {
      * {@code 35.774} 就开了，守望 {@code 37.808} 才看见它——2.03 秒，比一个周期还长，漂掉的那
      * 一截就藏在这里。
      */
-    private static final long WATCH_EVERY_MS = 400;
+    private static final long WATCH_EVERY_MS = 250;
     private static final long WATCH_ASK_EVERY_MS = 1_000;
     private static final int RECALL_TIMEOUT_MS = 600;
     private static final long RECALL_COOLDOWN_MS = 1_500;
@@ -371,10 +373,13 @@ public final class Peers {
          * 反过来，`/Discover` 明确被拒（{@link #serviceDown}）就**立刻**判为关着，不等任何窗口。
          */
         public boolean serviceAlive(long now) {
-            // 经过 miss 1 立刻 BLE reknock 后仍连续 3 次 8770 拒连（gone=true），说明对端确实已关
-            // AirDrop 而非 18 秒周期休眠，立刻隐藏（~1.2 秒离场，对齐 iPhone 体验），不必再苦等 4 秒。
+            // 经过 BLE reknock + 1.15 s 复核窗口仍连续拒连（gone=true），说明对端确实已关
+            // AirDrop 而非 20.8 秒周期休眠，立刻隐藏（~1.2 秒离场，对齐 iPhone 体验），不必再苦等 4 秒。
             if (this.gone) {
                 return false;
+            }
+            if (this.reknockAt > 0 && now - this.reknockAt < LivenessState.VERIFY_WINDOW_MS + 1_000) {
+                return true;
             }
             return now - Math.max(this.seenAt, this.portAt) < Peers.SERVICE_WINDOW_MS;
         }
@@ -434,6 +439,15 @@ public final class Peers {
 
         /** 连着敲不通几次。敲通一次归零，见 {@link #knock}。 */
         public int knocks;
+
+        /**
+         * 收到 TTL=0 goodbye 或首次端口拒连后触发 BLE reknock 并进入快速 8770 复核的起始时刻（0 表示未在复核）。
+         *
+         * <p>复核期间设备保持上屏（吸收 iOS 每 ~20.8 秒的自然会话休眠，做到零闪烁）；若在
+         * {@link LivenessState#VERIFY_WINDOW_MS} 内重新连上 8770 则立刻清零，若持续拒连满窗口则置
+         * {@link #gone} 立刻清屏。
+         */
+        public long reknockAt;
 
         /**
          * 敲不通到 {@link #KNOCK_FAILS} 次，已经判定它走了。
@@ -616,7 +630,7 @@ public final class Peers {
      * 250 毫秒一拍的循环，一次探测就能拖掉四拍，收包跟着迟到。串行也是对的：同一时刻旁边
      * 顶多几台设备，排队等一轮比开一堆线程抢 AWDL 的时隙好。
      */
-    private final ExecutorService knocker = Executors.newSingleThreadExecutor(task -> {
+    private final ScheduledExecutorService knocker = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread worker = new Thread(task, "opairdrop-knock");
         worker.setDaemon(true);
         return worker;
@@ -645,6 +659,14 @@ public final class Peers {
     private void submit(ExecutorService executor, Runnable task) {
         try {
             executor.execute(task);
+        } catch (java.util.concurrent.RejectedExecutionException closed) {
+            // 停了的实例不再收活。
+        }
+    }
+
+    private void schedule(ScheduledExecutorService executor, Runnable task, long delayMs) {
+        try {
+            executor.schedule(task, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.RejectedExecutionException closed) {
             // 停了的实例不再收活。
         }
@@ -931,9 +953,6 @@ private Thread thread;
             // **不在这里按「服务开着吗」过滤**：过滤一旦发生在数据层，被隐藏的那台就同时从
             // `reachable` 里消失了，`/Discover` 探测再也轮不到它——它只能等 mDNS 重新宣布才回来。
             // 判据属于显示层（`SendActivity.listed`），数据层要保留全部候选，探测才转得动。
-            if (peer.unproven) {
-                continue;
-            }
             String key = identity(peer);
             Peer kept = byIdentity.get(key);
             // 同一个身份留「听得更新」的那条：换名之后，新记录才是对端此刻在用的实例，
@@ -971,7 +990,7 @@ private Thread thread;
         synchronized (peers) {
             int ready = 0;
             for (Peer peer : peers.values()) {
-                if (peer.connectable() && !peer.unproven) {
+                if (peer.connectable() && !peer.unproven && !peer.gone) {
                     ready++;
                 }
             }
@@ -1438,6 +1457,7 @@ private Thread thread;
         // 这一轮有没有新的一台进列表——有就重写一次磁盘名单，见 {@link #remember}。
         boolean entering = false;
         long batchNow = System.currentTimeMillis();
+        List<Peer> goodbyeVerify = null;
         synchronized (peers) {
             String[] rows = lines.split("\n");
             for (String row : rows) {
@@ -1455,33 +1475,43 @@ private Thread thread;
                 }
                 switch (field[0]) {
                     case "gone" -> {
-                        // TTL=0：对方主动说它走了（iOS 关 AirDrop 发 PTR/SRV TTL=0 goodbye）。
-                        // 立即移除并立墓碑：既秒级清屏，又挡住 200 ms 内滞留的缓存应答误复活；
-                        // 若对端马上重新开启 AirDrop，watch/knock 会在 ~15 ms 内验通 8770 秒级复活。
+                        // TTL=0 goodbye：iOS 在「所有人（10 分钟）」状态下每 ~20.8 秒自然会话到期也会发
+                        // TTL=0 goodbye 并短暂关闭 8770（2026-12-08 真机日志实证），因此不能对正在上屏的
+                        // 可连设备一刀切删除——否则每次 20.8 秒休眠都会造成 0.5–5 秒闪烁离场再回弹。
+                        //
+                        // 正确做法：
+                        // · 正在上屏的可连设备：暂留表内保持上屏，立即触发新 tag BLE reknock 并在 1.15 s
+                        //   窗口内快速复核 8770——自然休眠会在 105–883 ms 内唤醒（零闪烁），真正关闭
+                        //   AirDrop 则在 ~1.2 s 内连续拒连并立刻清屏；
+                        // · 未上屏/已隐藏/残缺记录：直接移除并立墓碑。
                         String instance = field[1].endsWith(SUFFIX)
                                 ? field[1].substring(0, field[1].length() - SUFFIX.length())
                                 : field[1];
-                        List<Peer> victims = new ArrayList<>();
-                        Peer direct = peers.remove(instance);
-                        if (direct != null) {
-                            victims.add(direct);
-                        }
+                        List<Peer> removed = new ArrayList<>();
                         java.util.Iterator<Peer> it = peers.values().iterator();
                         while (it.hasNext()) {
                             Peer candidate = it.next();
-                            if (field[1].equals(candidate.host)) {
-                                victims.add(candidate);
+                            if (!instance.equals(candidate.name) && !field[1].equals(candidate.host)) {
+                                continue;
+                            }
+                            if (candidate.connectable() && !candidate.unproven && !candidate.gone) {
+                                if (goodbyeVerify == null) {
+                                    goodbyeVerify = new ArrayList<>();
+                                }
+                                goodbyeVerify.add(candidate);
+                            } else {
+                                removed.add(candidate);
                                 it.remove();
                             }
                         }
-                        if (!victims.isEmpty()) {
+                        if (!removed.isEmpty()) {
                             long byeAt = System.currentTimeMillis();
-                            for (Peer victim : victims) {
+                            for (Peer victim : removed) {
                                 if (victim.connectable()) {
                                     buried.put(Addresses.bare(victim.address), new Grave(victim, byeAt));
                                 }
                             }
-                            trace("goodbye " + field[1] + " — removed now, without waiting for the timer");
+                            trace("goodbye " + field[1] + " — removed inactive record immediately");
                             changed = true;
                         }
                     }
@@ -1598,6 +1628,11 @@ private Thread thread;
         // 名单只在有新的一台进列表时重写：写盘是异步的，但没必要每收一包就攒一次。
         if (entering) {
             remember();
+        }
+        if (goodbyeVerify != null) {
+            for (Peer candidate : goodbyeVerify) {
+                beginVerify(candidate, "goodbye");
+            }
         }
         return changed;
     }
@@ -1973,6 +2008,146 @@ private Thread thread;
      * 忙。所以连着 {@link #KNOCK_FAILS} 次才置 {@link Peer#gone}，而且 {@link #heard} 随时能
      * 把它翻回来——判断可以错，但不能错得让一台还在的设备永久消失。
      */
+    /**
+     * 收到 TTL=0 goodbye 或首次端口拒连后，启动「BLE reknock + 1.15 s 快速 8770 复核」：
+     * <ul>
+     *   <li>若对端仍是「所有人（10 分钟）」只是 20.8 s 自然会话休眠：新 tag BLE 广播会在
+     *       105–883 ms 内重新拉起 8770，期间保持上屏，彻底零闪烁；</li>
+     *   <li>若对端确实关闭了 AirDrop / 切仅联系人 / 锁屏：约 1.15 s 连续复核拒连后立刻置
+     *       {@code gone=true} 清屏。</li>
+     * </ul>
+     */
+    private void beginVerify(Peer peer, String trigger) {
+        if (transferring || !running) {
+            return;
+        }
+        long started;
+        synchronized (peers) {
+            if (peers.get(peer.name) != peer || !peer.connectable() || peer.unproven || peer.gone) {
+                return;
+            }
+            if (peer.reknockAt > 0) {
+                // 已在复核窗口内（例如同一轮收到多包重复 goodbye 或 watch/knock 并发撞上）：
+                // 绝不重置起始时刻，免得拉长离场时间。
+                return;
+            }
+            started = System.currentTimeMillis();
+            peer.reknockAt = started;
+            peer.knocks = 0;
+            peer.knocking = true;
+            peer.knockedAt = started;
+        }
+        trace("verify: " + peer.name + " triggered by " + trigger
+                + " — pulsing BLE reknock & verifying port " + peer.port + " for "
+                + LivenessState.VERIFY_WINDOW_MS + " ms");
+        watcher.onPortRefused();
+        schedule(knocker, () -> verifyStep(peer, started), LivenessState.REKNOCK_GRACE_MS);
+    }
+
+    private void verifyStep(Peer peer, long started) {
+        if (!running) {
+            return;
+        }
+        if (transferring) {
+            synchronized (peers) {
+                if (peer.reknockAt == started) {
+                    peer.reknockAt = 0;
+                    peer.knocking = false;
+                }
+            }
+            return;
+        }
+        synchronized (peers) {
+            if (peers.get(peer.name) != peer || peer.reknockAt != started || peer.gone) {
+                if (peer.reknockAt == started) {
+                    peer.reknockAt = 0;
+                    peer.knocking = false;
+                }
+                return;
+            }
+            peer.knockedAt = System.currentTimeMillis();
+        }
+        long before = System.currentTimeMillis();
+        String why = PortProbe.probe(peer, PortProbe.VERIFY_TIMEOUT_MS);
+        long now = System.currentTimeMillis();
+        long took = now - before;
+        long nextDelay = -1;
+        boolean markedGone = false;
+        boolean needRouteRepair = false;
+        synchronized (peers) {
+            if (peers.get(peer.name) != peer || peer.reknockAt != started) {
+                if (peer.reknockAt == started) {
+                    peer.reknockAt = 0;
+                    peer.knocking = false;
+                }
+                return;
+            }
+            if (why == null) {
+                int priorFails = peer.knocks;
+                long elapsed = now - started;
+                peer.reknockAt = 0;
+                peer.knocking = false;
+                peer.knocks = 0;
+                peer.gone = false;
+                peer.unproven = false;
+                peer.heardFrom = now;
+                peer.seenAt = now;
+                peer.portAt = now;
+                if (peer.readyAt == 0) {
+                    peer.readyAt = now;
+                }
+                if (!peer.address.isEmpty()) {
+                    buried.remove(Addresses.bare(peer.address));
+                }
+                trace("verify: " + peer.name + " woke up at port " + peer.port + " in " + took
+                        + " ms (" + elapsed + " ms after BLE reknock, after " + priorFails
+                        + " misses) — stayed visible with zero flicker");
+                return;
+            }
+            if (PortProbe.ourFault(why)) {
+                peer.reknockAt = 0;
+                peer.knocking = false;
+                if (MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                    needRouteRepair = true;
+                }
+                trace("verify: " + peer.name + " routing error (" + why + ") — cancelling verify");
+            } else {
+                if (PortProbe.refused(why)) {
+                    peer.linkAt = now;
+                }
+                peer.knocks++;
+                long elapsed = now - started;
+                nextDelay = LivenessState.verifyNextDelayMs(started, peer.knocks, now);
+                if (nextDelay < 0) {
+                    peer.reknockAt = 0;
+                    peer.knocking = false;
+                    if (!peer.gone) {
+                        peer.gone = true;
+                        markedGone = true;
+                    }
+                    trace("verify: " + peer.name + " still closed at port " + peer.port + " after "
+                            + peer.knocks + " probes over " + elapsed + " ms (" + why
+                            + ") — hiding now");
+                } else {
+                    trace("verify: " + peer.name + " port " + peer.port + " closed in " + took
+                            + " ms (" + elapsed + " ms elapsed, miss " + peer.knocks
+                            + ") — rechecking in " + nextDelay + " ms");
+                }
+            }
+        }
+        if (needRouteRepair) {
+            AwdlPower.repairLink(context);
+            return;
+        }
+        if (markedGone) {
+            feed.publish(snapshot(), null);
+            return;
+        }
+        if (nextDelay >= 0) {
+            schedule(knocker, () -> verifyStep(peer, started), nextDelay);
+        }
+    }
+
     private void knock(Peer peer) {
         if (transferring) {
             synchronized (peers) {
@@ -1983,7 +2158,7 @@ private Thread thread;
         long before = System.currentTimeMillis();
         String why = PortProbe.probe(peer);
         long took = System.currentTimeMillis() - before;
-        boolean firstMiss = false;
+        boolean startVerify = false;
         boolean markedGone = false;
         boolean revived = false;
         boolean needRouteRepair = false;
@@ -2013,6 +2188,7 @@ private Thread thread;
                     peer.readyAt = now;
                 }
                 peer.knocks = 0;
+                peer.reknockAt = 0;
                 peer.gone = false;
                 peer.heardFrom = now;
                 peer.seenAt = now;
@@ -2036,15 +2212,17 @@ private Thread thread;
                         + " — " + why + " after " + took + " ms; that is our routing, not"
                         + " their answer, so it does not count as a miss"
                         + (doubt ? " (showing it anyway)" : ""));
+            } else if (!peer.unproven && !peer.gone && PortProbe.refused(why)) {
+                peer.linkAt = System.currentTimeMillis();
+                trace("knock: " + peer.name + " refused at port " + peer.port + " in " + took
+                        + " ms — handing off to BLE reknock + fast verify");
+                startVerify = true;
             } else {
                 peer.knocks++;
                 // 耗时和异常名一起打：用满超时 = 路上静默丢弃；几十毫秒就 Connection refused =
                 // 对面明确回了个 RST。后者比前者硬，但两者都说明那个端口后面没人接。
                 trace("knock: " + peer.name + " no answer at port " + peer.port + " in " + took
                         + " ms (" + why + ") — miss " + peer.knocks + " of " + KNOCK_FAILS);
-                if (peer.knocks == 1 && !peer.unproven && PortProbe.refused(why)) {
-                    firstMiss = true;
-                }
                 if (peer.knocks >= KNOCK_FAILS) {
                     if (!peer.gone) {
                         markedGone = true;
@@ -2058,8 +2236,9 @@ private Thread thread;
         if (needRouteRepair) {
             AwdlPower.repairLink(context);
         }
-        if (firstMiss) {
-            watcher.onPortRefused();
+        if (startVerify) {
+            beginVerify(peer, "knock refused port " + peer.port);
+            return;
         }
         if (revived || markedGone) {
             feed.publish(snapshot(), null);
@@ -2177,6 +2356,7 @@ private Thread thread;
             peer.unproven = false;
             peer.gone = false;
             peer.knocks = 0;
+            peer.reknockAt = 0;
             peer.reported = true;
             peer.readyAt = now;
             peer.seenAt = now;
@@ -2295,7 +2475,7 @@ private Thread thread;
                 if (shouldAsk && peer.connectable()) {
                     ask(peer);
                 }
-                if (!peer.connectable() || peer.unproven || peer.knocking) {
+                if (!peer.connectable() || peer.unproven || peer.knocking || peer.reknockAt > 0) {
                     continue;
                 }
                 if (!peer.gone && now - peer.knockedAt < LivenessState.KNOCK_EVERY_MS) {
@@ -2310,6 +2490,7 @@ private Thread thread;
                         peer.portAt = okAt;
                         peer.seenAt = okAt;
                         peer.heardFrom = okAt;
+                        peer.reknockAt = 0;
                         if (peer.knocks > 0 || peer.gone) {
                             peer.knocks = 0;
                             peer.gone = false;
@@ -2330,10 +2511,10 @@ private Thread thread;
                 }
                 if (PortProbe.refused(why)) {
                     peer.linkAt = System.currentTimeMillis();
-                    // 收到 RST 时若对端当前仍显示在屏上（!peer.gone），立即交由 knockNow() 走
-                    // miss 1 -> BLE reknock -> miss 2/3 快速离场，而不是白白丢弃这次拒连信号。
-                    if (!peer.gone && !peer.knocking) {
-                        knockNow(peer, System.currentTimeMillis());
+                    // 收到 RST 时若对端当前仍显示在屏上（!peer.gone），直接原地触发 BLE reknock +
+                    // 快速 8770 复核，省掉多一轮 TCP 往返。
+                    if (!peer.gone && !peer.knocking && peer.reknockAt == 0) {
+                        beginVerify(peer, "watch refused port " + peer.port);
                     }
                     continue;
                 }
@@ -2420,6 +2601,7 @@ private Thread thread;
             back.unproven = false;
             back.gone = false;
             back.knocks = 0;
+            back.reknockAt = 0;
             back.knocking = false;
             back.reported = true;
             back.readyAt = now;

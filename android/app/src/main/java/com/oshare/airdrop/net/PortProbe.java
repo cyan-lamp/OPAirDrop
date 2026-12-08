@@ -37,6 +37,14 @@ public final class PortProbe {
     public static final int WATCH_TIMEOUT_MS = 350;
 
     /**
+     * 收到 goodbye 或首拒连后快速复核 8770 的单次超时（ms）。
+     *
+     * <p>真机健康建连 8–111 ms（历史极值 471 ms），ECONNREFUSED 6–111 ms；取 600 ms 既不会把
+     * 刚被 BLE 叫醒的 iPhone 误判超时，又能让彻底断网/飞行的设备在 ~2.5 秒内快速确认离场。
+     */
+    public static final int VERIFY_TIMEOUT_MS = 600;
+
+    /**
      * 探一次它的服务端口。
      *
      * @return 连上了返回 {@code null}；否则返回「为什么没连上」，原样带异常名和消息——
