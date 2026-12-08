@@ -24,8 +24,8 @@
 
 | 项目 | 当前配置 |
 | --- | --- |
-| 验证机型 | 一加 13（PJZ110），ColorOS 17.0.1 |
-| 适配系统 | ColorOS 17 |
+| 验证机型 | 一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110） |
+| 适配系统 | ColorOS 17、ColorOS 16（可自行验证） |
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37`   |
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |

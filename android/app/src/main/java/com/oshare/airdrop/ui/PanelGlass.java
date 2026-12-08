@@ -141,13 +141,14 @@ public final class PanelGlass {
             paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
             // 浅色模式禁用 blendMode=3（高亮减淡会把浅色背景过曝成纯白糊平模糊纹理），
             // 统一使用与深色一致的 blendMode=2，并降低浅色叠白权重，使浅色/深色呈现同等清晰的实时高斯模糊。
+            // 深色用中性灰（约 #3A3A3D）且降低叠色权重：原先 #1F1F1F 叠 0.36/0.48 整块发黑，看不出玻璃感。
             int blendMode = 2;
             float[] blendColor = light
                     ? new float[]{0.92f, 0.93f, 0.94f, 0.14f}
-                    : new float[]{0.122f, 0.122f, 0.122f, 0.36f};
+                    : new float[]{0.23f, 0.23f, 0.24f, 0.28f};
             float[] mixColor = light
                     ? new float[]{0.94f, 0.95f, 0.96f, 0.24f}
-                    : new float[]{0.122f, 0.122f, 0.122f, 0.48f};
+                    : new float[]{0.21f, 0.21f, 0.22f, 0.38f};
             paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
                     .invoke(param, blendMode, blendColor, mixColor);
             paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, smoothCorner ? 1 : 0);

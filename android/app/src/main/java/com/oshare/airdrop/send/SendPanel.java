@@ -40,8 +40,8 @@ import android.widget.FrameLayout;
  *
  * <p>内容不在这里。{@link Host#onShellReady()} 把填充权交回 Activity（那里有设备账本、
  * 标题、雷达和传输状态），{@link #contentView()} 是它拿到的容器。反过来，手势要动的东西
- * 也全在这一层：返回键、标题上的返回按钮和下滑都走 {@link #close()}；面板停层之前要把雷达
- * 叫停，还层之后由 {@link Host#radarWake()} 把它挂回去。
+ * 也全在这一层：返回键、标题上的返回按钮和下滑都走 {@link #close()}；雷达在拖动时照常转，
+ * 层切换可能吞掉它的一次 invalidate，还层之后由 {@link Host#radarWake()} 补一次。
  */
 public final class SendPanel {
 
@@ -431,11 +431,8 @@ public final class SendPanel {
         if (content != null) {
             content.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
         }
-        // 建层的那一刻就停雷达，不是等第一次 MOVE。
-        //
-        // 层里的任何一次 invalidate 都要把整块内容纹理重画一遍。雷达每 32ms 叫一次，
-        // 于是只要「层已建好、雷达还在转」，就已经是每秒三十次重绘——拖动再叠上来，读起来
-        // 就是整个界面在抖。按下到第一次移动之间通常有几十毫秒，正好够它抖一下。
+        // 2026-12-08 起拖动期间雷达照常转（用户要求）：层里雷达的 invalidate 只让 HWUI 重绘
+        // 那一块脏区，不会重新栅格化文字，所以不会带来「字在抖」。
         dragging = on;
         if (!on) {
             // 还回层之后把雷达叫醒。
@@ -450,11 +447,6 @@ public final class SendPanel {
             // 层切换吞掉的那次 invalidate 由它补上，不必再 post 第二遍。
             host.radarWake();
         }
-    }
-
-    /** 雷达拿它决定要不要继续转（层里的 invalidate 代价太高）。 */
-    public boolean dragging() {
-        return dragging;
     }
 
     // ------------------------------------------------------------------ 关闭
