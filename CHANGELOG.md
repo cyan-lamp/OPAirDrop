@@ -3,6 +3,9 @@
 ## 1.0.2（2026-12-08）
 
 ### 发现与体验
+- **根治 iPhone 轮换 AWDL MAC 或首次发现新设备时发送面板长达数十秒空白的 DMS ↔ `dp_tx` 建表死锁**：
+  - 根因：`awdld` 开启 L2 DMS 后把出站 mDNS 查询封装为单播发往对端 MAC，但驱动 `opairshare_target_learn()` 此前仅识别 TCP（`next_header == 6`），导致无历史 TCP 连接的新 MAC 无法进入 `dp_tx`、被迫回退至 AP 模式 WMI 管理桥并被固件以 `status=1`（`DISCARD`）丢弃约 `83.7%`。
+  - **双管齐下修复**：① 用户态 `crates/awdl/src/link.rs` 在向未建表的活跃 DMS 对端发送首个单播包前，主动发 1 个 60 字节无害 IPv6/TCP RST 预热帧（RFC 9293 §3.10.7，对端静默丢弃），兼容存量驱动在 ~4 ms 内拉起 `dp_tx`；② 驱动 `wma_opairshare_awdl_target.h` 同步放行单播 UDP mDNS（`next_header == 17` 且端口 `5353`）触发 `opairshare_target_reserve()`。实机轮换新 MAC 复测：WMI `status1` 丢包由 `29,521` 降至 **`0`**，对端唤醒 AWDL 后发现耗时由 **35.5 s** 缩短至 **~310 ms**。
 - **彻底修复 iPhone 在发送面板偶发闪退回弹，并提速关闭 AirDrop 后的清屏响应**：
   - 根治 iOS 在「所有人（10 分钟）」下每 ~20.8 秒自然会话到期关闭 8770 并偶发 mDNS `TTL=0` goodbye 导致的 0.5–5 秒闪烁离场：`Peers.absorb()` `case "gone"`、`watch()` 与 `knock()` 首次 `ECONNREFUSED` 统一交由 `beginVerify()`——暂留上屏、0 ms 立即触发新 3 字节 tag 的 BLE reknock，并通过 `ScheduledExecutorService` 在 `1,150 ms` 复核窗口内每 `250 ms` 精准探测 8770（`LivenessState.verifyNextDelayMs()`，`PortProbe.VERIFY_TIMEOUT_MS=600 ms`），自然休眠 100% 无感唤醒（零闪烁），真正关闭 AirDrop 约 `1.2 s` 内确认并立刻清屏；同时修复 `Peers.ready()` 排除已隐藏对端，并收紧 `WATCH_EVERY_MS=250 ms` / `KNOCK_EVERY_MS=350 ms`。
   - `SendActivity` 事件驱动 `onPortRefused()` 后自动顺延周期性 `bleRefresh` 消除背靠背 BLE 停启抖动；最后一台设备离场回到雷达态时立刻将 BLE 轮换切回 `2.0 s` 空态快档（`BLE_REFRESH_EMPTY_MS`），加快关闭后重开 AirDrop 的回屏速度。

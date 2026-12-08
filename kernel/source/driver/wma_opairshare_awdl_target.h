@@ -293,27 +293,51 @@ static const struct kernel_param_ops opairshare_target_enable_ops = {
 };
 module_param_cb(passthru_awdl_target_enable, &opairshare_target_enable_ops, &passthru_awdl_target_enable, 0644);
 
-/* Auto mode: the first unicast IPv6/TCP AWDL data frame names the peer.  Called by
- * the bridge worker with the receiver address of the frame it is about to send.
- * Anything doubtful is ignored (the frame still goes out untargeted, as before).
+/* Auto mode: the first unicast IPv6/TCP or DMS IPv6/UDP mDNS (5353) AWDL data
+ * frame names the peer. Called by the bridge worker with the receiver address
+ * of the frame it is about to send. Multicast/broadcast receivers and other
+ * traffic are ignored (still sent untargeted).
  */
-static bool opairshare_target_frame_is_tcp(const u8 *b)
+static bool opairshare_target_frame_is_awdl_v6(const u8 *b)
 {
 	static const u8 llc[8] = {0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00};
 
 	/* b = LLC(8) AWDL data header(8) IPv6 header(first 8 bytes) */
 	return !memcmp(b, llc, sizeof(llc)) && b[8] == 0x03 && b[9] == 0x04 &&
-		   b[14] == 0x86 && b[15] == 0xdd && (b[16] >> 4) == 6 && b[22] == 6;
+	       b[14] == 0x86 && b[15] == 0xdd && (b[16] >> 4) == 6;
+}
+
+static bool opairshare_target_frame_is_tcp(const u8 *b)
+{
+	return opairshare_target_frame_is_awdl_v6(b) && b[22] == 6;
+}
+
+static bool opairshare_target_frame_is_mdns_udp(const u8 *b)
+{
+	/* b[16..56] = IPv6 header (40B), b[56..60] = UDP src_port + dst_port. */
+	return opairshare_target_frame_is_awdl_v6(b) && b[22] == 17 &&
+	       ((b[58] == 0x14 && b[59] == 0xe9) ||
+		(b[56] == 0x14 && b[57] == 0xe9));
 }
 
 static void opairshare_target_learn(tp_wma_handle wma, struct opairshare_bridge_item *item,
-                              u8 id, const u8 *receiver)
+				    u8 id, const u8 *receiver)
 {
-    u8 b[24];
-    if (item->skb->len < (unsigned int)item->radiotap_len + 26 + sizeof(b) ||
-        skb_copy_bits(item->skb, item->radiotap_len + 26, b, sizeof(b)) ||
-        !opairshare_target_frame_is_tcp(b)) return;
-    opairshare_target_reserve(wma, item->vdev, id, receiver);
+	u8 b[60];
+	unsigned int avail, need;
+
+	if (receiver[0] & 1)
+		return;
+	if (item->skb->len < (unsigned int)item->radiotap_len + 26 + 24)
+		return;
+	avail = item->skb->len - (unsigned int)item->radiotap_len - 26;
+	need = min_t(unsigned int, avail, sizeof(b));
+	if (skb_copy_bits(item->skb, item->radiotap_len + 26, b, need))
+		return;
+	if (!opairshare_target_frame_is_tcp(b) &&
+	    (need < sizeof(b) || !opairshare_target_frame_is_mdns_udp(b)))
+		return;
+	opairshare_target_reserve(wma, item->vdev, id, receiver);
 }
 
 static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)

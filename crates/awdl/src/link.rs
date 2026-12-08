@@ -658,6 +658,9 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// heard AWDL peer while keeping the inner IPv6 multicast header intact.
     dms: bool,
     dms_peers: Vec<(Mac, u64)>,
+    /// Peers already primed for kernel `dp_tx` target learning in this session (either by
+    /// an ordinary unicast TCP packet or by our 1-shot harmless IPv6/TCP RST prime).
+    dms_primed: Vec<Mac>,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -699,6 +702,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             data_peer_us: 0,
             dms: false,
             dms_peers: Vec::with_capacity(DMS_PEER_CAP),
+            dms_primed: Vec::with_capacity(DMS_PEER_CAP),
         }
     }
 
@@ -729,6 +733,57 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             }
         }
         self.dms_peers.push((mac, now_us));
+    }
+
+    /// Build a minimal RFC-valid 60-byte IPv6/TCP RST packet (`fe80::self -> fe80::peer`,
+    /// discard port 9 -> 9, RST flag) to prime the kernel's `opairshare_target_learn()`
+    /// before the first DMS UDP/mDNS packet to a newly heard AWDL peer.
+    ///
+    /// Older `qca_cld3_peach_v2.ko` builds only promote a peer into `dp_tx` when they see an
+    /// IPv6/TCP frame (`next_header == 6`). Without priming, DMS-unicast mDNS queries to a
+    /// new or MAC-rotated iPhone fall back to the AP-mode WMI management bridge, where
+    /// firmware discards ~84% of frames with `status=1`. The peer silently drops an
+    /// unsolicited RST on closed port 9 per RFC 9293 §3.10.7.
+    fn dms_tcp_prime_packet(src_mac: Mac, dst_mac: Mac) -> Vec<u8> {
+        let src_ip = src_mac.link_local();
+        let dst_ip = dst_mac.link_local();
+        let mut pkt = vec![0u8; 60];
+        // IPv6 header (40 bytes): version=6, payload_len=20, next_header=6 (TCP), hop_limit=255.
+        pkt[0] = 0x60;
+        pkt[4..6].copy_from_slice(&20u16.to_be_bytes());
+        pkt[6] = 6;
+        pkt[7] = 255;
+        pkt[8..24].copy_from_slice(&src_ip);
+        pkt[24..40].copy_from_slice(&dst_ip);
+        // TCP header (20 bytes): sport=9, dport=9, data_offset=5 (20B), flags=RST (0x04).
+        pkt[40..42].copy_from_slice(&9u16.to_be_bytes());
+        pkt[42..44].copy_from_slice(&9u16.to_be_bytes());
+        pkt[52] = 0x50;
+        pkt[53] = 0x04;
+
+        let mut sum: u32 = 0;
+        let add_words = |sum: &mut u32, bytes: &[u8]| {
+            for chunk in bytes.chunks_exact(2) {
+                *sum += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+            }
+        };
+        add_words(&mut sum, &src_ip);
+        add_words(&mut sum, &dst_ip);
+        sum += 20; // TCP length
+        sum += 6; // Next header = TCP
+        add_words(&mut sum, &pkt[40..60]);
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        let csum = !(sum as u16);
+        pkt[56..58].copy_from_slice(&csum.to_be_bytes());
+        pkt
+    }
+
+    fn note_target_primed(&mut self, mac: Mac) {
+        if !self.dms_primed.contains(&mac) && self.dms_primed.len() < DMS_PEER_CAP {
+            self.dms_primed.push(mac);
+        }
     }
 
     /// Enable or disable proactive TX ADDBA Request negotiation (TID 0, win 64) for DP TX A-MPDU.
@@ -995,7 +1050,26 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             self.dms_peers
                 .retain(|&(_, seen)| now_us.saturating_sub(seen) <= DMS_PEER_TTL_US);
             if !self.dms_peers.is_empty() {
-                for &(peer_mac, _) in &self.dms_peers {
+                let peers: Vec<Mac> = self.dms_peers.iter().map(|&(m, _)| m).collect();
+                for peer_mac in peers {
+                    if !self.dms_primed.contains(&peer_mac) && self.dms_primed.len() < DMS_PEER_CAP
+                    {
+                        if self.queue.len() >= QUEUE_LIMIT {
+                            self.stats.tx_dropped += 1;
+                            break;
+                        }
+                        self.dms_primed.push(peer_mac);
+                        self.queue.push_back(Pending {
+                            packet: Self::dms_tcp_prime_packet(self.node.addr, peer_mac),
+                            dst: peer_mac,
+                            group: false,
+                            pure_ack: None,
+                            copies: 1,
+                            remaining: 1,
+                            due_us: 0,
+                            queued_us: now_us,
+                        });
+                    }
                     if self.queue.len() >= QUEUE_LIMIT {
                         self.stats.tx_dropped += 1;
                         break;
@@ -1013,6 +1087,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 }
                 return Ok(Step::Forwarded);
             }
+        }
+        if !dst.is_group() && packet[6] == 6 {
+            self.note_target_primed(dst);
         }
         self.queue.push_back(Pending {
             packet: packet.to_vec(),
@@ -3294,20 +3371,43 @@ mod tests {
 
         l.tunnel.inbound.push(mcast.clone());
         assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
-        assert_eq!(l.queue.len(), 1);
         assert_eq!(
-            l.queue[0].dst, peer_addr,
+            l.queue.len(),
+            2,
+            "first DMS packet to a new peer must be preceded by one TCP RST target prime"
+        );
+        assert_eq!(l.queue[0].dst, peer_addr);
+        assert_eq!(l.queue[0].copies, 1);
+        assert_eq!(l.queue[0].packet.len(), 60);
+        assert_eq!(
+            l.queue[0].packet[6], 6,
+            "prime packet must be IPv6/TCP so opairshare_target_learn() promotes the peer to dp_tx"
+        );
+        assert_eq!(
+            l.queue[0].packet[53], 0x04,
+            "prime packet must be TCP RST so peer silently drops it"
+        );
+        assert_eq!(
+            l.queue[1].dst, peer_addr,
             "802.11 Addr1 must be peer unicast MAC"
         );
         assert!(
-            !l.queue[0].group,
+            !l.queue[1].group,
             "DMS frame uses unicast window & hardware ACK"
         );
         assert_eq!(
-            &l.queue[0].packet[24..40],
+            &l.queue[1].packet[24..40],
             &mcast[24..40],
             "Inner IPv6 destination must stay ff02::fb for RFC 6762 mDNSResponder checks"
         );
+
+        // Second DMS packet to the same peer must NOT emit another TCP RST prime.
+        l.queue.clear();
+        l.tunnel.inbound.push(mcast.clone());
+        assert_eq!(l.up_step(&mut buf, 11_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue.len(), 1);
+        assert_eq!(l.queue[0].dst, peer_addr);
+        assert_eq!(&l.queue[0].packet[24..40], &mcast[24..40]);
     }
 
     #[test]
