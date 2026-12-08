@@ -575,7 +575,13 @@ public final class AppUpdater {
                     if (next == null || next.isEmpty()) {
                         throw new IOException("重定向缺少目标地址");
                     }
-                    currentUrl = new URL(new URL(currentUrl), next).toString();
+                    URL resolved = new URL(new URL(currentUrl), next);
+                    // 安装包只认 HTTPS：重定向链里出现明文跳转就停，不把一个可被中途替换的
+                    // 文件交给安装器（2026-12-08 审查）。
+                    if (!"https".equalsIgnoreCase(resolved.getProtocol())) {
+                        throw new IOException("下载被重定向到非 HTTPS 地址，已中止");
+                    }
+                    currentUrl = resolved.toString();
                     continue;
                 }
                 if (code != 200) {
@@ -601,6 +607,11 @@ public final class AppUpdater {
                         }
                     }
                     cb.onProgress(done, total);
+                    // 连接被对端提前关掉时 read() 返回 -1 而不是抛异常：不核对长度，一个
+                    // 半截 APK 会被改名成正式文件交给安装器，用户看到的是「解析包时出现问题」。
+                    if (total > 0 && done != total) {
+                        throw new IOException("下载不完整（" + done + " / " + total + " 字节）");
+                    }
                 }
                 return;
             }

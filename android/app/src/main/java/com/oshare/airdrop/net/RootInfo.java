@@ -6,8 +6,6 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -98,36 +96,8 @@ public final class RootInfo {
 
     /** su 是否真的授权了：跑一句 id -u，拿到 uid 0 才算。 */
     private static boolean suGranted() {
-        Process process = null;
-        try {
-            process = new ProcessBuilder("su", "-c", "id -u")
-                    .redirectErrorStream(true).start();
-            final Process proc = process;
-            final String[] firstLine = new String[1];
-            Thread reader = new Thread(() -> {
-                try (BufferedReader in = new BufferedReader(
-                        new InputStreamReader(proc.getInputStream()))) {
-                    firstLine[0] = in.readLine();
-                } catch (Exception ignored) {
-                    // Process destroyed on timeout or closed stream.
-                }
-            }, "opairdrop-root-read");
-            reader.setDaemon(true);
-            reader.start();
-            boolean finished = process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                return false;
-            }
-            reader.join(500);
-            String line = firstLine[0];
-            return process.exitValue() == 0 && line != null && "0".equals(line.trim());
-        } catch (Exception failed) {
-            if (process != null) {
-                process.destroyForcibly();
-            }
-            return false;
-        }
+        Su.Result result = Su.sh("id -u", 5_000);
+        return result.ok() && "0".equals(result.firstLine());
     }
 
     /** 认出装了哪个管理器、什么版本；没装就返回空串。 */

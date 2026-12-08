@@ -11,12 +11,9 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -240,25 +237,24 @@ public final class RadioSession {
 
     /** 优先实时读取 iw dev wlan0 info 的当前关联频率，拿不到时回退磁盘回执。 */
     private static int readLiveStaMhz(Context app) {
-        try {
-            Process process = new ProcessBuilder("su", "-c", "iw dev " + STA_IF + " info").start();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.contains("channel")) {
-                        Matcher m = IW_FREQ_PATTERN.matcher(line);
-                        if (m.find()) {
-                            return Integer.parseInt(m.group(1));
-                        }
+        // 旧写法先读到 EOF 再 waitFor(2000)：su 卡住时读那一步无限阻塞，而这条线程是
+        // opairdrop-radio 唯一的工作线程（纪律 1），会把整条 STA 共存控制链一起挂死。
+        Su.Result result = Su.shStdout("iw dev " + STA_IF + " info", 2_000);
+        for (String line : result.output.split("\n")) {
+            if (line.contains("channel")) {
+                Matcher m = IW_FREQ_PATTERN.matcher(line);
+                if (m.find()) {
+                    try {
+                        return Integer.parseInt(m.group(1));
+                    } catch (NumberFormatException ignored) {
+                        break;
                     }
                 }
-            } finally {
-                process.waitFor(2000, TimeUnit.MILLISECONDS);
-                process.destroy();
             }
-        } catch (Throwable failed) {
-            Log.w("OPAirDrop", "实时读取 wlan0 频率失败，回退回执：" + failed);
+        }
+        if (!result.ok()) {
+            Log.w("OPAirDrop", "实时读取 wlan0 频率失败（started=" + result.started
+                    + " timedOut=" + result.timedOut + " exit=" + result.exit + "），回退回执");
         }
         try {
             return RadioShare.read(app.getFilesDir()).staMhz();
@@ -412,13 +408,9 @@ public final class RadioSession {
 
     /** 下发一条 ip link 并回读，返回「量到的状态是否就是想要的那个」（纪律 3）。 */
     private static boolean setLink(boolean up) {
-        try {
-            Process process = new ProcessBuilder("su", "-c",
-                    "ip link set " + STA_IF + (up ? " up" : " down")).start();
-            process.waitFor(3000, TimeUnit.MILLISECONDS);
-            process.destroy();
-        } catch (Throwable failed) {
-            Log.w("OPAirDrop", (up ? "恢复" : "断开") + "热点失败：" + failed);
+        Su.Result result = Su.sh("ip link set " + STA_IF + (up ? " up" : " down"), 3_000);
+        if (!result.started) {
+            Log.w("OPAirDrop", (up ? "恢复" : "断开") + "热点失败：" + result.error);
             return false;
         }
         return up != isDown();
@@ -431,18 +423,12 @@ public final class RadioSession {
         // 「没连着」不是「被关了」，按它判会把刚恢复成功的动作报成「未生效」
         // （2026-11-27 01:23 真机实测：`flags=0x1003`、`ip link` 里 UP 与 state DOWN 同时出现）。
         try {
-            Process process = new ProcessBuilder("su", "-c",
-                    "cat /sys/class/net/" + STA_IF + "/flags").start();
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()));
-            String line = reader.readLine();
-            process.waitFor(3000, TimeUnit.MILLISECONDS);
-            process.destroy();
-            if (line == null || line.trim().isEmpty()) {
+            String line = Su.shStdout("cat /sys/class/net/" + STA_IF + "/flags", 3_000).firstLine();
+            if (line.isEmpty()) {
                 return false;
             }
-            return (Long.decode(line.trim()) & 0x1L) == 0;
-        } catch (Throwable failed) {
+            return (Long.decode(line) & 0x1L) == 0;
+        } catch (RuntimeException failed) {
             Log.w("OPAirDrop", "读 wlan0 状态失败：" + failed);
             return false;
         }

@@ -6,8 +6,7 @@ import android.content.Context;
 import android.os.Process;
 import android.util.Log;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import com.oshare.airdrop.net.Su;
 
 /**
  * hans 限网豁免：接收前自检一条 ip6tables 规则，不在就补上（2026-12-01 重写）。
@@ -172,26 +171,23 @@ public final class HansGuard {
                 + " ip6tables -t filter -D OUTPUT -m owner --uid-owner " + uid
                 + " -j RETURN 2>/dev/null; true";
         try {
-            java.lang.Process process = new ProcessBuilder("su", "-c", target)
-                    .redirectErrorStream(true)
-                    .start();
-            String verdict = null;
-            try (BufferedReader out = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = out.readLine()) != null) {
-                    if (line.startsWith("PRESENT") || line.startsWith("INSERTED")
-                            || line.equals("FAILED")) {
-                        verdict = line;
-                    }
-                }
+            // 旧写法先读到 EOF 再 waitFor(5s)，su 卡住时超时永远走不到（2026-12-08 审查）。
+            Su.Result result = Su.sh(target, 5_000);
+            if (!result.started) {
+                return false;
             }
-            if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+            if (result.timedOut) {
                 Log.i(TAG, "hans guard: su 超时（" + why + "）");
                 return false;
             }
-            process.destroy();
+            String verdict = null;
+            for (String raw : result.output.split("\n")) {
+                String line = raw.trim();
+                if (line.startsWith("PRESENT") || line.startsWith("INSERTED")
+                        || line.equals("FAILED")) {
+                    verdict = line;
+                }
+            }
             if (app != null) {
                 app.getSharedPreferences(PREFS, 0).edit().putInt(KEY_UID, uid).apply();
             }

@@ -1,7 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.Addresses;
-import com.oshare.airdrop.net.BleScanProbe;
+import com.oshare.airdrop.net.Su;
 import com.oshare.airdrop.net.DeviceKind;
 import com.oshare.airdrop.ui.DeviceGrid;
 import com.oshare.airdrop.ui.Explains;
@@ -485,8 +485,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     protected void onCreate(Bundle state) {
         // 注意：BLE 扫描探针（BleScanProbe）已经验证完毕——它不随 AirDrop 开关变化，
         // 不能当判据，而且每秒几十行日志会把真正有用的现场冲掉（2026-11-27 下午因此
-        // 丢掉了「对方拒绝却显示发送失败」的那一次全线日志）。所以这里不再启动它；
-        // 类保留，需要时再临时打开。
+        // 丢掉了「对方拒绝却显示发送失败」的那一次全线日志）。2026-12-08 起类与
+        // BLUETOOTH_SCAN 权限一并移除，需要时从 git 历史取回。
         super.onCreate(state);
 
         S = schemeOf(getResources().getConfiguration());
@@ -2332,42 +2332,19 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 {"su", "-c", "cat " + path},
         };
         for (String[] cmd : attempts) {
-            Process process = null;
-            try {
-                process = new ProcessBuilder(cmd).redirectErrorStream(false).start();
-                final Process proc = process;
-                final StringBuilder out = new StringBuilder();
-                Thread reader = new Thread(() -> {
-                    try (java.io.BufferedReader in = new java.io.BufferedReader(
-                            new java.io.InputStreamReader(proc.getInputStream(),
-                                    java.nio.charset.StandardCharsets.UTF_8))) {
-                        String line;
-                        while ((line = in.readLine()) != null) {
-                            out.append(line).append('\n');
-                        }
-                    } catch (Exception ignored) {
-                        // 进程超时销毁或流关闭。
-                    }
-                }, "opairdrop-oshare-account-read");
-                reader.setDaemon(true);
-                reader.start();
-                if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
-                    process.destroyForcibly();
-                    continue;
-                }
-                reader.join(500);
-                if (process.exitValue() == 0 && out.length() > 0) {
-                    return out.toString();
-                }
-                Log.w(TAG, "oshare account su exit=" + process.exitValue()
-                        + " len=" + out.length() + " cmd=" + cmd[1]);
-            } catch (Throwable err) {
-                Log.w(TAG, "oshare account su error: " + err.getClass().getSimpleName());
-            } finally {
-                if (process != null) {
-                    process.destroy();
-                }
+            Su.Result result = Su.exec(3_000, false, cmd);
+            if (!result.started) {
+                Log.w(TAG, "oshare account su error: " + result.error);
+                continue;
             }
+            if (result.timedOut) {
+                continue;
+            }
+            if (result.exit == 0 && !result.output.isEmpty()) {
+                return result.output;
+            }
+            Log.w(TAG, "oshare account su exit=" + result.exit
+                    + " len=" + result.output.length() + " cmd=" + cmd[1]);
         }
         return null;
     }
