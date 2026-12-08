@@ -1,23 +1,168 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- MacBook：拉丝铝银机身盖与底座、深黑刘海屏、暮紫蓝极光壁纸、Dock 与开盖凹槽。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp"
-    android:height="48dp"
-    android:viewportWidth="48"
-    android:viewportHeight="48">
-    <group android:translateX="-0.5">
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+
+    <!-- 圆形玻璃底盘 -->
+    <path android:pathData="M32,0A32,32 0,1 1,32,64A32,32 0,1 1,32,0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="22"
+                android:startY="2"
+                android:endX="42"
+                android:endY="62"
+                android:startColor="@color/peer_bg_top"
+                android:endColor="@color/peer_bg_bottom" />
+        </aapt:attr>
+    </path>
+
+    <!-- 细微立体边缘高光 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="1.0"
+        android:pathData="M32,0.5A31.5,31.5 0,1 1,32,63.5A31.5,31.5 0,1 1,32,0.5Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="0"
+                android:endX="32"
+                android:endY="64">
+                <item android:offset="0.0" android:color="@color/peer_rim_top" />
+                <item android:offset="0.45" android:color="#00FFFFFF" />
+                <item android:offset="0.72" android:color="#00000000" />
+                <item android:offset="1.0" android:color="@color/peer_rim_bottom" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 底座下方柔和接触阴影 -->
+    <path android:pathData="M9.5,46.2A22.5,2.4 0,1 1,54.5,46.2A22.5,2.4 0,1 1,9.5,46.2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="32"
+                android:centerY="46.2"
+                android:gradientRadius="22.5"
+                android:startColor="@color/peer_shadow"
+                android:endColor="#00000000" />
+        </aapt:attr>
+    </path>
+
+    <!-- 屏幕盖金属外框（36.4 x 24.4） -->
+    <path
+        android:strokeWidth="0.6"
+        android:strokeColor="@color/peer_chassis_outline"
+        android:pathData="M16.6,17.2H47.4A2.8,2.8 0,0 1,50.2,20V41.6H13.8V20A2.8,2.8 0,0 1,16.6,17.2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="13.8"
+                android:startY="17.2"
+                android:endX="50.2"
+                android:endY="41.6">
+                <item android:offset="0.0" android:color="@color/peer_metal_light" />
+                <item android:offset="0.55" android:color="@color/peer_metal_mid" />
+                <item android:offset="1.0" android:color="@color/peer_metal_dark" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 深黑玻璃屏框 -->
+    <path
+        android:fillColor="@color/peer_bezel"
+        android:pathData="M16.8,18.2H47.2A2,2 0,0 1,49.2,20.2V41.2H14.8V20.2A2,2 0,0 1,16.8,18.2Z" />
+
+    <!-- 屏幕显示区（macOS 暮紫—靛蓝极光壁纸） -->
+    <group>
+        <clip-path android:pathData="M17.2,19.4H46.8A1.1,1.1 0,0 1,47.9,20.5V39.2A0.8,0.8 0,0 1,47.1,40H16.9A0.8,0.8 0,0 1,16.1,39.2V20.5A1.1,1.1 0,0 1,17.2,19.4Z" />
+
+        <path android:pathData="M16.1,19.4H47.9V40H16.1Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="17"
+                    android:startY="19.4"
+                    android:endX="47"
+                    android:endY="40">
+                    <item android:offset="0.0" android:color="#FF5CB0FF" />
+                    <item android:offset="0.52" android:color="#FF5658EA" />
+                    <item android:offset="1.0" android:color="#FF8E3CC8" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- 左上晴蓝柔光 -->
+        <path android:pathData="M14,17H40V36H14Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="22"
+                    android:centerY="24"
+                    android:gradientRadius="15"
+                    android:startColor="#999EE8FF"
+                    android:endColor="#005CB0FF" />
+            </aapt:attr>
+        </path>
+
+        <!-- 右下霞粉极光 -->
+        <path android:pathData="M28,24H50V42H28Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="43"
+                    android:centerY="36"
+                    android:gradientRadius="14"
+                    android:startColor="#99FF8EC8"
+                    android:endColor="#008E3CC8" />
+            </aapt:attr>
+        </path>
+
+        <!-- 玻璃斜角反光 -->
         <path
-            android:fillColor="@color/peer_badge_bg"
-            android:pathData="M24.5,48C37.755,48 48.5,37.255 48.5,24C48.5,10.745 37.755,0 24.5,0C11.245,0 0.5,10.745 0.5,24C0.5,37.255 11.245,48 24.5,48Z" />
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.16"
+            android:pathData="M16.1,19.4H47.9V23.4L16.1,32.4Z" />
+
+        <!-- 精巧 macOS Dock 条 -->
         <path
-            android:fillAlpha="0.9"
-            android:fillColor="@color/peer_badge_fg"
-            android:pathData="M32.834,26.418H16.167C15.845,26.418 15.584,26.157 15.584,25.834C15.584,25.512 15.845,25.251 16.167,25.251H32.834C33.156,25.251 33.418,25.512 33.418,25.834C33.418,26.157 33.156,26.418 32.834,26.418ZM32.584,22.168V14.501C32.584,13.536 31.799,12.751 30.834,12.751H18.167C17.203,12.751 16.417,13.536 16.417,14.501V22.168C16.417,23.133 17.203,23.918 18.167,23.918H30.834C31.799,23.918 32.584,23.133 32.584,22.168ZM30.834,13.918C31.156,13.918 31.417,14.18 31.417,14.501V22.168C31.417,22.489 31.156,22.751 30.834,22.751H18.167C17.846,22.751 17.584,22.489 17.584,22.168V14.501C17.584,14.18 17.846,13.918 18.167,13.918H30.834Z" />
-        <path
-            android:fillAlpha="0.2"
-            android:fillColor="@color/peer_badge_fg"
-            android:pathData="M18.666,15.333C18.666,15.217 18.666,15.158 18.689,15.114C18.709,15.075 18.741,15.043 18.78,15.023C18.824,15 18.883,15 18.999,15H29.999C30.116,15 30.174,15 30.219,15.023C30.258,15.043 30.29,15.075 30.31,15.114C30.333,15.158 30.333,15.217 30.333,15.333V21.333C30.333,21.45 30.333,21.508 30.31,21.553C30.29,21.592 30.258,21.624 30.219,21.644C30.174,21.667 30.116,21.667 29.999,21.667H18.999C18.883,21.667 18.824,21.667 18.78,21.644C18.741,21.624 18.709,21.592 18.689,21.553C18.666,21.508 18.666,21.45 18.666,21.333V15.333Z" />
-        <path
-            android:fillColor="@color/peer_badge_fg"
-            android:pathData="M17.663,40.098V35.023H19.21L20.484,39.048H20.519L21.835,35.023H23.354V40.098H22.43V35.912H22.395L20.988,40.098H19.987L18.629,35.912H18.587V40.098H17.663ZM25.474,40.189C25.213,40.189 24.984,40.14 24.788,40.042C24.597,39.944 24.45,39.811 24.347,39.643C24.244,39.47 24.193,39.274 24.193,39.055C24.193,38.7 24.317,38.439 24.564,38.271C24.816,38.103 25.215,37.989 25.761,37.928L26.699,37.83V38.369L25.943,38.453C25.728,38.476 25.56,38.511 25.439,38.558C25.318,38.605 25.229,38.665 25.173,38.74C25.122,38.81 25.096,38.903 25.096,39.02C25.096,39.16 25.15,39.279 25.257,39.377C25.364,39.47 25.516,39.517 25.712,39.517C25.871,39.517 26.015,39.482 26.146,39.412C26.277,39.337 26.379,39.232 26.454,39.097C26.529,38.962 26.566,38.798 26.566,38.607V37.725C26.566,37.501 26.503,37.328 26.377,37.207C26.256,37.081 26.092,37.018 25.887,37.018C25.705,37.018 25.551,37.062 25.425,37.151C25.304,37.24 25.213,37.366 25.152,37.529L24.333,37.312C24.394,37.097 24.501,36.915 24.655,36.766C24.814,36.612 24.998,36.495 25.208,36.416C25.418,36.337 25.633,36.297 25.852,36.297C26.23,36.297 26.54,36.365 26.783,36.5C27.026,36.635 27.198,36.803 27.301,37.004C27.408,37.2 27.462,37.403 27.462,37.613V39.258C27.462,39.571 27.474,39.851 27.497,40.098H26.622C26.585,39.916 26.564,39.718 26.559,39.503H26.531C26.442,39.722 26.305,39.89 26.118,40.007C25.936,40.128 25.721,40.189 25.474,40.189ZM30.004,40.182C29.649,40.182 29.334,40.103 29.059,39.944C28.784,39.785 28.569,39.559 28.415,39.265C28.266,38.971 28.191,38.626 28.191,38.229C28.191,37.846 28.268,37.51 28.422,37.221C28.576,36.927 28.791,36.701 29.066,36.542C29.341,36.383 29.656,36.304 30.011,36.304C30.291,36.304 30.545,36.355 30.774,36.458C31.007,36.561 31.196,36.701 31.341,36.878C31.49,37.055 31.586,37.254 31.628,37.473L30.816,37.69C30.751,37.48 30.648,37.324 30.508,37.221C30.373,37.118 30.209,37.067 30.018,37.067C29.827,37.067 29.659,37.114 29.514,37.207C29.374,37.3 29.267,37.436 29.192,37.613C29.117,37.786 29.08,37.989 29.08,38.222C29.08,38.46 29.117,38.67 29.192,38.852C29.267,39.034 29.374,39.179 29.514,39.286C29.659,39.389 29.831,39.44 30.032,39.44C30.228,39.44 30.394,39.384 30.529,39.272C30.664,39.16 30.758,39.015 30.809,38.838L31.628,39.069C31.577,39.279 31.476,39.47 31.327,39.643C31.178,39.811 30.989,39.942 30.76,40.035C30.531,40.133 30.279,40.182 30.004,40.182Z" />
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.38"
+            android:pathData="M24.2,37.4H39.8A0.9,0.9 0,0 1,40.7,38.3V38.3A0.9,0.9 0,0 1,39.8,39.2H24.2A0.9,0.9 0,0 1,23.3,38.3V38.3A0.9,0.9 0,0 1,24.2,37.4Z" />
     </group>
+
+    <!-- MacBook 顶部小刘海 -->
+    <path
+        android:fillColor="@color/peer_bezel"
+        android:pathData="M29.6,19.2H34.4V20.15A0.85,0.85 0,0 1,33.55,21H30.45A0.85,0.85 0,0 1,29.6,20.15Z" />
+
+    <!-- 一体成型铝金属机身底座（宽 45.2，带斜收底边与顶部高光线） -->
+    <path
+        android:strokeWidth="0.55"
+        android:strokeColor="@color/peer_chassis_outline"
+        android:pathData="M9.8,41.6H54.2A0.6,0.6 0,0 1,54.8,42.2V43.1C54.8,44.7 53.3,45.8 51.3,45.8H12.7C10.7,45.8 9.2,44.7 9.2,43.1V42.2A0.6,0.6 0,0 1,9.8,41.6Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="41.6"
+                android:endX="32"
+                android:endY="45.8">
+                <item android:offset="0.0" android:color="@color/peer_metal_light" />
+                <item android:offset="0.55" android:color="@color/peer_metal_mid" />
+                <item android:offset="1.0" android:color="@color/peer_metal_dark" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 转轴暗缝与居中开盖拇指凹槽 -->
+    <path
+        android:fillColor="#FF1B202A"
+        android:fillAlpha="0.38"
+        android:pathData="M27.6,41.6H36.4V42.35A0.85,0.85 0,0 1,35.55,43.2H28.45A0.85,0.85 0,0 1,27.6,42.35Z" />
 </vector>

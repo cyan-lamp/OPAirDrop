@@ -1,13 +1,76 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 其他设备：与四款 Apple 硬件图标同源的柔和微立体圆形底盘 + 优雅中性人像剪影。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp"
-    android:height="48dp"
-    android:viewportWidth="94"
-    android:viewportHeight="94">
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+
+    <!-- 圆形玻璃底盘 -->
+    <path android:pathData="M32,0A32,32 0,1 1,32,64A32,32 0,1 1,32,0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="22"
+                android:startY="2"
+                android:endX="42"
+                android:endY="62"
+                android:startColor="@color/peer_bg_top"
+                android:endColor="@color/peer_bg_bottom" />
+        </aapt:attr>
+    </path>
+
+    <!-- 细微立体边缘高光 -->
     <path
-        android:fillColor="@color/peer_badge_bg"
-        android:pathData="M47,0C72.957,0 94,21.043 94,47C94,72.957 72.957,94 47,94C21.043,94 0,72.957 0,47C0,21.043 21.043,0 47,0Z" />
-    <path
-        android:fillColor="@color/peer_other_fg"
-        android:pathData="M46.975,61.32C59.934,61.32 71.183,67.581 76.812,76.758C69.233,84.46 58.692,89.238 47.033,89.238C35.337,89.238 24.766,84.43 17.183,76.685C22.827,67.548 34.05,61.32 46.975,61.32ZM46.972,24.77C54.903,24.77 61.333,31.199 61.333,39.131C61.333,47.062 54.903,53.491 46.972,53.491C39.041,53.491 32.612,47.062 32.611,39.131C32.611,31.2 39.041,24.77 46.972,24.77Z" />
+        android:fillColor="#00000000"
+        android:strokeWidth="1.0"
+        android:pathData="M32,0.5A31.5,31.5 0,1 1,32,63.5A31.5,31.5 0,1 1,32,0.5Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="0"
+                android:endX="32"
+                android:endY="64">
+                <item android:offset="0.0" android:color="@color/peer_rim_top" />
+                <item android:offset="0.45" android:color="#00FFFFFF" />
+                <item android:offset="0.72" android:color="#00000000" />
+                <item android:offset="1.0" android:color="@color/peer_rim_bottom" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 裁剪至圆盘内部，使肩部顺着圆弧自然贴合，呈现原厂级联系人头像观感 -->
+    <group>
+        <clip-path android:pathData="M32,1.5A30.5,30.5 0,1 1,32,62.5A30.5,30.5 0,1 1,32,1.5Z" />
+
+        <!-- 头部（带左上柔光渐变） -->
+        <path android:pathData="M32,14.2A9.8,9.8 0,1 1,32,33.8A9.8,9.8 0,1 1,32,14.2Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="27"
+                    android:startY="14.2"
+                    android:endX="37"
+                    android:endY="33.8"
+                    android:startColor="@color/peer_person_top"
+                    android:endColor="@color/peer_person_bottom" />
+            </aapt:attr>
+        </path>
+
+        <!-- 肩部柔和曲线（自然延展至圆底边缘） -->
+        <path android:pathData="M11.5,58.5C12.8,45.2 21.0,37.8 32,37.8C43.0,37.8 51.2,45.2 52.5,58.5L53.5,64H10.5Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="28"
+                    android:startY="37.8"
+                    android:endX="36"
+                    android:endY="63"
+                    android:startColor="@color/peer_person_top"
+                    android:endColor="@color/peer_person_bottom" />
+            </aapt:attr>
+        </path>
+    </group>
 </vector>

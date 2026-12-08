@@ -823,16 +823,25 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             return false;
         }
         // 名字故意长短不一：一格 86dp，装不下就该被省略号截掉，而不是把旁边那台挤走。
-        String[] names = {"青", "张三的 iPhone 15 Pro", "MacBook Pro", "林子"};
+        // 前五个按名字与机型分别归成 iPhone / iPad / MacBook / iMac / 其他，五种图标一屏看全。
+        String[] names = {"张三的 iPhone 15 Pro", "iPad Air", "MacBook Pro", "iMac", "林子"};
+        String[] models = {"iPhone17,1", "iPad14,8", "Mac15,6", "iMac21,1", ""};
+        long now = System.currentTimeMillis();
         List<Peers.Peer> fake = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            Peers.Peer peer = new Peers.Peer(names[i % names.length]);
+            Peers.Peer peer = new Peers.Peer("preview-" + i);
             peer.host = "fake" + i + ".local";
             peer.address = "fe80::" + (i + 1);
             peer.port = 8770;
+            peer.model = models[i % models.length];
+            peer.seenAt = now;
+            peer.portAt = now;
+            peer.readyAt = now;
+            realNames.put(peer.name, names[i % names.length]);
             fake.add(peer);
         }
         stage.postDelayed(() -> {
+            reachable = fake;
             found = fake;
             renderStage();
         }, 400);
@@ -973,8 +982,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 返回键：圆底 + 正中央的箭头。用图片而不是「‹」字形——字形在不同字体里重心偏上偏左，
         // 看着总不像居中；矢量箭头几何重心就在视口中心，配 Gravity.CENTER 才是真的居中。
         // 圆底 75% 透明：和下面那张说明卡同一档透度，页面是一整块玻璃而不是几块实心补丁。
+        // 圆底上加上下两弯极细高光（左右淡出）和极轻的上亮下暗，让它略微鼓起来（BevelCircle）。
         FrameLayout back = new FrameLayout(this);
-        back.setBackground(round(alpha(S.card, 0.75f), 22));
+        back.setBackground(new SendViews.BevelCircle(alpha(S.card, 0.75f), S.light, density));
         android.widget.ImageView arrow = new android.widget.ImageView(this);
         arrow.setImageResource(R.drawable.ic_back);
         // 用文字色给箭头上色，深浅色主题都跟得上；写死白色在浅色下会看不见。
@@ -1041,7 +1051,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             middle.setOrientation(LinearLayout.VERTICAL);
             middle.setGravity(Gravity.CENTER);
 
-            SendViews.Radar radar = new SendViews.Radar(this, S.accent, density, panel::dragging);
+            SendViews.Radar radar = new SendViews.Radar(this, S.accent, S.light, density);
             radarView = radar;
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(180), dp(180));
             size.gravity = Gravity.CENTER_HORIZONTAL;
@@ -1050,7 +1060,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             TextView hint = new TextView(this);
             hint.setText(searching);
             hint.setTextSize(14);
-            hint.setTextColor(S.textDim);
+            // 浅色玻璃背后常是亮而杂的壁纸，次级灰（#5F6368）压上去发虚；浅色改用更深的墨灰并加中等字重。
+            hint.setTextColor(S.light ? 0xFF2E3136 : S.textDim);
+            hint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             hint.setGravity(Gravity.CENTER);
             hint.setPadding(0, dp(20), 0, 0);
             middle.addView(hint);
@@ -1128,7 +1140,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private void armSettle(long now) {
         stage.removeCallbacks(settleDue);
-        if (!started || pageGone || isFinishing()) {
+        if (!started || pageGone || isFinishing()
+                || (BuildConfig.DEBUG && getIntent().getIntExtra("preview", 0) > 0)) {
             return;
         }
         long due = Long.MAX_VALUE;
@@ -1442,23 +1455,27 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         card.setLayoutParams(params);
 
         TextView head = new TextView(this);
-        head.setText("iPhone 那边要做什么？");
+        head.setText("没看到 iPhone？");
         head.setTextSize(15);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setTextColor(S.text);
         card.addView(head);
 
-        TextView body = new TextView(this);
-        // 只说 iPhone 上真正需要动的那两件事。它不需要打开任何分享面板，也不需要装任何东西：
-        // AirDrop 在「所有人」状态下自己会在这条直连链路上应答。
-        body.setText("① 控制中心把 AirDrop 设为「所有人」，10 分钟内有效\n"
-                + "② 屏幕保持解锁亮着——锁屏后 iPhone 会暂时离开这条直连链路");
-        body.setTextSize(12.5f);
-        body.setTextColor(S.textDim);
-        body.setLineSpacing(dp(4), 1f);
-        body.setPadding(0, dp(8), 0, 0);
-        card.addView(body);
+        // 只说 iPhone 上真正需要动的那两件事，一行一件，不解释原因。它不需要打开任何分享面板，
+        // 也不需要装任何东西：AirDrop 在「所有人」状态下自己会在这条直连链路上应答。
+        card.addView(tipLine("AirDrop 设为「所有人（10 分钟）」", dp(10)));
+        card.addView(tipLine("iPhone 保持解锁、亮屏", dp(6)));
         return card;
+    }
+
+    /** 说明卡里的一行：前面一个小圆点，后面一句话。 */
+    private TextView tipLine(String text, int top) {
+        TextView line = new TextView(this);
+        line.setText("•  " + text);
+        line.setTextSize(13);
+        line.setTextColor(S.textDim);
+        line.setPadding(0, top, 0, 0);
+        return line;
     }
 
     // ------------------------------------------------------------------ 传输

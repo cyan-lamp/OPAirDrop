@@ -1,15 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  接收确认那张卡的配色（深色）。名字与 values/colors.xml 一一对应——一个样式是整体选中的，
-  所以这里每一项都要重写一遍，不能只写不同的那几行。
+  接收确认那张卡与发送面板设备图标的配色（深色）。名字与 values/colors.xml 一一对应——
+  一个样式是整体选中的，所以这里每一项都要重写一遍，不能只写不同的那几行。
 -->
 <resources>
     <!-- 卡片底：不是纯黑，是比背景亮一档的炭色，压在遮罩上仍有层次。 -->
     <color name="confirm_card">#FF1C1C1E</color>
     <!-- 描边：一层极淡的亮线，压在暗底上起轮廓作用。 -->
     <color name="confirm_stroke">#1FFFFFFF</color>
-    <!-- 发送面板设备图标配色（深色）：深灰圆底 + 柔和浅色线框/字样与默认头像。 -->
-    <color name="peer_badge_bg">#FF32363D</color>
-    <color name="peer_badge_fg">#FFF0F2F5</color>
-    <color name="peer_other_fg">#E6F0F2F5</color>
+    <!-- 发送面板设备图标配色（深色）：深炭灰玻璃感圆底 + 顶部玻璃反光缘；拉丝亮银金属机身 +
+         深邃黑玻璃屏框 + 苹果系通透极光壁纸；「其他设备」用柔和中性灰人像。 -->
+    <color name="peer_bg_top">#FF49505C</color>
+    <color name="peer_bg_bottom">#FF252931</color>
+    <color name="peer_rim_top">#6BFFFFFF</color>
+    <color name="peer_rim_bottom">#22FFFFFF</color>
+    <color name="peer_metal_light">#FFF3F6FA</color>
+    <color name="peer_metal_mid">#FFC9D1DD</color>
+    <color name="peer_metal_dark">#FF8C96A6</color>
+    <color name="peer_chassis_outline">#40000000</color>
+    <color name="peer_bezel">#FF101319</color>
+    <color name="peer_shadow">#54000000</color>
+    <color name="peer_person_top">#FFC8D0DC</color>
+    <color name="peer_person_bottom">#FF858FA1</color>
 </resources>

@@ -1,30 +1,159 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- iPhone：钛银金属中框（含侧键）、深邃黑屏框、钴蓝极光壁纸、灵动岛与底部手势条。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp"
-    android:height="48dp"
-    android:viewportWidth="48"
-    android:viewportHeight="48">
-    <path
-        android:fillColor="@color/peer_badge_bg"
-        android:pathData="M24,48C37.255,48 48,37.255 48,24C48,10.745 37.255,0 24,0C10.745,0 0,10.745 0,24C0,37.255 10.745,48 24,48Z" />
-    <path
-        android:fillColor="@color/peer_badge_fg"
-        android:pathData="M12.372,40.803V37.1H13.268V40.803H12.372ZM12.82,36.498C12.675,36.498 12.551,36.449 12.449,36.351C12.351,36.248 12.302,36.125 12.302,35.98C12.302,35.831 12.351,35.707 12.449,35.609C12.547,35.506 12.67,35.455 12.82,35.455C12.978,35.455 13.104,35.506 13.198,35.609C13.291,35.707 13.338,35.831 13.338,35.98C13.338,36.125 13.289,36.248 13.191,36.351C13.097,36.449 12.974,36.498 12.82,36.498ZM14.28,40.803V35.728H16.226C16.566,35.728 16.877,35.791 17.157,35.917C17.441,36.038 17.668,36.225 17.836,36.477C18.004,36.724 18.088,37.03 18.088,37.394C18.088,37.772 18.001,38.089 17.829,38.346C17.656,38.598 17.423,38.787 17.129,38.913C16.835,39.039 16.503,39.102 16.135,39.102H15.204V40.803H14.28ZM16.002,38.297C16.399,38.297 16.683,38.222 16.856,38.073C17.033,37.924 17.122,37.704 17.122,37.415C17.122,37.135 17.035,36.918 16.863,36.764C16.69,36.61 16.436,36.533 16.1,36.533H15.204V38.297H16.002ZM18.825,40.803V35.567H19.728V37.765H19.756C19.849,37.518 19.994,37.331 20.19,37.205C20.386,37.079 20.624,37.016 20.904,37.016C21.296,37.016 21.606,37.125 21.835,37.345C22.063,37.564 22.178,37.856 22.178,38.22V40.803H21.289V38.486C21.289,38.243 21.226,38.063 21.1,37.947C20.974,37.826 20.813,37.765 20.617,37.765C20.463,37.765 20.318,37.805 20.183,37.884C20.047,37.963 19.938,38.084 19.854,38.248C19.77,38.411 19.728,38.612 19.728,38.85V40.803H18.825ZM24.756,40.887C24.396,40.887 24.077,40.81 23.797,40.656C23.517,40.497 23.297,40.273 23.139,39.984C22.985,39.69 22.908,39.345 22.908,38.948C22.908,38.556 22.985,38.213 23.139,37.919C23.297,37.625 23.514,37.401 23.79,37.247C24.07,37.088 24.392,37.009 24.756,37.009C25.115,37.009 25.432,37.088 25.708,37.247C25.988,37.401 26.207,37.625 26.366,37.919C26.524,38.213 26.604,38.556 26.604,38.948C26.604,39.345 26.524,39.69 26.366,39.984C26.207,40.278 25.988,40.502 25.708,40.656C25.432,40.81 25.115,40.887 24.756,40.887ZM24.756,40.145C24.952,40.145 25.12,40.096 25.26,39.998C25.404,39.895 25.512,39.755 25.582,39.578C25.656,39.401 25.694,39.19 25.694,38.948C25.694,38.719 25.656,38.516 25.582,38.339C25.512,38.157 25.404,38.017 25.26,37.919C25.12,37.816 24.952,37.765 24.756,37.765C24.56,37.765 24.389,37.814 24.245,37.912C24.105,38.01 23.997,38.15 23.923,38.332C23.853,38.509 23.818,38.715 23.818,38.948C23.818,39.19 23.853,39.403 23.923,39.585C23.993,39.762 24.098,39.9 24.238,39.998C24.382,40.096 24.555,40.145 24.756,40.145ZM27.335,40.803V37.1H28.196L28.231,37.737H28.259C28.362,37.494 28.513,37.312 28.714,37.191C28.915,37.069 29.146,37.009 29.407,37.009C29.799,37.009 30.112,37.118 30.345,37.338C30.578,37.557 30.695,37.851 30.695,38.22V40.803H29.799V38.486C29.799,38.243 29.734,38.061 29.603,37.94C29.477,37.819 29.321,37.758 29.134,37.758C28.975,37.758 28.826,37.798 28.686,37.877C28.551,37.951 28.441,38.07 28.357,38.234C28.273,38.397 28.231,38.598 28.231,38.836V40.803H27.335ZM33.273,40.887C32.914,40.887 32.592,40.81 32.307,40.656C32.028,40.497 31.808,40.271 31.649,39.977C31.496,39.678 31.419,39.333 31.419,38.941C31.419,38.544 31.496,38.201 31.649,37.912C31.808,37.618 32.023,37.394 32.293,37.24C32.564,37.086 32.868,37.009 33.203,37.009C33.6,37.009 33.936,37.107 34.211,37.303C34.487,37.494 34.685,37.753 34.806,38.08C34.932,38.402 34.977,38.761 34.939,39.158H32.23L32.237,38.57H34.05C34.032,38.397 33.983,38.248 33.903,38.122C33.824,37.996 33.722,37.903 33.596,37.842C33.474,37.777 33.343,37.744 33.203,37.744C33.049,37.744 32.907,37.784 32.777,37.863C32.651,37.938 32.548,38.052 32.468,38.206C32.389,38.355 32.349,38.533 32.349,38.738V39.004C32.34,39.232 32.375,39.436 32.454,39.613C32.534,39.785 32.646,39.921 32.791,40.019C32.935,40.112 33.101,40.159 33.287,40.159C33.479,40.159 33.642,40.114 33.778,40.026C33.917,39.932 34.022,39.785 34.092,39.585L34.862,39.816C34.806,40.016 34.704,40.199 34.555,40.362C34.41,40.525 34.225,40.653 34.001,40.747C33.782,40.84 33.54,40.887 33.273,40.887Z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+
+    <!-- 圆形玻璃底盘 -->
+    <path android:pathData="M32,0A32,32 0,1 1,32,64A32,32 0,1 1,32,0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="22"
+                android:startY="2"
+                android:endX="42"
+                android:endY="62"
+                android:startColor="@color/peer_bg_top"
+                android:endColor="@color/peer_bg_bottom" />
+        </aapt:attr>
+    </path>
+
+    <!-- 细微立体边缘高光（上亮下柔） -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M20.558,11.559L26.558,11.559A2,2 0,0 1,28.558 13.559L28.558,26.225A2,2 0,0 1,26.558 28.225L20.558,28.225A2,2 0,0 1,18.558 26.225L18.558,13.559A2,2 0,0 1,20.558 11.559z"
-        android:strokeWidth="1.16667"
-        android:strokeColor="@color/peer_badge_fg"
-        android:strokeLineJoin="round" />
+        android:strokeWidth="1.0"
+        android:pathData="M32,0.5A31.5,31.5 0,1 1,32,63.5A31.5,31.5 0,1 1,32,0.5Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="0"
+                android:endX="32"
+                android:endY="64">
+                <item android:offset="0.0" android:color="@color/peer_rim_top" />
+                <item android:offset="0.45" android:color="#00FFFFFF" />
+                <item android:offset="0.72" android:color="#00000000" />
+                <item android:offset="1.0" android:color="@color/peer_rim_bottom" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 机身底部柔和接触阴影 -->
+    <path android:pathData="M21.5,51.2A10.5,2.2 0,1 1,42.5,51.2A10.5,2.2 0,1 1,21.5,51.2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="32"
+                android:centerY="51.2"
+                android:gradientRadius="10.5"
+                android:startColor="@color/peer_shadow"
+                android:endColor="#00000000" />
+        </aapt:attr>
+    </path>
+
+    <!-- 左侧音量键与右侧电源键 -->
     <path
-        android:fillAlpha="0.2"
-        android:fillColor="@color/peer_badge_fg"
-        android:pathData="M20.774,13.224L26.34,13.224A0.55,0.55 0,0 1,26.89 13.774L26.89,26.007A0.55,0.55 0,0 1,26.34 26.557L20.774,26.557A0.55,0.55 0,0 1,20.224 26.007L20.224,13.774A0.55,0.55 0,0 1,20.774 13.224z" />
+        android:fillColor="@color/peer_metal_dark"
+        android:pathData="M21.8,20.2H22.6V23.4H21.8A0.4,0.4 0,0 1,21.4,23V20.6A0.4,0.4 0,0 1,21.8,20.2Z" />
     <path
-        android:fillColor="#00000000"
-        android:pathData="M21.89,14.065H25.223"
-        android:strokeWidth="0.833333"
-        android:strokeColor="@color/peer_badge_fg"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="@color/peer_metal_dark"
+        android:pathData="M21.8,24.8H22.6V28H21.8A0.4,0.4 0,0 1,21.4,27.6V25.2A0.4,0.4 0,0 1,21.8,24.8Z" />
+    <path
+        android:fillColor="@color/peer_metal_dark"
+        android:pathData="M41.4,22.2H42.2A0.4,0.4 0,0 1,42.6,22.6V27A0.4,0.4 0,0 1,42.2,27.4H41.4Z" />
+
+    <!-- 外层拉丝钛金属机身 -->
+    <path
+        android:strokeWidth="0.6"
+        android:strokeColor="@color/peer_chassis_outline"
+        android:pathData="M27.2,12.5H36.8A4.8,4.8 0,0 1,41.6,17.3V46.7A4.8,4.8 0,0 1,36.8,51.5H27.2A4.8,4.8 0,0 1,22.4,46.7V17.3A4.8,4.8 0,0 1,27.2,12.5Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="22.4"
+                android:startY="12.5"
+                android:endX="41.6"
+                android:endY="51.5">
+                <item android:offset="0.0" android:color="@color/peer_metal_light" />
+                <item android:offset="0.52" android:color="@color/peer_metal_mid" />
+                <item android:offset="1.0" android:color="@color/peer_metal_dark" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 深邃黑玻璃屏框 -->
+    <path
+        android:fillColor="@color/peer_bezel"
+        android:pathData="M27.4,13.6H36.6A3.9,3.9 0,0 1,40.5,17.5V46.5A3.9,3.9 0,0 1,36.6,50.4H27.4A3.9,3.9 0,0 1,23.5,46.5V17.5A3.9,3.9 0,0 1,27.4,13.6Z" />
+
+    <!-- 屏幕显示区（多段极光壁纸 + 柔和光晕 + 玻璃斜反光） -->
+    <group>
+        <clip-path android:pathData="M27.6,14.6H36.4A3.1,3.1 0,0 1,39.5,17.7V46.3A3.1,3.1 0,0 1,36.4,49.4H27.6A3.1,3.1 0,0 1,24.5,46.3V17.7A3.1,3.1 0,0 1,27.6,14.6Z" />
+
+        <!-- 壁纸底色：通透钴蓝到深海靛蓝 -->
+        <path android:pathData="M24.5,14.6H39.5V49.4H24.5Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="26"
+                    android:startY="14.6"
+                    android:endX="38"
+                    android:endY="49.4">
+                    <item android:offset="0.0" android:color="#FF69C0FF" />
+                    <item android:offset="0.45" android:color="#FF3174F8" />
+                    <item android:offset="1.0" android:color="#FF1C3AB8" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- 左上天青色柔和光晕 -->
+        <path android:pathData="M18,12H40V36H18Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="26"
+                    android:centerY="21"
+                    android:gradientRadius="14"
+                    android:startColor="#99A5F3FF"
+                    android:endColor="#0069C0FF" />
+            </aapt:attr>
+        </path>
+
+        <!-- 右下紫罗兰微光曲线 -->
+        <path android:pathData="M24,28H42V50H24Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="38"
+                    android:centerY="42"
+                    android:gradientRadius="14"
+                    android:startColor="#889E6BFF"
+                    android:endColor="#005B4BFF" />
+            </aapt:attr>
+        </path>
+
+        <!-- 玻璃斜角镜面高光 -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.16"
+            android:pathData="M24.5,14.6H39.5V20.5L24.5,35.5Z" />
+    </group>
+
+    <!-- 黑色灵动岛 + 镜头微光点 -->
+    <path
+        android:fillColor="#FF0D1016"
+        android:pathData="M30.1,15.8H33.9A0.95,0.95 0,0 1,34.85,16.75V16.75A0.95,0.95 0,0 1,33.9,17.7H30.1A0.95,0.95 0,0 1,29.15,16.75V16.75A0.95,0.95 0,0 1,30.1,15.8Z" />
+    <path
+        android:fillColor="#FF3D6599"
+        android:fillAlpha="0.7"
+        android:pathData="M33.6,16.35A0.4,0.4 0,1 1,33.6,17.15A0.4,0.4 0,1 1,33.6,16.35Z" />
+
+    <!-- 底部白色手势横条 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.88"
+        android:pathData="M29.4,47.1H34.6A0.5,0.5 0,0 1,35.1,47.6V47.6A0.5,0.5 0,0 1,34.6,48.1H29.4A0.5,0.5 0,0 1,28.9,47.6V47.6A0.5,0.5 0,0 1,29.4,47.1Z" />
 </vector>
