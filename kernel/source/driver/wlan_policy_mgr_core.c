@@ -1027,10 +1027,15 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 					vdev_mac_map[i].vdev_id,
 					vdev_mac_map[i].mac_id,
 					pas_vdev, pas_mac);
-			if (pas_mac < 2)
+			if (pas_mac < 2) {
+				extern void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq);
+
 				opairshare_coexist_sync_lmac(
 					wlan_psoc_get_dp_handle(psoc),
 					pas_mac, false);
+				opairshare_aux_schedule_dbs_resync(
+					hw_mode.dbs_cap ? 2437 : 0);
+			}
 		}
 	}
 #endif

@@ -63,3 +63,12 @@
 1. **5 GHz 异频 / DFS 传输期按需独占开关**：在功能页提供开关并与 `RadioSession` + 收发传输生命周期联动，覆盖任意大小文件的收发传输。
 2. **NDI vdev + `NATIVE_WIFI` 硬件 A-MPDU 评估**：验证 NDI 天然 `ToDS=0, FromDS=0` 帧头下是否可在商用固件上解锁硬件 TX A-MPDU。
 3. **老款 iOS 实况低采样率音轨兼容**：针对 16 kHz 单声道 AAC 在老机型上的兼容边角，按需引入轻量音频升采样至 44.1 kHz AAC-LC（视频轨保持无损直通）。
+
+## 六、2026-12-08 补充实测定论（`PASSTHRU_FWTYPE=9` 证伪与 `1.0.2` DBS 退出重调谐修复）
+
+1. **原生 `PASSTHRU_FWTYPE=9` 硬件 TX A-MPDU 实验分支证伪**：
+   - 在独立实验分支 `exp/native-passthru` 上完整验证了 `WMI_VDEV_TYPE_WIFI_PASSTHRU (9)` + 开放 `wire_506_passthru_ampdu=1` 的 `WLAN.GNG.2.0.c1` 固件 + `opairshare_mhi_fw.ko`：对齐了 `WMI_VDEV_SET_CUSTOM_AGGR_SIZE_CMDID(AMPDU=64, AMSDU=1)`、跳过 `sw_retry=0`、`LDPC=3`、`single_ring`、`qdf_nbuf_reset_ctxt()`、`peer_assoc -> AUTH` 顺序与 `TX_ADDBA_RESP (status=0, win=64, imm=true)`，并修复 `opairshare_dp_tx_stats` 增加 `ts->valid` 过滤排除 `ppdu_id=0` 假阳性。
+   - 实机直发 `+97,369` 帧（`bw=2, mcs=9, sgi=1, tid=0, dp_tx=1, amsdu=0`），`aggr_ppdus=0 / max_mpdu=0`；而 `TX_ENCAP_TYPE=NATIVE_WIFI (1)` 虽获硬件 ACK 但改写 802.11/LLC 帧头导致 AWDL 互不可见。结论：主线继续保持无外部固件依赖的 `PASSTHRU_FWTYPE=1`（50+ MB/s RX + 21.5 MB/s TX）。
+2. **`1.0.2` 根治退出 2.4 GHz DBS 后 `opairsharerx0` 失明与 `mac=0` vs `mac=1` 差速定位**：
+   - **修复**：`wlan_policy_mgr_core.c` 在 `policy_mgr_update_hw_mode_conn_info()` 触发 `opairshare_coexist_sync_lmac()` 时同步调用 `opairshare_aux_schedule_dbs_resync(hw_mode.dbs_cap ? 2437 : 0)`，确保退出 2.4 GHz DBS 切回单 MAC（关闭 Wi-Fi / 5 GHz SCC）时也自动将 `opairsharerx0`（`mon_vdev=1`）重调谐至 5745 MHz，消除 `peer_map=none` 与 slot 8 盲发丢包。
+   - **4 秒同空口对照**：2.4G DBS（`wonder0` 独占 `mac=1`）在 `VHT80 MCS9 SGI 2SS` 下 **8,549 帧 0 丢包（0.00%）**、`p7=73.3%`、稳态 **18.88–21.5 MB/s**；5G SCC / 关 Wi-Fi（`wonder0` 落在 `mac=0`）虽空口速率与 `peer_map` 完全一致，但受 `mac=0` 蓝牙共存/同频竞争影响产生 **0.32% 偶发丢包（16 / 5,045 帧，约每 250 ms 丢 1 个 7 子帧大包）**，频繁触发 TCP Cubic 减窗导致稳态在 **~10.3 MB/s**。
