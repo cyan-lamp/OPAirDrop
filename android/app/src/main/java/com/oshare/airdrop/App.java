@@ -1,6 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.hook.Lsp;
 import com.oshare.airdrop.receive.Notices;
 
@@ -42,6 +43,8 @@ public final class App extends Application {
         // 「iPhone 一点接收，流体云通知自己就关了」查到最后就是它：ColorOS 在应用离开前台的
         // 同一毫秒关掉了 8770 上那条 socket。有这一行，下次不必再靠抓包才能看见。
         Log.i(TAG, "background running: " + (Notices.awake(this) ? "allowed" : "restricted"));
+        // 先装热点状态监测：若个人热点已开，后续 ReceiveService.follow / AwdlPower 立即静默让位。
+        HotspotState.install(this);
         // 安装屏幕亮灭与按需休眠状态机，保证息屏无传输时释放内核唤醒锁。
         AwdlPower.install(this);
         // 不传页面：这里没有页面，也不该碰任何一个页面正在用的观察者。

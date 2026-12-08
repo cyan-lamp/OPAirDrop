@@ -1,6 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.receive.Notices;
 import com.oshare.airdrop.net.StackKeeper;
 import com.oshare.airdrop.receive.TileState;
@@ -97,6 +98,11 @@ public final class AirdropTile extends TileService {
     @Override
     public void onClick() {
         super.onClick();
+        if (HotspotState.active(this)) {
+            Log.i(TAG, "tile| hotspot active, ignoring click");
+            render();
+            return;
+        }
         // 三种状态，三个动作。分开写是因为它们的「再点一次」含义不同：
         //
         //   关着                    → 开
@@ -215,6 +221,15 @@ public final class AirdropTile extends TileService {
             // 系统还没把这一格交到手上。没有 tile 对象就没有地方可以写，而这不是错误路径：
             // 面板收起时它本来就可能是 null。留一行，是因为「图标不听话」时要先排除这一种。
             Log.i(TAG, "tile| no tile object");
+            return;
+        }
+        if (HotspotState.active(this)) {
+            Log.i(TAG, "tile| hotspot active -> forced inactive");
+            tile.setState(Tile.STATE_INACTIVE);
+            tile.setSubtitle(null);
+            tile.setLabel(getString(R.string.tile_airdrop));
+            tile.setIcon(Icon.createWithResource(this, R.drawable.tile_airdrop));
+            tile.updateTile();
             return;
         }
         // 绿灯要同时满足三件事：他想要收（{@code receive.manual}）、进程真的在听（服务在跑）、

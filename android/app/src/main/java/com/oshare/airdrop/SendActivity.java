@@ -1,6 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.Addresses;
+import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.net.Su;
 import com.oshare.airdrop.net.DeviceKind;
 import com.oshare.airdrop.ui.DeviceGrid;
@@ -456,6 +457,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private volatile boolean pageGone;
     private volatile boolean started;
+    private boolean sendSessionActive;
+    private boolean hotspotBlocked;
+    private final HotspotState.Watcher hotspotWatcher = active -> runOnUiThread(() -> {
+        if (!pageGone && !isFinishing() && !isDestroyed()) {
+            syncHotspotState();
+        }
+    });
 
     /**
      * 卡片上那个「取消」落回这里。
@@ -493,29 +501,38 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         density = getResources().getDisplayMetrics().density;
         PeerNames.load(this);
 
+        hotspotBlocked = HotspotState.active(this);
+        Intent source = getIntent();
+        if (hotspotBlocked && !shared(source)) {
+            subtitleText = "";
+        }
+
         panel = new SendPanel(this, this);
         panel.build();
         panel.show();
         panel.slideIn();
 
-        // 这一页在人眼前的这段时间里，流体云该有（判据见 {@link SendSession}）。
-        SendSession.opened();
-        // STA 共存的会话因子：发送页开了。射频策略（共享/独占/恢复）由 RadioSession
-        // 按开关与会话状态统一裁决，页面自己不碰射频。
-        RadioSession.setSendActive(this, true);
+        if (!hotspotBlocked) {
+            // 这一页在人眼前的这段时间里，流体云该有（判据见 {@link SendSession}）。
+            SendSession.opened();
+            // STA 共存的会话因子：发送页开了。射频策略（共享/独占/恢复）由 RadioSession
+            // 按开关与会话状态统一裁决，页面自己不碰射频。
+            RadioSession.setSendActive(this, true);
+            sendSessionActive = true;
+        }
         // 告诉卡片由谁画：不 attach 的话 SendHost 没有 Context，begin/progress/finished 全都
         // 悄悄 return——卡片一帧都不会出现，而日志里什么都没有。页面活着它就活着。
         SendHost.attach(this);
         // 卡片上那个「取消」要说回这里。装/卸在页面这一层，而不是每次发送：卡片在两次
         // 发送之间也可能是活的（终态那张还要放一段动画），那时按下去什么都不该发生。
         SendHost.register(cardCancel);
+        HotspotState.addWatcher(hotspotWatcher);
 
-        Intent source = getIntent();
         // 2026-11-29：卡片上不再有【重试】，所以这条入口连同 ACTION_RETRY 一起删掉了。
         // 重来的路在面板上：文件还选着、设备还在列表里，再点一次那一台就是新的开始。
         if (shared(source)) {
             startIntake(source);
-        } else {
+        } else if (!hotspotBlocked) {
             // 空手来的（首页「发送文件」）：先把文件选出来，再谈发给谁。
             requestFiles();
         }
@@ -648,9 +665,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     @Override
     protected void onDestroy() {
+        HotspotState.removeWatcher(hotspotWatcher);
         // STA 共存的会话因子：发送页关了。会话是否还剩监听一个因子，由控制器自己判断。
-        RadioSession.setSendActive(this, false);
-        SendSession.closed();
+        if (sendSessionActive) {
+            RadioSession.setSendActive(this, false);
+            SendSession.closed();
+            sendSessionActive = false;
+        }
         // 2026-11-29：**主动退出面板 = 关闭这次邀请。**
         //
         // 这是用户给的那条终止条件（面板上有它，就不需要超时了）：
@@ -690,11 +711,76 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (preview()) {
             return;
         }
+        syncHotspotState();
+    }
+
+    private void startDiscovery() {
+        if (peers != null || hotspotBlocked || preview()) {
+            return;
+        }
         // 顺序是有意义的：先敲门，再问路。BLE 广播是 iPhone 把 AirDrop 服务拉起来的那声
         // 敲门，mDNS 查询是问路。反过来的话，第一轮查询问的是一台还没开门的设备。
         wake();
         peers = new Peers(this, this);
         peers.start();
+    }
+
+    private void stopDiscovery() {
+        // 这一页要走了，别再为一个已经没人看的格子排重算。
+        if (stage != null) {
+            stage.removeCallbacks(settleDue);
+            stage.removeCallbacks(bleRefresh);
+        }
+        if (peers != null) {
+            peers.stop();
+            peers = null;
+        }
+        // 人离开了这一页，就别再叫对端起床：但若接收服务仍在运行，BLE 广播由接收侧
+        // 共享使用，不得在此误关（否则接收端再也叫不醒 iPhone）。
+        if (!ReceiveService.running()) {
+            Native.bleStop();
+        }
+    }
+
+    /** 同步个人热点状态：热点开启时停止雷达与扫描并居中提示，关闭后若面板仍开则自动恢复。 */
+    private void syncHotspotState() {
+        boolean blocked = HotspotState.active(this) && phase == SendPhase.IDLE;
+        if (blocked) {
+            boolean changed = !hotspotBlocked;
+            hotspotBlocked = true;
+            if (sendSessionActive) {
+                RadioSession.setSendActive(this, false);
+                SendSession.closed();
+                sendSessionActive = false;
+            }
+            stopDiscovery();
+            found = new ArrayList<>();
+            reachable = new ArrayList<>();
+            if (changed || radarView != null) {
+                renderStage();
+            }
+            return;
+        }
+        boolean wasBlocked = hotspotBlocked;
+        hotspotBlocked = false;
+        if (!sendSessionActive) {
+            SendSession.opened();
+            RadioSession.setSendActive(this, true);
+            sendSessionActive = true;
+        }
+        if (started && !preview()) {
+            startDiscovery();
+        }
+        if (wasBlocked) {
+            if (!shared(getIntent()) && files.isEmpty() && !intakePending && !picking) {
+                subtitleText = "正在准备……";
+                if (subtitle != null) {
+                    subtitle.setText(subtitleText);
+                }
+                requestFiles();
+            }
+            renderStage();
+        }
     }
 
     /**
@@ -723,7 +809,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private final Runnable bleRefresh = new Runnable() {
         @Override
         public void run() {
-            if (!started || isFinishing() || isDestroyed()) {
+            if (!started || hotspotBlocked || isFinishing() || isDestroyed()) {
                 return;
             }
             if (phase == SendPhase.IDLE
@@ -747,7 +833,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     @Override
     public void onPortRefused() {
-        if (!started || isFinishing() || isDestroyed() || phase != SendPhase.IDLE) {
+        if (!started || hotspotBlocked || isFinishing() || isDestroyed() || phase != SendPhase.IDLE) {
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
@@ -791,7 +877,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     @Override
     public void onRequestPermissionsResult(int request, String[] granted, int[] state) {
         super.onRequestPermissionsResult(request, granted, state);
-        if (request != ASK_BLE) {
+        if (request != ASK_BLE || hotspotBlocked) {
             return;
         }
         // 拒绝是允许的结局：这条路只是"叫醒"，不是"通信"。页面不会因此变成一张错误页。
@@ -865,20 +951,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     protected void onStop() {
         super.onStop();
         started = false;
-        // 这一页要走了，别再为一个已经没人看的格子排重算。
-        if (stage != null) {
-            stage.removeCallbacks(settleDue);
-            stage.removeCallbacks(bleRefresh);
-        }
-        if (peers != null) {
-            peers.stop();
-            peers = null;
-        }
-        // 人离开了这一页，就别再叫对端起床：但若接收服务仍在运行，BLE 广播由接收侧
-        // 共享使用，不得在此误关（否则接收端再也叫不醒 iPhone）。
-        if (!ReceiveService.running()) {
-            Native.bleStop();
-        }
+        stopDiscovery();
     }
 
     /**
@@ -1058,6 +1131,25 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         radarView = null;
         grid.clearViews();
 
+        if (hotspotBlocked) {
+            LinearLayout middle = new LinearLayout(this);
+            middle.setOrientation(LinearLayout.VERTICAL);
+            middle.setGravity(Gravity.CENTER);
+            middle.setPadding(dp(24), 0, dp(24), 0);
+
+            TextView notice = new TextView(this);
+            notice.setText("个人热点已开启，请先关闭热点以使用隔空投送");
+            notice.setTextSize(16);
+            notice.setTypeface(Typeface.DEFAULT_BOLD);
+            notice.setTextColor(S.text);
+            notice.setGravity(Gravity.CENTER);
+            middle.addView(notice);
+
+            stage.addView(middle, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+            return;
+        }
+
         if (found.isEmpty()) {
             // 空态自己居中：外面这一层已经改成顶部对齐，留给设备列表从左上角排。
             LinearLayout middle = new LinearLayout(this);
@@ -1133,7 +1225,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     @Override
     public void onPeers(List<Peers.Peer> peers, String problem) {
-        if (!started || pageGone || isFinishing()) {
+        if (!started || pageGone || isFinishing() || hotspotBlocked) {
             return;
         }
         reachable = peers;

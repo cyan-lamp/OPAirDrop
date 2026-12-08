@@ -6,6 +6,7 @@ import com.oshare.airdrop.MainActivity;
 import com.oshare.airdrop.Native;
 import com.oshare.airdrop.receive.Notices;
 import com.oshare.airdrop.ReceiveService;
+import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.net.RootInfo;
 import com.oshare.airdrop.SendActivity;
 
@@ -114,6 +115,13 @@ public final class HomePage {
         receiveSub = receiveSubOut[0];
         chrome.addRow(card, receiveRow, chrome.rowHeight());
         chrome.setRowAction(receiveRow, true, Scheme.CORNERS_BOTTOM, () -> {
+            if (HotspotState.active(host)) {
+                chrome.setPill(listenPill, "已停止", S.gray);
+                if (receiveSub != null) {
+                    receiveSub.setText("请先关闭热点以使用隔空投送");
+                }
+                return;
+            }
             // 和控制中心那块【AirDrop】磁贴走同一条路：都读写 ReceiveService 的 manual 凭据。
             // 之前这里直接 listener.start/stop，只动了底层监听、没写凭据，结果磁贴那边（或下次
             // follow 对齐）一看凭据没变就把接收端改回去——两个开关各说各话。现在拨这一行，就是
@@ -162,6 +170,10 @@ public final class HomePage {
 
     /** 接收文件那行的状态胶囊，每次画卡现取——状态在运行中会变。 */
     private TextView buildListenPill() {
+        if (HotspotState.active(host)) {
+            listenPill = chrome.statusPill("已停止", S.gray);
+            return listenPill;
+        }
         boolean running = ReceiveService.listening(host);
         boolean failed = listener.problem();
         // 在跑、却缺一条权限：这是唯一一个「看起来一切正常、实际全聋」的状态。胶囊这时
@@ -397,6 +409,9 @@ public final class HomePage {
         }
         if (abi != EXPECTED_ABI) {
             return "库的 ABI 是 " + abi + "，本版需要 " + EXPECTED_ABI;
+        }
+        if (HotspotState.active(host)) {
+            return "请先关闭热点以使用隔空投送";
         }
         if (!listener.last().isEmpty()) {
             return listener.last();

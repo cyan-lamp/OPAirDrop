@@ -12,6 +12,7 @@
 - **发送面板 5 类设备矢量图标重绘**：按统一立体高光与双色主题重绘 `ic_peer_{iphone,ipad,macbook,imac,other}`（`c5ea91d`），并修正 `SendActivity.preview(5)` 覆盖全部 5 种图标形态。
 
 ### 无线与共存
+- **个人热点（SoftAP）并发互斥检测与应用层静默让位**：高通 WCN7850 硬件与驱动不支持个人热点（SAP）与 `wonder0`（PASSTHRU）并发（且无双 5 GHz SBS）。新增 `HotspotState`（`WifiManager.getWifiApState` 直读 + `WIFI_AP_STATE_CHANGED` / `TETHER_STATE_CHANGED` 广播 + 网卡回退），严格仅识别 `WIFI_AP_STATE_ENABLED (13)` 并对活跃收发零打扰；当系统个人热点已开启时，`AwdlPower` 禁止唤醒 `wonder0`，发送面板隐藏雷达并居中粗体提示「个人热点已开启，请先关闭热点以使用隔空投送」（不做任何跳转或操作，关闭热点后自动恢复），首页「接收文件」保持关闭并显示副标题「请先关闭热点以使用隔空投送」，控制中心磁贴隐式保持关闭且不显示副标题，同时不显示接收常驻通知。
 - **修复 5 GHz 同频↔异频漫游（如 `5745 ↔ 5220 MHz`）及异频重连后辅助监听接口 `opairsharerx0` 失明**：`wlan_hdd_opairshare_aux_rx.h` 的 `opairshare_aux_schedule_dbs_resync()` 由仅追踪 2.4G/5G 二态升级为追踪真实 `sta_freq`（`opairshare_aux_last_sta_freq`），任意 STA 信道变更（涵盖 2.4G DBS 进出、5G 同频 SCC ↔ 5G 异频 MCC 漫游及非 5745 信道重连）均在 300 ms 防抖后自动重调谐 `mon_vdev` 回 `5745 MHz` 并同步 LMAC，避免异频漫游后 `opairshare_aux_seen` 停滞与 `dms_peers` 为空。
 - **修复退出 2.4 GHz DBS 时辅助监听接口失明导致丢失对端时隙表（`peer_map=none`）**：`wlan_policy_mgr_core.c` 在 `policy_mgr_update_hw_mode_conn_info()` 触发 `opairshare_coexist_sync_lmac()` 时，同步调用 `opairshare_aux_schedule_dbs_resync(hw_mode.dbs_cap ? 2437 : 0)`。无论是切入 2.4 GHz DBS（`lmac 0 -> 1`）还是退出 DBS 切回单 MAC（关闭 Wi-Fi 或切换至 5 GHz SCC/MCC，`lmac 1 -> 0`），均自动将 `opairsharerx0`（`mon_vdev=1`）重新调谐至 5745 MHz 并重绑 LMAC，消除退出 DBS 后收不到 iPhone PSF/MIF 时隙广播与 slot 8 盲发撞包的问题。
 

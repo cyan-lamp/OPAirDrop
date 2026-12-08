@@ -2,6 +2,7 @@ package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.AwdlPower;
 import com.oshare.airdrop.net.DriverSetup;
+import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.hook.HansGuard;
 import com.oshare.airdrop.hook.KeepAlive;
 import com.oshare.airdrop.receive.Listener;
@@ -127,6 +128,13 @@ public final class ReceiveService extends Service {
      * 的开关——给 {@code 0}，开了就一直收、关了就停，不再有会自己到期的中间态。
      */
     public static void enable(Context context, long minutes) {
+        if (HotspotState.active(context)) {
+            Log.i(TAG, "个人热点已开启，保持关闭隔空投送接收");
+            setManual(context, false);
+            stop(context);
+            AirdropTile.refresh(context);
+            return;
+        }
         long until = minutes <= 0 ? 0 : System.currentTimeMillis() + minutes * 60_000L;
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .edit().putBoolean(MANUAL, true).putLong(UNTIL, until).apply();
@@ -205,6 +213,9 @@ public final class ReceiveService extends Service {
      * 写。开关开着就收，关掉就停，没有第三种状态。
      */
     public static boolean listening(Context context) {
+        if (HotspotState.active(context)) {
+            return false;
+        }
         if (!manual(context)) {
             return false;
         }
@@ -305,6 +316,9 @@ public final class ReceiveService extends Service {
      * <p>失败只记一行：没有这一次，磁贴仍然是磁贴，只是又回到那条「必须打开 App」的路上。
      */
     public static void poke(Context context) {
+        if (HotspotState.active(context)) {
+            return;
+        }
         Context app = context.getApplicationContext();
         Intent intent = new Intent(app, ReceiveService.class);
         ServiceConnection fresh = new ServiceConnection() {

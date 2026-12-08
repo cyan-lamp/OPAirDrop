@@ -257,10 +257,16 @@ public final class AwdlPower {
     }
 
     private static boolean needAwake(Context app) {
+        boolean busy = SendSession.busy() || Listener.busy();
+        if (busy) {
+            return true;
+        }
+        if (HotspotState.active(app)) {
+            return false;
+        }
         boolean receiveOn = ReceiveService.listening(app);
         boolean sendOpen = SendSession.active();
-        boolean busy = SendSession.busy() || Listener.busy();
-        return (screenOn && receiveOn) || sendOpen || busy;
+        return (screenOn && receiveOn) || sendOpen;
     }
 
     /** 本次开机已装过自建驱动才值得 sleep/wake；未装驱动时绝不无端跑 su。 */

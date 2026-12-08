@@ -15,6 +15,7 @@ import com.oshare.airdrop.ui.SettingsFile;
 import com.oshare.airdrop.ui.SettingsPage;
 import com.oshare.airdrop.ui.SnapPager;
 import com.oshare.airdrop.ui.SplashOverlay;
+import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.net.StackKeeper;
 import com.oshare.airdrop.ui.Ui;
 
@@ -160,6 +161,7 @@ public final class MainActivity extends Activity {
      */
     private SettingsPage settings;
     private Lsp.Listener lspListener;
+    private HotspotState.Watcher hotspotWatcher;
 
     private boolean lightMode;
 
@@ -214,6 +216,12 @@ public final class MainActivity extends Activity {
             }
         });
         Lsp.addListener(lspListener);
+        hotspotWatcher = active -> runOnUiThread(() -> {
+            if (!isDestroyed() && currentTab == 0) {
+                refreshHome();
+            }
+        });
+        HotspotState.addWatcher(hotspotWatcher);
         setContentView(buildUi());
         // 冷启动的绘制动画（两环由下往上）：只有真冷启动（无保存状态）才放——
         // 热启动/旋转重建不重播。遮罩自绘自拆（见 SplashOverlay），系统 splash
@@ -503,6 +511,10 @@ public final class MainActivity extends Activity {
         if (lspListener != null) {
             Lsp.removeListener(lspListener);
             lspListener = null;
+        }
+        if (hotspotWatcher != null) {
+            HotspotState.removeWatcher(hotspotWatcher);
+            hotspotWatcher = null;
         }
         super.onDestroy();
     }
