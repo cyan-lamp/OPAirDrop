@@ -34,7 +34,7 @@ module_param(passthru_awdl_raw_rx, bool, 0444);
 MODULE_PARM_DESC(passthru_awdl_raw_rx,
 	"Opt-in per-PAS-vdev firmware RAW RX before diagnostic target creation");
 static bool passthru_awdl_target_enable;
-module_param(passthru_awdl_target_auth, uint, 0444);
+module_param(passthru_awdl_target_auth, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_target_auth, "Target authorization diagnostic 0..2; not association emulation");
 /* Learn the target MAC from the first unicast TCP frame instead of a load-time MAC. */
 static bool passthru_awdl_target_auto;
@@ -486,21 +486,21 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 			id, htt_cmn_pkt_type_raw, status);
 		if (QDF_IS_STATUS_ERROR(status))
 			return -EIO;
-		{
-			uint32_t tx_encap = READ_ONCE(passthru_tx_encap);
-			cdp_config_param_type cdp_val = {0};
-			QDF_STATUS dp_st;
+	}
+	if (passthru_awdl_raw_rx || READ_ONCE(passthru_tx_encap)) {
+		uint32_t tx_encap = READ_ONCE(passthru_tx_encap);
+		cdp_config_param_type cdp_val = {0};
+		QDF_STATUS dp_st;
 
-			if (tx_encap > htt_cmn_pkt_type_ethernet)
-				tx_encap = htt_cmn_pkt_type_raw;
-			status = wma_vdev_set_param(wma->wmi_handle, id,
-				wmi_vdev_param_tx_encap_type, tx_encap);
-			cdp_val.cdp_vdev_param_tx_encap = tx_encap;
-			dp_st = cdp_txrx_set_vdev_param(soc, id,
-				CDP_TX_ENCAP_TYPE, cdp_val);
-			pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u dp_status=%u\n",
-				id, tx_encap, status, dp_st);
-		}
+		if (tx_encap > htt_cmn_pkt_type_ethernet)
+			tx_encap = htt_cmn_pkt_type_raw;
+		status = wma_vdev_set_param(wma->wmi_handle, id,
+			wmi_vdev_param_tx_encap_type, tx_encap);
+		cdp_val.cdp_vdev_param_tx_encap = tx_encap;
+		dp_st = cdp_txrx_set_vdev_param(soc, id,
+			CDP_TX_ENCAP_TYPE, cdp_val);
+		pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u dp_status=%u\n",
+			id, tx_encap, status, dp_st);
 	}
 	status = wma_create_peer(wma, t->mac, NULL,
 				 (READ_ONCE(passthru_awdl_target_peer_type) < 0 ?
@@ -525,24 +525,28 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 		return -ETIMEDOUT;
 	}
 	/* Same host state transition as wma_add_sta_ndi_mode. */
-	status = cdp_peer_state_update(soc, t->mac,
-		passthru_awdl_target_auth ? OL_TXRX_PEER_STATE_AUTH : OL_TXRX_PEER_STATE_CONN);
-	pr_info("OPAIRSHARETARGETAUTH: vdev=%u mode=%u host_status=%u\n",
-		id, passthru_awdl_target_auth, status);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		WRITE_ONCE(t->auth_error, -EIO);
-		return -EIO;
-	}
-	if (passthru_awdl_target_auth == 2) {
+	{
+		unsigned int auth_mode = READ_ONCE(passthru_awdl_target_auth);
+
+		status = cdp_peer_state_update(soc, t->mac,
+			auth_mode ? OL_TXRX_PEER_STATE_AUTH : OL_TXRX_PEER_STATE_CONN);
+		pr_info("OPAIRSHARETARGETAUTH: vdev=%u mode=%u host_status=%u\n",
+			id, auth_mode, status);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			WRITE_ONCE(t->auth_error, -EIO);
+			return -EIO;
+		}
+		if (auth_mode == 2) {
 		/* Exact native hdd_change_peer_state -> SME -> WMA operation.
 		 * This return is submission status, not a firmware ACK event.
 		 */
 		status = wma_set_peer_param(wma, t->mac,
 			WMI_HOST_PEER_AUTHORIZE, 1, id);
 		pr_info("OPAIRSHARETARGETAUTH: vdev=%u fw_submit_status=%u\n", id, status);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			WRITE_ONCE(t->auth_error, -EIO);
-			return -EIO;
+			if (QDF_IS_STATUS_ERROR(status)) {
+				WRITE_ONCE(t->auth_error, -EIO);
+				return -EIO;
+			}
 		}
 	}
 	if (READ_ONCE(passthru_awdl_target_assoc)) {

@@ -1258,7 +1258,9 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		 */
 		nfol = 0;
 		if (READ_ONCE(passthru_awdl_amsdu) == 2 && item->agg.eligible &&
-			!item->trace_id && !READ_ONCE(passthru_awdl_retry))
+			!item->trace_id && !READ_ONCE(passthru_awdl_retry) &&
+			!(READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
+			  READ_ONCE(passthru_awdl_dp_tx)))
 			nfol = opairshare_agg_gather(item, fol);
 		len = item->skb->len - item->radiotap_len;
 		if (nfol) {
@@ -1310,7 +1312,9 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		 * and dropped every frame it produced.
 		 */
 		if (data[0] == 0x88 && data[1] == 0 &&
-		    !nfol && READ_ONCE(passthru_awdl_amsdu) == 1 && len > 26) {
+		    !nfol && READ_ONCE(passthru_awdl_amsdu) == 1 && len > 26 &&
+		    !(READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
+		      READ_ONCE(passthru_awdl_dp_tx))) {
 			uint16_t plen = len - 26;
 
 			if (plen <= OPAIRSHARE_AMSDU_MAX_MSDU &&

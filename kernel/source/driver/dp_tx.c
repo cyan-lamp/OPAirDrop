@@ -8560,6 +8560,7 @@ static atomic64_t opairshare_dp_tx_enq = ATOMIC64_INIT(0);
 static atomic64_t opairshare_dp_tx_enq_fail = ATOMIC64_INIT(0);
 static atomic64_t opairshare_dp_tx_remote_ast = ATOMIC64_INIT(0);
 static atomic64_t opairshare_dp_tx_self_ast = ATOMIC64_INIT(0);
+static atomic64_t opairshare_dp_tx_nwifi_strip = ATOMIC64_INIT(0);
 static atomic64_t opairshare_dp_tx_comp_all = ATOMIC64_INIT(0);
 static atomic64_t opairshare_dp_tx_comp_ack = ATOMIC64_INIT(0);
 static atomic64_t opairshare_dp_tx_comp_drop = ATOMIC64_INIT(0);
@@ -8634,7 +8635,7 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 	spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "enq=%lld enq_fail=%lld remote_ast=%lld self_ast=%lld "
+			 "enq=%lld enq_fail=%lld remote_ast=%lld self_ast=%lld nwifi=%lld "
 			 "comp=%lld acked=%lld drop=%lld "
 			 "ppdus=%llu aggr_ppdus=%llu aggr_mpdus=%llu max_mpdu=%u "
 			 "last_status=%u peer=%u tid=%u pkt_type=%u bw=%u mcs=%u sgi=%u tx_cnt=%u | "
@@ -8644,6 +8645,7 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 			 (long long)atomic64_read(&opairshare_dp_tx_enq_fail),
 			 (long long)atomic64_read(&opairshare_dp_tx_remote_ast),
 			 (long long)atomic64_read(&opairshare_dp_tx_self_ast),
+			 (long long)atomic64_read(&opairshare_dp_tx_nwifi_strip),
 			 (long long)atomic64_read(&opairshare_dp_tx_comp_all),
 			 (long long)atomic64_read(&opairshare_dp_tx_comp_ack),
 			 (long long)atomic64_read(&opairshare_dp_tx_comp_drop),
@@ -8773,9 +8775,15 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		 */
 		if (vdev->tx_encap_type == htt_cmn_pkt_type_native_wifi &&
 		    qdf_nbuf_len(nbuf) >= 26 && (hdr[0] & 0xfc) == 0x88) {
-			memmove(hdr + 2, hdr, 24);
-			qdf_nbuf_pull_head(nbuf, 2);
-			qdf_nbuf_data(nbuf)[0] &= ~0x80;
+			if (hdr[24] & 0x80)
+				pr_warn_ratelimited("OPAIRSHARENWIFI: unexpected A-MSDU bit in NATIVE_WIFI frame\n");
+			if (!skb_ensure_writable(nbuf, 26)) {
+				hdr = qdf_nbuf_data(nbuf);
+				memmove(hdr + 2, hdr, 24);
+				qdf_nbuf_pull_head(nbuf, 2);
+				qdf_nbuf_data(nbuf)[0] &= ~0x80;
+				atomic64_inc(&opairshare_dp_tx_nwifi_strip);
+			}
 		}
 	}
 

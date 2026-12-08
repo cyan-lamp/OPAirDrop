@@ -2022,6 +2022,10 @@ void dp_tx_update_bank_profile(struct dp_soc_be *be_soc,
 	dp_tx_put_bank_profile(be_soc, be_vdev);
 	be_vdev->bank_id = dp_tx_get_bank_profile(be_soc, be_vdev);
 	be_vdev->vdev.bank_id = be_vdev->bank_id;
+	if (be_vdev->vdev.opmode == wlan_op_mode_passthru)
+		pr_info("OPAIRSHARETCLBANK: vdev=%u bank_id=%d encap=%u\n",
+			be_vdev->vdev.vdev_id, be_vdev->bank_id,
+			be_vdev->vdev.tx_encap_type);
 }
 
 QDF_STATUS dp_tx_desc_pool_init_be(struct dp_soc *soc,
