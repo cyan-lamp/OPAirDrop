@@ -638,7 +638,9 @@ load_stack() {
         passthru_awdl_ba_window=256 passthru_awdl_addba=1 passthru_awdl_ack_policy=0
         passthru_awdl_ba_amsdu=$BA_AMSDU
         passthru_awdl_ackfilter=1 passthru_awdl_tid=5 passthru_awdl_host_seq=1
-        passthru_awdl_dp_tx=${AWDL_DP_TX:-2}
+        passthru_awdl_dp_tx=${AWDL_DP_TX:-1}
+        passthru_tx_encap=${PASSTHRU_TX_ENCAP:-1}
+        passthru_awdl_fw_addba=${PASSTHRU_AWDL_FW_ADDBA:-1}
         passthru_awdl_rx_order_ms=0"
     # Both `passthru_ht` and `passthru_chan_11ac` are module parameters, so the
     # wide profile has to be decided before insmod, not at retune time.
@@ -662,7 +664,7 @@ load_stack() {
     # shellcheck disable=SC2086  # word splitting is the point: one insmod argument per word
     insmod "$BASE/qca_cld3_peach_v2.ko" \
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
-        passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-1} \
+        passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-2} \
         passthru_mon_rings=0 passthru_dry_run=0 passthru_mon_chan_sync=1 passthru_ndi_peer=1 \
         passthru_ndi_no_up=${PASSTHRU_NDI_NO_UP:-0} passthru_ap_no_ps=0 passthru_mgmt_bridge=1 passthru_aux_monitor=${AUX_MON:-1} \
         passthru_aux_wide=${AUX_WIDE:-1} passthru_tx_audit=1 \
@@ -671,7 +673,7 @@ load_stack() {
         passthru_awdl_target_assoc=1 \
         passthru_native_data_rx=1 passthru_awdl_raw_rx=1 passthru_awdl_rx_dedup=1 \
         passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 \
-        passthru_sta_coexist=${STA_COEXIST:-3} passthru_sta_regular_rx=1 passthru_sta_action_rx=1 \
+        passthru_sta_coexist=${STA_COEXIST:-3} passthru_sta_regular_rx=1 passthru_sta_action_rx=${PASSTHRU_STA_ACTION_RX:-0} \
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
