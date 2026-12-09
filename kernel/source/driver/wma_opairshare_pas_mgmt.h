@@ -1896,6 +1896,7 @@ void opairshare_pas_mgmt_abandon(uint8_t id)
 	opairshare_flow_force_forget_locked();
 	held = !!opairshare_flow_dev;
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+	opairshare_target_abandon(cds_get_context(QDF_MODULE_ID_WMA), id);
 	mutex_unlock(&opairshare_bridge_lifecycle);
 	pr_info("OPAIRSHAREABANDON: vdev=%u pending=%lld still_held=%u puts=%llu\n",
 		id, (long long)atomic64_read(&opairshare_bridge_pending), held,

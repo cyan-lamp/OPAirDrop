@@ -657,39 +657,73 @@ static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id, struct opairsha
 
 static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_param *kp)
 {
-	unsigned int slot = 0, tid = 0;
+	unsigned int slot = 0, tid = 0, start_slot = 0, end_slot = 0, s;
 	unsigned long flags;
-	u8 id, mac[ETH_ALEN];
-	bool ok = false;
+	u8 id = 0;
+	u8 macs[OPAIRSHARE_TARGET_SLOTS][ETH_ALEN];
+	u8 slots[OPAIRSHARE_TARGET_SLOTS];
+	unsigned int count = 0, i;
 	tp_wma_handle wma;
-	struct addba_send_params addba = {0};
-	QDF_STATUS st;
+	QDF_STATUS st = QDF_STATUS_SUCCESS;
 
 	(void)kp;
-	if (sscanf(val, "%u:%u", &slot, &tid) < 1 ||
-	    slot >= OPAIRSHARE_TARGET_SLOTS || tid > 7)
-		return -EINVAL;
+	if (!strncmp(val, "all", 3)) {
+		tid = 5;
+		if (val[3] == ':' && kstrtouint(val + 4, 0, &tid))
+			return -EINVAL;
+		if (tid > 7)
+			return -EINVAL;
+		start_slot = 0;
+		end_slot = OPAIRSHARE_TARGET_SLOTS;
+	} else {
+		if (sscanf(val, "%u:%u", &slot, &tid) < 1 ||
+		    slot >= OPAIRSHARE_TARGET_SLOTS || tid > 7)
+			return -EINVAL;
+		start_slot = slot;
+		end_slot = slot + 1;
+	}
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!wma || !wma->wmi_handle)
 		return -ENODEV;
 	spin_lock_irqsave(&opairshare_target_lock, flags);
 	id = opairshare_target_id;
 	if (opairshare_target_armed && !opairshare_target_fault &&
-	    id < wma->max_bssid && opairshare_targets[slot].used &&
-	    opairshare_targets[slot].created && opairshare_targets[slot].mapped &&
-	    !opairshare_targets[slot].deleting) {
-		ether_addr_copy(mac, opairshare_targets[slot].mac);
-		ok = true;
+	    id < wma->max_bssid) {
+		for (s = start_slot; s < end_slot; s++) {
+			if (opairshare_targets[s].used &&
+			    opairshare_targets[s].created &&
+			    opairshare_targets[s].mapped &&
+			    !opairshare_targets[s].deleting) {
+				ether_addr_copy(macs[count], opairshare_targets[s].mac);
+				slots[count] = s;
+				count++;
+			}
+		}
 	}
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
-	if (!ok)
+	if (!count)
 		return -ENOENT;
-	addba.vdev_id = id;
-	addba.tidno = tid;
-	addba.buffersize = 64;
-	st = wmi_unified_addba_send_cmd_send(wma->wmi_handle, mac, &addba);
-	pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=%u buf=64 status=%u\n",
-		id, slot, mac, tid, st);
+	for (i = 0; i < count; i++) {
+		struct delba_send_params delba = {
+			.vdev_id = id,
+			.tidno = tid,
+			.initiator = 1,
+			.reasoncode = 37,
+		};
+		struct addba_send_params addba = {
+			.vdev_id = id,
+			.tidno = tid,
+			.buffersize = 64,
+		};
+		QDF_STATUS del_st = wmi_unified_delba_send_cmd_send(
+			wma->wmi_handle, macs[i], &delba);
+		pr_info("OPAIRSHAREFWDELBA: vdev=%u slot=%u mac=%pM tid=%u status=%u\n",
+			id, slots[i], macs[i], tid, del_st);
+		msleep(10);
+		st = wmi_unified_addba_send_cmd_send(wma->wmi_handle, macs[i], &addba);
+		pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=%u buf=64 status=%u\n",
+			id, slots[i], macs[i], tid, st);
+	}
 	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
 }
 
@@ -698,7 +732,7 @@ static const struct kernel_param_ops opairshare_fw_addba_trigger_ops = {
 };
 module_param_cb(passthru_awdl_fw_addba_trigger, &opairshare_fw_addba_trigger_ops, NULL, 0200);
 MODULE_PARM_DESC(passthru_awdl_fw_addba_trigger,
-	"Diagnostic: write peer slot (0..7) to send WMI_ADDBA_SEND_CMDID(tid=0, buf=64)");
+	"Write <slot>[:<tid>] or all[:<tid>] to renegotiate TX BA (DELBA + ADDBA buf=64)");
 
 static int opairshare_tid_addba_install_set(const char *val, const struct kernel_param *kp)
 {
@@ -886,4 +920,31 @@ static int opairshare_target_stop(tp_wma_handle wma, u8 id)
     memset(opairshare_targets, 0, sizeof(opairshare_targets));
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     return 0;
+}
+
+static void opairshare_target_abandon(tp_wma_handle wma, u8 id)
+{
+	u8 macs[OPAIRSHARE_TARGET_SLOTS][ETH_ALEN];
+	unsigned int count = 0, i;
+	unsigned long flags;
+
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
+		if (opairshare_targets[i].used && opairshare_targets[i].created) {
+			ether_addr_copy(macs[count], opairshare_targets[i].mac);
+			count++;
+		}
+	}
+	opairshare_target_armed = false;
+	opairshare_target_id = WLAN_INVALID_VDEV_ID;
+	memset(opairshare_targets, 0, sizeof(opairshare_targets));
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+
+	if (!wma || id >= wma->max_bssid)
+		return;
+	for (i = 0; i < count; i++) {
+		QDF_STATUS st = wma_remove_peer(wma, macs[i], id, true);
+		pr_info("OPAIRSHARETARGET: abandon vdev=%u mac=%pM status=%u\n",
+			id, macs[i], st);
+	}
 }

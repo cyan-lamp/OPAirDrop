@@ -2404,7 +2404,10 @@ cmd_ratewatch() {
             "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1 || \
                 { sleep 1; "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1; }
             rc=$?
-            if [ "$rc" = 0 ]; then cur=wide; quiet=0; fi
+            if [ "$rc" = 0 ]; then
+                cur=wide; quiet=0
+                printf 'all:5' > /sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger 2>/dev/null || true
+            fi
             printf '%s SWITCH_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
         elif [ "$cur" = wide ]; then
             if [ "$moved" -lt "$RATE_BUSY_BYTES" ]; then quiet=$((quiet + 1)); else quiet=0; fi

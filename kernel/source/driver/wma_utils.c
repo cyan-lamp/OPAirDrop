@@ -5028,10 +5028,13 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 		wma_err("Failed to send vdev down cmd: vdev %d", vdev_id);
 
 	if (opairshare_sta_bss_vdev_id == (int)vdev_id) {
+		bool no_fw_del = cds_is_driver_recovering() ||
+				 cds_is_driver_unloading();
 		QDF_STATUS rm_st = wma_remove_peer(
-			wma, (uint8_t *)opairshare_awdl_bssid, vdev_id, false);
-		pr_info("OPAIRSHARESTABSS: remove vdev=%u status=%u\n",
-			vdev_id, rm_st);
+			wma, (uint8_t *)opairshare_awdl_bssid, vdev_id,
+			no_fw_del);
+		pr_info("OPAIRSHARESTABSS: remove vdev=%u no_fw=%u status=%u\n",
+			vdev_id, no_fw_del, rm_st);
 		opairshare_sta_bss_vdev_id = -1;
 	}
 
