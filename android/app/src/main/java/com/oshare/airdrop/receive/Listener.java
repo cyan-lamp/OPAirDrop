@@ -1725,6 +1725,10 @@ public final class Listener {
     }
 
     private void setState(String text, boolean failed) {
+        Line prev = state;
+        if (prev != null && prev.problem == failed && java.util.Objects.equals(prev.text, text)) {
+            return;
+        }
         state = new Line(text, failed);
         tell();
     }

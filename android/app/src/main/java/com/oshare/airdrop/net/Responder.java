@@ -643,6 +643,7 @@ public final class Responder {
         }
 
         boolean keep;
+        boolean recovered = false;
         synchronized (lock) {
             // Hand over from "someone is opening" to "a socket exists" inside one hold of the
             // lock: two separate writes would leave a moment where both are null, and a start()
@@ -651,6 +652,10 @@ public final class Responder {
             keep = running;
             if (keep) {
                 socket = opened;
+                if (!trouble.isEmpty()) {
+                    trouble = "";
+                    recovered = true;
+                }
             }
         }
         if (!keep) {
@@ -660,6 +665,9 @@ public final class Responder {
             closeQuietly(opened);
             releaseLock();
             return;
+        }
+        if (recovered) {
+            notifyChange();
         }
 
         Thread recv = daemon(this::receiveLoop, "opairdrop-mdns-recv");
@@ -1182,9 +1190,17 @@ public final class Responder {
     }
 
     private void fail(Throwable why) {
-        trouble = why.getMessage() == null || why.getMessage().isEmpty()
+        String next = why.getMessage() == null || why.getMessage().isEmpty()
                 ? why.toString()
                 : why.getMessage();
+        if (next.equals(trouble)) {
+            return;
+        }
+        trouble = next;
+        notifyChange();
+    }
+
+    private void notifyChange() {
         if (onChange != null) {
             try {
                 onChange.run();
@@ -1224,8 +1240,9 @@ public final class Responder {
                         }
                         // Launch opener directly under lock so a concurrent stop() cannot be
                         // undone by start() setting running = true outside the lock.
+                        // Keep previous `trouble` until bind() actually succeeds so repeated
+                        // 2s retries with the same error do not trigger redundant UI rebuilds.
                         announcedAt = 0L;
-                        trouble = "";
                         opener = daemon(this::open, "opairdrop-mdns-open");
                     }
                 }
