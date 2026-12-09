@@ -653,6 +653,10 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// when multiple Apple devices are awake nearby.
     data_peer: Option<Mac>,
     data_peer_us: u64,
+    /// Last time `data_peer` exchanged a bulk payload (`>= BULK_DATA_PEER_MIN_BYTES`), so
+    /// small mDNS/probe packets from another awake peer (e.g. PC `nekodrop`) cannot hijack
+    /// the AWDL anchor mid-transfer and thrash `peer_map` / clock synchronization.
+    data_peer_bulk_us: u64,
     /// Replicate outbound group-addressed IPv6 packets (`ff02::fb` mDNS, `ff02::1:ff..` NDP)
     /// into Layer-2 unicast 802.11 QoS Data frames (`Addr1 = peer_mac`) for each recently
     /// heard AWDL peer while keeping the inner IPv6 multicast header intact.
@@ -700,6 +704,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             tx_ba_last_bulk_us: 0,
             data_peer: None,
             data_peer_us: 0,
+            data_peer_bulk_us: 0,
             dms: false,
             dms_peers: Vec::with_capacity(DMS_PEER_CAP),
             dms_primed: Vec::with_capacity(DMS_PEER_CAP),
@@ -1328,8 +1333,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 None => break,
             };
             if !dst.is_group() {
-                self.data_peer = Some(dst);
-                self.data_peer_us = at;
+                self.note_data_peer(dst, pkt_len, at);
                 if self.tx_addba_enabled {
                     self.maybe_send_tx_addba(dst, pkt_len, at);
                 }
@@ -1631,8 +1635,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     return Ok(Step::Discarded);
                 }
                 if dst == self.node.addr {
-                    self.data_peer = Some(src);
-                    self.data_peer_us = now_us;
+                    self.note_data_peer(src, packet.len(), now_us);
                 }
                 match self.tunnel.send(packet) {
                     Ok(()) => {
@@ -1652,6 +1655,41 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// Convenience wrapper over [`Link::down_step`] returning `true` when a packet was forwarded.
     pub fn down(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
         Ok(matches!(self.down_step(buf, now_us)?, Step::Forwarded))
+    }
+
+    /// Update the active unicast `data_peer` without letting small background control/mDNS/probe
+    /// frames from a second awake peer (such as PC `nekodrop`) hijack the AWDL anchor mid-transfer
+    /// and thrash `peer_map` / clock sync.
+    fn note_data_peer(&mut self, peer: Mac, pkt_len: usize, now_us: u64) {
+        const BULK_DATA_PEER_MIN_BYTES: usize = 512;
+        const DATA_PEER_HOLD_US: u64 = 2_000_000;
+        let is_bulk = pkt_len >= BULK_DATA_PEER_MIN_BYTES;
+
+        if self.data_peer == Some(peer) {
+            self.data_peer_us = now_us;
+            if is_bulk {
+                self.data_peer_bulk_us = now_us;
+            }
+            return;
+        }
+        if is_bulk {
+            self.data_peer = Some(peer);
+            self.data_peer_us = now_us;
+            self.data_peer_bulk_us = now_us;
+            return;
+        }
+        // Small control/mDNS/probe packet from a different peer: do not steal the anchor while
+        // the current data_peer was recently active (especially during bulk transfer).
+        let current_bulk_active = self.data_peer.is_some()
+            && self.data_peer_bulk_us != 0
+            && now_us.saturating_sub(self.data_peer_bulk_us) <= DATA_PEER_HOLD_US;
+        let current_recent = self.data_peer.is_some()
+            && now_us.saturating_sub(self.data_peer_us) <= DATA_PEER_HOLD_US;
+        if !current_bulk_active && !current_recent {
+            self.data_peer = Some(peer);
+            self.data_peer_us = now_us;
+            self.data_peer_bulk_us = 0;
+        }
     }
 
     /// Read what a peer's presence frame says and act on the two separate halves of it.
