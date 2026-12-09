@@ -38,13 +38,18 @@
 use crate::livephoto;
 use std::ffi::c_void;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::io::BorrowedFd;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use opairdrop_airdrop::client::Error as ClientError;
-use opairdrop_airdrop::{Client, Dial, Item, Sender, TransferId, PATH_ASK};
-use opairdrop_cpio::{dvzip, Builder, Format, MODE_DIRECTORY, MODE_REGULAR};
+use opairdrop_airdrop::{
+    Client, Dial, Item, Sender, TransferId, PATH_ASK, UPLOAD_CONTENT_TYPE, UPLOAD_ZIP_CONTENT_TYPE,
+};
+use opairdrop_cpio::zip::Zip64Builder;
+use opairdrop_cpio::{dvzip, Builder, Format, MODE_DIRECTORY, MODE_REGULAR, ODC_MAX_SIZE};
 
 use crate::api::{
     status, CallbackReader, CallbackWriter, DialCallback, ReadCallback, WriteCallback,
@@ -648,9 +653,27 @@ fn transfer(
         gauge.say(phase::SENDING);
     }
 
-    client
-        .upload(id, total, |out| archive(out, &plan.members, meter))
-        .map_err(describe_error)?;
+    let use_zip64 = plan
+        .members
+        .iter()
+        .any(|(item, _)| !item.directory && item.size.unwrap_or(0) > ODC_MAX_SIZE);
+    if use_zip64 {
+        crate::debug_log(
+            "OPAirDrop",
+            &format!("member > 8 GiB ODC limit; switching /Upload to {UPLOAD_ZIP_CONTENT_TYPE} (ZIP64)"),
+        );
+        client
+            .upload_with_content_type(id, total, UPLOAD_ZIP_CONTENT_TYPE, |out| {
+                archive_zip64(out, &plan.members, meter)
+            })
+            .map_err(describe_error)?;
+    } else {
+        client
+            .upload_with_content_type(id, total, UPLOAD_CONTENT_TYPE, |out| {
+                archive(out, &plan.members, meter)
+            })
+            .map_err(describe_error)?;
+    }
 
     if let Some(gauge) = meter {
         // The last report: a ring that stops at 97% because the final block was small is a
@@ -673,7 +696,21 @@ fn transfer(
 /// 「路径或字节」就能直接送进去，省掉一次临时文件和它的清理。
 enum Source {
     File(PathBuf),
+    OpenFile(std::cell::RefCell<Option<File>>, String),
     Bytes(Vec<u8>),
+}
+
+/// Parses an Android SAF zero-copy fd spec of the form `fd:<fd_num>:<display_name>`.
+/// Regular POSIX absolute paths always start with `/`, so `fd:` is unambiguous.
+fn parse_fd_spec(path: &Path) -> Option<(i32, &str)> {
+    let text = path.to_str()?;
+    let rest = text.strip_prefix("fd:")?;
+    let (fd_str, name) = rest.split_once(':')?;
+    let fd = fd_str.parse::<i32>().ok()?;
+    if fd < 0 || name.is_empty() || name.contains('/') || name.contains('\0') {
+        return None;
+    }
+    Some((fd, name))
 }
 
 /// 会尝试按实况拆开的文件上限。
@@ -722,29 +759,77 @@ fn describe(paths: &[PathBuf]) -> Result<Plan, Failure> {
         members: Vec::with_capacity(paths.len()),
     };
     for path in paths {
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                Failure::new(
-                    status::BAD_PATH,
-                    format!("{} has no name that can be sent", path.display()),
-                )
-            })?
-            .to_string();
-        let metadata = fs::metadata(path)
-            .map_err(|error| Failure::new(status::IO, format!("{}: {error}", path.display())))?;
-        if !metadata.is_file() {
-            return Err(Failure::new(
-                status::BAD_PATH,
-                format!("{} is not a regular file", path.display()),
-            ));
-        }
+        let (name, file_len, mut opened_fd): (String, u64, Option<File>) =
+            if let Some((raw_fd, fd_name)) = parse_fd_spec(path) {
+                #[cfg(unix)]
+                {
+                    // SAFETY: Java passed a live, dup'd ParcelFileDescriptor fd for the duration
+                    // of this call; we immediately clone it into an owned FD with CLOEXEC so
+                    // Rust owns its own kernel fd reference independent of Java's lifecycle.
+                    let owned = unsafe { BorrowedFd::borrow_raw(raw_fd) }
+                        .try_clone_to_owned()
+                        .map_err(|error| {
+                            Failure::new(status::IO, format!("fd:{raw_fd}:{fd_name}: {error}"))
+                        })?;
+                    let mut file = File::from(owned);
+                    let metadata = file.metadata().map_err(|error| {
+                        Failure::new(status::IO, format!("fd:{raw_fd}:{fd_name}: {error}"))
+                    })?;
+                    if !metadata.is_file() {
+                        return Err(Failure::new(
+                            status::BAD_PATH,
+                            format!("fd:{raw_fd}:{fd_name} is not a regular file"),
+                        ));
+                    }
+                    file.seek(SeekFrom::Start(0)).map_err(|error| {
+                        Failure::new(status::IO, format!("fd:{raw_fd}:{fd_name}: {error}"))
+                    })?;
+                    (fd_name.to_string(), metadata.len(), Some(file))
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (raw_fd, fd_name);
+                    return Err(Failure::new(
+                        status::BAD_PATH,
+                        format!("{} is not supported on this platform", path.display()),
+                    ));
+                }
+            } else {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| {
+                        Failure::new(
+                            status::BAD_PATH,
+                            format!("{} has no name that can be sent", path.display()),
+                        )
+                    })?
+                    .to_string();
+                let metadata = fs::metadata(path).map_err(|error| {
+                    Failure::new(status::IO, format!("{}: {error}", path.display()))
+                })?;
+                if !metadata.is_file() {
+                    return Err(Failure::new(
+                        status::BAD_PATH,
+                        format!("{} is not a regular file", path.display()),
+                    ));
+                }
+                (name, metadata.len(), None)
+            };
         // 实况：一张 Motion Photo 对 iPhone 是**两个文件**（图片 + 同名 MOV，靠同一
         // 个 ContentIdentifier 配对）。原样发过去它只是一张普通照片——视频就在文件里，
         // 但收的人不会去找。所以拆成两个成员，各自带自己的名字和大小。
-        if is_image(&name) && metadata.len() <= SPLIT_LIMIT {
-            if let Ok(bytes) = fs::read(path) {
+        if is_image(&name) && file_len <= SPLIT_LIMIT {
+            let read_bytes = match opened_fd.as_mut() {
+                Some(file) => {
+                    let mut buf = Vec::with_capacity(file_len as usize);
+                    file.seek(SeekFrom::Start(0))
+                        .and_then(|_| file.read_to_end(&mut buf))
+                        .map(|_| buf)
+                }
+                None => fs::read(path),
+            };
+            if let Ok(bytes) = read_bytes {
                 // 一行交代拆包结果：iPhone 收到「一个文件」时，看这行就知道卡在哪一步。
                 let split = livephoto::split(&bytes);
                 match &split {
@@ -849,10 +934,14 @@ fn describe(paths: &[PathBuf]) -> Result<Plan, Failure> {
             }
         }
         let item = Item::new(name.clone())
-            .with_size(metadata.len())
+            .with_size(file_len)
             .with_file_type(file_type(&name));
         plan.offered.push(item.clone());
-        plan.members.push((item, Source::File(path.clone())));
+        let source = match opened_fd {
+            Some(file) => Source::OpenFile(std::cell::RefCell::new(Some(file)), name),
+            None => Source::File(path.clone()),
+        };
+        plan.members.push((item, source));
     }
     Ok(plan)
 }
@@ -874,7 +963,11 @@ fn is_image(name: &str) -> bool {
 /// first part is not decoration — it is the only thing in the archive that says where the
 /// members go, and an archive that opens with a file describes a file with no folder around
 /// it.
-fn archive(out: &mut dyn Write, files: &[(Item, Source)], meter: Option<&Meter>) -> io::Result<()> {
+fn archive(
+    out: &mut dyn Write,
+    files: &[(Item, Source)],
+    meter: Option<&Meter>,
+) -> io::Result<()> {
     // Odc is what the protocol's upload section asks a sender to produce.
     let mut builder = Builder::new(dvzip::Encoder::new(out), Format::Odc);
     // An empty `.` member: a directory with no contents costs a header and a name byte, and
@@ -898,7 +991,7 @@ fn archive(out: &mut dyn Write, files: &[(Item, Source)], meter: Option<&Meter>)
         let size = item.size.unwrap_or(0);
         match source {
             Source::File(path) => {
-                let file = File::open(path).map_err(|error| {
+                let file = File::open(&*path).map_err(|error| {
                     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
                 })?;
                 match meter {
@@ -912,6 +1005,27 @@ fn archive(out: &mut dyn Write, files: &[(Item, Source)], meter: Option<&Meter>)
                         let mut plain = file;
                         builder
                             .add_reader(&member, MODE_REGULAR, size, &mut plain)
+                            .map_err(io::Error::other)?;
+                    }
+                }
+            }
+            Source::OpenFile(opt_file, label) => {
+                let mut file = opt_file
+                    .borrow_mut()
+                    .take()
+                    .ok_or_else(|| io::Error::other(format!("{label}: fd already consumed")))?;
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|error| io::Error::new(error.kind(), format!("{label}: {error}")))?;
+                match meter {
+                    Some(gauge) => {
+                        let mut counted = Counted { file, meter: gauge };
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut counted)
+                            .map_err(io::Error::other)?;
+                    }
+                    None => {
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut file)
                             .map_err(io::Error::other)?;
                     }
                 }
@@ -940,6 +1054,87 @@ fn archive(out: &mut dyn Write, files: &[(Item, Source)], meter: Option<&Meter>)
     let mut encoder = builder.finish().map_err(io::Error::other)?;
     // Without this the last partial block never leaves the encoder.
     encoder.finish()
+}
+
+/// Streams the offered files into `out` as a standard ZIP64 (`STORE` + streaming CRC32
+/// Data Descriptor) archive, used when any member exceeds `cpio odc`'s 8 GiB − 1 cap.
+fn archive_zip64(
+    out: &mut dyn Write,
+    files: &[(Item, Source)],
+    meter: Option<&Meter>,
+) -> io::Result<()> {
+    let mut builder = Zip64Builder::new(out);
+    for (item, source) in files {
+        let member = item.bom_path();
+        if item.directory {
+            builder.add_dir(&member).map_err(io::Error::other)?;
+            continue;
+        }
+        let size = item.size.unwrap_or(0);
+        match source {
+            Source::File(path) => {
+                let file = File::open(&*path).map_err(|error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                })?;
+                match meter {
+                    Some(gauge) => {
+                        let mut counted = Counted { file, meter: gauge };
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut counted)
+                            .map_err(io::Error::other)?;
+                    }
+                    None => {
+                        let mut plain = file;
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut plain)
+                            .map_err(io::Error::other)?;
+                    }
+                }
+            }
+            Source::OpenFile(opt_file, label) => {
+                let mut file = opt_file
+                    .borrow_mut()
+                    .take()
+                    .ok_or_else(|| io::Error::other(format!("{label}: fd already consumed")))?;
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|error| io::Error::new(error.kind(), format!("{label}: {error}")))?;
+                match meter {
+                    Some(gauge) => {
+                        let mut counted = Counted { file, meter: gauge };
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut counted)
+                            .map_err(io::Error::other)?;
+                    }
+                    None => {
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut file)
+                            .map_err(io::Error::other)?;
+                    }
+                }
+            }
+            Source::Bytes(bytes) => {
+                let mut slice = bytes.as_slice();
+                match meter {
+                    Some(gauge) => {
+                        let mut counted = Counted {
+                            file: &mut slice,
+                            meter: gauge,
+                        };
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut counted)
+                            .map_err(io::Error::other)?;
+                    }
+                    None => {
+                        builder
+                            .add_reader(&member, MODE_REGULAR, size, &mut slice)
+                            .map_err(io::Error::other)?;
+                    }
+                }
+            }
+        }
+    }
+    builder.finish().map_err(io::Error::other)?;
+    Ok(())
 }
 
 /// The Apple UTI for a file name.

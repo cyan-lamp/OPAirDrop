@@ -10,6 +10,8 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -18,7 +20,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -52,13 +57,57 @@ public final class ShareIntake {
         void onProgress(long copiedBytes, long totalBytes);
     }
 
+    /** 待发送的一条文件项：本地真实路径、SAF fd 零拷贝、或兜底临时副本。 */
+    public static final class Item {
+        public final File file;
+        public final ParcelFileDescriptor pfd;
+        public final String displayName;
+        public final long length;
+
+        private Item(File file, ParcelFileDescriptor pfd, String displayName, long length) {
+            this.file = file;
+            this.pfd = pfd;
+            this.displayName = displayName;
+            this.length = length;
+        }
+
+        public static Item ofFile(File file) {
+            return new Item(file, null, file.getName(), file.length());
+        }
+
+        public static Item ofFd(ParcelFileDescriptor pfd, String displayName, long length) {
+            return new Item(null, pfd, displayName, length);
+        }
+
+        public boolean isFd() {
+            return pfd != null;
+        }
+
+        public void closeQuietly() {
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     /** 一次分享的结果：文件，或者为什么一个都没有。 */
     public static final class Batch {
-        public final List<File> files = new ArrayList<>();
+        public final List<Item> items = new ArrayList<>();
         public int zeroCopyCount;
+        public int fdZeroCopyCount;
         public int copiedCount;
         public boolean cancelled;
         public String problem;
+
+        public void closeQuietly() {
+            for (Item item : items) {
+                item.closeQuietly();
+            }
+            items.clear();
+        }
     }
 
     private ShareIntake() {}
@@ -113,51 +162,72 @@ public final class ShareIntake {
         }
         File sessionDir = null;
 
-        // 预先估算总字节数（仅用于兜底拷贝进度百分比展示）。
-        long estimatedTotal = 0;
-        for (Uri uri : uris) {
-            long sz = querySize(context, uri);
-            if (sz > 0) {
-                estimatedTotal += sz;
-            }
-        }
+        // 延迟估算总字节数：只有真回退到流式拷贝时才查 ContentResolver，避免零拷贝路径多跑查询。
+        long estimatedTotal = -1L;
         long[] copiedSoFar = new long[]{0L};
+        Set<String> usedNames = new HashSet<>();
 
         for (Uri uri : uris) {
             if (isCancelled(cancelled)) {
                 batch.cancelled = true;
+                batch.closeQuietly();
                 deleteQuietly(sessionDir);
                 return batch;
             }
             String displayName = name(context, uri);
-            File direct = tryDirectFile(context, uri, displayName);
+            File direct = !usedNames.contains(displayName.toLowerCase(Locale.ROOT))
+                    ? tryDirectFile(context, uri, displayName)
+                    : null;
             if (direct != null) {
-                batch.files.add(direct);
+                usedNames.add(direct.getName().toLowerCase(Locale.ROOT));
+                batch.items.add(Item.ofFile(direct));
                 batch.zeroCopyCount++;
                 copiedSoFar[0] += direct.length();
                 continue;
+            }
+            String uniqueDisplay = uniqueName(usedNames, displayName);
+            Item fdItem = tryDirectFd(context, uri, uniqueDisplay);
+            if (fdItem != null) {
+                usedNames.add(uniqueDisplay.toLowerCase(Locale.ROOT));
+                batch.items.add(fdItem);
+                batch.fdZeroCopyCount++;
+                copiedSoFar[0] += fdItem.length;
+                continue;
+            }
+            if (estimatedTotal < 0L) {
+                estimatedTotal = 0L;
+                for (Uri u : uris) {
+                    long sz = querySize(context, u);
+                    if (sz > 0) {
+                        estimatedTotal += sz;
+                    }
+                }
             }
             if (sessionDir == null) {
                 sessionDir = new File(rootDir, "s-" + System.currentTimeMillis() + "-"
                         + UUID.randomUUID().toString().substring(0, 8));
                 if (!sessionDir.isDirectory() && !sessionDir.mkdirs()) {
                     batch.problem = "无法创建临时目录";
+                    batch.closeQuietly();
                     return batch;
                 }
             }
             try {
-                File copied = copy(context, uri, displayName, sessionDir,
+                File copied = copy(context, uri, uniqueDisplay, sessionDir,
                         cancelled, progress, copiedSoFar, estimatedTotal);
                 if (copied == null || isCancelled(cancelled)) {
                     batch.cancelled = true;
+                    batch.closeQuietly();
                     deleteQuietly(sessionDir);
                     return batch;
                 }
-                batch.files.add(copied);
+                usedNames.add(copied.getName().toLowerCase(Locale.ROOT));
+                batch.items.add(Item.ofFile(copied));
                 batch.copiedCount++;
             } catch (Exception failed) {
                 if (isCancelled(cancelled)) {
                     batch.cancelled = true;
+                    batch.closeQuietly();
                     deleteQuietly(sessionDir);
                     return batch;
                 }
@@ -167,7 +237,7 @@ public final class ShareIntake {
                 batch.problem = "有一个文件读不出来，已跳过";
             }
         }
-        if (!uris.isEmpty() && batch.files.isEmpty() && batch.problem == null) {
+        if (!uris.isEmpty() && batch.items.isEmpty() && batch.problem == null) {
             batch.problem = "没有文件能读出来";
         }
 
@@ -177,11 +247,15 @@ public final class ShareIntake {
                         + UUID.randomUUID().toString().substring(0, 8));
                 if (!sessionDir.isDirectory() && !sessionDir.mkdirs()) {
                     batch.problem = "无法创建临时目录";
+                    batch.closeQuietly();
                     return batch;
                 }
             }
             try {
-                batch.files.add(write(sessionDir, "分享的文字.txt", text.toString().getBytes(StandardCharsets.UTF_8)));
+                File written = write(sessionDir, uniqueName(usedNames, "分享的文字.txt"),
+                        text.toString().getBytes(StandardCharsets.UTF_8));
+                usedNames.add(written.getName().toLowerCase(Locale.ROOT));
+                batch.items.add(Item.ofFile(written));
                 batch.copiedCount++;
             } catch (Exception failed) {
                 batch.problem = "文字存不下来：" + failed.getMessage();
@@ -243,6 +317,60 @@ public final class ShareIntake {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * 第二档零拷贝：对 Android 分区存储 / SAF {@code content://} URI 直接持有只读
+     * {@link ParcelFileDescriptor}，验证其底层为可 seek 的常规文件（{@code S_ISREG}），
+     * 发送时通过 {@code fd:<num>:<displayName>} 直接交给 Rust 打包层流式读取，0 拷贝、0 磁盘占用。
+     */
+    private static Item tryDirectFd(Context context, Uri uri, String displayName) {
+        if (ContentResolver.SCHEME_FILE.equals(uri.getScheme())) {
+            return null;
+        }
+        ParcelFileDescriptor pfd = null;
+        try {
+            pfd = context.getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) {
+                return null;
+            }
+            StructStat st = Os.fstat(pfd.getFileDescriptor());
+            if (!OsConstants.S_ISREG(st.st_mode) || st.st_size < 0) {
+                pfd.close();
+                return null;
+            }
+            // 确认支持随机定位到开头（重试或同面板发给第二台设备时需要 rewind）
+            Os.lseek(pfd.getFileDescriptor(), 0L, OsConstants.SEEK_SET);
+            return Item.ofFd(pfd, displayName, st.st_size);
+        } catch (Throwable ignored) {
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                } catch (Throwable ignored2) {
+                }
+            }
+            return null;
+        }
+    }
+
+    private static String uniqueName(Set<String> usedNames, String name) {
+        if (!usedNames.contains(name.toLowerCase(Locale.ROOT))) {
+            return name;
+        }
+        String stem = name;
+        String extension = "";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            stem = name.substring(0, dot);
+            extension = name.substring(dot);
+        }
+        for (int index = 2; index < 1000; index++) {
+            String candidate = stem + " (" + index + ")" + extension;
+            if (!usedNames.contains(candidate.toLowerCase(Locale.ROOT))) {
+                return candidate;
+            }
+        }
+        return System.currentTimeMillis() + "-" + name;
     }
 
     private static void add(List<Uri> uris, Uri uri) {

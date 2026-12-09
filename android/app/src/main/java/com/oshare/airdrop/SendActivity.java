@@ -37,6 +37,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -206,8 +207,15 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     /** 玻璃壳与手势。内容域留在 Activity，通过 {@link SendPanel.Host} 与它接缝。 */
     private SendPanel panel;
 
-    /** 要发的东西。零拷贝直读或兜底复制到独立缓存目录后进这个列表。 */
-    private final List<File> files = new ArrayList<>();
+    /** 要发的东西。零拷贝直读（真实路径或 SAF fd）或兜底复制到独立缓存目录后进这个列表。 */
+    private final List<ShareIntake.Item> files = new ArrayList<>();
+
+    private void clearFiles() {
+        for (ShareIntake.Item item : files) {
+            item.closeQuietly();
+        }
+        files.clear();
+    }
     private long totalBytes;
     private volatile boolean intakePending;
     private AtomicBoolean intakeCancel;
@@ -694,6 +702,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
         intakePending = false;
         queuedPeer = null;
+        clearFiles();
         pageGone = true;
         if (phase == SendPhase.IDLE) {
             SendHost.unregister(cardCancel);
@@ -1600,7 +1609,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         intakeCancel = cancel;
         intakePending = true;
         queuedPeer = null;
-        files.clear();
+        clearFiles();
         totalBytes = 0;
         subtitleText = "正在准备文件…";
         if (subtitle != null) {
@@ -1628,17 +1637,20 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         runOnUiThread(() -> {
             if (cancel.get() || batch.cancelled || intakeCancel != cancel
                     || isDestroyed() || isFinishing()) {
+                batch.closeQuietly();
                 return;
             }
             intakePending = false;
-            files.clear();
-            files.addAll(batch.files);
+            clearFiles();
+            files.addAll(batch.items);
             totalBytes = 0;
-            for (File file : files) {
-                totalBytes += file.length();
+            for (ShareIntake.Item item : files) {
+                totalBytes += item.length;
             }
             Log.i(TAG, "intake: " + files.size() + " file(s), " + totalBytes + " bytes"
-                    + " (zeroCopy=" + batch.zeroCopyCount + ", copied=" + batch.copiedCount + ")"
+                    + " (zeroCopy=" + batch.zeroCopyCount
+                    + ", fdZeroCopy=" + batch.fdZeroCopyCount
+                    + ", copied=" + batch.copiedCount + ")"
                     + (batch.problem == null ? "" : ", problem: " + batch.problem));
             subtitleText = files.isEmpty()
                     ? (batch.problem == null ? "没有可发送的内容" : batch.problem)
@@ -1712,8 +1724,30 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         SendHost.begin(sendSession, label(peer), files.size() + " 个文件");
 
         List<String> paths = new ArrayList<>();
-        for (File file : files) {
-            paths.add(file.getAbsolutePath());
+        List<ParcelFileDescriptor> sendFds = new ArrayList<>();
+        try {
+            for (ShareIntake.Item item : files) {
+                if (item.isFd()) {
+                    ParcelFileDescriptor dup = item.pfd.dup();
+                    sendFds.add(dup);
+                    paths.add("fd:" + dup.getFd() + ":" + item.displayName);
+                } else {
+                    paths.add(item.file.getAbsolutePath());
+                }
+            }
+        } catch (IOException dupFailed) {
+            for (ParcelFileDescriptor d : sendFds) {
+                try {
+                    d.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            Log.w(TAG, "send failed to dup fd: " + dupFailed);
+            settle();
+            SendSession.ended();
+            status(peer, "文件无法读取");
+            SendHost.finished(sendSession, label(peer), SendHost.FAILED, "文件无法读取", false);
+            return;
         }
 
         // 每次投送都重读一次表，和接收端一样：改完设置不必重启应用，下一次点设备就是新值。
@@ -1789,6 +1823,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 // 取名把 iPhone 的接收窗口用完就关了，两秒后点发送得到 ECONNREFUSED，
                 // 卡片却写「连接被中断 · 保持两台设备都亮屏」，人只会去查屏幕亮度。
                 boolean unopened = failed instanceof java.net.ConnectException;
+                String rawMsg = failed.getMessage();
+                boolean localArchiveError = rawMsg != null
+                        && (rawMsg.contains("cpio ") || rawMsg.contains("zip ")
+                        || rawMsg.contains("No such file"));
                 String message = stopped ? "已取消"
                         // 2026-11-29：「对方拒绝」→「已拒绝」。
                         // 面板上那台设备的名字就在这一行的左边，再写「对方」是重复；
@@ -1798,6 +1836,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                         : impostor ? "对方身份不符"
                         : timedOut ? (flight.moving.get() ? "对方不再回应" : "对方没有接受")
                         : unopened ? "对方没有在接收"
+                        : localArchiveError ? "文件打包失败"
                         // 原文（"Connection reset" 之类）只进日志：页面那行是给站在两台手机
                         // 中间的人看的，他要知道的是「还得再试一次」，不是异常类名。
                         : "连接被中断";
@@ -1847,7 +1886,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     // 而不是一张凭空消失的进度卡。
                     boolean peerCancelledMidway = !stopped
                             && flight.moving.get()
-                            && !refused && !timedOut && !impostor;
+                            && !refused && !timedOut && !impostor && !localArchiveError;
                     SendHost.finished(sendSession, label(peer),
                             (byPerson || peerCancelledMidway) ? SendHost.CANCELLED
                                     : refused ? SendHost.REFUSED
@@ -1856,6 +1895,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                             message,
                             byPerson);
                 });
+            } finally {
+                for (ParcelFileDescriptor d : sendFds) {
+                    try {
+                        d.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         }, "opairdrop-send").start();
     }
