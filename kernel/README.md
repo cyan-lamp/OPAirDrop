@@ -14,7 +14,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 | --- | --- | --- | --- | --- |
 | `qca_cld3_peach_v2.ko.gz` | 20 092 192 | 5 296 159 | `eb96ad3e88c65c4c5b2cf35b6628ec18fade03043e5d121bd6d830a40bd2e8d8` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU（`STA (2) + TDLS (2) + NATIVE_WIFI (1)` + `WMI_MGMT_RX` AWDL 转发 + `dp_tx=2 / collect_us=0 / ackfilter=1`）+ 全频段共存 + 硬件 Smart RC 现役版（2026-12-09 `1.0.2`）**。实机验证 RX 峰值 64.8 MB/s、TX 持续 46.4–50.9 MB/s（硬件 ACK 率 99.0%，单 PPDU 最大聚合 139 帧）。gz sha256 `ac6aeb48ca265584bd90dd587b45dd3af566e8b739b053a26a32e4cc43a45466` |
 | `mac80211.ko.gz` | 17 659 760 | 5 932 779 | `5fb77cc711c94b344be691a5f06d8dc0d382df7aff9b37d42beb024382da9645` | mac80211，将 minstrel_ht 编入模块本身 |
-| `wonder.ko.gz` | 78 432 | 21 694 | `f06bf8f1db32226a6f7be79af035c097cdace372bf77097daef7a03de8a6184f` | `wonder0` 的驱动，一个 mac80211 驱动 |
+| `wonder.ko.gz` | 78 720 | 21 911 | `2fe88628892eb48c5abccf5bb312a4d14afce9a760482c5ba00d4d6ef97e9970` | `wonder0` 的驱动（mac80211），已修复 `skb_cloned` Data 帧原地 802.11→802.3 改写污染 `awdld` 抓包缓冲区的缺陷（打通 PC `nekodrop` 非 QoS 互通） |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
 | `wonder-ven` | 12 072 | — | `05addc366703d8885ac2ddfeec9a2cb576bee622edb215bdfb7f35b17f53d677` | vendor 命令小工具，用法 `wonder-ven <if> feed <freq> <bssid>` |
 

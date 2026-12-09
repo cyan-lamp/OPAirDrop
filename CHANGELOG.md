@@ -14,6 +14,10 @@
   - `Publish.numbered()` 在 MediaStore 默认 32 次同名编号耗尽后追加短时间戳兜底候选名，避免重复接收同一文件时触发 `Failed to build unique file` 落盘失败。
 
 ### 发现与体验
+- **彻底打通 OnePlus 13 ↔ PC `nekodrop`（Non-QoS 802.11 Data 帧）互见与高速互传**：
+  - **根因**：PC `nekodrop` 发送的是 Non-QoS Data 帧（`FC=0x0008`，24 字节 802.11 头），而 iPhone 发送的是 QoS Data 帧（`FC=0x0088`，26 字节头）。`wondertap0` 收包时先由 `ptype_all` 给 `awdld` 的 `AF_PACKET` 套接字塞入共享线性缓冲区的 `skb_clone()`，紧接着 `wonder.ko`（`mac80211.c`）仅做了 `skb_share_check()` 未解克隆线性缓冲区便送入 `ieee80211_rx_ni()`；mac80211 的 `ieee80211_data_to_8023_exthdr()` 对 24 字节 Non-QoS 头在 `o+10..o+16` 原地写入 802.3 目的 MAC（本机 MAC），把共享缓冲区中的 `Address 2 (SA)` 覆写成本机 MAC，导致 `awdld` 将对端全部数据包误判为 `rx_echo` 丢弃（实测 10s 内 `+32` 帧 1:1 全部落入 `echo`）。
+  - **修复**：在 `kernel/source/wonder/mac80211.c` 的 `wonder_rx_adhoc_handler()`（`wonder_fill_rx_status()` 之后）与 `wonder_rx_80211_frame()` 送入 `ieee80211_rx_ni()` 前，对 `skb_cloned(skb) && ieee80211_is_data(hdr->frame_control)` 调用 `skb_unclone(skb, GFP_ATOMIC)`，确保 mac80211 仅修改私有副本、零污染 `awdld` 抓包队列。
+  - **实机验证**：热替换 `wonder.ko.gz` 后，OnePlus 13 立即发现 PC `nekodrop`（`DESKTOP-0OSMHUV`），`awdld` `rx` 计数暴涨至 `43,194` 帧（`echo` 仅 3 帧），实测发送 **939.1 MB** 文件一次完成，峰值速率 **41.8 MB/s**。
 - **根治 iPhone 轮换 AWDL MAC 或首次发现新设备时发送面板长达数十秒空白的 DMS ↔ `dp_tx` 建表死锁**：
   - 根因：`awdld` 开启 L2 DMS 后把出站 mDNS 查询封装为单播发往对端 MAC，但驱动 `opairshare_target_learn()` 此前仅识别 TCP（`next_header == 6`），导致无历史 TCP 连接的新 MAC 无法进入 `dp_tx`、被迫回退至 AP 模式 WMI 管理桥并被固件以 `status=1`（`DISCARD`）丢弃约 `83.7%`。
   - **双管齐下修复**：① 用户态 `crates/awdl/src/link.rs` 在向未建表的活跃 DMS 对端发送首个单播包前，主动发 1 个 60 字节无害 IPv6/TCP RST 预热帧（RFC 9293 §3.10.7，对端静默丢弃），兼容存量驱动在 ~4 ms 内拉起 `dp_tx`；② 驱动 `wma_opairshare_awdl_target.h` 同步放行单播 UDP mDNS（`next_header == 17` 且端口 `5353`）触发 `opairshare_target_reserve()`。实机轮换新 MAC 复测：WMI `status1` 丢包由 `29,521` 降至 **`0`**，对端唤醒 AWDL 后发现耗时由 **35.5 s** 缩短至 **~310 ms**。

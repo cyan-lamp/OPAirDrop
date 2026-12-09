@@ -146,6 +146,15 @@ static rx_handler_result_t wonder_rx_80211_frame(struct wonder_data *wonder, str
 	/* mac80211 now handles de-AMSDU, 802.11 -> 802.3 conversion, and netif_rx(). */
 	switch (wonder->data_version) {
 	case WONDER_DATA_80211:
+		/*
+		 * ptype_all taps (e.g. awdld's AF_PACKET socket on wondertap0)
+		 * hold an skb_clone() sharing the linear data buffer.  Unclone
+		 * Data frames before mac80211 converts 802.11 -> 802.3 in place.
+		 */
+		if (skb_cloned(skb) && ieee80211_is_data(hdr->frame_control)) {
+			if (skb_unclone(skb, GFP_ATOMIC))
+				goto drop;
+		}
 		ieee80211_rx_ni(wonder->hw, skb);
 		break;
 	case WONDER_DATA_80211_RADIOTAP:
@@ -487,6 +496,21 @@ static rx_handler_result_t wonder_rx_adhoc_handler(struct wonder_data *wonder,
 
 	/* Populate necessary metadata for mac80211 */
 	skb->dev = vdev;
+
+	/*
+	 * ptype_all taps (e.g. awdld's AF_PACKET socket on wondertap0) hold an
+	 * skb_clone() sharing the linear data buffer.  mac80211 converts 802.11
+	 * Data frames to 802.3 in place (ieee80211_data_to_8023_exthdr), which
+	 * for Non-QoS 24-byte headers overwrites Address 2 (SA) with Address 1
+	 * (our own MAC), causing awdld to drop peer frames as rx_echo.  Unclone
+	 * after wonder_fill_rx_status() (which reads radhdr) so mac80211 gets
+	 * a private linear buffer while the tap's queued bytes remain intact.
+	 */
+	if (skb_cloned(skb) && ieee80211_is_data(hdr->frame_control)) {
+		if (skb_unclone(skb, GFP_ATOMIC))
+			goto drop;
+		hdr = (struct ieee80211_hdr_3addr *)(skb->data);
+	}
 
 	if (IS_ENABLED(CONFIG_WONDER_RX_DEBUG)) {
 		wonder_error("%s(): receiv packet from %s, send to mac80211, skb->protocol: %x,"

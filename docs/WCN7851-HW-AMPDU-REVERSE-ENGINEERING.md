@@ -114,3 +114,14 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 3. `wma_opairshare_pas_mgmt.h`：`dp_tx=2 + tx_encap=1` 下保留 `ackfilter` 同时跳过 SW A-MSDU 直交硬件聚合。
 4. `wma_mgmt.c` & `wlan_hdd_opairshare_aux_rx.h`：`WMI_MGMT_RX` 拦截 `Category=127, OUI=00:17:f2` 并通过 `opairshare_aux_inject_mgmt()` 补 radiotap 转发至 `wondertap0`。
 5. `wma_dev_if.c` / `wma_utils.c` / `wlan_hdd_wondertap.c`：STA 虚拟 vdev 生命周期、`BSSID=00:25:00:ff:94:73` 绑定与 TDLS 状态协同。
+6. `kernel/source/wonder/mac80211.c`（`wonder.ko`）：在 `wonder_rx_adhoc_handler()` 与 `wonder_rx_80211_frame()` 送入 `ieee80211_rx_ni()` 前，对 `skb_cloned(skb) && ieee80211_is_data()` 执行 `skb_unclone(skb, GFP_ATOMIC)`，彻底消除 mac80211 原地 802.11→802.3 转换覆写共享线性缓冲区中 `Address 2 (SA)` 的缺陷。
+
+---
+
+## 六、延伸逆向：PC `nekodrop` Non-QoS Data 帧全丢（`rx_echo` 1:1 污染）根因与修复
+
+在验证 OnePlus 13 ↔ PC `nekodrop`（Intel AX201 注入）互见时，发现 iPhone 与两台设备均可互见，唯独 OnePlus 13 与 PC `nekodrop` 互相不可见：
+- **抓包对比**：`tcpdump -i wondertap0` 可见 PC `nekodrop` 的 mDNS 与 TCP SYN/SYN-ACK 以 `-34 dBm` 完整送达 `wondertap0`，但 `awdld` 统计显示 10 秒内 `opairshare_native_raw_delivered`、`wondertap0/rx_packets` 与 `awdld` 的 `echo` 计数呈现 **`+32 == +32 == +32`** 的精确 1:1 对应，而有效 `rx` 为 `0`。
+- **帧头差异与内核竞态**：iPhone 发送 **QoS Data（`FC=0x0088`，26 字节头）**，而 PC `nekodrop` 发送 **Non-QoS Data（`FC=0x0008`，24 字节头）**。在 `__netif_receive_skb_core()` 中，`ptype_all` 先向 `awdld` 的 `AF_PACKET` 套接字投递一份**共享底层线性缓冲区**的 `skb_clone()`；紧接着 `wonder_rx_handler()` 仅调用了 `skb_share_check()`（未解克隆线性缓冲区）就把 `skb` 交给了 `ieee80211_rx_ni()`。mac80211 的 `ieee80211_data_to_8023_exthdr()` 对 24 字节 Non-QoS 头在 `o + 10..o + 16` 原地写入 14 字节 802.3 头中的目的 MAC（本机 MAC），正好把共享缓冲区里 `Address 2 (SA)` 覆写成本机 MAC，`awdld` 随后 `recv()` 时因 `src == self.mac` 全部当作 `rx_echo` 丢弃（`tcpdump` 因 `TPACKET_V3` 同步拷贝未受影响）。
+- **修复与实机验证**：在 `kernel/source/wonder/mac80211.c` 对 `skb_cloned(skb) && ieee80211_is_data()` 调用 `skb_unclone(skb, GFP_ATOMIC)`（置于 `wonder_fill_rx_status(radhdr, rx_status)` 之后，避免 `radhdr` 悬垂）。热替换 `wonder.ko.gz` 后，OnePlus 13 立即发现 PC `nekodrop`（`DESKTOP-0OSMHUV`），`awdld` `rx` 跃升至 `43,194` 帧（`echo` 仅 `3` 帧），实测向 PC 发送 **939.1 MB** 文件一次完成，峰值速率 **41.8 MB/s**。
+
