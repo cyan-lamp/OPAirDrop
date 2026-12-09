@@ -1554,11 +1554,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             self.last_data_us = now_us;
             if self.peer == Some(sub.src) {
                 self.last_anchor_us = now_us;
-                self.anchor_rejects = 0;
             }
             if sub.dst != self.node.addr && !sub.dst.is_group() {
                 self.stats.rx_not_ours += 1;
                 return;
+            }
+            if sub.dst == self.node.addr {
+                self.note_data_peer(sub.src, sub.packet.len(), now_us);
             }
             match self.tunnel.send(sub.packet) {
                 Ok(()) => {
@@ -1628,7 +1630,6 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 // 比任何时钟都更能说明它还在。
                 if self.peer == Some(src) {
                     self.last_anchor_us = now_us;
-                    self.anchor_rejects = 0;
                 }
                 if dst != self.node.addr && !dst.is_group() {
                     self.stats.rx_not_ours += 1;
@@ -3181,6 +3182,29 @@ mod tests {
             last,
             "believed on the last one"
         );
+    }
+
+    #[test]
+    fn data_packets_do_not_reset_anchor_rejects_and_freeze_clock() {
+        let at = 3_000_000u64;
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), at, 36);
+        let mut buf = [0u8; 2048];
+        let mut last = 0u8;
+        let payload = ipv6_to(&node().addr.link_local(), 64);
+        let data = frame::data_frame(peer(), node().addr, 7, 7, &payload, 36);
+        for i in 0..=ANCHOR_REJECT_LIMIT {
+            let (frame, next_tu) = peer_frame(peer(), at - 63 * TU_US, at);
+            last = next_tu;
+            l.radio.inbound.push(frame);
+            l.down(&mut buf, at).expect("down");
+            // Interleaved data packet from the active peer refreshes liveness
+            // but must not reset anchor_rejects back to 0.
+            l.radio.inbound.push(data.clone());
+            l.down(&mut buf, at).expect("data");
+            let expected = u64::from(i == ANCHOR_REJECT_LIMIT);
+            assert_eq!(l.stats().anchored, expected, "after {} frames", i + 1);
+        }
+        assert_eq!(l.schedule().next_slot_tu(at), last);
     }
 
     #[test]

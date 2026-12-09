@@ -313,8 +313,45 @@ public final class Publish {
             }
             ContentValues committed = new ContentValues();
             committed.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            if (resolver.update(uri, committed, null, null) != 1) {
-                throw new IOException("保存「" + name + "」失败");
+            try {
+                if (resolver.update(uri, committed, null, null) != 1) {
+                    throw new IOException("保存「" + name + "」失败");
+                }
+            } catch (IllegalStateException taken) {
+                // Android 14–17 的 MediaProvider 在 insert(IS_PENDING=1) 阶段只建临时
+                // `.pending-<ts>-<name>`（必然唯一，不会触发重名上限），真正校验 32 次同名
+                // 上限并抛 `Failed to build unique file` 发生在 IS_PENDING 置 0 改名提交时。
+                // 原地换带短时间戳的 DISPLAY_NAME 重试，无需重拷文件。
+                String message = taken.getMessage();
+                if (message == null || !message.contains("unique file")) {
+                    throw taken;
+                }
+                int dot = name.lastIndexOf('.');
+                String stem = dot < 0 || dot == name.length() - 1 ? name : name.substring(0, dot);
+                String suffix = dot < 0 || dot == name.length() - 1 ? "" : name.substring(dot);
+                long now = System.currentTimeMillis();
+                String[] fallbacks = new String[]{
+                        stem + "_" + (now % 100_000_000L) + suffix,
+                        stem + "_" + now + "_" + (System.nanoTime() & 0xffffL) + suffix
+                };
+                boolean updated = false;
+                IllegalStateException last = taken;
+                for (String alt : fallbacks) {
+                    ContentValues retry = new ContentValues();
+                    retry.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    retry.put(MediaStore.MediaColumns.DISPLAY_NAME, alt);
+                    try {
+                        if (resolver.update(uri, retry, null, null) == 1) {
+                            updated = true;
+                            break;
+                        }
+                    } catch (IllegalStateException again) {
+                        last = again;
+                    }
+                }
+                if (!updated) {
+                    throw new IOException("保存「" + name + "」失败（同名兜底改名被拒）", last);
+                }
             }
         } catch (IOException | RuntimeException failure) {
             try {
