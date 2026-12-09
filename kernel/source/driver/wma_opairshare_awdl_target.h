@@ -2,11 +2,14 @@
 /* Create runs in the ordered bridge worker; stop drains it before delete. */
 #include <linux/etherdevice.h>
 #include <cdp_txrx_ctrl.h>
+#include <wmi_unified_sta_api.h>
+#include <wlan_tdls_public_structs.h>
 
 static inline bool opairshare_pas_fwtype_ok(uint32_t type)
 {
 	return type == WMI_VDEV_TYPE_NDI ||
 	       type == WMI_VDEV_TYPE_AP ||
+	       type == WMI_VDEV_TYPE_STA ||
 	       type == WMI_VDEV_TYPE_WIFI_PASSTHRU;
 }
 
@@ -442,16 +445,38 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 			id, t->mac, r_st);
 	}
 
+	if (wma->interfaces[id].type == WMI_VDEV_TYPE_STA &&
+	    QDF_IS_STATUS_SUCCESS(status)) {
+		struct tdls_peer_update_state *ps = kzalloc(sizeof(*ps), GFP_KERNEL);
+		if (ps) {
+			QDF_STATUS tdls_st;
+
+			ps->vdev_id = id;
+			memcpy(ps->peer_macaddr, t->mac, ETH_ALEN);
+			ps->peer_state = WMI_TDLS_PEER_STATE_CONNECTED;
+			tdls_st = wmi_unified_update_tdls_peer_state_cmd(
+				wma->wmi_handle, ps, NULL);
+			kfree(ps);
+			pr_info("OPAIRSHARETDLS: state=CONNECTED vdev=%u mac=%pM status=%u\n",
+				id, t->mac, tdls_st);
+		}
+	}
+
 	if (READ_ONCE(passthru_awdl_fw_addba) && QDF_IS_STATUS_SUCCESS(status)) {
-		struct addba_send_params addba = {
-			.vdev_id = id,
-			.tidno = 0,
-			.buffersize = 64,
-		};
-		QDF_STATUS ba_st = wmi_unified_addba_send_cmd_send(
-			wma->wmi_handle, t->mac, &addba);
-		pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM status=%u\n",
-			id, t->mac, ba_st);
+		static const uint8_t addba_tids[] = { 0, 5, 6 };
+		size_t ti;
+
+		for (ti = 0; ti < ARRAY_SIZE(addba_tids); ti++) {
+			struct addba_send_params addba = {
+				.vdev_id = id,
+				.tidno = addba_tids[ti],
+				.buffersize = 64,
+			};
+			QDF_STATUS ba_st = wmi_unified_addba_send_cmd_send(
+				wma->wmi_handle, t->mac, &addba);
+			pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM tid=%u status=%u\n",
+				id, t->mac, addba_tids[ti], ba_st);
+		}
 	}
 }
 
@@ -502,13 +527,37 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 		pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u dp_status=%u\n",
 			id, tx_encap, status, dp_st);
 	}
-	status = wma_create_peer(wma, t->mac, NULL,
-				 (READ_ONCE(passthru_awdl_target_peer_type) < 0 ?
-				  (wma->interfaces[id].type == WMI_VDEV_TYPE_NDI ?
-				   WMI_PEER_TYPE_NAN_DATA : WMI_PEER_TYPE_DEFAULT) :
-				  (enum wmi_peer_type)READ_ONCE(passthru_awdl_target_peer_type)),
-				 id, NULL, false);
-	pr_info("OPAIRSHARETARGET: create vdev=%u mac=%pM status=%u\n", id, t->mac, status);
+	{
+		enum wmi_peer_type ptype;
+
+		if (READ_ONCE(passthru_awdl_target_peer_type) >= 0)
+			ptype = (enum wmi_peer_type)READ_ONCE(passthru_awdl_target_peer_type);
+		else if (wma->interfaces[id].type == WMI_VDEV_TYPE_NDI)
+			ptype = WMI_PEER_TYPE_NAN_DATA;
+		else if (wma->interfaces[id].type == WMI_VDEV_TYPE_STA)
+			ptype = WMI_PEER_TYPE_TDLS;
+		else
+			ptype = WMI_PEER_TYPE_DEFAULT;
+
+		status = wma_create_peer(wma, t->mac, NULL, ptype, id, NULL, false);
+		pr_info("OPAIRSHARETARGET: create vdev=%u mac=%pM ptype=%u status=%u\n",
+			id, t->mac, ptype, status);
+		if (QDF_IS_STATUS_SUCCESS(status) && ptype == WMI_PEER_TYPE_TDLS) {
+			struct tdls_peer_update_state *ps = kzalloc(sizeof(*ps), GFP_KERNEL);
+			if (ps) {
+				QDF_STATUS tdls_st;
+
+				ps->vdev_id = id;
+				memcpy(ps->peer_macaddr, t->mac, ETH_ALEN);
+				ps->peer_state = WMI_TDLS_PEER_STATE_PEERING;
+				tdls_st = wmi_unified_update_tdls_peer_state_cmd(
+					wma->wmi_handle, ps, NULL);
+				kfree(ps);
+				pr_info("OPAIRSHARETDLS: state=PEERING vdev=%u mac=%pM status=%u\n",
+					id, t->mac, tdls_st);
+			}
+		}
+	}
 	if (QDF_IS_STATUS_ERROR(status)) {
 		/* Creation may have partially initialized DP/FW. Do not retry
 		 * or delete a peer whose ownership was never confirmed.
@@ -572,6 +621,17 @@ static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id, struct opairsha
 	t->deleting = true;
 	t->unmapped = t->delete_response = false;
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (wma->interfaces[id].type == WMI_VDEV_TYPE_STA) {
+		struct tdls_peer_update_state *ps = kzalloc(sizeof(*ps), GFP_KERNEL);
+		if (ps) {
+			ps->vdev_id = id;
+			memcpy(ps->peer_macaddr, t->mac, ETH_ALEN);
+			ps->peer_state = WMI_TDLS_PEER_STATE_TEARDOWN;
+			wmi_unified_update_tdls_peer_state_cmd(
+				wma->wmi_handle, ps, NULL);
+			kfree(ps);
+		}
+	}
 	status = wma_remove_peer(wma, t->mac, id, false);
 	pr_info("OPAIRSHARETARGET: delete vdev=%u mac=%pM status=%u\n", id, t->mac, status);
 	/* Native delete can detach the host object even if FW command failed.

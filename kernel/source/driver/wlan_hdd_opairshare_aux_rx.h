@@ -303,6 +303,63 @@ out:
 	return NET_RX_SUCCESS;
 }
 
+static atomic64_t opairshare_wmi_action_fwd = ATOMIC64_INIT(0);
+module_param_cb(opairshare_wmi_action_fwd, &opairshare_aux_count_ops,
+		&opairshare_wmi_action_fwd, 0444);
+
+void opairshare_aux_inject_mgmt(const uint8_t *frame, uint32_t len,
+				uint16_t freq, int8_t rssi)
+{
+	struct net_device *target;
+	struct sk_buff *skb;
+	uint8_t *p;
+	uint16_t flags;
+
+	if (opairshare_aux_monitor_action_rx() || !frame || len < 28)
+		return;
+	/* Forward AWDL Vendor Action frames (Category 127, OUI 00:17:f2)
+	 * received via WMI_MGMT_RX so awdld stays anchored when
+	 * passthru_sta_action_rx=0 keeps FP Action frames (including
+	 * ADDBA_RESP) on firmware FW_BUF for hardware TX A-MPDU.
+	 */
+	if ((frame[0] & 0xfc) != 0xd0 || frame[24] != 127 ||
+	    frame[25] != 0x00 || frame[26] != 0x17 || frame[27] != 0xf2)
+		return;
+
+	rcu_read_lock();
+	target = READ_ONCE(opairshare_aux_target);
+	if (!target || !READ_ONCE(opairshare_aux_forward_enabled) ||
+	    !netif_running(target)) {
+		rcu_read_unlock();
+		return;
+	}
+	skb = netdev_alloc_skb(target, 16 + len);
+	if (!skb) {
+		rcu_read_unlock();
+		return;
+	}
+	p = skb_put(skb, 16 + len);
+	memset(p, 0, 16);
+	p[2] = 16;
+	/* present = BIT(3) CHANNEL | BIT(5) DBM_ANTSIGNAL = 0x28 */
+	p[4] = 0x28;
+	p[8] = freq & 0xff;
+	p[9] = (freq >> 8) & 0xff;
+	flags = (freq >= 5000) ? 0x0140 : 0x00a0;
+	p[10] = flags & 0xff;
+	p[11] = (flags >> 8) & 0xff;
+	p[12] = (uint8_t)rssi;
+	memcpy(p + 16, frame, len);
+	skb->dev = target;
+	skb->skb_iif = target->ifindex;
+	skb->pkt_type = PACKET_HOST;
+	skb->protocol = htons(ETH_P_802_2);
+	skb_reset_mac_header(skb);
+	atomic64_inc(&opairshare_wmi_action_fwd);
+	netif_rx(skb);
+	rcu_read_unlock();
+}
+
 static void opairshare_aux_route_stop_locked(void)
 {
 	WRITE_ONCE(passthru_awdl_rx_ring_select, 0);

@@ -74,6 +74,8 @@
 #include "wlan_dp_ucfg_api.h"
 #include "cfg_hif.h"
 #include "wlan_pmo_wow.h"
+#include "wmi_unified_sta_api.h"
+#include "wlan_tdls_public_structs.h"
 
 /* MCS Based rate table */
 /* HT MCS parameters with Nss = 1 */
@@ -4846,6 +4848,66 @@ static void opairshare_ap_vdev_set_param_raw(tp_wma_handle wma, uint8_t vdev_id,
 		wmi_buf_free(buf);
 }
 
+static int opairshare_sta_bss_vdev_id = -1;
+static const uint8_t opairshare_awdl_bssid[QDF_MAC_ADDR_SIZE] = {
+	0x00, 0x25, 0x00, 0xff, 0x94, 0x73
+};
+
+static void opairshare_sta_create_fake_bss(tp_wma_handle wma, uint8_t vdev_id)
+{
+	static const uint8_t legacy_11a[8] = {12, 18, 24, 36, 48, 72, 96, 108};
+	struct peer_assoc_params *assoc;
+	QDF_STATUS st;
+	unsigned int i;
+
+	if (opairshare_sta_bss_vdev_id == (int)vdev_id)
+		return;
+	st = wma_create_peer(wma, (uint8_t *)opairshare_awdl_bssid, NULL,
+			     WMI_PEER_TYPE_BSS, vdev_id, NULL, false);
+	pr_info("OPAIRSHARESTABSS: create vdev=%u bssid=%pM status=%u\n",
+		vdev_id, opairshare_awdl_bssid, st);
+	if (QDF_IS_STATUS_ERROR(st))
+		return;
+	opairshare_sta_bss_vdev_id = (int)vdev_id;
+
+	assoc = qdf_mem_malloc(sizeof(*assoc));
+	if (!assoc)
+		return;
+	qdf_mem_copy(assoc->peer_mac, opairshare_awdl_bssid, QDF_MAC_ADDR_SIZE);
+	assoc->vdev_id = vdev_id;
+	assoc->peer_new_assoc = 1;
+	assoc->peer_associd = 1;
+	assoc->peer_caps = 0x0421;
+	assoc->peer_listen_intval = 1;
+	assoc->is_wme_set = 1;
+	assoc->qos_flag = 1;
+	assoc->auth_flag = 1;
+	assoc->ht_flag = 1;
+	assoc->vht_flag = 1;
+	assoc->vht_capable = 1;
+	assoc->bw_40 = 1;
+	assoc->bw_80 = 1;
+	assoc->peer_nss = 2;
+	assoc->peer_phymode = WMI_HOST_MODE_11AC_VHT80;
+	assoc->peer_ht_caps = 0x018c | 0x0001 | 0x0002 | 0x0020 | 0x0040;
+	assoc->peer_vht_caps = (7U << 23) | 2U | 0x00000010U | 0x00000020U;
+	assoc->peer_max_mpdu = 65535U;
+	assoc->peer_mpdu_density = 4;
+	assoc->rx_max_rate = 867;
+	assoc->rx_mcs_set = 0xfffa;
+	assoc->tx_max_rate = 867;
+	assoc->tx_mcs_set = 0xfffa;
+	assoc->peer_legacy_rates.num_rates = sizeof(legacy_11a);
+	qdf_mem_copy(assoc->peer_legacy_rates.rates, legacy_11a, sizeof(legacy_11a));
+	assoc->peer_ht_rates.num_rates = 16;
+	for (i = 0; i < 16; i++)
+		assoc->peer_ht_rates.rates[i] = i;
+
+	st = wmi_unified_peer_assoc_send(wma->wmi_handle, assoc);
+	qdf_mem_free(assoc);
+	pr_info("OPAIRSHARESTABSS: assoc vdev=%u status=%u\n", vdev_id, st);
+}
+
 QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 				     uint16_t data_len, void *data)
 {
@@ -4853,6 +4915,7 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
 	QDF_STATUS status;
 	struct wma_txrx_node *iface;
+	bool is_pas_sta;
 
 	if (!wma)
 		return QDF_STATUS_E_INVAL;
@@ -4867,11 +4930,41 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 		       vdev_id, iface->type);
 		return QDF_STATUS_SUCCESS;
 	}
-	vdev_mlme->proto.sta.assoc_id = 0;
+	is_pas_sta = (iface->type == WMI_VDEV_TYPE_STA &&
+		      wlan_vdev_mlme_get_opmode(vdev_mlme->vdev) ==
+			QDF_PASSTHRU_MODE);
+	if (is_pas_sta) {
+		qdf_mem_copy(vdev_mlme->mgmt.generic.bssid,
+			     opairshare_awdl_bssid, QDF_MAC_ADDR_SIZE);
+		vdev_mlme->proto.sta.assoc_id = 1;
+		opairshare_sta_create_fake_bss(wma, vdev_id);
+	} else {
+		vdev_mlme->proto.sta.assoc_id = 0;
+	}
 
 	status = vdev_mgr_up_send(vdev_mlme);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		wma_err("Failed to send vdev up cmd: vdev %d", vdev_id);
+	} else if (is_pas_sta) {
+		struct tdls_info tdls_param = {0};
+		QDF_STATUS tdls_st;
+
+		/* Disable BMISS and enable passive TDLS so STA vdev stays UP
+		 * without a real AP beacon and transmits TDLS data frames with
+		 * ToDS=0/FromDS=0, Addr3=00:25:00:ff:94:73, and full HW A-MPDU.
+		 */
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x11, 65535);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x12, 65535);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x13, 65535);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0xb7, 65535);
+		wmi_unified_set_sta_ps_mode(wma->wmi_handle, vdev_id, 0);
+
+		tdls_param.vdev_id = vdev_id;
+		tdls_param.tdls_peer_kickout_threshold = 65535;
+		tdls_st = wmi_unified_update_fw_tdls_state_cmd(
+			wma->wmi_handle, &tdls_param, WMI_TDLS_ENABLE_PASSIVE);
+		pr_info("OPAIRSHARESTAUP: vdev=%u bssid=%pM bmiss=0 tdls_enable_status=%u\n",
+			vdev_id, opairshare_awdl_bssid, tdls_st);
 	} else if (iface->type == WMI_VDEV_TYPE_AP &&
 		   wlan_vdev_mlme_get_opmode(vdev_mlme->vdev) == QDF_PASSTHRU_MODE) {
 		/* Silent beaconless AP (beacon_interval=0) for PASSTHRU/AWDL:
@@ -4933,6 +5026,14 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 
 	if (QDF_IS_STATUS_ERROR(status))
 		wma_err("Failed to send vdev down cmd: vdev %d", vdev_id);
+
+	if (opairshare_sta_bss_vdev_id == (int)vdev_id) {
+		QDF_STATUS rm_st = wma_remove_peer(
+			wma, (uint8_t *)opairshare_awdl_bssid, vdev_id, false);
+		pr_info("OPAIRSHARESTABSS: remove vdev=%u status=%u\n",
+			vdev_id, rm_st);
+		opairshare_sta_bss_vdev_id = -1;
+	}
 
 	wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
 				      WLAN_VDEV_SM_EV_DOWN_COMPLETE,

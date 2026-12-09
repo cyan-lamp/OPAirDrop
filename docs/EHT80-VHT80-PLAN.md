@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-08（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone 实机验证）。
+更新日期：2026-12-09（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone / PC AX201 实机验证）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -72,3 +72,24 @@
 2. **`1.0.2` 根治退出 2.4 GHz DBS 后 `opairsharerx0` 失明与 `mac=0` vs `mac=1` 差速定位**：
    - **修复**：`wlan_policy_mgr_core.c` 在 `policy_mgr_update_hw_mode_conn_info()` 触发 `opairshare_coexist_sync_lmac()` 时同步调用 `opairshare_aux_schedule_dbs_resync(hw_mode.dbs_cap ? 2437 : 0)`，确保退出 2.4 GHz DBS 切回单 MAC（关闭 Wi-Fi / 5 GHz SCC）时也自动将 `opairsharerx0`（`mon_vdev=1`）重调谐至 5745 MHz，消除 `peer_map=none` 与 slot 8 盲发丢包。
    - **4 秒同空口对照**：2.4G DBS（`wonder0` 独占 `mac=1`）在 `VHT80 MCS9 SGI 2SS` 下 **8,549 帧 0 丢包（0.00%）**、`p7=73.3%`、稳态 **18.88–21.5 MB/s**；5G SCC / 关 Wi-Fi（`wonder0` 落在 `mac=0`）虽空口速率与 `peer_map` 完全一致，但受 `mac=0` 蓝牙共存/同频竞争影响产生 **0.32% 偶发丢包（16 / 5,045 帧，约每 250 ms 丢 1 个 7 子帧大包）**，频繁触发 TCP Cubic 减窗导致稳态在 **~10.3 MB/s**。
+
+## 七、2026-12-09 原厂 `amss20.bin` 硬件 TX A-MPDU 多路线实测与下步攻关
+
+在实验分支 `exp/tx-ampdu-native-wifi` 上，结合 PC 端 Intel AX201（`nekodrop-radio.exe` DMA 环）空口抓包与一加 13 `opairshare_dp_tx_stats` 实时计数器，对原厂 `amss20.bin`（`WLAN.GNG.1.0-03342`）完成全路径实机排查：
+
+| 实验路径 | 封装模式 | TQM 硬件 A-MPDU | 空口实测结果 | 结论 |
+| --- | --- | --- | --- | --- |
+| `AP (1)` + `RAW (0)` + `dp_tx=1` + TID `{0,5,6}` `WMI_ADDBA_SEND` | RAW | 无（1:1 单 MPDU） | 2 秒差分 `+2,230 u_ack` / `+2,235 u_ppdus`，实测 **1.58 MB/s**；`aggr_mpdus` 少量增长实为 `u_drop` 帧共享 `ppdu_id=0` 假阳性 | 实锤原厂固件在 RAW 路径硬禁硬件 A-MPDU |
+| `AP (1)` + `RAW (0)` + `dp_tx=2`（11,454 B SW A-MSDU） | RAW | 无 | 一加 13 → iPhone **~8 MB/s**（同环境 iPhone → 一加 13 峰值 **60 MB/s**）；`amsdu_bytes=11454` 已拉满 | 单 MPDU A-MSDU 现役稳态天花板 |
+| `AP (1)` + `NATIVE_WIFI (1)` | NATIVE_WIFI | 有（真实 MAC BA） | PC DMA 实抓 `FC=88 02`（`FromDS=1`）、`Addr3=OP13 MAC`，与 iPhone 正常帧 `FC=88 00`、`Addr3=00:25:00:ff:94:73` 不符 | MAC 层通，上层 AWDL 丢包 |
+| `NDI (7)` + `NATIVE_WIFI (1)` + `NO_UP=1` | NATIVE_WIFI | 有（**max_mpdu=35**，`aggr_ppdus=445`） | `acked=0, drop=6236, tx_cnt=0, status=4 (AGED)`，未上空口 | TQM 聚合已成立，缺 NDI/NDP 空口调度 |
+| `IBSS (3)` / `OCB (6)` + `WMI_VDEV_UP` | NATIVE_WIFI | — | `IBSS` `vdev=0` 可 `START(0)`，但 `WMI_VDEV_UP` 触发固件崩溃；`OCB` `set-channel -14` 并触发重启 | 原厂固件不支持 `IBSS`/`OCB`，已排除 |
+| **`STA (2)` + `TDLS (2)` + `NATIVE_WIFI (1)` + `passthru_sta_action_rx=0` + `WMI_MGMT_RX` AWDL 转发** | **NATIVE_WIFI** | **有（93.5% 聚合率，均值 28.3，峰值 `max_mpdu=67`）** | 一加 13 → iPhone 实测 523,270 帧 **99.4% ACK**，**`delivery_rate 334.6 Mbps`（~41.8 MB/s）**，`opairshare_wmi_action_fwd=4,317`，双向互见且 `wlan0` Wi-Fi 共存正常 | **已突破！零固件依赖跑通硬件 TX A-MPDU** |
+
+### 关键根因与修复要点（`exp/tx-ampdu-native-wifi`）
+1. **`ADDBA_RESP` 被主机监控环抢走（导致 `aggr_ppdus=0` / `0.8 MB/s`）**：`dp_mon_filter.c` 在 `passthru_sta_action_rx=1` 时将 Peach 共享 `RXDMA_BUF (HOST_BUF)` 的 `fp_mgmt_filter` 置为 `FILTER_MGMT_ACTION | FILTER_MGMT_ACT_NO_ACK`，把 iPhone 回传的 `ADDBA_RESP` 从固件 `FW_BUF` 抢走，固件持续重发 `ADDBA_REQ` 且永远不触发 `WMI_TX_ADDBA_COMPLETE_EVENTID`。置 `passthru_sta_action_rx=0`（`fp_mgmt=0`）后硬件立即完成 BA 协商并进入 64–67 MPDU 聚合。
+2. **`WMI_MGMT_RX` 转发 AWDL Vendor Action 恢复发现**：`fp_mgmt=0` 后固件消费 `ADDBA_RESP`，同时将未匹配的 Vendor Specific Action（`Category=127, OUI 00:17:f2`）通过 `WMI_MGMT_RX` 上送主机；在 `wma_mgmt.c` 与 `wlan_hdd_opairshare_aux_rx.h` 中新增 `opairshare_aux_inject_mgmt()` 将其补 16 B radiotap 头转发至 `wondertap0`，实现 AWDL 发现与固件 BA 协商双通。
+
+### 下一步优化方向
+1. **整合启动参数与稳定性回归**：将 `PASSTHRU_FWTYPE=2`、`passthru_sta_action_rx=0`、`passthru_tx_encap=1`、`passthru_awdl_dp_tx=1`、`passthru_awdl_fw_addba=1`、`passthru_awdl_target_auth=2` 整理为清晰配置路径，完成 2.4G DBS / 5G SCC / 5G MCC / 休眠唤醒与 PC `nekodrop` 互见全场景回归。
+2. **提升多信道墙钟吞吐**：当前空口有效交付已达 `334.6 Mbps`（~41.8 MB/s），但在对端 iPhone 仅 7/16 时隙驻留 ch 149 时墙钟均值约 15.4 MB/s；后续可评估在纯 149 独占场景或信道跟槽策略下进一步拉满墙钟速率。

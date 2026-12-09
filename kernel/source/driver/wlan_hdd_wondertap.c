@@ -672,35 +672,47 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 		goto delete_pe_session;
 	}
 
-	qdf_mem_copy(txrx_desc.peer_addr.bytes, adapter->mac_addr.bytes,
-		     QDF_MAC_ADDR_SIZE);
-	txrx_desc.is_qos_enabled = 1;
-	ch_width =
-		__wlan_hdd_convert_wt_bandwidth_to_phy_ch_width(params->channel.bandwidth);
-	txrx_desc.bw = hdd_convert_ch_width_to_cdp_peer_bw(ch_width);
+	{
+		const uint8_t *reg_mac = adapter->mac_addr.bytes;
 
-	status = cdp_peer_register(hdd_ctx->psoc->dp_handle, OL_TXRX_PDEV_ID,
-				   &txrx_desc);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		hdd_err("peer registration failed for wondertap:%d", status);
-		ret = qdf_status_to_os_return(status);
-		goto delete_pe_session;
+		qdf_mem_copy(txrx_desc.peer_addr.bytes, reg_mac,
+			     QDF_MAC_ADDR_SIZE);
+		txrx_desc.is_qos_enabled = 1;
+		ch_width =
+			__wlan_hdd_convert_wt_bandwidth_to_phy_ch_width(params->channel.bandwidth);
+		txrx_desc.bw = hdd_convert_ch_width_to_cdp_peer_bw(ch_width);
+
+		status = cdp_peer_register(hdd_ctx->psoc->dp_handle,
+					   OL_TXRX_PDEV_ID, &txrx_desc);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			/* WMI_VDEV_TYPE_STA has no self-peer; fall back to BSSID peer. */
+			reg_mac = params->bssid;
+			qdf_mem_copy(txrx_desc.peer_addr.bytes, reg_mac,
+				     QDF_MAC_ADDR_SIZE);
+			status = cdp_peer_register(hdd_ctx->psoc->dp_handle,
+						   OL_TXRX_PDEV_ID, &txrx_desc);
+		}
+		if (QDF_IS_STATUS_ERROR(status)) {
+			hdd_err("peer registration failed for wondertap:%d", status);
+			ret = qdf_status_to_os_return(status);
+			goto delete_pe_session;
+		}
+
+		ucfg_fwol_set_ilp_config(hdd_ctx->psoc, hdd_ctx->pdev, 0);
+
+		if (wma_enable_disable_imps(hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id, 0))
+			hdd_err("IMPS feature disable failed");
+
+		sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+		if (sta_adapter) {
+			hdd_adapter_for_each_active_link_info(sta_adapter,
+							      sta_link_info)
+				wlan_hdd_set_powersave(sta_link_info, false, 0);
+		}
+
+		hdd_change_peer_state(adapter->deflink, (uint8_t *)reg_mac,
+				      OL_TXRX_PEER_STATE_AUTH);
 	}
-
-	ucfg_fwol_set_ilp_config(hdd_ctx->psoc, hdd_ctx->pdev, 0);
-
-	if (wma_enable_disable_imps(hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id, 0))
-		hdd_err("IMPS feature disable failed");
-
-	sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
-	if (sta_adapter) {
-		hdd_adapter_for_each_active_link_info(sta_adapter,
-						      sta_link_info)
-			wlan_hdd_set_powersave(sta_link_info, false, 0);
-	}
-
-	hdd_change_peer_state(adapter->deflink, adapter->mac_addr.bytes,
-			      OL_TXRX_PEER_STATE_AUTH);
 
 	/* Only this experimental PAS start path is affected. Preserve the
 	 * normal firmware command result and fail setup if it is rejected.

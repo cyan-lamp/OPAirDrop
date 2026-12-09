@@ -2985,6 +2985,14 @@ void wma_beacon_miss_handler(tp_wma_handle wma, uint32_t vdev_id, int32_t rssi)
 	struct missed_beacon_ind *beacon_miss_ind;
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
 
+	if (wma && vdev_id < wma->max_bssid && wma->interfaces[vdev_id].vdev &&
+	    wlan_vdev_mlme_get_opmode(wma->interfaces[vdev_id].vdev) ==
+		QDF_PASSTHRU_MODE) {
+		pr_info_ratelimited("OPAIRSHARESTA: ignore BMISS on PASSTHRU vdev=%u rssi=%d\n",
+				    vdev_id, rssi);
+		return;
+	}
+
 	beacon_miss_ind = qdf_mem_malloc(sizeof(*beacon_miss_ind));
 	if (!beacon_miss_ind)
 		return;
@@ -4252,6 +4260,8 @@ static void wma_mem_endianness_based_copy(
 
 #ifdef DRIVER_PASSTHRU_MODE
 void opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen);
+void opairshare_aux_inject_mgmt(const uint8_t *frame, uint32_t len,
+				uint16_t freq, int8_t rssi);
 #endif
 
 #define RESERVE_BYTES                   100
@@ -4352,6 +4362,10 @@ static int wma_mgmt_rx_process(void *handle, uint8_t *data,
 
 #ifdef DRIVER_PASSTHRU_MODE
 	opairshare_pas_ba_rx(wbuf, 0);
+	opairshare_aux_inject_mgmt(qdf_nbuf_data(wbuf),
+				   mgmt_rx_params->buf_len,
+				   (uint16_t)mgmt_rx_params->chan_freq,
+				   (int8_t)mgmt_rx_params->rssi);
 #endif
 
 	psoc = (struct wlan_objmgr_psoc *)

@@ -2276,7 +2276,7 @@ QDF_STATUS wma_add_peer(tp_wma_handle wma,
 		struct wma_target_req *msg = NULL;
 
 		cdp_peer_set_peer_as_tdls(dp_soc, vdev_id, peer_addr, true);
-		if (!is_tgt_peer_conf_supported)
+		if (!is_tgt_peer_conf_supported || !sta_param)
 			goto send_peer_create;
 
 		wma_acquire_wakelock(&wma->wmi_cmd_rsp_wake_lock,
@@ -2316,7 +2316,8 @@ send_peer_create:
 	return QDF_STATUS_SUCCESS;
 
 remove_peer:
-	if (peer_type == WMI_PEER_TYPE_TDLS && is_tgt_peer_conf_supported) {
+	if (peer_type == WMI_PEER_TYPE_TDLS && is_tgt_peer_conf_supported &&
+	    sta_param) {
 		wma_release_wakelock(&wma->wmi_cmd_rsp_wake_lock);
 	}
 	if (cdp_cfg_get_peer_unmap_conf_support(dp_soc))

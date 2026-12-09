@@ -8854,23 +8854,25 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 		unsigned long flags;
 
 		spin_lock_irqsave(&opairshare_dp_tx_stat_lock, flags);
-		if (ts->ppdu_id != opairshare_dp_last_ppdu_id ||
-		    !opairshare_dp_cur_ppdu_mpdus) {
-			opairshare_dp_last_ppdu_id = ts->ppdu_id;
-			opairshare_dp_cur_ppdu_mpdus = 1;
-			opairshare_dp_ppdus++;
-		} else {
-			opairshare_dp_cur_ppdu_mpdus++;
-			if (opairshare_dp_cur_ppdu_mpdus == 2) {
-				opairshare_dp_aggr_ppdus++;
-				opairshare_dp_aggr_mpdus += 2;
+		if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
+			if (ts->ppdu_id != opairshare_dp_last_ppdu_id ||
+			    !opairshare_dp_cur_ppdu_mpdus) {
+				opairshare_dp_last_ppdu_id = ts->ppdu_id;
+				opairshare_dp_cur_ppdu_mpdus = 1;
+				opairshare_dp_ppdus++;
 			} else {
-				opairshare_dp_aggr_mpdus++;
+				opairshare_dp_cur_ppdu_mpdus++;
+				if (opairshare_dp_cur_ppdu_mpdus == 2) {
+					opairshare_dp_aggr_ppdus++;
+					opairshare_dp_aggr_mpdus += 2;
+				} else {
+					opairshare_dp_aggr_mpdus++;
+				}
+				if (opairshare_dp_cur_ppdu_mpdus >
+				    opairshare_dp_max_mpdu_per_ppdu)
+					opairshare_dp_max_mpdu_per_ppdu =
+						opairshare_dp_cur_ppdu_mpdus;
 			}
-			if (opairshare_dp_cur_ppdu_mpdus >
-			    opairshare_dp_max_mpdu_per_ppdu)
-				opairshare_dp_max_mpdu_per_ppdu =
-					opairshare_dp_cur_ppdu_mpdus;
 		}
 		opairshare_dp_last_status = ts->status;
 		opairshare_dp_last_peer_id = ts->peer_id;
@@ -8888,23 +8890,25 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 				opairshare_dp_u_ack++;
 			else
 				opairshare_dp_u_drop++;
-			if (ts->ppdu_id != opairshare_dp_u_last_ppdu_id ||
-			    !opairshare_dp_u_cur_ppdu_mpdus) {
-				opairshare_dp_u_last_ppdu_id = ts->ppdu_id;
-				opairshare_dp_u_cur_ppdu_mpdus = 1;
-				opairshare_dp_u_ppdus++;
-			} else {
-				opairshare_dp_u_cur_ppdu_mpdus++;
-				if (opairshare_dp_u_cur_ppdu_mpdus == 2) {
-					opairshare_dp_u_aggr_ppdus++;
-					opairshare_dp_u_aggr_mpdus += 2;
+			if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
+				if (ts->ppdu_id != opairshare_dp_u_last_ppdu_id ||
+				    !opairshare_dp_u_cur_ppdu_mpdus) {
+					opairshare_dp_u_last_ppdu_id = ts->ppdu_id;
+					opairshare_dp_u_cur_ppdu_mpdus = 1;
+					opairshare_dp_u_ppdus++;
 				} else {
-					opairshare_dp_u_aggr_mpdus++;
+					opairshare_dp_u_cur_ppdu_mpdus++;
+					if (opairshare_dp_u_cur_ppdu_mpdus == 2) {
+						opairshare_dp_u_aggr_ppdus++;
+						opairshare_dp_u_aggr_mpdus += 2;
+					} else {
+						opairshare_dp_u_aggr_mpdus++;
+					}
+					if (opairshare_dp_u_cur_ppdu_mpdus >
+					    opairshare_dp_u_max_mpdu)
+						opairshare_dp_u_max_mpdu =
+							opairshare_dp_u_cur_ppdu_mpdus;
 				}
-				if (opairshare_dp_u_cur_ppdu_mpdus >
-				    opairshare_dp_u_max_mpdu)
-					opairshare_dp_u_max_mpdu =
-						opairshare_dp_u_cur_ppdu_mpdus;
 			}
 			opairshare_dp_u_last_status = ts->status;
 			opairshare_dp_u_last_peer = ts->peer_id;
