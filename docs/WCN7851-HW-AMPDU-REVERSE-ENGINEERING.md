@@ -1,0 +1,116 @@
+# WCN7851 原厂固件零修改实现 AWDL 双向 45–65 MB/s 硬件 A-MPDU 逆向与攻关全记录
+
+> **适用平台**：Qualcomm SM8750（骁龙 8 Elite / `sun`）+ WCN7851（Peach v2，PCI `17cb:110e`）+ 100% 原厂商用固件 `amss20.bin`（`WLAN.GNG.1.0-03342`）+ `qcacld-3.0` / `qca-wifi-host-cmn`（GKI 6.6）  
+> **实机验证环境**：OnePlus 13（PJZ110，ColorOS 17 / Android 17）↔ iPhone（AirDrop over AWDL ch149 / 80 MHz）  
+> **最终成果（2026-12-09）**：在不修改固件、不改 `/vendor` 分区的前提下，实现 **硬件 RX A-MPDU（峰值 64.8 MB/s）与硬件 TX A-MPDU（持续 47.6–50.9 MB/s，单 PPDU 最大聚合 139 帧，硬件 ACK 率 99.0%）双通**，且完整保留 2.4 GHz Wi-Fi 真双频 DBS 共存。
+
+本文档将我们在 2026-11 至 2026-12 期间对高通 WCN7851 数据面与控制面的逆向过程、排除的死路、关键突破点与最终参数完整归档，供后续开发者研究 Qualcomm `qcacld-3.0` / AWDL / TDLS / 硬件聚合参考。
+
+---
+
+## 一、核心难题：为什么接收能跑 50+ MB/s，发送却长期卡在 8–21 MB/s？
+
+AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风格**的 802.11 QoS Data 帧：
+- `Frame Control`：`ToDS=0, FromDS=0`（`0x0088`）
+- `Addr1` = 对端 MAC，`Addr2` = 本机 MAC，`Addr3 (BSSID)` = `00:25:00:ff:94:73`
+- LLC/SNAP 携带 Apple OUI `00:17:f2` + 8 字节 AWDL Data Header + IPv6 负载
+
+在早期实现中：
+1. **阶段 1（WMI 管理帧桥接，~3 MB/s）**：通过 `WMI_MGMT_TX` 逐帧下发原始 802.11 帧，每帧都要走宿主↔固件 WMI 命令往返，且完全没有数据面聚合。
+2. **阶段 2（AP RAW 模式 + DP TX + 8 子帧软件 A-MSDU，15–21.5 MB/s）**：
+   - 将 passthru vdev 设为 `WMI_VDEV_TYPE_AP (1)` + `TX_ENCAP_TYPE=RAW (0)`，绕过 WMI 改走 TCL 数据面（`dp_tx`），并在主机侧将最多 8 个 TCP 段拼成 1 个 11,454 B 的软件 A-MSDU。
+   - **天花板原因**：经 `opairshare_dp_tx_stats` 硬件完成环计数器实测证实，WCN7851 商用 `amss20.bin` 在 `RAW (0)` 封装模式下**硬禁了 TQM 硬件 A-MPDU 聚合**——即使向固件下发 `WMI_PEER_TID_ADDBA_CMDID` 返回 `status=0` 且 iPhone 回复 `ADDBA_RESP(status=0, win=64)`，5,590 个发出的帧仍严格对应 5,590 个单 MPDU PPDU（`aggr_ppdus=0`）。每个 11.4 KB MPDU 仍需单独支付 PHY 前导码 + SIFS/ACK + 退避开销，物理上限被锁死在 ~21 MB/s。
+
+---
+
+## 二、逐一排查并证伪的 4 条路线
+
+为了在 WCN7851 上打开硬件 TQM A-MPDU 聚合，我们借助 PC 端 Intel AX201（`nekodrop-radio.exe` DMA 环抓空口原始 802.11 帧）和手机侧 `opairshare_dp_tx_stats` 硬件计数器，逐条测试了固件支持的全部 vdev 类型与封装组合：
+
+| 路线 | vdev 类型 & 封装 | 实测现象 | 证伪/排除结论 |
+| :--- | :--- | :--- | :--- |
+| **1. AP + RAW** | `FWTYPE=1 (AP)` + `TX_ENCAP=0 (RAW)` | 尝试 TID `{0, 5, 6}` 与 `WMI_ADDBA_SEND`，2 秒发出 2,230 帧对应 2,235 个 PPDU，仅 `1.58 MB/s`（不开 SW A-MSDU） | 原厂固件在 `RAW` 路径硬禁硬件 A-MPDU |
+| **2. 原生 `WIFI_PASSTHRU` + 新固件** | `FWTYPE=9 (WIFI_PASSTHRU)` + `WLAN.GNG.2.0.c1`（开放 `wire_506_passthru_ampdu=1`） | 直发 `+97,369` 帧仍为 `aggr_ppdus=0, max_mpdu=0`；切 `NATIVE_WIFI` 改写帧头导致互不可见 | 即便换支持 service bit 506 的固件，RAW 下仍无 TQM 聚合 |
+| **3. AP + `NATIVE_WIFI`** | `FWTYPE=1 (AP)` + `TX_ENCAP=1 (NATIVE_WIFI)` | 硬件 TQM 确实触发了 A-MPDU 并收到 iPhone L2 ACK；但 PC AX201 空口抓包发现 TCL 硬件把 `FC` 改写为 `88 02`（`FromDS=1`）、`Addr3=OP13 MAC` | AP 模式硬件封装破坏了 AWDL 要求的 `ToDS=0, FromDS=0` 与 `BSSID=00:25:00:ff:94:73`，iPhone AWDL 层全部丢弃 |
+| **4. NDI / IBSS / OCB + `NATIVE_WIFI`** | `FWTYPE=7 (NDI)` / `3 (IBSS)` / `6 (OCB)` | `NDI` 成功在 TQM 聚出 `max_mpdu=35`，但无 NAN NDP 调度全部 `status=4 (AGED)` 无法上空口；`IBSS` 在 `WMI_VDEV_UP` 崩溃；`OCB` `set-channel -14` 重启 | `NDI` 缺空口调度，`IBSS`/`OCB` 原厂固件不支持 |
+
+---
+
+## 三、决定性突破：`STA (2) + TDLS (2) + NATIVE_WIFI (1)`
+
+### 1. 为什么 `STA + TDLS + NATIVE_WIFI` 天然契合 AWDL？
+
+在 802.11z（TDLS，Tunneled Direct-Link Setup）规范中，两个 STA 之间的直连数据帧在空口上就是：
+- **`ToDS=0, FromDS=0`**（`FC=0x0088`）
+- **`Addr1` = 对端 TDLS Peer MAC**
+- **`Addr2` = 本机 MAC**
+- **`Addr3` = STA vdev 的 BSSID**（将虚拟 STA vdev 的 BSSID 设为 `00:25:00:ff:94:73` 后，空口帧头与苹果 AWDL **逐比特完全一致**！）
+
+更重要的是：在高通 WCN7851 原厂固件中，**STA vdev 下的 TDLS Peer 是完整支持硬件 TQM A-MPDU + 固件自主 Block Ack 协商（ADDBA/BA）+ Smart RC 速率控制的一等公民**，完全不需要修改任何一行固件代码。
+
+### 2. 落地过程中攻克的 3 个核心卡点
+
+#### 卡点 A：`ADDBA_RESP` 被主机监控环抢走（导致 `aggr_ppdus=0`、`0.8 MB/s`）
+- **现象**：切到 `STA (2) + TDLS (2) + NATIVE_WIFI (1)` 后，固件通过 `WMI_ADDBA_SEND` 主动发出了 `ADDBA_REQ`，iPhone 也回复了 `ADDBA_RESP`，但固件收不到回复，反复重发 `ADDBA_REQ` 且永远不触发 `WMI_TX_ADDBA_COMPLETE_EVENTID`，吞吐卡死在 0.8 MB/s。
+- **根因**：`dp_mon_filter.c` 在 `passthru_sta_action_rx=1` 时，给 Peach v2 共享的 `RXDMA_BUF (HOST_BUF)` 配置了 `fp_mgmt_filter = FILTER_MGMT_ACTION | FILTER_MGMT_ACT_NO_ACK`。硬件 RX filter 直接把所有 802.11 Action 帧（包括 Block Ack 类别的 `ADDBA_RESP`）劫持到了主机环，固件的 `FW_BUF` 根本收不到 `ADDBA_RESP`！
+- **解法**：将 `passthru_sta_action_rx=0`（即 `fp_mgmt=0`），把 Action 帧处理权还给固件。修改后，固件毫秒级收到 `ADDBA_RESP` 并触发 `WMI_TX_ADDBA_COMPLETE_EVENTID(status=0)`，TQM 硬件 A-MPDU 立即起飞（聚合率 93.5%，单 PPDU 最大 67–139 帧）。
+
+#### 卡点 B：`fp_mgmt=0` 后 AWDL 发现帧（PSF/MIF）收不到
+- **现象**：关闭 `fp_mgmt` 后固件拿到了 `ADDBA_RESP`，但主机侧监控环也不再直接收到 AWDL Vendor Specific Action 帧（`Category=127, OUI=00:17:f2`），导致无法发现对端。
+- **根因**：高通固件在 `fp_mgmt=0` 时会消费自己认识的 Action 帧（如 `ADDBA_RESP`），而将未匹配的 Vendor Specific Action 帧通过控制面 **`WMI_MGMT_RX_EVENTID`** 上送给主机驱动。
+- **解法**：在 `wma_mgmt.c` 与 `wlan_hdd_opairshare_aux_rx.h` 中新增 `opairshare_aux_inject_mgmt()`，在 `WMI_MGMT_RX` 回调中拦截 `Category=127, OUI=00:17:f2` 的 AWDL Action 帧，补上标准 16 字节 radiotap 头直接注入 `wondertap0`。由此实现 **固件控制面处理 BA 协商 + 主机用户态 `awdld` 接收 AWDL 发现/同步帧** 两者完美共存。
+
+#### 卡点 C：`dp_tx=1` 导致接收掉速（50 MB/s → 2.5 MB/s，ACK 丢包率 29.6%）
+- **现象**：硬件 TX A-MPDU 跑通后，实测从 iPhone 接收文件时速度剧烈波动甚至掉到 2.5 MB/s。
+- **根因**：
+  1. `awdld` 历史参数 `--burst 4` 会把小于 496 B 的小包（主要是接收方向回传的纯 TCP ACK）连续发送 4 份副本；
+  2. `passthru_awdl_dp_tx=1` 走直通路径，**绕过了 `wma_opairshare_pas_mgmt.h` 的 `passthru_awdl_ackfilter=1` 去重逻辑**，导致 4 倍冗余 TCP ACK 灌爆 TQM TID 队列，硬件 TX 丢包率飙升至 **29.6%**（`+20,533 / +69,312`），进而导致 iPhone 端 TCP 拥塞窗口雪崩；
+  3. 接收期间 `Peers` 后台 `browse: knock` / BLE 探测仍在运行，偶发抢占空口。
+- **解法**：
+  1. 将 `passthru_awdl_dp_tx` 切回 **`2`**，并配合 **`passthru_awdl_collect_us=0`** 与 **`passthru_awdl_ackfilter=1`**。在 `wma_opairshare_pas_mgmt.h` 中，`dp_tx=2` + `tx_encap=1 (NATIVE_WIFI)` 的组合会：**① 完整执行 `ackfilter` 过滤掉重复 TCP ACK；② 自动跳过软件 A-MSDU 打包（避免与硬件 A-MPDU 叠加）；③ 将单个原生 802.11 MSDU 零等待（`collect_us=0`）直接送入 `dp_tx_send_passthru()` 交由硬件 TQM 做 A-MPDU 聚合**。
+  2. 在 `RadioSession` 中暴露 `isTransferring()` 并由 `Peers` 统一联动，接收与发送期间同步暂停后台探活。
+
+---
+
+## 四、最终定版参数与实测成绩（2026-12-09）
+
+### 1. 关键内核模块参数（已固化于 `tools/awdl-stack.sh`）
+
+| 参数 | 值 | 作用 |
+| :--- | :--- | :--- |
+| `passthru_fwtype` | `2` | `WMI_VDEV_TYPE_STA`，配合虚拟 BSSID `00:25:00:ff:94:73` 与 TDLS Peer |
+| `passthru_sta_action_rx` | `0` | 关闭主机 `fp_mgmt` 劫持，把 `ADDBA_RESP` 还给固件完成硬件 BA 协商 |
+| `passthru_tx_encap` | `1` | `NATIVE_WIFI` 封装，激活 WCN7851 硬件 TQM A-MPDU 聚合 |
+| `passthru_awdl_dp_tx` | `2` | 经 `ackfilter` 去重后跳过 SW A-MSDU，直交 `dp_tx_send_passthru()` |
+| `passthru_awdl_collect_us` | `0` | 零攒包延迟，立即提交给硬件 TQM 队列聚合 |
+| `passthru_awdl_ackfilter` | `1` | 过滤 `awdld --burst 4` 产生的冗余 TCP ACK，消除 RX 回程拥塞 |
+| `passthru_awdl_fw_addba` | `1` | 建好 TDLS Peer 后由固件发起硬件 TX ADDBA 协商 |
+| `passthru_awdl_target_assoc` | `1` | 下发完整 `WMI_PEER_ASSOC_CMDID`（VHT80 2SS + A-MPDU 能力） |
+| `passthru_awdl_auto_rate` | `Y` | 启用 WCN7851 硬件原生 Smart RC 速率自适应 |
+| `passthru_sta_coexist` | `3` | 全频段自动 STA 共存（含 2.4 GHz 真双频 DBS） |
+
+### 2. 实机 5 轮连续验证成绩（OnePlus 13 ↔ iPhone）
+
+| 方向与共存场景 | 传输载荷 | 耗时 | 平均速度 | 峰值速度 |
+| :--- | :--- | :--- | :--- | :--- |
+| **RX（2.4G Wi-Fi DBS）#1** | 15 个视频（671.7 MiB / 线上 742.5 MB） | ~22 s | ~34 MB/s | **57.4 MB/s**（5s 持续） |
+| **RX（2.4G Wi-Fi DBS）#2** | 15 个视频（671.7 MiB / 线上 742.5 MB） | ~22 s | ~34 MB/s | **64.8 MB/s**（应用瞬时） |
+| **RX（关 Wi-Fi）#3** | 15 个视频（671.7 MiB / 线上 742.4 MB） | 22.4 s | ~33 MB/s | **50.0 MB/s**（应用瞬时） |
+| **TX（2.4G Wi-Fi DBS）#1** | 20 个文件（线上 991.1 MB） | **20.8 s** | **47.6 MB/s** | **49.5 MB/s**（5s 持续） |
+| **TX（关 Wi-Fi）#2** | 20 个文件（线上 991.6 MB） | **21.4 s** | **46.4 MB/s** | **50.9 MB/s**（5s 持续） |
+
+**硬件统计计数器读数（5 轮传输增量）**：
+- `opairshare_dp_tx_stats`：增量 `enq=+1,443,310`、`acked=+1,428,497`、`drop=+14,844`（**硬件 ACK 成功率 99.0%**），累计 `aggr_ppdus=87,993`、`aggr_mpdus=2,004,591`、**`max_mpdu=139`**、`nwifi=2,079,840`。
+- `opairshare_agg_stats`：`aggregates=0, msdus=0`（确认跳过 SW A-MSDU）、`ackf_dropped=2,876`（确认 `ackfilter` 生效）。
+- `opairshare_wmi_action_fwd`：`85,340`（`WMI_MGMT_RX` AWDL Action 转发稳定无丢）。
+
+---
+
+## 五、涉及的核心内核改动文件清单
+
+相对未修改的原厂 `qcacld-3.0` / `qca-wifi-host-cmn`，本次硬件 TX A-MPDU 突破涉及以下 9 个核心文件（均已同步至 `kernel/source/driver/` 并通过 `kernel/check-map.py` 校验）：
+1. `dp_tx.c` / `dp_be_tx.c`：`NATIVE_WIFI` 直通 DP TX 路径与硬件聚合统计（`ts->valid` 防假阳性）。
+2. `wma_opairshare_awdl_target.h`：`STA (2) + TDLS (2)` Peer 动态建表（最多 8 个并发对端）、`WMI_PEER_ASSOC` 能力注入与 `WMI_ADDBA_SEND` 触发。
+3. `wma_opairshare_pas_mgmt.h`：`dp_tx=2 + tx_encap=1` 下保留 `ackfilter` 同时跳过 SW A-MSDU 直交硬件聚合。
+4. `wma_mgmt.c` & `wlan_hdd_opairshare_aux_rx.h`：`WMI_MGMT_RX` 拦截 `Category=127, OUI=00:17:f2` 并通过 `opairshare_aux_inject_mgmt()` 补 radiotap 转发至 `wondertap0`。
+5. `wma_dev_if.c` / `wma_utils.c` / `wlan_hdd_wondertap.c`：STA 虚拟 vdev 生命周期、`BSSID=00:25:00:ff:94:73` 绑定与 TDLS 状态协同。

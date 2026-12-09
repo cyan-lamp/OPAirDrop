@@ -30,7 +30,7 @@
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
 | 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免 + 发送面板防浮窗分享） |
-| 无线     | Qualcomm WLAN 平台；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，**接收峰值 50+ MB/s**（稳态 39–44 MB/s），**发送稳态 15–21.5 MB/s**（2.4G/5G 真双频 DBS + `passthru_fwtype=1` 静默 AP RAW + `passthru_awdl_dp_tx=2` 8 子帧 A-MSDU 硬件 DP TX + **`passthru_awdl_auto_rate=Y` WCN7851 硬件原生 Smart RC 自适应速率** + `tcp_mtu_probing=0` + 多设备活跃对端自动切锚点 + TCP `cubic`）；默认全频段自动 STA 共存（`passthru_sta_coexist=3`） |
+| 无线     | Qualcomm WLAN 平台（100% 原厂 `amss20.bin` 固件）；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，**双向硬件 A-MPDU（接收峰值 64.8 MB/s、发送持续 46.4–50.9 MB/s）**（`passthru_fwtype=2` STA+TDLS + `passthru_tx_encap=1` `NATIVE_WIFI` 硬件 TX A-MPDU + `passthru_sta_action_rx=0` + `WMI_MGMT_RX` AWDL 转发 + `passthru_awdl_dp_tx=2` / `collect_us=0` / `ackfilter=1` + WCN7851 硬件原生 Smart RC 自适应速率 + 2.4G 真双频 DBS + TCP `cubic`）；默认全频段自动 STA 共存（`passthru_sta_coexist=3`） |
 | 蓝牙     | 需要 BLE 广播：iPhone 先要听到这条广播，才会把 AWDL 上的 AirDrop 服务拉起来 |
 
 驱动与射频是硬前提：接收要 `wonder0` 与 `awdltun0` 都在、8770 在听；发送要 `awdltun0` 上的组播出得去（mDNS 走这条隧道，不是 `wonder0`）。首页「环境」给出 root 状态，功能页给出驱动状态（未安装 / 已就绪 / 一半 / 失败），两处都不靠猜。
@@ -57,7 +57,7 @@
 
 驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（51 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
 
-吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`AMSDU_MAX=8`、`AMSDU_BYTES=11454`、`collect_us=250`、`capacity=512 / lowmark=256`、`tid=5`、`awdld --he80`）、静默 AP RAW 硬件 DP TX（`passthru_fwtype=1`、`passthru_awdl_target_assoc=1`、`passthru_ndi_no_up=0`、`passthru_awdl_dp_tx=2`、`passthru_awdl_auto_rate=Y`，自动下发 `DISABLE_CABQ` 与防休眠参数消除 30 s CABQ 停顿）、`awdld` 二层 DMS 组播转单播（将 `ff02::fb` mDNS 与 NDP 封装为单播 802.11 QoS Data 帧绕开 AP 模式 CABQ 丢弃）与自动全频段 STA 共存（`passthru_sta_coexist=3`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行与动态 LMAC 重调，App 已无需手动「STA 共存」开关）；发现期保持 20 MHz + `auto_rate`，传输期 `ratewatch` 自动切 80 MHz 2SS + WCN7851 硬件原生 Smart RC（`WMI_FIXED_RATE_NONE=0xff`，DP TX 下零黑屏），隧道拥塞控制采用 `cubic`（`hystart=0` + `tcp_mtu_probing=0` + `fq flow_limit 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 4 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **iPhone → 一加 13 接收峰值 50+ MB/s**（`opairshare_native_raw_incomplete=0`），**一加 13 → iPhone 发送 469.5 MB（2.4G/5G DBS 下）持续均速 16.93 MB/s、峰值 24.72 MB/s**（空口 ACK 率 99.86%）。
+吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`capacity=512 / lowmark=256`、`tid=5`、`awdld --he80`）、**STA+TDLS `NATIVE_WIFI` 硬件 TX A-MPDU**（`passthru_fwtype=2`、`passthru_sta_action_rx=0`、`passthru_tx_encap=1`、`passthru_awdl_dp_tx=2`、`passthru_awdl_collect_us=0`、`passthru_awdl_ackfilter=1`、`passthru_awdl_fw_addba=1`、`passthru_awdl_target_assoc=1`、`passthru_awdl_auto_rate=Y`，配合 `WMI_MGMT_RX` 转发 AWDL Vendor Action 帧实现固件 BA 协商与发现双通）、`awdld` 二层 DMS 组播转单播与自动全频段 STA 共存（`passthru_sta_coexist=3`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行与动态 LMAC 重调，App 已无需手动「STA 共存」开关）；发现期保持 20 MHz + `auto_rate`，传输期 `ratewatch` 自动切 80 MHz 2SS + WCN7851 硬件原生 Smart RC（`WMI_FIXED_RATE_NONE=0xff`），隧道拥塞控制采用 `cubic`（`hystart=0` + `tcp_mtu_probing=0` + `fq flow_limit 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 4 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **iPhone → 一加 13 接收峰值 64.8 MB/s**（2.4G DBS）/ **50.0 MB/s**（关 Wi-Fi），**一加 13 → iPhone 发送 991 MB（20 个文件）持续均速 46.4–47.6 MB/s、5 秒持续峰值 49.5–50.9 MB/s**（硬件 ACK 率 99.0%，单 PPDU 最大聚合 139 帧）。
 
 ## 使用入口
 
@@ -90,7 +90,7 @@
 
 - **全频段自动 STA 共存与 2.4 GHz 真双频 DBS**：驱动默认启用 `passthru_sta_coexist=3` 与 `passthru_fwtype=1`（AP vdev 原生支持固件自动在 `mac=0/1` 间迁移），并修复了 Peach v2 单 `rxdma_err_dst_ring[0]` 模式下 `mac=0` 误丢 `src_link_id=1` 5 GHz AWDL 帧的上游缺陷、`opairsharerx0` 进入/退出 DBS 双向 5745 MHz 重调谐、动态 LMAC 同步与 2.4G STA RXDMA EAPOL 保护。实机验证 2.4 GHz ↔ 5 GHz 反复切换互不失联，2.4 GHz DBS 接收稳态 21.5–29.4 MB/s、零丢包不断网；5 GHz DFS 信道（52–144）可通过 `passthru_sta_coexist=4` 单独试验。
 - **个人热点（SoftAP）与隔空投送互斥**：高通 WCN7850 硬件与驱动仅允许 2 路并发（`dbs_cap=1, sbs_cap=0`）且 `wonder0`（PASSTHRU）无法与个人热点（SAP）同时运行。当个人热点已开启时，应用层通过 `HotspotState` 静默让位——发送面板隐藏雷达并居中提示先关闭热点（关闭热点后自动恢复），首页与控制中心磁贴保持接收关闭且不显示接收常驻通知，也不主动触发任何系统跳转；正在进行的隔空投送接收/传输不受影响。
-- **发送端（一加 13 → iPhone）已达当前固件 RAW 物理最优**：实机探针 `opairshare_fw_caps` 及多轮实测证实：① 一加 13 原厂（`WLAN.GNG.1.0-03342…153`）及同平台小米 15 Android 17 固件均未开启 `WMI_SERVICE_WIFI_PASSTHRU (496)` / `wire_506_passthru_ampdu (506)`，在 `TX_ENCAP_TYPE=RAW (0)` 下锁定单 MPDU（`u_aggr_ppdus=0`）；而实测 `TX_ENCAP_TYPE=NATIVE_WIFI (1)` 虽能下发 TCL 硬件发出并获 iPhone MAC ACK（833/951），但 AP 硬件强制改写 802.11 帧头（`FromDS=1` / BSSID），iPhone AWDL 协议层全部拒收。② 默认静默 AP RAW + `passthru_awdl_target_assoc=1` + `passthru_awdl_dp_tx=2`（8 子帧 11.4 KB A-MSDU）+ VHT80 2SS MCS9 + `AC_VI (tid=5)` + `cubic` + 1 MiB `SO_SNDBUF`，在 2.4G/5G 真双频 DBS（5 GHz 射频独占 AWDL、无 MCC 切频空窗）下实测发送持续均速 **16.93 MB/s**、峰值 **24.72 MB/s**（5G MCC 共存场景 ~7–8.5 MB/s、**接收峰值 50+ MB/s**），已是当前固件下的物理最优解。
+- **原厂固件零修改双向硬件 A-MPDU（已突破）**：此前 AP RAW 模式（`passthru_fwtype=1`）受限于商用 `amss20.bin` 固件禁止 RAW 路径 TQM 聚合，发送上限止步于 ~21.5 MB/s。现已通过 **`STA (2) + TDLS (2) + NATIVE_WIFI (1)` + `passthru_sta_action_rx=0` + `WMI_MGMT_RX` AWDL Action 转发 + `dp_tx=2 / collect_us=0 / ackfilter=1`** 在 100% 原厂固件上激活硬件 TX A-MPDU（单 PPDU 最大聚合 139 帧），实机双向均达 **46–65 MB/s**（2.4G DBS 与关 Wi-Fi 场景均已验证）；完整逆向与排坑过程归档于 [`docs/WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](docs/WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)。
 - **按需休眠唤醒与省电已落地**：`AwdlPower` + `awdl-stack.sh sleep/wake` 已默认启用「10 分钟接收自动关闭（传输中顺延）+ 息屏或关面板无传输 1.2 s 自动休眠释放 `wlan_passthrough` 与 `monitor_mode_wakelock`、亮屏或开发送页 ~1–2 s 自动无感恢复且不断 Wi-Fi」；内核同步开启 `passthru_ap_no_ps=0` 允许固件浅休眠并移除热路径调试日志。
 - **重启后驱动加载**：内核模块随系统重启自动回退原厂（`/vendor` 分毫未动）。默认可在功能页一键重装（约 15 秒）；也可在功能页开启「开机自动加载驱动」（需允许应用自启动），解锁进桌面后自动在后台完成加载并随即按需休眠省电。
 - **证书指纹「相符也照常发」那一支还没在真实 iPhone 上走过。**「不符就拒」已用错误指纹的握手验过，能给出可读原因。
@@ -148,7 +148,8 @@ JDK、SDK 与 Gradle 放在 `tools/` 下，脚本按名字取而不查 `PATH`，
 - [更新日志](CHANGELOG.md)：每个版本做了什么。
 - [内核载荷与驱动源码](kernel/README.md)：四个模块的来源、改动与复现方法。
 - [实况照片格式与收发规范](docs/LIVE-PHOTO.md)：iPhone / ColorOS / 微信三端实况结构、无损保真与老机型 HDR 兼容策略。
-- [EHT80 / VHT80 吞吐与链路攻关记录](docs/EHT80-VHT80-PLAN.md)：吞吐演进、AP RAW 硬件 A-MPDU 证伪与 L2 DMS 组播修复记录。
+- [EHT80 / VHT80 吞吐与链路攻关记录](docs/EHT80-VHT80-PLAN.md)：吞吐演进、多信道共存实测与硬件 TX A-MPDU 验收记录。
+- [WCN7851 原厂固件硬件 A-MPDU 逆向全记录](docs/WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)：零修改原厂 `amss20.bin` 突破双向 45–65 MB/s 的完整逆向、证伪路线与参数归档。
 - [许可证](LICENSE)：GPL-2.0 全文。
 
 ## 项目标识

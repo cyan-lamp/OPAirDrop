@@ -178,6 +178,11 @@ public final class RadioSession {
         return mhz >= 5000 && mhz != 5745;
     }
 
+    /** 当前是否存在活跃的发送或接收传输会话。 */
+    public static boolean isTransferring() {
+        return ACTIVE_TRANSFERS.get() > 0;
+    }
+
     /** 收发传输开始时调用（不限文件大小），必须与 {@link #leaveTransfer} 成对调用。 */
     public static void enterTransfer(Context context) {
         if (context == null) {

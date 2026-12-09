@@ -445,7 +445,7 @@ public final class Publish {
      * 类型，那样存下去就是一个打不开的条目。
      */
     private static Iterable<String> numbered(String name) {
-        List<String> candidates = new ArrayList<>(33);
+        List<String> candidates = new ArrayList<>(36);
         candidates.add(name);
         int dot = name.lastIndexOf('.');
         String stem = dot < 0 || dot == name.length() - 1 ? name : name.substring(0, dot);
@@ -453,6 +453,11 @@ public final class Publish {
         for (int number = 1; number <= 32; number++) {
             candidates.add(stem + " (" + number + ")" + suffix);
         }
+        // 超过 MediaStore 默认 32 次同名编号上限时，自动追加短时间戳兜底，避免重复接收同名文件失败。
+        long now = System.currentTimeMillis();
+        candidates.add(stem + "_" + (now % 100_000_000L) + suffix);
+        candidates.add(stem + "_" + now + "_1" + suffix);
+        candidates.add(stem + "_" + now + "_2" + suffix);
         return candidates;
     }
 

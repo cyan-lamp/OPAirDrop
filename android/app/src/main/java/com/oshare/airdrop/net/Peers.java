@@ -1295,7 +1295,7 @@ private Thread thread;
      */
     private void prompt(byte[] query) {
         long now = System.currentTimeMillis();
-        if (transferring) {
+        if (isBusy()) {
             return;
         }
         for (Peer peer : snapshot()) {
@@ -1845,7 +1845,7 @@ private Thread thread;
         // 因为它们量的是同一件事：这条 socket 上还有没有声音。
         boolean deaf = LivenessState.deaf(lastForeign, now);
         synchronized (peers) {
-            if (transferring) {
+            if (isBusy()) {
                 return 0;
             }
             // 先办「回来了」，再办「走了」。这一步必须在浏览线程上：守望量到了就写在碑上，
@@ -1963,13 +1963,17 @@ private Thread thread;
      */
     private volatile boolean transferring;
 
-    /** 发送大文件传输中暂停后台 8770 探活与单播催问，避免 AWDL 满载时反复超时抢占射频。 */
+    /** 发送或接收大文件传输中暂停后台 8770 探活与单播催问，避免 AWDL 满载时反复超时抢占射频。 */
     public void setTransferring(boolean busy) {
         transferring = busy;
     }
 
+    private boolean isBusy() {
+        return transferring || RadioSession.isTransferring();
+    }
+
     private void knockIfDue(Peer peer, long silence, long now) {
-        if (transferring || !LivenessState.knockDue(peer, silence, now)) {
+        if (isBusy() || !LivenessState.knockDue(peer, silence, now)) {
             return;
         }
         peer.knockedAt = now;
@@ -1986,7 +1990,7 @@ private Thread thread;
      */
     private void knockNow(Peer peer, long now) {
         synchronized (peers) {
-            if (transferring || !LivenessState.knockOverdue(peer, now)) {
+            if (isBusy() || !LivenessState.knockOverdue(peer, now)) {
                 return;
             }
             peer.knockedAt = now;
@@ -2018,7 +2022,7 @@ private Thread thread;
      * </ul>
      */
     private void beginVerify(Peer peer, String trigger) {
-        if (transferring || !running) {
+        if (isBusy() || !running) {
             return;
         }
         long started;
@@ -2048,7 +2052,7 @@ private Thread thread;
         if (!running) {
             return;
         }
-        if (transferring) {
+        if (isBusy()) {
             synchronized (peers) {
                 if (peer.reknockAt == started) {
                     peer.reknockAt = 0;
@@ -2149,7 +2153,7 @@ private Thread thread;
     }
 
     private void knock(Peer peer) {
-        if (transferring) {
+        if (isBusy()) {
             synchronized (peers) {
                 peer.knocking = false;
             }
@@ -2427,7 +2431,7 @@ private Thread thread;
             if (!running) {
                 return;
             }
-            if (transferring) {
+            if (isBusy()) {
                 continue;
             }
             long now = System.currentTimeMillis();
