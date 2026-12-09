@@ -217,8 +217,18 @@ pub(crate) fn values_from(text: &[u8]) -> Result<Values, String> {
 /// fallbacks are therefore the table's own defaults, reached only if a future edit removes a
 /// row without removing this function.
 pub(crate) fn limits(values: &Values) -> Limits {
+    const LEGACY_BYTE_LIMIT_DEFAULT: u64 = 8 * 1024 * 1024 * 1024;
+    let raw = values.number(BYTE_LIMIT).unwrap_or(0).max(0) as u64;
+    // Existing v1.0.1 installs persisted the old 8 GiB default into settings.conf;
+    // lift that exact legacy default to the new 1 TiB ceiling so >8 GiB ZIP64 receives
+    // work out of the box after upgrade.
+    let byte_limit = if raw == LEGACY_BYTE_LIMIT_DEFAULT {
+        opairdrop_airdrop::DEFAULT_BYTE_LIMIT
+    } else {
+        raw
+    };
     Limits {
-        byte_limit: values.number(BYTE_LIMIT).unwrap_or(0).max(0) as u64,
+        byte_limit,
         // 成员数暂不进设置表（评审 P1-9）：它是一道防滥用上限，不是用户偏好。
         member_limit: opairdrop_airdrop::inbox::DEFAULT_MEMBER_LIMIT,
         overwrite: values.switch(OVERWRITE).unwrap_or(false),

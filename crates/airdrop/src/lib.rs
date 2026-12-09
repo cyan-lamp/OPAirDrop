@@ -56,6 +56,10 @@ pub const OCTET_STREAM: &str = "application/octet-stream";
 /// archive. `application/x-cpio` is what we *accept* from others, not what we send.
 pub const UPLOAD_CONTENT_TYPE: &str = "application/x-dvzip";
 
+/// Upload body type used by Apple `sharingd` / `BOMCopier` when a single member exceeds
+/// cpio `odc`'s 8 GiB − 1 ceiling (streaming ZIP64 archive).
+pub const UPLOAD_ZIP_CONTENT_TYPE: &str = "application/zip";
+
 /// Advertised receive capabilities: what this receiver claims it can store untouched.
 ///
 /// # Why this is not `{"Version": 1}` any more
@@ -182,6 +186,7 @@ pub fn is_archive_type(content_type: &str) -> bool {
     [
         "application/x-dvzip",
         "application/x-cpio",
+        "application/zip",
         "application/octet-stream",
     ]
     .iter()
@@ -286,6 +291,7 @@ mod tests {
     fn archive_types_are_matched_loosely_but_not_blindly() {
         assert!(is_archive_type("application/x-dvzip"));
         assert!(is_archive_type("application/x-cpio"));
+        assert!(is_archive_type("application/zip"));
         assert!(is_archive_type("application/octet-stream"));
         // Case is not part of a media type's meaning.
         assert!(is_archive_type("Application/X-CPIO"));
@@ -293,7 +299,7 @@ mod tests {
         assert!(is_archive_type("application/x-cpio; charset=binary"));
         // The 406 rule has to actually reject something.
         assert!(!is_archive_type("text/plain"));
-        assert!(!is_archive_type("application/zip"));
+        assert!(!is_archive_type("application/json"));
         assert!(!is_archive_type(""));
     }
 

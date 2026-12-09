@@ -51,11 +51,11 @@ use std::sync::Arc;
 
 use opairdrop_cpio::{self, Sink};
 
-/// Upper bound on one transfer, matching the predecessor's value: 8 GiB.
+/// Upper bound on one transfer: 1 TiB.
 ///
-/// Larger uploads fail rather than filling the volume. It is a limit on payload bytes,
-/// not on the archive, so header overhead does not count against it.
-pub const DEFAULT_BYTE_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+/// Raised from 8 GiB once >8 GiB streaming ZIP64 transfers were supported; still caps a
+/// runaway payload while allowing arbitrarily large real-world video/archive transfers.
+pub const DEFAULT_BYTE_LIMIT: u64 = 1024 * 1024 * 1024 * 1024;
 
 /// What an inbox allows, as opposed to where it writes.
 ///

@@ -169,7 +169,7 @@ pub const CATALOG: &[Setting] = &[
             max: 1024 * 1024 * 1024 * 1024,
             unit: Unit::Bytes,
         },
-        default: "8589934592",
+        default: "1099511627776",
         title: "单次接收上限",
         summary: "一次投送最多写入多少字节，超出后拒绝该成员并继续读完这一次投送。",
     },

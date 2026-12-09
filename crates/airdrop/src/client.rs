@@ -233,11 +233,26 @@ impl<S: Read + Write> Client<S> {
     where
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
     {
+        self.upload_with_content_type(transfer_id, total_bytes, UPLOAD_CONTENT_TYPE, archive)
+    }
+
+    /// Sends the archive with an explicit `Content-Type` (e.g. `application/x-dvzip` for
+    /// DVZip+cpio or `application/zip` for >8 GiB streaming ZIP64).
+    pub fn upload_with_content_type<F>(
+        &mut self,
+        transfer_id: &TransferId,
+        total_bytes: u64,
+        content_type: &str,
+        archive: F,
+    ) -> Result<(), Error>
+    where
+        F: FnOnce(&mut dyn Write) -> io::Result<()>,
+    {
         self.open(PATH_UPLOAD)?;
         let total = total_bytes.to_string();
         let request = self.head(
             PATH_UPLOAD,
-            UPLOAD_CONTENT_TYPE,
+            content_type,
             &[("TransferID", transfer_id.as_str()), ("TotalBytes", &total)],
             Framing::Chunked,
         );

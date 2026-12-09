@@ -28,6 +28,10 @@ use std::io::{self, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod dvzip;
+pub mod zip;
+
+/// Largest single member size representable in `Format::Odc` (11 octal digits = 8 GiB − 1).
+pub const ODC_MAX_SIZE: u64 = (1u64 << 33) - 1;
 
 /// The name that ends an archive.
 const TRAILER: &str = "TRAILER!!!";
@@ -115,7 +119,7 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "{e}"),
             Self::BadMagic(tag) => write!(f, "unknown cpio magic '{tag}'"),
             Self::BadNumber { at } => write!(f, "bad cpio numeric field at {at}"),
-            Self::OversizedMember => write!(f, "cpio member size does not fit in 64 bits"),
+            Self::OversizedMember => write!(f, "cpio member size exceeds format limit"),
             Self::ImplausibleNameSize(n) => write!(f, "implausible cpio name size {n}"),
             Self::Truncated => write!(f, "truncated cpio header or name"),
             Self::LostFraming => write!(f, "lost cpio framing: no header within four bytes"),
@@ -247,8 +251,27 @@ pub fn read(archive: &[u8]) -> Result<Vec<Entry>, Error> {
 ///
 /// Entries whose name would escape the target directory are handed to the sink as
 /// skipped, and are neither written nor counted.
-pub fn extract<R: Read>(archive: R, sink: &mut dyn Sink) -> Result<u64, Error> {
-    let mut input = Push::new(decompress(archive)?);
+pub fn extract<R: Read>(mut archive: R, sink: &mut dyn Sink) -> Result<u64, Error> {
+    let mut head = Vec::with_capacity(4);
+    let mut one = [0u8; 1];
+    while head.len() < 4 {
+        match archive.read(&mut one) {
+            Ok(0) => break,
+            Ok(_) => head.push(one[0]),
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let pre = Prefixed {
+        head: head.clone(),
+        at: 0,
+        inner: archive,
+    };
+    if zip::looks_like_zip(&head) {
+        return zip::extract(pre, sink);
+    }
+
+    let mut input = Push::new(decompress(pre)?);
     let mut stored = 0u64;
 
     while input.seek_magic()? {
