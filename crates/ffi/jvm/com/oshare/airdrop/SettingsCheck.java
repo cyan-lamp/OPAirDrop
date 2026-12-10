@@ -187,12 +187,12 @@ public final class SettingsCheck {
         // The reset dialog has to say what it will restore. Reading that from the live value
         // is the mistake these three exist to catch: after an edit, `reading()` moves and
         // `defaultReading()` must not.
-        check("a default is readable in words", "8 GiB".equals(bytes.defaultReading()),
+        check("a default is readable in words", "1 TiB".equals(bytes.defaultReading()),
                 bytes.defaultReading());
         screen.set("receive.byte_limit", "1048576");
         check("the reading follows the edit", "1 MiB".equals(bytes.reading()), bytes.reading());
         check("the default reading ignores the edit",
-                "8 GiB".equals(bytes.defaultReading()), bytes.defaultReading());
+                "1 TiB".equals(bytes.defaultReading()), bytes.defaultReading());
         screen.revert();
         check("a row that is not a number has no reading",
                 level.defaultReading().isEmpty(), level.defaultReading());
