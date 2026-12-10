@@ -211,6 +211,8 @@ public final class FeaturePage {
         // 读出来仍是「已就绪」——刚好说反。用一份持久标记记住「人按过卸载且成功」，重画时以它
         // 为准，直到下一次装成功才清掉。安装只会置回，不会凭空冒出「已就绪」。
         boolean uninstalled = uninstalled();
+        boolean updateAvail = !driverBusy && !uninstallBusy && !uninstalled
+                && DriverSetup.driverUpdateAvailable(host);
         LinearLayout card = chrome.card();
 
         LinearLayout head = chrome.row();
@@ -218,8 +220,9 @@ public final class FeaturePage {
                 chrome.mm(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         driverPill = chrome.statusPill(
                 driverBusy ? "正在装" : uninstallBusy ? "正在卸"
-                        : uninstalled ? "未安装" : standingLabel(state),
-                driverBusy || uninstallBusy ? S.accent
+                        : uninstalled ? "未安装"
+                        : updateAvail ? "有新驱动" : standingLabel(state),
+                driverBusy || uninstallBusy || updateAvail ? S.accent
                         : uninstalled ? S.gray : standingColor(state));
         head.addView(driverPill);
         card.addView(head);
@@ -233,6 +236,9 @@ public final class FeaturePage {
         } else if (uninstallBusy) {
             noteText = "正在卸载驱动、恢复原厂驱动与网络环境…";
             noteInk = S.textDim;
+        } else if (updateAvail) {
+            noteText = "检测到新版内核驱动，点击更新自动卸旧装新（约 15 秒，期间 Wi-Fi 会短暂断开）";
+            noteInk = S.accent;
         } else if (!uninstalled && state.present() && !state.stale() && !state.up()) {
             noteText = state.subtitle();
             noteInk = noteColor(state);
@@ -248,7 +254,8 @@ public final class FeaturePage {
         // 未安装或装/卸进行中时禁用卸载按钮，防止误点或并发操作内核模块。
         LinearLayout actions = chrome.row();
         uninstallButton = chrome.ghostButton(uninstallBusy ? "正在卸…" : "卸载", view -> startUninstall());
-        driverButton = chrome.mainButton(driverBusy ? "正在装…" : buttonLabel(state),
+        driverButton = chrome.mainButton(
+                driverBusy ? "正在装…" : updateAvail ? "更新驱动" : buttonLabel(state),
                 view -> startDriver());
         // mainButton 默认 padding 20/13、字 15sp，比 ghostButton 的 16/11、字 14sp 大一圈，
         // 两个并排时蓝底比灰底高一截。改成和卸载一致的内边距与字号，蓝底灰底一般大。

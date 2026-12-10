@@ -1476,6 +1476,7 @@ cmd_stop() {
     # for it -- which is the whole reason this guard exists, and also the whole
     # reason it must not outlive the link.
     stop_guard || true
+    clear_ko_fp || true
     # The app's request file is deliberately left alone. It is the user's
     # preference and not state of this run, so `stop` restoring Wi-Fi above is
     # the end of the teardown, not a silent edit of what the switch will be next
@@ -1985,6 +1986,32 @@ boot_receipt() {
 # The two differences from `start` are in the header. What is added here is the
 # third thing a caller without a shell needs: an answer on disk, at every exit,
 # including the ones that only produce a protocol number.
+ko_fingerprint() {
+    _p=$(sha256sum "$BASE/qca_cld3_peach_v2.ko" 2>/dev/null | awk '{print $1}')
+    _w=$(sha256sum "$BASE/wonder.ko" 2>/dev/null | awk '{print $1}')
+    [ -n "$_p" ] && [ -n "$_w" ] && printf '%s:%s' "$_p" "$_w"
+}
+
+publish_ko_fp() {
+    _fp=$(ko_fingerprint)
+    [ -n "$_fp" ] || return 0
+    printf '%s\n' "$_fp" > "$STATE/stack-ko-sha" 2>/dev/null || true
+    _dir=$(app_dir)
+    if [ -d "$_dir" ]; then
+        printf '%s\n' "$_fp" > "$_dir/stack-ko-sha.new" 2>/dev/null || return 0
+        _uid=$(app_uid)
+        [ -n "$_uid" ] && chown "$_uid" "$_dir/stack-ko-sha.new" 2>/dev/null || true
+        chmod 0644 "$_dir/stack-ko-sha.new" 2>/dev/null || true
+        mv -f "$_dir/stack-ko-sha.new" "$_dir/stack-ko-sha" 2>/dev/null || true
+    fi
+}
+
+clear_ko_fp() {
+    rm -f "$STATE/stack-ko-sha" 2>/dev/null || true
+    _dir=$(app_dir)
+    [ -d "$_dir" ] && rm -f "$_dir/stack-ko-sha" 2>/dev/null || true
+}
+
 cmd_boot() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     BOOT_NAME=${2:-}
@@ -2011,42 +2038,27 @@ cmd_boot() {
     trap 'rm -f "$STATE/boot-running"' EXIT HUP INT TERM
     RECOVER_WIFI=
     if same_boot "$STATE/stack-boot"; then
-        # Already swapped in this boot. Try the fast link-only recovery first;
-        # if `ip link set wonder0 up` fails with EOPNOTSUPP ("Operation not
-        # supported on transport endpoint"), the Wi-Fi HAL / SSR cycle cleared
-        # qca_cld3's wondertap vendor ops pointer (`get_capabilities` is NULL)
-        # and no amount of retrying `link_up` can recover it without a full
-        # module rebind. Tear down the stale stack and fall through to cold swap.
-        say 'stack already swapped this boot'
-        freezer_off || true
-        had_vif=0
-        [ -e "$PCI/$AWDL_IF" ] && had_vif=1
-        LINK_UP_MAX_TRIES=2
-        if link_up; then
-            LINK_UP_MAX_TRIES=
-            if [ "$had_vif" = 0 ]; then
-                # wonder0 被重建（新 ifindex / 新 MAC），旧 awdld 必然断联，必须先停再起。
-                stop_daemon || true
-            fi
-            DAEMON_PID=
-            DAEMON_TUN=absent
-            start_daemon "$BOOT_NAME" || true
-            rm -f "$STATE/boot-running"
-            boot_receipt 0
-            return 0
-        fi
-        LINK_UP_MAX_TRIES=
-        case "$LINK_UP_ERR" in
-            *'Operation not supported'*)
-                RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
-                say "vendor ops lost (EOPNOTSUPP); rebinding full driver stack (wifi=$RECOVER_WIFI)"
-                stop_daemon || true
-                iw dev "$AWDL_IF" del 2>/dev/null || true
-                echo 0 > "$STATE/wifi-before"
-                restore_drivers || true
-                rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
-                ;;
-            *)
+        _cur_fp=$(cat "$STATE/stack-ko-sha" 2>/dev/null || cat "$(app_dir)/stack-ko-sha" 2>/dev/null || true)
+        _new_fp=$(ko_fingerprint || true)
+        if [ -n "$_new_fp" ] && [ "$_cur_fp" != "$_new_fp" ]; then
+            RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
+            say "DRIVER_UPDATE_DETECTED loaded=${_cur_fp:-legacy} target=$_new_fp; swapping to new kernel modules (wifi=$RECOVER_WIFI)"
+            stop_daemon || true
+            iw dev "$AWDL_IF" del 2>/dev/null || true
+            iw dev opairsharerx0 del 2>/dev/null || true
+            echo 0 > "$STATE/wifi-before"
+            restore_drivers || true
+            rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+            clear_ko_fp
+        else
+            # Already swapped in this boot with matching kernel modules. Try fast link recovery.
+            say 'stack already swapped this boot'
+            freezer_off || true
+            had_vif=0
+            [ -e "$PCI/$AWDL_IF" ] && had_vif=1
+            LINK_UP_MAX_TRIES=2
+            if link_up; then
+                LINK_UP_MAX_TRIES=
                 if [ "$had_vif" = 0 ]; then
                     stop_daemon || true
                 fi
@@ -2056,8 +2068,32 @@ cmd_boot() {
                 rm -f "$STATE/boot-running"
                 boot_receipt 0
                 return 0
-                ;;
-        esac
+            fi
+            LINK_UP_MAX_TRIES=
+            case "$LINK_UP_ERR" in
+                *'Operation not supported'*)
+                    RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
+                    say "vendor ops lost (EOPNOTSUPP); rebinding full driver stack (wifi=$RECOVER_WIFI)"
+                    stop_daemon || true
+                    iw dev "$AWDL_IF" del 2>/dev/null || true
+                    echo 0 > "$STATE/wifi-before"
+                    restore_drivers || true
+                    rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+                    clear_ko_fp
+                    ;;
+                *)
+                    if [ "$had_vif" = 0 ]; then
+                        stop_daemon || true
+                    fi
+                    DAEMON_PID=
+                    DAEMON_TUN=absent
+                    start_daemon "$BOOT_NAME" || true
+                    rm -f "$STATE/boot-running"
+                    boot_receipt 0
+                    return 0
+                    ;;
+            esac
+        fi
     fi
 
     # Cold path. Modules live without a marker for this boot means a stack was
@@ -2126,6 +2162,7 @@ cmd_boot() {
     stop_daemon || true
     start_daemon "$BOOT_NAME" || say 'the daemon did not start; the receipt says what it said'
     rm -f "$STATE/boot-running"
+    publish_ko_fp || true
     dump_radio_snapshot || true
     boot_receipt 0
 }
