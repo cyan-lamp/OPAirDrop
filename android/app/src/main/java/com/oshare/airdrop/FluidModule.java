@@ -202,6 +202,11 @@ public final class FluidModule extends XposedModule {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "系统级冲突仲裁弹窗那一刀没装上：" + t, t);
         }
+        try {
+            com.oshare.airdrop.hook.TileUiHook.install(this, loader);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "控制中心磁贴副标题那一刀没装上：" + t, t);
+        }
     }
 
 
