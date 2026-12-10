@@ -74,7 +74,7 @@ public final class ReceiveService extends Service {
     private static final android.os.Handler CLOSER =
             new android.os.Handler(android.os.Looper.getMainLooper());
 
-    /** 通知栏实时倒计时（mm:ss）刷新器：仅在亮屏且未休眠时按整秒边界驱动，避免息屏唤醒 CPU。 */
+    /** 通知栏实时倒计时（mm:ss）刷新器：仅在亮屏时按整秒边界驱动，避免息屏唤醒 CPU。 */
     private static final android.os.Handler TICKER =
             new android.os.Handler(android.os.Looper.getMainLooper());
 
@@ -475,6 +475,7 @@ public final class ReceiveService extends Service {
             }
             if (Listener.busy()) {
                 Log.i(TAG, "10 分钟接收到期，当前仍有活跃传输，顺延至传输完成后关闭");
+                refresh(app);
                 CLOSER.postDelayed(() -> onTransferEnded(app), 3_000L);
                 return;
             }
@@ -554,7 +555,7 @@ public final class ReceiveService extends Service {
 
     private static void scheduleTicker(Context context) {
         TICKER.removeCallbacksAndMessages(null);
-        if (!shown || !running || !AwdlPower.screenOn() || AwdlPower.sleeping()) {
+        if (!shown || !running || !AwdlPower.screenOn()) {
             return;
         }
         Context app = context.getApplicationContext();
@@ -609,7 +610,7 @@ public final class ReceiveService extends Service {
 
         return new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("AirDrop")
+                .setContentTitle("隔空投送")
                 .setContentText(line(context))
                 .setContentIntent(open(context))
                 .setOnlyAlertOnce(true)
@@ -654,9 +655,6 @@ public final class ReceiveService extends Service {
      * 的地方，而这条路径上应用根本没打开，通知栏就是唯一的屏幕。
      */
     private static String line(Context context) {
-        if (AwdlPower.sleeping()) {
-            return "息屏省电休眠中 · 亮屏自动秒恢复";
-        }
         if (AwdlPower.waking()) {
             return "正在唤醒 AWDL 链路…";
         }
@@ -669,7 +667,7 @@ public final class ReceiveService extends Service {
             long totalSecs = (left + 999L) / 1000L;
             String countdown = String.format(
                     java.util.Locale.US, "%02d:%02d", totalSecs / 60L, totalSecs % 60L);
-            return "正在接收·" + countdown + "后将关闭接收";
+            return "正在接收 · " + countdown + " 后将关闭接收";
         }
         if (left < 0) {
             return "正在接收 · 传输完成后将关闭接收";
