@@ -2071,9 +2071,9 @@ cmd_boot() {
             fi
             LINK_UP_MAX_TRIES=
             case "$LINK_UP_ERR" in
-                *'Operation not supported'*)
+                *'Operation not supported'*|*'Invalid argument'*)
                     RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
-                    say "vendor ops lost (EOPNOTSUPP); rebinding full driver stack (wifi=$RECOVER_WIFI)"
+                    say "link_up refused ($LINK_UP_ERR); rebinding full driver stack (wifi=$RECOVER_WIFI)"
                     stop_daemon || true
                     iw dev "$AWDL_IF" del 2>/dev/null || true
                     echo 0 > "$STATE/wifi-before"
@@ -2609,8 +2609,8 @@ cmd_wake() {
     if ! link_up; then
         LINK_UP_MAX_TRIES=
         case "$LINK_UP_ERR" in
-            *'Operation not supported'*)
-                say 'WAKE_REBIND vendor ops lost; delegating to cmd_boot'
+            *'Operation not supported'*|*'Invalid argument'*)
+                say "WAKE_REBIND link_up refused ($LINK_UP_ERR); delegating to cmd_boot"
                 cmd_boot boot "$BOOT_NAME"
                 return $?
                 ;;
