@@ -1,21 +1,37 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.hook.Lsp;
+import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.HotspotState;
+
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageInfo;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.provider.MediaStore;
+import android.system.Os;
+import android.system.OsConstants;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -24,6 +40,7 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 诊断日志落盘、自动清理（保留最近 7 天）、查看与导出。
@@ -73,6 +90,33 @@ public final class Diagnostics {
         thread.start();
         worker = new Handler(thread.getLooper());
         worker.post(Diagnostics::pruneOldLogs);
+        // 延迟 1.5s 待 LSPosed 异步服务绑定完成后再落盘环境基线，避免误记 lsp=inactive。
+        worker.postDelayed(Diagnostics::logStartupEnv, 1500L);
+    }
+
+    /** 进程启动后记录一次脱敏环境基线（机型/ROM/内核/页大小/应用版本/框架），便于排查驱动拒载与适配差异。 */
+    private static void logStartupEnv() {
+        Context app = context;
+        if (app == null) {
+            return;
+        }
+        try {
+            String appVer = appVersion(app);
+            String krel = safeUname();
+            long pageSz = safePageSize();
+            String rom = readProp("ro.build.display.id");
+            String lsp = Lsp.framework()
+                    ? ("active(scoped=" + Lsp.scoped() + ")")
+                    : "inactive";
+            write("info", "OPAirDrop", "env| app=" + appVer
+                    + " device=" + Build.MANUFACTURER + "/" + Build.MODEL + "(" + Build.DEVICE + ")"
+                    + " android=" + Build.VERSION.RELEASE + "(API" + Build.VERSION.SDK_INT + ")"
+                    + " rom=" + rom
+                    + " kernel=" + krel
+                    + " pagesize=" + pageSz
+                    + " lsp=" + lsp);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 私有日志目录：/data/user/0/<pkg>/files/logs。 */
@@ -199,6 +243,7 @@ public final class Diagnostics {
 
     /**
      * 将私有目录中的所有留存日志复制到 {@code /sdcard/Documents/AirDrop}。
+     * 最新一份日志文件头部自动附带脱敏的设备/内核/无线规格诊断快照。
      *
      * @return 成功导出的文件数量
      */
@@ -209,16 +254,239 @@ public final class Diagnostics {
             return 0;
         }
         ContentResolver resolver = ctx.getApplicationContext().getContentResolver();
+        String snapshotHeader = buildDiagnosticSnapshot(ctx) + "\n";
         int exported = 0;
-        for (File file : files) {
+        for (int i = 0; i < files.length; i++) {
+            File file = files[i];
             byte[] bytes = readAll(file);
             if (bytes.length == 0) {
                 continue;
+            }
+            if (i == files.length - 1) {
+                byte[] head = snapshotHeader.getBytes(StandardCharsets.UTF_8);
+                byte[] merged = new byte[head.length + bytes.length];
+                System.arraycopy(head, 0, merged, 0, head.length);
+                System.arraycopy(bytes, 0, merged, head.length, bytes.length);
+                bytes = merged;
             }
             writeToMediaStore(resolver, file.getName(), bytes);
             exported++;
         }
         return exported;
+    }
+
+    /**
+     * 生成「环境与无线规格诊断快照 + 最近日志」文本，供设置页「复制诊断」一键复制反馈。
+     * 严格脱敏：不包含 SSID、BSSID、MAC、IP、手机号或用户文件名。
+     */
+    public static String buildClipboardReport(Context ctx) {
+        String snap = buildDiagnosticSnapshot(ctx);
+        String recent = readRecentLogs(ctx);
+        int maxTail = 48 * 1024;
+        if (recent.length() > maxTail) {
+            int cut = recent.indexOf('\n', recent.length() - maxTail);
+            recent = "…（已截取最新 48 KB 日志）\n"
+                    + (cut > 0 ? recent.substring(cut + 1) : recent.substring(recent.length() - maxTail));
+        }
+        return snap + "\n===== 最近运行日志 =====\n" + (recent.isEmpty() ? "（暂无日志）\n" : recent);
+    }
+
+    /**
+     * 采集当前脱敏环境与无线规格快照（建议在后台线程调用）。
+     */
+    public static String buildDiagnosticSnapshot(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("===== OPAirDrop 诊断快照 (").append(today()).append(' ').append(stamp()).append(") =====\n");
+        sb.append("应用版本: ").append(appVersion(app)).append('\n');
+        sb.append("机型/系统: ").append(Build.MANUFACTURER).append(' ')
+                .append(Build.MODEL).append(" (").append(Build.DEVICE)
+                .append(") | Android ").append(Build.VERSION.RELEASE)
+                .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        String rom = readProp("ro.build.display.id");
+        String oplus = readProp("ro.oplus.version.my_product");
+        sb.append("ROM 版本: ").append(rom);
+        if (!oplus.isEmpty() && !"-".equals(oplus)) {
+            sb.append(" | ").append(oplus);
+        }
+        sb.append('\n');
+        sb.append("内核/架构: ").append(safeUname())
+                .append(" | pagesize=").append(safePageSize())
+                .append(" | abi=").append(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "?")
+                .append('\n');
+        sb.append("LSPosed: ").append(Lsp.framework()
+                ? ("已激活 (scoped=" + Lsp.scoped() + ")")
+                : "未激活")
+                .append(" | AWDL=").append(AwdlPower.sleeping() ? "sleeping" : "awake")
+                .append(" | HotspotConflict=").append(HotspotState.active(app))
+                .append('\n');
+
+        // Wi-Fi 规格（不输出 SSID / BSSID / MAC / IP）
+        sb.append("Wi-Fi 规格: ").append(describeWifi(app)).append('\n');
+        sb.append("蜂窝/网络: ").append(describeNetwork(app)).append('\n');
+
+        // Root 侧实时无线接口、带宽、模块与驱动参数（严格过滤 SSID/MAC）
+        String rootSnap = probeRootRadioAndDriver();
+        if (!rootSnap.isEmpty()) {
+            sb.append(rootSnap);
+        }
+        return sb.toString();
+    }
+
+    private static String describeWifi(Context app) {
+        try {
+            WifiManager wm = app.getSystemService(WifiManager.class);
+            if (wm == null) {
+                return "unavailable";
+            }
+            if (!wm.isWifiEnabled()) {
+                return "OFF";
+            }
+            WifiInfo info = wm.getConnectionInfo();
+            if (info == null || info.getFrequency() <= 0) {
+                return "ON (未连接)";
+            }
+            int freq = info.getFrequency();
+            String band = freq >= 5955 ? "6GHz" : (freq >= 5000 ? "5GHz" : "2.4GHz");
+            String std = wifiStandardName(info.getWifiStandard());
+            int linkMbps = info.getLinkSpeed();
+            String mlo = "";
+            try {
+                Method m = WifiInfo.class.getMethod("getAffiliatedMloLinks");
+                Object links = m.invoke(info);
+                if (links instanceof List<?> && !((List<?>) links).isEmpty()) {
+                    mlo = " MLO=" + ((List<?>) links).size() + "links";
+                }
+            } catch (Throwable ignored) {
+            }
+            return "ON | " + std + " | " + band + " " + freq + "MHz | " + linkMbps + "Mbps" + mlo;
+        } catch (Throwable t) {
+            return "err(" + t.getClass().getSimpleName() + ")";
+        }
+    }
+
+    private static String wifiStandardName(int std) {
+        switch (std) {
+            case 4: return "Wi-Fi 4(11n)";
+            case 5: return "Wi-Fi 5(11ac)";
+            case 6: return "Wi-Fi 6(11ax)";
+            case 8: return "Wi-Fi 7(11be)";
+            default: return "std=" + std;
+        }
+    }
+
+    private static String describeNetwork(Context app) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+            if (cm != null) {
+                boolean hasWifi = false;
+                boolean hasCell = false;
+                boolean hasVpn = false;
+                Network[] nets = cm.getAllNetworks();
+                for (Network n : nets) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                    if (caps == null) {
+                        continue;
+                    }
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true;
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) hasCell = true;
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) hasVpn = true;
+                }
+                sb.append("transports=[");
+                if (hasWifi) sb.append("WIFI ");
+                if (hasCell) sb.append("CELLULAR ");
+                if (hasVpn) sb.append("VPN ");
+                if (sb.charAt(sb.length() - 1) == ' ') sb.setLength(sb.length() - 1);
+                sb.append(']');
+                if (hasWifi && hasCell) {
+                    sb.append(" (双通道/WLAN+蜂窝活跃)");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String cellType = readProp("gsm.network.type");
+        if (!cellType.isEmpty() && !"-".equals(cellType)) {
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append("cell=").append(cellType);
+        }
+        return sb.length() > 0 ? sb.toString() : "unknown";
+    }
+
+    private static String probeRootRadioAndDriver() {
+        String cmd = "echo -n '射频拓扑: '; "
+                + "iw dev 2>/dev/null | awk '"
+                + "/^[[:space:]]*Interface / { iface=$2; type=\"\"; next } "
+                + "/^[[:space:]]*type / { type=$2; next } "
+                + "/^[[:space:]]*channel / { "
+                + "  ch=$2; freq=\"\"; width=\"\"; "
+                + "  for (i=1; i<=NF; i++) { "
+                + "    if ($i ~ /^\\([0-9]+$/) { gsub(/^\\(/, \"\", $i); freq=$i } "
+                + "    if ($i == \"width:\" && (i+1)<=NF) { width=$(i+1) } "
+                + "  } "
+                + "  if (type == \"managed\" || type == \"AP\" || type == \"IBSS\") "
+                + "    printf \"%s(%s:ch%s/%sMHz/%sMHz) \", iface, type, ch, freq, width "
+                + "}' ; echo ''; "
+                + "echo -n '驱动参数: '; "
+                + "for p in passthru_sta_coexist passthru_coex_modem_mode passthru_fwtype passthru_awdl_dp_tx; do "
+                + "  v=$(cat /sys/module/qca_cld3_peach_v2/parameters/$p 2>/dev/null || echo -); "
+                + "  echo -n \"$p=$v \"; "
+                + "done; echo ''; "
+                + "echo -n '原厂模块: '; "
+                + "ls /vendor/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''";
+        StringBuilder out = new StringBuilder();
+        try {
+            Process p = new ProcessBuilder("su", "-c", cmd)
+                    .redirectErrorStream(true)
+                    .start();
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    out.append(line.trim()).append('\n');
+                }
+            }
+            p.waitFor(2000, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+        }
+        return out.toString();
+    }
+
+    private static String appVersion(Context app) {
+        try {
+            PackageInfo pi = app.getPackageManager().getPackageInfo(app.getPackageName(), 0);
+            return pi.versionName + " (" + pi.getLongVersionCode() + ")";
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    private static String safeUname() {
+        try {
+            return Os.uname().release;
+        } catch (Throwable ignored) {
+            return System.getProperty("os.version", "unknown");
+        }
+    }
+
+    private static long safePageSize() {
+        try {
+            return Os.sysconf(OsConstants._SC_PAGESIZE);
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private static String readProp(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Method get = sp.getMethod("get", String.class, String.class);
+            Object val = get.invoke(null, key, "");
+            String s = val instanceof String ? ((String) val).trim() : "";
+            return s.isEmpty() ? "-" : s;
+        } catch (Throwable ignored) {
+            return "-";
+        }
     }
 
     private static File[] listLogFiles(Context ctx) {

@@ -35,6 +35,10 @@
     - 驱动放开 `2.4 GHz SAP + 5G STA + 5745 MHz AWDL` 并发（修复 `policy_mgr_check_mon_concurrency` 放行 `opairsharerx0`）以及 ColorOS 双 WLAN 加速（5G + 2.4G）与双通道网络加速（WLAN + 蜂窝），均已实机验证收发正常。
     - `HotspotState` + `CoexArbiter` 升级为频段感知：2.4 GHz 个人热点直接共存无弹窗；5 GHz / 6 GHz 个人热点冲突在 **快捷磁贴、首页接收开关、发送面板（`SendActivity` 恢复纯雷达，开启前先拦截仲裁）以及反向开启/切换 5G 热点（兼容 `state=14` 失败与无 STA 时 `state=13` 已放行两条路径）** 统一由 LSPosed `CoexDialogHook` 在 `com.android.systemui`（`TYPE_SYSTEM_ERROR` 高于控制中心与通知中心）弹出居中 iOS 风格高半径（`84 dp`）实时高斯模糊毛玻璃弹窗（上下渐隐细高光、柔和外阴影、锁定空白点击防误关）。
     - 用户确认关闭隔空投送以启用 5G 热点时，先等待 `ReceiveService` 停稳并预留 `1000 ms` 让 `Responder.stop()` 发完 3 份 mDNS `TTL=0` 撤回包后再 `sleep`，确保 iPhone 分享面板即时撤掉本机不残留。
+- **脱敏诊断日志与一键「复制诊断」增强（`Diagnostics` / `SettingsPage` / `awdl-stack.sh`）**：
+  - 启动自动记录 1 行脱敏环境基线（App 版本、机型/ROM、Android API、内核版本、页大小 4K/16K、LSPosed 作用域）；
+  - `awdl-stack.sh` 遇到驱动安装失败（`DRIVER_SWAP_FAILED`）时自动采集内核版本、页大小、`qca_cld3_peach_v2.ko` 字节与 SHA-256、`/vendor/lib/modules` 列表、`lsmod` 与最近 12 条相关 `dmesg` 拒载日志，建链成功时记录 1 行无线拓扑快照；
+  - 设置页「运行日志」浮窗新增「复制诊断」胶囊按钮，且「导出日志」自动在最新日志头部附带完整脱敏诊断快照（含 Wi-Fi 世代/频段/信道/带宽/MLO 链路数、热点与蜂窝制式/双通道状态、驱动参数，绝不含 SSID/BSSID/MAC/IP/文件名）。
 - **修复 5 GHz 同频↔异频漫游（如 `5745 ↔ 5220 MHz`）及异频重连后辅助监听接口 `opairsharerx0` 失明**：`wlan_hdd_opairshare_aux_rx.h` 的 `opairshare_aux_schedule_dbs_resync()` 由仅追踪 2.4G/5G 二态升级为追踪真实 `sta_freq`（`opairshare_aux_last_sta_freq`），任意 STA 信道变更（涵盖 2.4G DBS 进出、5G 同频 SCC ↔ 5G 异频 MCC 漫游及非 5745 信道重连）均在 300 ms 防抖后自动重调谐 `mon_vdev` 回 `5745 MHz` 并同步 LMAC，避免异频漫游后 `opairshare_aux_seen` 停滞与 `dms_peers` 为空。
 - **修复退出 2.4 GHz DBS 时辅助监听接口失明导致丢失对端时隙表（`peer_map=none`）**：`wlan_policy_mgr_core.c` 在 `policy_mgr_update_hw_mode_conn_info()` 触发 `opairshare_coexist_sync_lmac()` 时，同步调用 `opairshare_aux_schedule_dbs_resync(hw_mode.dbs_cap ? 2437 : 0)`。无论是切入 2.4 GHz DBS（`lmac 0 -> 1`）还是退出 DBS 切回单 MAC（关闭 Wi-Fi 或切换至 5 GHz SCC/MCC，`lmac 1 -> 0`），均自动将 `opairsharerx0`（`mon_vdev=1`）重新调谐至 5745 MHz 并重绑 LMAC，消除退出 DBS 后收不到 iPhone PSF/MIF 时隙广播与 slot 8 盲发撞包的问题。
 

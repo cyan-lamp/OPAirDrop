@@ -526,6 +526,46 @@ public final class SettingsPage {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(chrome.text("运行日志", 16.5f, true, titleColor),
                 chrome.mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView copyBtn = chrome.text("复制诊断", 13.5f, true, titleColor);
+        copyBtn.setGravity(Gravity.CENTER);
+        copyBtn.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
+        GradientDrawable copyBg = new GradientDrawable();
+        copyBg.setCornerRadius(chrome.dp(999));
+        copyBg.setColor(S.light ? 0xE6FFFFFF : 0xE65A5A5A);
+        copyBtn.setBackground(copyBg);
+        copyBtn.setTextColor(titleColor);
+        copyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        copyBtn.setOnClickListener(v -> {
+            copyBtn.setEnabled(false);
+            copyBtn.setText("采集中…");
+            new Thread(() -> {
+                String report = Diagnostics.buildClipboardReport(host);
+                host.runOnUiThread(() -> {
+                    try {
+                        android.content.ClipboardManager cm =
+                                host.getSystemService(android.content.ClipboardManager.class);
+                        if (cm != null) {
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                                    "OPAirDrop 诊断日志", report));
+                        }
+                        copyBtn.setText("已复制");
+                    } catch (Throwable ignored) {
+                        copyBtn.setText("复制失败");
+                    }
+                    copyBtn.postDelayed(() -> {
+                        copyBtn.setText("复制诊断");
+                        copyBtn.setEnabled(true);
+                    }, 1500L);
+                });
+            }, "opairdrop-diag-copy").start();
+        });
+        chrome.pressable(copyBtn);
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        copyLp.rightMargin = chrome.dp(8);
+        header.addView(copyBtn, copyLp);
+
         TextView close = chrome.text("关闭", 13.5f, true, titleColor);
         close.setGravity(Gravity.CENTER);
         close.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));

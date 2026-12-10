@@ -1313,6 +1313,56 @@ cmd_status() {
     fi
 }
 
+# ---------------------------------------------------------------------------
+# Diagnostics helpers (privacy-safe: no SSID, BSSID, MAC, IP or user paths)
+# ---------------------------------------------------------------------------
+dump_driver_diag() {
+    local krel pagesz arch ko_path ko_sz ko_sha vmods mods
+    krel="$(uname -r 2>/dev/null || echo unknown)"
+    pagesz="$(getconf PAGESIZE 2>/dev/null || echo unknown)"
+    arch="$(uname -m 2>/dev/null || echo unknown)"
+    say "DIAG_KERNEL uname=$krel pagesize=$pagesz arch=$arch"
+    ko_path="$BASE/qca_cld3_peach_v2.ko"
+    if [ -f "$ko_path" ]; then
+        ko_sz="$(wc -c < "$ko_path" 2>/dev/null | tr -d ' ')"
+        ko_sha="$(sha256sum "$ko_path" 2>/dev/null | cut -c1-16)"
+        say "DIAG_KO_FILE size=${ko_sz:-0} sha256=${ko_sha:-unknown}"
+    else
+        say "DIAG_KO_FILE missing"
+    fi
+    vmods="$(ls /vendor/lib/modules/qca_cld3*.ko /vendor/lib/modules/*wlan*.ko 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+    [ -n "$vmods" ] && say "DIAG_VENDOR_MODS $vmods"
+    mods="$(awk '$1 ~ /qca|wlan|mac80211|wonder|cnss/ {printf "%s(%s),",$1,$3}' /proc/modules 2>/dev/null | sed 's/,$//')"
+    [ -n "$mods" ] && say "DIAG_LSMOD $mods"
+    dmesg 2>/dev/null \
+        | grep -iE 'qca_cld3|module|symbol|vermagic|passthru|wonder|cnss|disagrees|unknown parameter|invalid' \
+        | tail -n 12 \
+        | while IFS= read -r line; do
+            say "DIAG_DMESG $line"
+        done
+}
+
+dump_radio_snapshot() {
+    local summary coex modem fwtype
+    summary="$(iw dev 2>/dev/null | awk '
+        /^[[:space:]]*Interface / { iface=$2; type=""; next }
+        /^[[:space:]]*type / { type=$2; next }
+        /^[[:space:]]*channel / {
+            ch=$2; freq=""; width="";
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /^\([0-9]+$/) { gsub(/^\(/, "", $i); freq=$i }
+                if ($i == "width:" && (i+1)<=NF) { width=$(i+1) }
+            }
+            if (type == "managed" || type == "AP" || type == "IBSS") {
+                printf "%s(%s:ch%s/%sMHz/%sMHz) ", iface, type, ch, freq, width
+            }
+        }' | sed 's/[[:space:]]*$//')"
+    coex="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_coexist 2>/dev/null || echo -)"
+    modem="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || echo -)"
+    fwtype="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype 2>/dev/null || echo -)"
+    say "DIAG_RADIO ifaces=[${summary:-none}] coex=$coex modem=$modem fwtype=$fwtype"
+}
+
 cmd_start() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
 
@@ -1360,6 +1410,7 @@ cmd_start() {
     rc=$?
     if [ "$rc" != 0 ]; then
         say "DRIVER_SWAP_FAILED rc=$rc"
+        dump_driver_diag || true
         restore_drivers || true
         rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
         return "$rc"
@@ -2054,6 +2105,7 @@ cmd_boot() {
     rc=$?
     if [ "$rc" != 0 ]; then
         say "DRIVER_SWAP_FAILED rc=$rc"
+        dump_driver_diag || true
         restore_drivers || true
         rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
         freezer_restore || true
@@ -2070,6 +2122,7 @@ cmd_boot() {
     stop_daemon || true
     start_daemon "$BOOT_NAME" || say 'the daemon did not start; the receipt says what it said'
     rm -f "$STATE/boot-running"
+    dump_radio_snapshot || true
     boot_receipt 0
 }
 
