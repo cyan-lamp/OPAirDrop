@@ -207,6 +207,7 @@ name = "opairdrop-ffi"
 version = "1.0.0"
 dependencies = [
  "jni-sys 0.3.1",
+ "libc",
  "opairdrop-airdrop",
  "opairdrop-cpio",
  "opairdrop-mdns",

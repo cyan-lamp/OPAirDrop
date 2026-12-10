@@ -35,4 +35,7 @@ opairdrop-cpio = { path = "../cpio" }
 # protocol can be told to do and what the person asked for in the settings screen.
 opairdrop-settings = { path = "../settings" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]

@@ -206,8 +206,11 @@ public final class Explains {
      */
     public static String readable(Throwable failed) {
         String raw = describe(failed);
-        // 这几句都来自 Rust 侧 {@code Display} 的固定措辞（inbox::Error 的五个变体），
+        // 这几句都来自 Rust 侧 {@code Display} 的固定措辞（inbox::Error 的五个变体 + 空间预检），
         // 是这条链路上**唯一**稳定的锚点：异常类型一路被 JNI 抹平成 IOException。
+        if (raw.contains("insufficient storage space")) {
+            return "本机存储空间不足，无法接收";
+        }
         if (raw.contains("the archive could not be read")) {
             return "对面发来的文件包读不出来，让他再发一次";
         }

@@ -474,6 +474,9 @@ impl Receiver for Store {
         } else {
             upload.content_length.unwrap_or(self.declared)
         };
+        // 对齐一加互传（DeviceUtil.getStorageAvailableSize + available < total）：
+        // 拿到总大小后先判本机剩余可用空间，不足则立即中止 /Upload，避免白传后写爆存储。
+        check_storage_space(total, available_storage_bytes(&self.directory))?;
         let content_length = upload.content_length;
         let tap = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let started = std::time::Instant::now();
@@ -536,6 +539,55 @@ impl Receiver for Store {
         Ok(())
     }
 }
+
+/// 查询目标存储目录所在分区的剩余可用字节数。
+///
+/// 对齐一加互传 `DeviceUtil.getStorageAvailableSize`（Android `StatFs`:
+/// `getAvailableBlocksLong() * getBlockSizeLong()`），在 Unix/Android 上直接走
+/// `statvfs`，取非特权用户可用块数 `f_bavail * f_frsize`。
+#[cfg(unix)]
+fn available_storage_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is a valid NUL-terminated path and `stat` is a valid writable buffer.
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return None;
+    }
+    let block_size = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    Some((stat.f_bavail as u64).saturating_mul(block_size))
+}
+
+#[cfg(not(unix))]
+fn available_storage_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// 按一加互传口径（`available < total`）判定剩余存储空间是否足以容纳本次 `/Upload`。
+///
+/// 对端未声明总大小（`total == 0`）或系统无法查询剩余空间（`None`）时放行，
+/// 由写入阶段的实际 I/O 报错兜底。
+fn check_storage_space(total: u64, available: Option<u64>) -> io::Result<()> {
+    if total == 0 {
+        return Ok(());
+    }
+    if let Some(avail) = available {
+        if avail < total {
+            return Err(io::Error::other(format!(
+                "insufficient storage space: need {total} bytes, available {avail} bytes"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 把这一次 `/Upload` 的形状写到 inbox 旁边：对端声明多少、我们读了多少、花了多久、
 /// 末尾几十个字节是什么。失败时另存一份原始字节。
 ///
@@ -1609,5 +1661,19 @@ mod tests {
         assert_eq!(code, status::BAD_PATH);
         // SAFETY: the call above filled the buffer, one way or the other.
         unsafe { crate::buffer::opairdrop_buffer_free(&mut out) };
+    }
+
+    #[test]
+    fn storage_space_check_matches_oshare_threshold() {
+        assert!(check_storage_space(0, Some(0)).is_ok());
+        assert!(check_storage_space(1024, None).is_ok());
+        assert!(check_storage_space(1024, Some(1024)).is_ok());
+        assert!(check_storage_space(1024, Some(2048)).is_ok());
+        let err =
+            check_storage_space(1024, Some(1023)).expect_err("must reject when avail < total");
+        assert!(
+            err.to_string().contains("insufficient storage space"),
+            "unexpected error: {err}"
+        );
     }
 }

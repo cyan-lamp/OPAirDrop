@@ -62,6 +62,9 @@ public class ExplainsTest {
 
     @Test
     public void readable_translates_the_five_rust_errors() {
+        assertEquals("本机存储空间不足，无法接收",
+                Explains.readable(new java.io.IOException(
+                        "transport: insufficient storage space: need 1048576 bytes, available 524288 bytes")));
         assertEquals("对面发来的文件包读不出来，让他再发一次",
                 Explains.readable(new java.io.IOException("the archive could not be read: bad magic")));
         assertEquals("文件没能写到存储上，检查空间够不够",
