@@ -660,7 +660,9 @@ fn transfer(
     if use_zip64 {
         crate::debug_log(
             "OPAirDrop",
-            &format!("member > 8 GiB ODC limit; switching /Upload to {UPLOAD_ZIP_CONTENT_TYPE} (ZIP64)"),
+            &format!(
+                "member > 8 GiB ODC limit; switching /Upload to {UPLOAD_ZIP_CONTENT_TYPE} (ZIP64)"
+            ),
         );
         client
             .upload_with_content_type(id, total, UPLOAD_ZIP_CONTENT_TYPE, |out| {
@@ -963,11 +965,7 @@ fn is_image(name: &str) -> bool {
 /// first part is not decoration — it is the only thing in the archive that says where the
 /// members go, and an archive that opens with a file describes a file with no folder around
 /// it.
-fn archive(
-    out: &mut dyn Write,
-    files: &[(Item, Source)],
-    meter: Option<&Meter>,
-) -> io::Result<()> {
+fn archive(out: &mut dyn Write, files: &[(Item, Source)], meter: Option<&Meter>) -> io::Result<()> {
     // Odc is what the protocol's upload section asks a sender to produce.
     let mut builder = Builder::new(dvzip::Encoder::new(out), Format::Odc);
     // An empty `.` member: a directory with no contents costs a header and a name byte, and
@@ -991,7 +989,7 @@ fn archive(
         let size = item.size.unwrap_or(0);
         match source {
             Source::File(path) => {
-                let file = File::open(&*path).map_err(|error| {
+                let file = File::open(path).map_err(|error| {
                     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
                 })?;
                 match meter {
@@ -1073,7 +1071,7 @@ fn archive_zip64(
         let size = item.size.unwrap_or(0);
         match source {
             Source::File(path) => {
-                let file = File::open(&*path).map_err(|error| {
+                let file = File::open(path).map_err(|error| {
                     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
                 })?;
                 match meter {

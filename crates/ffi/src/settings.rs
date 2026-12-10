@@ -477,7 +477,7 @@ mod tests {
         assert_eq!(
             limits(&values),
             Limits {
-                byte_limit: 8 * 1024 * 1024 * 1024,
+                byte_limit: opairdrop_airdrop::inbox::DEFAULT_BYTE_LIMIT,
                 member_limit: opairdrop_airdrop::inbox::DEFAULT_MEMBER_LIMIT,
                 overwrite: false,
             }

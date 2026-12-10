@@ -51,9 +51,8 @@ pub fn extract<R: Read>(raw: R, sink: &mut dyn Sink) -> Result<u64, Error> {
 
     loop {
         let mut sig = [0u8; 4];
-        match read_sig_or_eof(&mut reader, &mut sig)? {
-            false => return Ok(stored),
-            true => {}
+        if !read_sig_or_eof(&mut reader, &mut sig)? {
+            return Ok(stored);
         }
 
         if sig == SIG_CENTRAL || sig == SIG_ZIP64_EOCD || sig == SIG_ZIP64_LOC || sig == SIG_EOCD {
@@ -86,8 +85,10 @@ pub fn extract<R: Read>(raw: R, sink: &mut dyn Sink) -> Result<u64, Error> {
         let (mut uncomp_size, mut comp_size, has_zip64_extra) =
             parse_zip64_extra(&extra_bytes, uncomp32, comp32);
         let has_dd = (flags & FLAG_DATA_DESC) != 0;
-        let is_zip64 =
-            has_zip64_extra || ver_needed >= VERSION_ZIP64 || comp32 == u32::MAX || uncomp32 == u32::MAX;
+        let is_zip64 = has_zip64_extra
+            || ver_needed >= VERSION_ZIP64
+            || comp32 == u32::MAX
+            || uncomp32 == u32::MAX;
 
         // If the header declared 0 for compressed size on STORE without data descriptor,
         // keep 0; if STORE with data descriptor had uncomp_size in ZIP64 extra, use it.
@@ -586,8 +587,13 @@ mod tests {
         b.add_dir("./photos").unwrap();
         let payload = b"hello zip64 world over 8 GiB format".as_slice();
         let mut r = payload;
-        b.add_reader("./photos/big.bin", MODE_REGULAR, payload.len() as u64, &mut r)
-            .unwrap();
+        b.add_reader(
+            "./photos/big.bin",
+            MODE_REGULAR,
+            payload.len() as u64,
+            &mut r,
+        )
+        .unwrap();
         b.finish().unwrap();
 
         let mut sink = MemorySink::default();
