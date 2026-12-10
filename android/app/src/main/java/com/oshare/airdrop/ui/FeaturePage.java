@@ -4,6 +4,7 @@ import com.oshare.airdrop.SettingsScreen;
 import com.oshare.airdrop.StackState;
 
 import com.oshare.airdrop.App;
+import com.oshare.airdrop.net.BleWakeScanner;
 import com.oshare.airdrop.net.BootDriver;
 import com.oshare.airdrop.net.DriverSetup;
 import com.oshare.airdrop.net.RadioSession;
@@ -112,6 +113,7 @@ public final class FeaturePage {
     private TextView driverReceipt;
     private TextView autoBootValue;
     private TextView exclusive5gValue;
+    private TextView bleWakeValue;
 
     /** 卸载在跑。和安装互斥：两个都动内核模块，一起来只会把回执写乱。 */
     private boolean uninstallBusy;
@@ -151,6 +153,7 @@ public final class FeaturePage {
         // 针对物理上无法避免的 5 GHz 异频（非 149）/ DFS 冲突，提供传输期按需独占射频开关。
         body.addView(chrome.sectionTitle("无线共存"), chrome.margins(6, 0));
         body.addView(exclusive5gCard(), chrome.margins(0, 8));
+        body.addView(bleWakeCard(), chrome.margins(0, 8));
 
         // 接收文件保存位置原先在设置页的「接收」里。那一块撤了，但这一项是唯一还在用的接收设置，
         // 于是单独拎出来放在这里：它和驱动/射频一样是「按了就换行为」的东西，留一席之地。
@@ -429,6 +432,45 @@ public final class FeaturePage {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {
                         exclusive5gValue.setText(opt ? "打开" : "关闭");
+                    }
+                }));
+        return card;
+    }
+
+    private View bleWakeCard() {
+        LinearLayout card = chrome.rowCard();
+        boolean on = BleWakeScanner.enabled(host);
+
+        LinearLayout trailing = chrome.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        bleWakeValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        trailing.addView(bleWakeValue);
+
+        SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
+                chrome.dp(14), chrome.dp(18));
+        chevronLp.leftMargin = chrome.dp(6);
+        trailing.addView(chevron, chevronLp);
+
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON,
+                "BLE 按需唤醒（省电）",
+                "亮屏待机休眠 AWDL，检测到 iPhone 分享时秒级唤醒",
+                trailing);
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
+                card, row,
+                BleWakeScanner.enabled(host),
+                "亮屏开接收时全程保持 AWDL 常醒（最快发现，功耗较高）",
+                "仅开蓝牙硬件过滤待机，检测到附近 iPhone 打开隔空投送时自动唤醒（对齐原生 iOS，省电）",
+                opt -> {
+                    BleWakeScanner.setEnabled(host, opt);
+                    if (bleWakeValue != null) {
+                        bleWakeValue.setText(opt ? "打开" : "关闭");
+                    }
+                    if (opt && !BleWakeScanner.hasPermission(host)) {
+                        host.requestPermissions(
+                                new String[]{android.Manifest.permission.BLUETOOTH_SCAN}, 0x51A0);
                     }
                 }));
         return card;

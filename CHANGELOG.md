@@ -27,6 +27,10 @@
 - **发送面板 5 类设备矢量图标重绘**：按统一立体高光与双色主题重绘 `ic_peer_{iphone,ipad,macbook,imac,other}`（`c5ea91d`），并修正 `SendActivity.preview(5)` 覆盖全部 5 种图标形态。
 
 ### 无线与共存
+- **全栈省电与去 Shell 轮询架构升级（方案 C + D + E）**：
+  - **去 Shell 化速率控制（`crates/awdl/src/bin/awdld.rs`）**：将原 `awdl-stack.sh ratewatch`（每秒约 10 次 fork/exec 的后台 shell 循环）收编进 `awdld` 进程内 `RateController`（直读 `/sys/class/net/awdltun0/statistics/{rx,tx}_bytes` 与内存 `peer_map`，仅在宽/窄带宽切换时调用一次 `wonder-ven` 并在退出时自动复位 `passthru_coex_modem_active=0`）；同时通过 Linux `inotify` 监听 `--ctl` 目录，取消 `awdld` 主循环 50 ms 固定空转上限。
+  - **休眠态零轮询（`awdl-stack.sh`、`StackKeeper.java`）**：`cmd_guard` 在检测到 `stack-sleeping` 时立即退出而不再每 2 秒轮询；`StackKeeper` 在 `AwdlPower.sleeping()` 期间挂起于 `wait()`，仅由 `nudge()` / `unwatch()` 唤醒。
+  - **BLE 硬件敲门按需唤醒与待机降功耗（`BleWakeScanner.java`、`AwdlPower.java`、`BleRadio.java`、`FeaturePage.java`）**：新增功能页 **「BLE 按需唤醒（省电）」** 开关（默认开启，缺 `BLUETOOTH_SCAN` 权限或关闭蓝牙时自动无缝退回亮屏常醒），亮屏接收待机时仅由蓝牙控制器硬件过滤扫描 Apple `0x004c / 0x05` 敲门广播、保持 5 GHz AWDL 与内核唤醒锁休眠，检测到附近 iPhone 打开分享面板时秒级拉起 AWDL（45 秒活跃窗口，自动续期）；接收端 BLE 广播 5 秒后自动退避至 `BALANCED / MEDIUM` 省电档。
 - **全场景无线共存升级（Phase 0 / Phase 1 / Phase 3 实机通过，Phase 2 驱动就绪，详见 [`docs/COEXISTENCE-MASTER-PLAN.md`](docs/COEXISTENCE-MASTER-PLAN.md)）**：
   - **Phase 0（休眠态零干扰）**：修复 `awdl-stack.sh cmd_sleep` 与 `wlan_hdd_wondertap.c` 错误清理路径（`session_added` / `mgmt_started` 保护），休眠时彻底拆除 `wonder0` 与 `opairsharerx0` 并归还 `policy_mgr` 会话，不残留 `PM_PASSTHRU_MODE` / `QDF_MONITOR_MODE`。
   - **Phase 1（关 Wi-Fi + 5G 蜂窝 MWS Coex 驱动级治理）**：新增运行时参数 `passthru_coex_modem_mode`（默认 `1`），在高速传输期动态下发 `WMI_MODEM_POWER_STATE_CMDID(OFF)` 临时暂停 WCI-2 退让、空闲/退出即恢复 `ON`；5G NR SA 关 Wi-Fi 接收实测消除 5–6s 锯齿掉速，峰值达 **64.0 MB/s**（708 MB 耗时 ~18 s）且通话/5G 驻网正常。

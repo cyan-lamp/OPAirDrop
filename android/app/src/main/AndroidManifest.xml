@@ -31,8 +31,11 @@
          （这枚芯片够不够格做多路广播、蓝牙开没开）时要用的，缺了它那几个 getter 是抛
          SecurityException 而不是返回 false。 -->
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    <!-- 不声明 BLUETOOTH_SCAN：曾用于 BleScanProbe 判「对方 AirDrop 开没开」，2026-11-27
-         实测该信号不随开关变化、结论为否，探针与权限已于 2026-12-08 一并移除。 -->
+    <!-- 方案 C 按需唤醒：仅用于硬件过滤扫描 Apple 0x004c/0x05 AirDrop 敲门广播，
+         带 neverForLocation 标记，不触发定位权限。 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- 没有 BLE 的机器装得上、只是叫不醒对端；用 required="false" 而不是让安装被拦下。 -->
     <uses-feature

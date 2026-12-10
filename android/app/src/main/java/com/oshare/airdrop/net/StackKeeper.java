@@ -141,14 +141,20 @@ public final class StackKeeper {
      * 抢在它前面保护的东西。
      */
     public static void unwatch() {
-        wanted = false;
+        synchronized (StackKeeper.class) {
+            wanted = false;
+            StackKeeper.class.notifyAll();
+        }
     }
 
     /** 唤醒线程立即重查一次隧道（例如 {@link AwdlPower#wake} 刚完成后）。 */
     public static void nudge() {
-        Thread cur = worker;
-        if (cur != null) {
-            cur.interrupt();
+        synchronized (StackKeeper.class) {
+            StackKeeper.class.notifyAll();
+            Thread cur = worker;
+            if (cur != null) {
+                cur.interrupt();
+            }
         }
     }
 
@@ -188,6 +194,19 @@ public final class StackKeeper {
                     push(context);
                 }
                 if (!wanted) {
+                    continue;
+                }
+                if (!linked && AwdlPower.sleeping() && !AwdlPower.waking()) {
+                    // 休眠态零轮询：挂起在监视器上，直到 AwdlPower.doWake() 或 unwatch() 唤醒。
+                    synchronized (StackKeeper.class) {
+                        if (wanted && AwdlPower.sleeping() && !AwdlPower.waking()) {
+                            try {
+                                StackKeeper.class.wait();
+                            } catch (InterruptedException wake) {
+                                // nudge() 唤醒
+                            }
+                        }
+                    }
                     continue;
                 }
                 try {

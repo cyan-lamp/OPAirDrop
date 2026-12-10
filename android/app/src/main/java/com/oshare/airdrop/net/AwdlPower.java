@@ -62,6 +62,10 @@ public final class AwdlPower {
      * 省电几乎无感。
      */
     private static final long SLEEP_DELAY_MS = 1200L;
+    /** 方案 C：收到附近 Apple AirDrop BLE 敲门广播后保持 AWDL 清醒的窗口（45 秒，新敲门/传输自动续期）。 */
+    private static final long BLE_WAKE_WINDOW_MS = 45_000L;
+    /** 手动刚打开接收开关时给 20 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
+    private static final long MANUAL_WARM_WINDOW_MS = 20_000L;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
@@ -77,7 +81,9 @@ public final class AwdlPower {
     private static volatile boolean sleepRunning;
     private static volatile boolean waking;
     private static volatile long lastRepairAt;
+    private static volatile long bleWakeUntil;
     private static volatile Runnable pendingSleep;
+    private static volatile Runnable pendingBleExpire;
 
     private AwdlPower() {}
 
@@ -256,17 +262,73 @@ public final class AwdlPower {
         scheduleSleep(app);
     }
 
+    /** 刚手动打开接收时给一小段热身窗口，避免刚点磁贴对方立即发送时多等一次 BLE 扫描。 */
+    public static void onReceiveEnabled(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        extendBleWindow(app, MANUAL_WARM_WINDOW_MS);
+        evaluate(app);
+    }
+
+    /** 方案 C：{@link BleWakeScanner} 硬件过滤命中附近 Apple AirDrop 敲门广播。 */
+    public static void onBleKnock(Context context, int rssi) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        boolean wasSleeping = sleeping;
+        extendBleWindow(app, BLE_WAKE_WINDOW_MS);
+        if (wasSleeping || !StackKeeper.link()) {
+            Log.i(TAG, "power| BLE knock detected (rssi=" + rssi + "), waking AWDL for "
+                    + (BLE_WAKE_WINDOW_MS / 1000L) + "s");
+        }
+        evaluate(app);
+    }
+
+    private static void extendBleWindow(Context app, long durationMs) {
+        long target = android.os.SystemClock.elapsedRealtime() + durationMs;
+        if (target > bleWakeUntil) {
+            bleWakeUntil = target;
+        }
+        Runnable old = pendingBleExpire;
+        if (old != null) {
+            MAIN.removeCallbacks(old);
+        }
+        long delay = Math.max(500L, bleWakeUntil - android.os.SystemClock.elapsedRealtime() + 250L);
+        Runnable expire = () -> {
+            pendingBleExpire = null;
+            evaluate(app);
+        };
+        pendingBleExpire = expire;
+        MAIN.postDelayed(expire, delay);
+    }
+
     private static boolean needAwake(Context app) {
         boolean busy = SendSession.busy() || Listener.busy();
+        boolean receiveOn = ReceiveService.listening(app);
+        boolean hotspotOn = HotspotState.active(app);
+        boolean wantBleScan = screenOn && receiveOn && !hotspotOn && BleWakeScanner.enabled(app);
+        boolean bleScanActive = BleWakeScanner.sync(app, wantBleScan);
+
         if (busy) {
             return true;
         }
-        if (HotspotState.active(app)) {
+        if (hotspotOn) {
             return false;
         }
-        boolean receiveOn = ReceiveService.listening(app);
         boolean sendOpen = SendSession.active();
-        return (screenOn && receiveOn) || sendOpen;
+        if (sendOpen) {
+            return true;
+        }
+        if (screenOn && receiveOn) {
+            if (bleScanActive) {
+                return android.os.SystemClock.elapsedRealtime() < bleWakeUntil;
+            }
+            return true;
+        }
+        return false;
     }
 
     /** 本次开机已装过自建驱动才值得 sleep/wake；未装驱动时绝不无端跑 su。 */

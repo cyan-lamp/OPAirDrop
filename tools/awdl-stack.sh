@@ -1558,6 +1558,10 @@ start_daemon() {
         if [ -n "$BOOT_NAME_ARG" ]; then set -- --name "$BOOT_NAME_ARG"; else set --; fi
         if [ "$WIDE_PROFILE" = 1 ]; then set -- "$@" --he80; fi
         if [ "${TX_ADDBA:-0}" = 1 ]; then set -- "$@" --tx-addba; fi
+        if [ -x "$BASE/wonder-ven" ]; then
+            set -- "$@" --wonder-ven "$BASE/wonder-ven" --wifi-if "$AWDL_IF" \
+                --rate-wide "$RATE_WIDE" --rate-busy-bytes "$RATE_BUSY_BYTES"
+        fi
         exec $launcher "$BASE/awdld" --uid "$uid" "$@" --burst 4 --ctl "$(app_dir)"
     ) > "$STATE/awdld.log" 2>&1 &
 
@@ -1846,7 +1850,11 @@ cmd_guard() {
     quiet=
     revive_n=0
     while :; do
-        if [ -e "$STATE/stack-sleeping" ] || [ -e "$STATE/boot-running" ]; then
+        if [ -e "$STATE/stack-sleeping" ]; then
+            say 'GUARD_EXIT stack is sleeping (zero-poll power save)'
+            break
+        fi
+        if [ -e "$STATE/boot-running" ]; then
             sleep 2
             continue
         fi
@@ -1967,13 +1975,9 @@ boot_receipt() {
     fi
     say "BOOT_RESULT $line"
     publish "$line"
-    # Only on a real link: `ratewatch` moves a fixed rate that only exists once
-    # the tap is up, and starting it over a failed bring-up would just log
-    # switch failures against a vif that is not there.
-    if [ "$rc" = 0 ] && [ "$word" = 'stack up' ]; then
-        pkill -f "$0 ratewatch" 2>/dev/null
-        ( nohup "$0" ratewatch >/dev/null 2>&1 & )
-    fi
+    # Rate switching is now handled natively inside `awdld` (--wonder-ven) with zero
+    # shell fork/exec overhead. Clean up any legacy external `ratewatch` loop if present.
+    pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
 }
 
 # `start`, for the app to run on itself.

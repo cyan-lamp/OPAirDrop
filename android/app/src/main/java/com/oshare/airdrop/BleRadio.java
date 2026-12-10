@@ -2,6 +2,7 @@ package com.oshare.airdrop;
 
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.net.StackKeeper;
+import com.oshare.airdrop.send.SendSession;
 
 import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
@@ -77,6 +78,9 @@ public final class BleRadio {
      */
     private static BluetoothLeAdvertiser advertiser;
     private static AdvertiseCallback listener;
+    /** 方案 E：接收待机态 BLE 广播 5 秒后自动退避到 BALANCED/MEDIUM 省电档。 */
+    private static final long STEP_DOWN_DELAY_MS = 5_000L;
+    private static Runnable pendingStepDown;
 
     /**
      * 注册与撤销都在这一条 looper 上排队。
@@ -203,6 +207,10 @@ public final class BleRadio {
                         Log.i(TAG, "radio| start: " + hex(data) + " mode=" + inEffect.getMode()
                                 + " tx=" + inEffect.getTxPowerLevel());
                         settle(0);
+                        if (mode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+                                && !SendSession.active()) {
+                            scheduleStepDown(advert, connectable, timeoutMs);
+                        }
                     }
 
                     @Override
@@ -240,6 +248,7 @@ public final class BleRadio {
     public static void stop() {
         Runnable end = () -> {
             synchronized (LOCK) {
+                cancelStepDownLocked();
                 if (advertiser == null) {
                     return;
                 }
@@ -257,6 +266,59 @@ public final class BleRadio {
             end.run();
         } else {
             handler.post(end);
+        }
+    }
+
+    private static void cancelStepDownLocked() {
+        Runnable old = pendingStepDown;
+        if (old != null) {
+            pendingStepDown = null;
+            if (dispatcher != null) {
+                dispatcher.removeCallbacks(old);
+            }
+        }
+    }
+
+    private static void scheduleStepDown(AdvertiseData advert, boolean connectable, int timeoutMs) {
+        Handler handler = dispatcher();
+        synchronized (LOCK) {
+            cancelStepDownLocked();
+            Runnable task = () -> {
+                synchronized (LOCK) {
+                    pendingStepDown = null;
+                    if (advertiser == null || listener == null || SendSession.active()) {
+                        return;
+                    }
+                    BluetoothLeAdvertiser adv = advertiser;
+                    AdvertiseCallback oldCb = listener;
+                    AdvertiseSettings low = new AdvertiseSettings.Builder()
+                            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+                            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                            .setConnectable(connectable)
+                            .setTimeout(timeoutMs)
+                            .build();
+                    AdvertiseCallback nextCb = new AdvertiseCallback() {
+                        @Override
+                        public void onStartSuccess(AdvertiseSettings inEffect) {
+                            Log.i(TAG, "radio| step-down: mode=" + inEffect.getMode()
+                                    + " tx=" + inEffect.getTxPowerLevel());
+                        }
+
+                        @Override
+                        public void onStartFailure(int errorCode) {
+                            Log.w(TAG, "radio| step-down failed code=" + errorCode);
+                        }
+                    };
+                    try {
+                        adv.stopAdvertising(oldCb);
+                        listener = nextCb;
+                        adv.startAdvertising(low, advert, nextCb);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            };
+            pendingStepDown = task;
+            handler.postDelayed(task, STEP_DOWN_DELAY_MS);
         }
     }
 

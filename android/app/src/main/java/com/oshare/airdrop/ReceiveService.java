@@ -142,7 +142,7 @@ public final class ReceiveService extends Service {
         // 我们决定。见 armGuard。
         armGuard(context);
         apply(context);
-        AwdlPower.evaluate(context);
+        AwdlPower.onReceiveEnabled(context);
     }
 
     /**

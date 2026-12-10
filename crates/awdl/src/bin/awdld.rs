@@ -151,6 +151,16 @@ mod device {
         /// Proactively send 802.11 TX ADDBA Request (TID 0, win 64, Immediate BA, A-MSDU)
         /// to unicast peers so they open RX BlockAck scoreboards for hardware DP TX A-MPDU.
         tx_addba: bool,
+        /// Optional path to `wonder-ven` binary; when provided, `awdld` runs the built-in
+        /// narrow/wide rate controller directly in-process (replacing the external
+        /// `awdl-stack.sh ratewatch` shell loop and its per-second fork/exec overhead).
+        wonder_ven: Option<String>,
+        /// Underlying Wi-Fi passthrough interface for `wonder-ven` (default `wonder0`).
+        wifi_if: String,
+        /// Space-separated `wonder-ven <if> rate ...` spec for wide transfer mode.
+        rate_wide: String,
+        /// Byte threshold per second on the TUN interface to switch from narrow to wide.
+        rate_busy_bytes: u64,
         quiet: bool,
     }
 
@@ -169,6 +179,10 @@ mod device {
                 no_live: false,
                 he80: false,
                 tx_addba: false,
+                wonder_ven: None,
+                wifi_if: "wonder0".into(),
+                rate_wide: "2 2 1 2 9".into(),
+                rate_busy_bytes: 32_768,
                 quiet: false,
             }
         }
@@ -340,8 +354,22 @@ mod device {
             .ctl
             .as_deref()
             .map(|dir| std::path::Path::new(dir).join("service-state"));
+        // Event-driven inotify watcher on `--ctl` so `service-state` and `radio-share`
+        // changes wake `poll()` immediately without a 50 ms busy-poll timer.
+        let ctl_watch = args.ctl.as_deref().and_then(CtlWatch::open);
+        let ctl_fd: RawFd = ctl_watch.as_ref().map(|w| w.fd()).unwrap_or(-1);
         let mut last_service_poll = 0u64;
         let mut last_service_raw = String::new();
+        let mut rate_ctl = args.wonder_ven.as_deref().map(|bin| {
+            RateController::new(
+                bin,
+                &args.wifi_if,
+                &args.tun,
+                &args.rate_wide,
+                args.rate_busy_bytes,
+                now_us(),
+            )
+        });
 
         // 评审 P1-11：socket 读错误不再一刀切退出。脚本注释记录过 ENETDOWN 实测
         // （awdl-stack.sh:1688），ifindex 还会从 286 变 303——一次接口抖动就把守护
@@ -368,14 +396,16 @@ mod device {
             // immediately" — see `Link::wake_in`.
             let due = link.wake_in(now_us());
             // Round sub-millisecond waits up to 1 ms so `poll(..., 0)` does not spin at
-            // 100% CPU for the final millisecond before every PSF/MIF/burst timer, and cap
-            // idle sleep to 50 ms so `service-state` toggles are picked up promptly.
+            // 100% CPU for the final millisecond before every PSF/MIF/burst timer.
+            // When `inotify` is watching `--ctl`, remove the 50 ms idle cap and sleep up
+            // to the real schedule/rate timer (<= 1000 ms).
+            let max_sleep_us = if ctl_fd >= 0 { 1_000_000 } else { 200_000 };
             let wait = if due == 0 {
                 0
             } else {
-                due.min(50_000).div_ceil(1000) as i32
+                due.min(max_sleep_us).div_ceil(1000) as i32
             };
-            let ready = match poll_fixed([radio_fd, tun_fd], wait.clamp(0, 1000)) {
+            let ready = match poll_fixed([radio_fd, tun_fd, ctl_fd], wait.clamp(0, 1000)) {
                 Ok(ready) => ready,
                 Err(err) => {
                     if survivable(&err) {
@@ -475,6 +505,14 @@ mod device {
             // rather than competing with it for the boundary.
             link.flush(now_us());
 
+            let mut ctl_event = false;
+            if ready[2] {
+                if let Some(watch) = ctl_watch.as_ref() {
+                    watch.drain();
+                }
+                ctl_event = true;
+            }
+
             // Last, and deliberately so. Everything above is a frame that a peer is
             // waiting for; everything below is housekeeping. A radio request that delays
             // a presence frame trades a guaranteed loss for a preference.
@@ -484,7 +522,11 @@ mod device {
 
             if let Some(path) = service_state_path.as_ref() {
                 let poll_now = now_us();
-                if last_service_poll == 0 || poll_now.saturating_sub(last_service_poll) >= 50_000 {
+                let poll_gap = if ctl_fd >= 0 { 2_000_000 } else { 200_000 };
+                if ctl_event
+                    || last_service_poll == 0
+                    || poll_now.saturating_sub(last_service_poll) >= poll_gap
+                {
                     last_service_poll = poll_now;
                     if let Ok(raw) = std::fs::read_to_string(path) {
                         let trimmed = raw.trim();
@@ -497,6 +539,10 @@ mod device {
                         }
                     }
                 }
+            }
+
+            if let Some(rc) = rate_ctl.as_mut() {
+                rc.tick(now_us(), link.schedule().describe_peer());
             }
 
             let now = now_us();
@@ -641,6 +687,18 @@ mod device {
                 "--no-live" => args.no_live = true,
                 "--he80" => args.he80 = true,
                 "--tx-addba" => args.tx_addba = true,
+                "--wonder-ven" => {
+                    args.wonder_ven = Some(it.next().ok_or("--wonder-ven needs a value")?)
+                }
+                "--wifi-if" => args.wifi_if = it.next().ok_or("--wifi-if needs a value")?,
+                "--rate-wide" => args.rate_wide = it.next().ok_or("--rate-wide needs a value")?,
+                "--rate-busy-bytes" => {
+                    args.rate_busy_bytes = it
+                        .next()
+                        .ok_or("--rate-busy-bytes needs a value")?
+                        .parse()
+                        .map_err(|_| "--rate-busy-bytes is not a number")?;
+                }
                 "--ctl" => args.ctl = Some(it.next().ok_or("--ctl needs a value")?),
                 "--burst" => {
                     args.burst = Some(
@@ -654,6 +712,201 @@ mod device {
             }
         }
         Ok(args)
+    }
+
+    /// Non-blocking Linux `inotify` watcher on `--ctl` so `service-state` / `radio-share`
+    /// writes wake `poll()` immediately without a 50 ms busy-poll timer.
+    struct CtlWatch {
+        fd: RawFd,
+    }
+
+    impl CtlWatch {
+        fn open(dir: &str) -> Option<Self> {
+            let c_dir = std::ffi::CString::new(dir).ok()?;
+            // SAFETY: `inotify_init1` takes flag bits and returns a new fd or -1.
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            if fd < 0 {
+                return None;
+            }
+            let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE;
+            // SAFETY: `fd` is a valid inotify fd and `c_dir` is a valid NUL-terminated path.
+            let wd = unsafe { libc::inotify_add_watch(fd, c_dir.as_ptr(), mask) };
+            if wd < 0 {
+                // SAFETY: `fd` is an open file descriptor owned by this scope.
+                unsafe { libc::close(fd) };
+                return None;
+            }
+            Some(Self { fd })
+        }
+
+        fn fd(&self) -> RawFd {
+            self.fd
+        }
+
+        fn drain(&self) {
+            let mut buf = [0u8; 512];
+            loop {
+                // SAFETY: `fd` is open and `buf` is valid writable memory.
+                let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    impl Drop for CtlWatch {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                // SAFETY: `self.fd` is owned by `CtlWatch` and closed once on drop.
+                unsafe { libc::close(self.fd) };
+            }
+        }
+    }
+
+    /// Built-in 2-phase narrow/wide TX rate & 5G MWS coex controller.
+    /// Replaces the external `awdl-stack.sh ratewatch` shell loop (which previously
+    /// forked ~10 subprocesses every second) with zero-fork 1 Hz in-process checks.
+    struct RateController {
+        wonder_ven: String,
+        wifi_if: String,
+        rx_path: String,
+        tx_path: String,
+        wide_args: Vec<String>,
+        narrow_args: Vec<String>,
+        busy_bytes: u64,
+        wide: bool,
+        quiet_ticks: u32,
+        last_bytes: Option<u64>,
+        last_tick_us: u64,
+    }
+
+    impl RateController {
+        const TICK_US: u64 = 1_000_000;
+        const ADDBA_PARAM: &'static str =
+            "/sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger";
+        const MODEM_ACTIVE_PARAM: &'static str =
+            "/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active";
+
+        fn new(
+            wonder_ven: &str,
+            wifi_if: &str,
+            tun: &str,
+            rate_wide: &str,
+            busy_bytes: u64,
+            now_us: u64,
+        ) -> Self {
+            let wide_args: Vec<String> = rate_wide
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect();
+            let narrow_args: Vec<String> = ["1", "0", "1", "1", "7"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            println!(
+                "RATECTL_START cur=narrow wide='{}' narrow='1 0 1 1 7' busy={busy_bytes}",
+                wide_args.join(" ")
+            );
+            let _ = io::stdout().flush();
+            Self {
+                wonder_ven: wonder_ven.to_string(),
+                wifi_if: wifi_if.to_string(),
+                rx_path: format!("/sys/class/net/{tun}/statistics/rx_bytes"),
+                tx_path: format!("/sys/class/net/{tun}/statistics/tx_bytes"),
+                wide_args,
+                narrow_args,
+                busy_bytes,
+                wide: false,
+                quiet_ticks: 0,
+                last_bytes: None,
+                last_tick_us: now_us,
+            }
+        }
+
+        fn read_total_bytes(&self) -> Option<u64> {
+            let rx = std::fs::read_to_string(&self.rx_path)
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()?;
+            let tx = std::fs::read_to_string(&self.tx_path)
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()?;
+            Some(rx.saturating_add(tx))
+        }
+
+        fn apply_rate(&self, spec: &[String]) -> bool {
+            let mut cmd = Command::new(&self.wonder_ven);
+            cmd.arg(&self.wifi_if).arg("rate").args(spec);
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd.status().map(|s| s.success()).unwrap_or(false)
+        }
+
+        fn tick(&mut self, now_us: u64, peer_map: String) {
+            if now_us.saturating_sub(self.last_tick_us) < Self::TICK_US {
+                return;
+            }
+            self.last_tick_us = now_us;
+            let moved = match self.read_total_bytes() {
+                Some(total) => {
+                    let delta = self
+                        .last_bytes
+                        .map(|prev| total.saturating_sub(prev))
+                        .unwrap_or(0);
+                    self.last_bytes = Some(total);
+                    delta
+                }
+                None => 0,
+            };
+            let slots_149 = peer_map.split(',').filter(|s| *s == "149").count();
+
+            if !self.wide && moved >= self.busy_bytes {
+                let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
+                if ok {
+                    self.wide = true;
+                    self.quiet_ticks = 0;
+                    let _ = std::fs::write(Self::ADDBA_PARAM, "all:5");
+                    let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+                }
+                println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
+                let _ = io::stdout().flush();
+            } else if self.wide {
+                if moved < self.busy_bytes {
+                    self.quiet_ticks += 1;
+                } else {
+                    self.quiet_ticks = 0;
+                }
+                if self.quiet_ticks == 2 && slots_149 >= 10 {
+                    let _ = self.apply_rate(&self.narrow_args);
+                    let ok = self.apply_rate(&self.wide_args);
+                    println!(
+                        "RATECTL_RECOVER_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}"
+                    );
+                    let _ = io::stdout().flush();
+                } else if self.quiet_ticks >= 6 {
+                    let ok = self.apply_rate(&self.narrow_args);
+                    if ok {
+                        self.wide = false;
+                        self.quiet_ticks = 0;
+                        let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
+                    }
+                    println!(
+                        "RATECTL_NARROW ok={ok} moved={moved} slots={slots_149} pm={peer_map}"
+                    );
+                    let _ = io::stdout().flush();
+                }
+            }
+        }
+    }
+
+    impl Drop for RateController {
+        fn drop(&mut self) {
+            let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
+        }
     }
 
     /// Make the tunnel the address a peer can answer, and put the route where Android looks.
