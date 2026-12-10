@@ -463,6 +463,7 @@ public final class FeaturePage {
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 BleWakeScanner.enabled(host),
+                true,
                 "亮屏开接收时全程保持 AWDL 常醒（最快发现，功耗较高）",
                 "仅开蓝牙硬件过滤待机，检测到附近 iPhone 打开隔空投送时自动唤醒（对齐原生 iOS，省电）",
                 opt -> {
@@ -483,6 +484,13 @@ public final class FeaturePage {
     }
 
     private void showToggleOptionDropdown(View anchor, View rowView, boolean current,
+                                          String offDesc, String onDesc,
+                                          BooleanConsumer onSelect) {
+        showToggleOptionDropdown(anchor, rowView, current, false, offDesc, onDesc, onSelect);
+    }
+
+    private void showToggleOptionDropdown(View anchor, View rowView, boolean current,
+                                          boolean defaultOn,
                                           String offDesc, String onDesc,
                                           BooleanConsumer onSelect) {
         if (host.isFinishing() || host.isDestroyed()) {
@@ -592,7 +600,9 @@ public final class FeaturePage {
         closeRef[0] = closePopup;
 
         boolean[] values = {false, true};
-        String[] labels = {"关闭（默认）", "打开"};
+        String[] labels = defaultOn
+                ? new String[]{"关闭", "打开（默认）"}
+                : new String[]{"关闭（默认）", "打开"};
         String[] descs = {offDesc, onDesc};
 
         for (int i = 0; i < values.length; i++) {
