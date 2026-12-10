@@ -2,7 +2,7 @@
 
 为「骁龙8E ColorOS」设备接入 Apple AirDrop 的独立应用服务。以普通 APK 安装，不改系统分区：需要的只有 root、一次驱动安装，以及随包 LSPosed 模块所要求的框架环境。
 
-协议栈自行实现：mDNS 发现、BLE 广播唤起、TLS 1.3 握手与证书指纹钉住、`/Discover` `/Ask` `/Upload` 三个端点、cpio 归档与 DVZip 分块，全部在手机本地完成，不经过一加互传、Quick Share、Mosey，也不依赖任何 Google 服务。
+协议栈自行实现：mDNS 发现、BLE 广播唤起与硬件过滤按需唤醒、TLS 1.3 握手与证书指纹钉住、`/Discover` `/Ask` `/Upload` 三个端点、cpio/DVZip 分块与 >8 GiB 双向流式 ZIP64 归档，全部在手机本地完成，不经过一加互传、Quick Share、Mosey，也不依赖任何 Google 服务。
 
 ## 组成
 
@@ -10,15 +10,15 @@
 
 ## 功能
 
-- **发送文件**：从系统分享面板选「发送到 iPhone」，或在首页点「发送文件」直接选文件（可多选）。发送端默认启用**全量零拷贝直读**（不限文件大小，10 GB+ 视频秒开即发、0 额外缓存占用且不暴露本地目录路径；纯虚拟流自动回退 1 MiB 可取消流式拷贝，准备期间点击设备自动排队续发）。底部面板高度、圆角、ColorOS 原生 `OplusBlurParam` 实时毛玻璃材质及「本设备」副标题均与一加互传 `IOSShareActivity` 对齐，设备列表按类型区分图标（iPhone / iPad / MacBook / iMac / 其他设备）并在多设备超出时支持上下滚动，点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。支持 iPhone 开闭 AirDrop 秒级显隐（`PTR TTL=0` goodbye 即时离场 + 400 ms 端口守望复活即刻刷屏 + 3.5 s/6 s BLE 轮换 + `table 1087` IPv6 策略路由自愈），兼容 iOS 15/16 等老设备 AirDrop 1.0 `/Ask` 自动回退（500 ms 内 `401` 重试），并由 LSPosed `system_server` 模块单独为发送面板豁免系统「浮窗分享」小窗化。
+- **发送文件**：从系统分享面板选「隔空投送」，或在首页点「发送文件」直接选文件（可多选）。发送端默认启用**全量零拷贝直读**（不限文件大小，支持 >8 GiB 单文件双向流式 ZIP64，10 GB+ 视频秒开即发、0 额外缓存占用且不暴露本地目录路径；纯虚拟流自动回退 1 MiB 可取消流式拷贝，准备期间点击设备自动排队续发）。底部面板高度、圆角、ColorOS 原生 `OplusBlurParam` 实时毛玻璃材质及「本设备」副标题均与一加互传 `IOSShareActivity` 对齐，设备列表按类型区分图标（iPhone / iPad / MacBook / iMac / 其他设备）并在多设备超出时支持上下滚动，点一下即发；对方确认后进度环按真实字节走，卡上与页面均提供【取消发送】。支持 iPhone 开闭 AirDrop 秒级显隐（`PTR TTL=0` goodbye 即时离场 + `1,150 ms` 防闪退复核窗口 + `2.0 s` 空态 BLE 快档 + `table 1087` IPv6 策略路由自愈），兼容 iOS 15/16 等老设备 AirDrop 1.0 `/Ask` 自动回退（500 ms 内 `401` 重试），并由 LSPosed `system_server` 模块单独为发送面板豁免系统「浮窗分享」小窗化。
 - **双向实况照片**：支持与 iPhone 双向互传实况照片，保留 EXIF/GPS 与 HDR GainMap；接收端支持 iPhone 后置无损重封装、前置镜像拍平与无 `ftyp`（`wide` 开头）MOV 自动补头，输出 ColorOS 17 相册与微信双兼容的宽 `ftyp` Motion Photo，并在 `Publish.insert()` 中按版本自动兼容 MediaStore 扩展列差异；发送端自动重建干净单 `mdat` QuickTime（含 `still-image-time` 轨与 QuickTime `mp4a` v1 音频头），并按 `/Discover` 解码能力表对老款 iPhone 的高像素 / 单关键帧 HLG 实况做 6 字节零转码 `colr`（BT.2020 HLG → BT.709）降级避免长按透明。
-- **接收文件**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后进度卡上那颗键变成【取消接收】。
-- **控制中心磁贴与按需省电**：磁贴上的【AirDrop】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关），常驻通知标题显示 `AirDrop`、内容实时按 `mm:ss` 倒计时（息屏暂停刷新省电，亮屏立刻同步）。关闭接收时通过二层 DMS 单播投递 `ff02::fb` `TTL=0` 撤回包，iPhone 分享面板瞬间清除本机；息屏或关闭接收/发送面板且无活跃传输 **1.2 秒**后，自动执行轻量 `sleep`（耗时 ~0.5 s，不卸载内核模块、不断 Wi-Fi），释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 两把内核永久唤醒锁并停掉 BLE 广播让手机进入正常深度休眠；满足「亮屏且 AirDrop 开关开启」或「打开发送面板」任一条件时，约 1–2 秒内自动恢复 AWDL 链路并同步最新 `awdld` / `awdl-stack.sh`、持久化 `boot-name` 与重绑 mDNS/BLE 广播。
-- **实时通知**：Android 16 起引入的实时通知跟着真实字节走（150 ms 自适应节流 + 流体云进度条 80 ms 动画提速，小文件秒传 220 ms 后直接切完成态），ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录），失败停在真实百分比而不是拉到满格，邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台也不会消失。
-- **内核驱动随包与开机自动加载**：APK 自带四个内核模块、`wonder-ven` 与拉起脚本，直接在应用私有目录 `files/kernel/` 校验 SHA-256 并运行（卸载零残留）；功能页支持一键安装／卸载（卸载即恢复原厂驱动与网络环境），并提供可选的纯应用侧「开机自动加载驱动」开关（不依赖第三方 Root 开机脚本，解锁后后台自动加载并随即按需休眠省电，且内置防 `boot`/`guard` 竞态锁避免重建 `wonder0` 后出现僵尸 `awdld`）。
-- **版本更新与界面体验**：内置 GitHub Releases 自动检查与后台通知栏下载进度展示；主界面、关于页、开源许可页（整合至单一 `open_source_licenses.txt`）及所有应用内悬浮窗均采用多级实时 GPU 高斯模糊与浅/深色自适应玻璃材质，支持动态跟随底层滚动、开关同步动画与日志查看器可拖拽滚动条。
-- **按类型落盘**：照片与视频进 `DCIM/AirDrop`（相册直接扫得到），其余进 `Download/AirDrop`；也可指定单一目录。同名不覆盖，默认加编号另存。
-- **失败有话说**：对方拒绝、邀请过期、身份指纹不符、文件存不下，各是一句话，而不是笼统的「传输失败」。
+- **接收文件与空间预检**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面（单次接收上限默认 `1 TiB`）。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后在 `/Upload` 拿到对端文件总大小即先按一加互传口径（`statvfs` 可用空间 `<` 总大小）预检本机剩余存储，空间不足立刻中止传输并弹出「隔空投送失败」流体云卡（附原因「本机存储空间不足，无法接收」），避免白传写爆存储；正常接收时进度卡提供【取消接收】。
+- **控制中心磁贴与全栈省电**：磁贴上的【隔空投送】就是接收开关，与首页「接收文件」同一份状态；默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关）。常驻通知标题统一显示「隔空投送」，内容实时按 `mm:ss` 倒计时；ColorOS 17 控制中心 2×1 / 2×2 磁贴副标题由 LSPosed `TileUiHook` 放行并改用 `setCurrentText()` + 等宽数字（`tnum`）原地无闪烁刷新实时 `mm:ss`（仅在控制中心展开时按秒跳动，收起即停）。关闭接收时通过二层 DMS 单播投递 `ff02::fb` `TTL=0` 撤回包，iPhone 分享面板瞬间清除本机。功能页默认启用 **「省电策略 → BLE 按需唤醒（省电）」**：亮屏接收待机 20 秒无传输或息屏/关闭面板 1.2 秒后自动轻量 `sleep` 释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 唤醒锁，仅由蓝牙控制器硬件过滤扫描 Apple `0x004c / 0x05` 敲门广播，检测到附近 iPhone 打开分享面板或本机打开发送面板时 1–2 秒内自动无感恢复 AWDL 链路。
+- **实时通知**：Android 16 起引入的实时通知跟着真实字节走（150 ms 自适应节流 + 流体云进度条 80 ms 动画提速，小文件秒传 220 ms 后直接切完成态），ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录），失败时切「隔空投送失败」简要原因卡（5 秒自动销卡），邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台也不会消失。
+- **内核驱动随包、覆盖升级与开机自动加载**：APK 自带四个内核模块、`wonder-ven` 与拉起脚本，直接在应用私有目录 `files/kernel/` 校验 SHA-256 并运行（卸载零残留）；覆盖安装新版后首页与功能页自动比对 `.ko` 指纹并提示「更新驱动」，一键卸旧装新并清理旧版残留目录。功能页支持一键安装／卸载（卸载即恢复原厂驱动与网络环境），并提供可选的纯应用侧「开机自动加载驱动」开关（不依赖第三方 Root 开机脚本，解锁后后台自动加载并随即按需休眠省电，且内置防 `boot`/`guard` 竞态锁与 `EINVAL`/`-EOPNOTSUPP` 全量重绑自愈）。
+- **版本更新、诊断与界面体验**：内置 GitHub Releases 自动检查与后台通知栏下载进度展示；设置页「运行日志」支持脱敏环境基线与一键「复制诊断」；主界面、关于页、开源许可页（整合至单一 `open_source_licenses.txt`）及所有应用内悬浮窗均采用多级实时 GPU 高斯模糊与浅/深色自适应玻璃材质，支持动态跟随底层滚动、开关同步动画与日志查看器可拖拽滚动条。
+- **按类型落盘**：照片与视频进 `DCIM/AirDrop`（相册直接扫得到），其余进 `Download/AirDrop`；也可指定单一目录。同名不覆盖，默认加编号另存（32 次编号耗尽后自动追加短时间戳兜底）。
+- **失败有话说**：对方拒绝、邀请过期、身份指纹不符、本机存储空间不足，各是一句话，而不是笼统的「传输失败」。
 
 ## 适配基线
 
@@ -29,9 +29,9 @@
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37`   |
 | 架构     | `arm64-v8a`                                                  |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
-| 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免 + 发送面板防浮窗分享 + SystemUI 系统级高斯模糊射频冲突仲裁弹窗） |
+| 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活 + ColorOS 17 HANS 后台冻结与拆链豁免 + 发送面板防浮窗分享 + SystemUI 系统级高斯模糊射频冲突仲裁弹窗 + 控制中心 2×1/2×2 磁贴副标题 `mm:ss` 原地刷新） |
 | 无线     | Qualcomm WLAN 平台（100% 原厂 `amss20.bin` 固件）；AWDL 固定信道 149（5745 MHz），**EHT80（80 MHz，center1 5775 MHz，2×2 双空间流）**，**双向硬件 A-MPDU（接收峰值 64.8 MB/s、发送持续 46.4–50.9 MB/s）**（`passthru_fwtype=2` STA+TDLS + `passthru_tx_encap=1` `NATIVE_WIFI` 硬件 TX A-MPDU + `passthru_sta_action_rx=0` + `WMI_MGMT_RX` AWDL 转发 + `passthru_awdl_dp_tx=2` / `collect_us=0` / `ackfilter=1` + WCN7851 硬件原生 Smart RC 自适应速率 + 2.4G 真双频 DBS + TCP `cubic`）；默认全频段共存（`passthru_sta_coexist=5`）+ 传输期蜂窝 WCI-2 抑制（`passthru_coex_modem_mode=1`） |
-| 蓝牙     | 需要 BLE 广播：iPhone 先要听到这条广播，才会把 AWDL 上的 AirDrop 服务拉起来 |
+| 蓝牙     | 需要 BLE 广播与硬件过滤扫描：用于唤起 iPhone AirDrop 服务及在接收待机期实现零唤醒锁按需唤醒 |
 
 驱动与射频是硬前提：接收要 `wonder0` 与 `awdltun0` 都在、8770 在听；发送要 `awdltun0` 上的组播出得去（mDNS 走这条隧道，不是 `wonder0`）。首页「环境」给出 root 状态，功能页给出驱动状态（未安装 / 已就绪 / 一半 / 失败），两处都不靠猜。
 
@@ -39,7 +39,7 @@
 
 - **通知**：接收状态、邀请确认、进度与结果。未授时接收端仍在听，但没人能应答邀请，等满 60 秒按放弃处理。
 - **流体云显示实时活动与横幅通知**：这两项在 Android 16/17 与 ColorOS 上没有系统原生运行时弹窗；首次启动完成常规权限后，若检测到任一未开会自动弹出毛玻璃引导浮窗，点「前往开启」一键直达系统「通知管理 → OPAirDrop」同页打开。若暂时跳过，首页「环境」板块顶部也会保留一键补开入口，两项开齐后自动隐去。
-- **附近的设备**（蓝牙广播与连接）：用 BLE 广播叫醒 iPhone。`BLUETOOTH_ADVERTISE` 决定能否外发，`BLUETOOTH_CONNECT` 决定能否先看自己的适配器，缺一条广播一次都不会注册。
+- **附近的设备**（蓝牙广播、连接与扫描）：`BLUETOOTH_ADVERTISE` 决定能否外发 BLE 唤起广播，`BLUETOOTH_CONNECT` 决定能否查询适配器，`BLUETOOTH_SCAN` 用于接收待机期的 BLE 硬件过滤按需唤醒（未授或关闭蓝牙时自动无缝退回亮屏常醒）。
 - **网络与组播**：发现与传输，安装即授予。
 
 ## 驱动
@@ -57,7 +57,7 @@
 
 驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（51 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
 
-吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`capacity=512 / lowmark=256`、`tid=5`、`awdld --he80`）、**STA+TDLS `NATIVE_WIFI` 硬件 TX A-MPDU**（`passthru_fwtype=2`、`passthru_sta_action_rx=0`、`passthru_tx_encap=1`、`passthru_awdl_dp_tx=2`、`passthru_awdl_collect_us=0`、`passthru_awdl_ackfilter=1`、`passthru_awdl_fw_addba=1`、`passthru_awdl_target_assoc=1`、`passthru_awdl_auto_rate=Y`，配合 `WMI_MGMT_RX` 转发 AWDL Vendor Action 帧实现固件 BA 协商与发现双通）、`awdld` 二层 DMS 组播转单播与全场景共存（`passthru_sta_coexist=5`、`passthru_coex_modem_mode=1`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行、动态 LMAC 重调、2.4G SAP 并发与 5G 蜂窝 WCI-2 传输期抑制，App 已无需手动「STA 共存」开关）；发现期保持 20 MHz + `auto_rate`，传输期 `ratewatch` 自动切 80 MHz 2SS + WCN7851 硬件原生 Smart RC（`WMI_FIXED_RATE_NONE=0xff`），隧道拥塞控制采用 `cubic`（`hystart=0` + `tcp_mtu_probing=0` + `fq flow_limit 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 4 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **iPhone → 一加 13 接收峰值 64.8 MB/s**（2.4G DBS）/ **50.0 MB/s**（关 Wi-Fi），**一加 13 → iPhone 发送 991 MB（20 个文件）持续均速 46.4–47.6 MB/s、5 秒持续峰值 49.5–50.9 MB/s**（硬件 ACK 率 99.0%，单 PPDU 最大聚合 139 帧）。
+吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`capacity=512 / lowmark=256`、`tid=5`、`awdld --he80`）、**STA+TDLS `NATIVE_WIFI` 硬件 TX A-MPDU**（`passthru_fwtype=2`、`passthru_sta_action_rx=0`、`passthru_tx_encap=1`、`passthru_awdl_dp_tx=2`、`passthru_awdl_collect_us=0`、`passthru_awdl_ackfilter=1`、`passthru_awdl_fw_addba=1`、`passthru_awdl_target_assoc=1`、`passthru_awdl_auto_rate=Y`，配合 `WMI_MGMT_RX` 转发 AWDL Vendor Action 帧实现固件 BA 协商与发现双通）、`awdld` 二层 DMS 组播转单播与全场景共存（`passthru_sta_coexist=5`、`passthru_coex_modem_mode=1`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行、动态 LMAC 重调、2.4G SAP 并发与 5G 蜂窝 WCI-2 传输期抑制，App 已无需手动「STA 共存」开关）；发现期保持 20 MHz + `auto_rate`，传输期由 `awdld` 进程内 `RateController`（配合 `inotify` 零轮询）自动切 80 MHz 2SS + WCN7851 硬件原生 Smart RC（`WMI_FIXED_RATE_NONE=0xff`），隧道拥塞控制采用 `cubic`（`hystart=0` + `tcp_mtu_probing=0` + `fq flow_limit 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 4 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **iPhone → 一加 13 接收峰值 64.8 MB/s**（2.4G DBS）/ **50.0 MB/s**（关 Wi-Fi），**一加 13 → iPhone 发送 991 MB（20 个文件）持续均速 46.4–47.6 MB/s、5 秒持续峰值 49.5–50.9 MB/s**（硬件 ACK 率 99.0%，单 PPDU 最大聚合 139 帧）。
 
 ## 使用入口
 
@@ -65,7 +65,7 @@
 2. 看首页「环境 → root 权限」：显示「已获取」，副标题是授权管理器与版本；显示「未获取」则先去管理器授权。
 3. 进功能页 → 驱动 →【安装】。约 15 秒，中途 Wi-Fi 会断一下（驱动不能在 Wi-Fi 活着时替换）；装好右边胶囊变「已就绪」。如需重启后免手动重装，可顺手打开下方「开机自动加载驱动」开关并允许本应用自启动。
 4. 在 LSPosed 里启用本应用模块，作用域勾选「系统界面」与「系统」；回首页确认「环境 → 框架」报出 LSPosed 版本且作用域齐全，缺失时点那一行按提示申请。
-5. 在控制中心编辑页把【AirDrop】拖进快捷开关并点亮，或回首页点「接收文件」那一行的胶囊。
+5. 在控制中心编辑页把【隔空投送】拖进快捷开关并点亮（放入顶部 2×1 区域可直接看实时 `mm:ss` 倒计时），或回首页点「接收文件」那一行的胶囊。
 6. iPhone 侧把 AirDrop 设为「所有人」（控制中心里那项，10 分钟有效），屏幕保持解锁亮着；从相册或文件分享，在列表里选本机，本机通知上按「接受」。
 
 ### 接收
@@ -130,7 +130,7 @@ bash android/build.sh assembleRelease
 bash android/build.sh clean
 
 # 全量测试
-cargo test --workspace          # 488 passed / 0 failed / 1 ignored
+cargo test --workspace          # 492 passed / 0 failed / 1 ignored
 bash crates/ffi/jvm/check.sh    # 395 条 ok，桌面 JVM + -Xcheck:jni
 
 # 门禁
@@ -158,8 +158,8 @@ JDK、SDK 与 Gradle 放在 `tools/` 下，脚本按名字取而不查 `PATH`，
 | --- | --- |
 | 应用名称 | `OPAirDrop` |
 | 包名 | `com.oshare.airdrop` |
-| 分享面板条目 | 发送到 iPhone |
-| 控制中心磁贴 | AirDrop |
+| 分享面板条目 | 隔空投送 |
+| 控制中心磁贴 | 隔空投送 |
 | 原生库 | `libopairdrop_ffi.so` |
 | 守护进程 | `awdld` |
 | 接收端口 | 8770 |
