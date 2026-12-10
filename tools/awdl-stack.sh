@@ -673,7 +673,8 @@ load_stack() {
         passthru_awdl_target_assoc=1 \
         passthru_native_data_rx=1 passthru_awdl_raw_rx=1 passthru_awdl_rx_dedup=1 \
         passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 \
-        passthru_sta_coexist=${STA_COEXIST:-3} passthru_sta_regular_rx=1 passthru_sta_action_rx=${PASSTHRU_STA_ACTION_RX:-0} \
+        passthru_sta_coexist=${STA_COEXIST:-5} passthru_sta_regular_rx=1 passthru_sta_action_rx=${PASSTHRU_STA_ACTION_RX:-0} \
+        passthru_coex_modem_mode=${COEX_MODEM_MODE:-1} \
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
@@ -2407,6 +2408,7 @@ cmd_ratewatch() {
             if [ "$rc" = 0 ]; then
                 cur=wide; quiet=0
                 printf 'all:5' > /sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger 2>/dev/null || true
+                printf '1' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
             fi
             printf '%s SWITCH_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
         elif [ "$cur" = wide ]; then
@@ -2419,12 +2421,16 @@ cmd_ratewatch() {
             elif [ "$quiet" -ge 6 ]; then
                 "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1
                 rc=$?
-                if [ "$rc" = 0 ]; then cur=narrow; quiet=0; fi
+                if [ "$rc" = 0 ]; then
+                    cur=narrow; quiet=0
+                    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+                fi
                 printf '%s SWITCH_NARROW rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
             fi
         fi
         sleep 1
     done
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
     say 'RATEWATCH_STOP link gone'
 }
 
@@ -2444,12 +2450,14 @@ cmd_sleep() {
     stop_guard || true
     pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
     stop_daemon || true
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         ip link set "$AWDL_IF" down 2>/dev/null || true
         iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
     fi
     if [ -e "$PCI/opairsharerx0" ]; then
         ip link set opairsharerx0 down 2>/dev/null || true
+        iw dev opairsharerx0 del 2>/dev/null || ip link del opairsharerx0 2>/dev/null || true
     fi
     say 'STACK_SLEEPING wakelocks released'
 }

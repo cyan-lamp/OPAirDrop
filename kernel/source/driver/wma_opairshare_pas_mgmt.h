@@ -31,6 +31,107 @@ module_param(passthru_awdl_wmi_raw, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_wmi_raw,
                 "Diagnostic: PAS AWDL QoS data over native WMI RAW TX");
 
+/* Phase 1 MWS/WCI-2 coexistence mitigation (5G NR / LTE n78/n41 TDM suppression):
+ *   0 = disabled (legacy)
+ *   1 = send WMI_MODEM_POWER_STATE_CMDID(OFF) during active transfer, ON on idle/stop
+ *   2 = mode 1 + WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM=1 during active transfer
+ */
+static unsigned int passthru_coex_modem_mode = 1;
+module_param(passthru_coex_modem_mode, uint, 0644);
+MODULE_PARM_DESC(passthru_coex_modem_mode,
+		 "AWDL active-transfer MWS/WCI-2 suppression: 0=off, 1=WCI-2 OFF/ON, 2=WCI-2+FTDM");
+
+static bool passthru_coex_modem_active;
+static atomic_t opairshare_coex_modem_suppressed = ATOMIC_INIT(0);
+
+static int opairshare_send_modem_power_state(uint32_t state, unsigned int mode)
+{
+	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+	wmi_modem_power_state_cmd_param *cmd;
+	wmi_buf_t buf;
+	uint16_t len = sizeof(*cmd);
+	QDF_STATUS status;
+
+	if (!wma || !wma->wmi_handle)
+		return -ENODEV;
+
+	buf = wmi_buf_alloc(wma->wmi_handle, len);
+	if (!buf)
+		return -ENOMEM;
+
+	cmd = (wmi_modem_power_state_cmd_param *)wmi_buf_data(buf);
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_modem_power_state_cmd_param,
+		       WMITLV_GET_STRUCT_TLVLEN(wmi_modem_power_state_cmd_param));
+	cmd->modem_power_state = state;
+	status = wmi_unified_cmd_send(wma->wmi_handle, buf, len,
+				      WMI_MODEM_POWER_STATE_CMDID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wmi_buf_free(buf);
+		pr_warn("OPAIRSHARECOEXMODEM: state=%u mode=%u status=%d\n",
+			state, mode, status);
+		return -EIO;
+	}
+
+	if (mode >= 2) {
+		struct pdev_params pparam = {0};
+
+		pparam.param_id = WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM;
+		pparam.param_value = (state == WMI_MODEM_STATE_OFF) ? 1 : 0;
+		wmi_unified_pdev_param_send(wma->wmi_handle, &pparam,
+					    WMA_WILDCARD_PDEV_ID);
+	}
+
+	pr_info("OPAIRSHARECOEXMODEM: state=%s mode=%u\n",
+		state == WMI_MODEM_STATE_OFF ? "OFF" : "ON", mode);
+	return 0;
+}
+
+static void opairshare_coex_modem_restore(void)
+{
+	if (atomic_xchg(&opairshare_coex_modem_suppressed, 0) == 1) {
+		WRITE_ONCE(passthru_coex_modem_active, false);
+		opairshare_send_modem_power_state(WMI_MODEM_STATE_ON,
+						  READ_ONCE(passthru_coex_modem_mode));
+	}
+}
+
+static int opairshare_coex_modem_active_set(const char *value,
+					    const struct kernel_param *kp)
+{
+	bool want;
+	unsigned int mode;
+	int rc = kstrtobool(value, &want);
+
+	if (rc)
+		return rc;
+	mode = READ_ONCE(passthru_coex_modem_mode);
+	if (!want || mode == 0) {
+		WRITE_ONCE(*(bool *)kp->arg, false);
+		opairshare_coex_modem_restore();
+		return 0;
+	}
+	if (atomic_xchg(&opairshare_coex_modem_suppressed, 1) == 0) {
+		rc = opairshare_send_modem_power_state(WMI_MODEM_STATE_OFF, mode);
+		if (rc) {
+			atomic_set(&opairshare_coex_modem_suppressed, 0);
+			WRITE_ONCE(*(bool *)kp->arg, false);
+			return rc;
+		}
+	}
+	WRITE_ONCE(*(bool *)kp->arg, true);
+	return 0;
+}
+
+static const struct kernel_param_ops opairshare_coex_modem_active_ops = {
+	.set = opairshare_coex_modem_active_set,
+	.get = param_get_bool,
+};
+module_param_cb(passthru_coex_modem_active, &opairshare_coex_modem_active_ops,
+		&passthru_coex_modem_active, 0644);
+MODULE_PARM_DESC(passthru_coex_modem_active,
+		 "Runtime trigger: 1=suppress WCI-2 during active AWDL transfer, 0=restore");
+
 static unsigned int passthru_awdl_rate_mbps = 6;
 static int opairshare_awdl_rate_set(const char *value, const struct kernel_param *kp)
 {
@@ -1813,6 +1914,7 @@ int opairshare_pas_mgmt_stop(uint8_t id)
 	struct workqueue_struct *wq;
 	unsigned long flags;
 	int ret;
+	opairshare_coex_modem_restore();
 	mutex_lock(&opairshare_bridge_lifecycle);
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	if (opairshare_bridge_wq && opairshare_bridge_id == id) {
@@ -1890,6 +1992,9 @@ void opairshare_pas_mgmt_abandon(uint8_t id)
 	unsigned long flags;
 	unsigned int held;
 
+	/* Firmware is gone during SSR; only reset software state without WMI send. */
+	atomic_set(&opairshare_coex_modem_suppressed, 0);
+	WRITE_ONCE(passthru_coex_modem_active, false);
 	mutex_lock(&opairshare_bridge_lifecycle);
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	opairshare_bridge_accepting = false;

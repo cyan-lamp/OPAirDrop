@@ -520,11 +520,17 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 #ifdef DRIVER_PASSTHRU_MODE
 		uint32_t i, kept = 0, before = request->n_channels;
 
-		if (adapter->device_mode == QDF_STA_MODE &&
+		if ((adapter->device_mode == QDF_STA_MODE ||
+		     (adapter->device_mode == QDF_SAP_MODE &&
+		      policy_mgr_opairshare_is_full_coexist())) &&
 		    policy_mgr_opairshare_sta_coexist_enabled()) {
+			enum policy_mgr_con_mode pm_mode =
+				adapter->device_mode == QDF_SAP_MODE ?
+				PM_SAP_MODE : PM_STA_MODE;
+
 			for (i = 0; i < before; i++) {
 				if (policy_mgr_opairshare_sta_freq_allowed(hdd_ctx->psoc,
-					PM_STA_MODE, request->channels[i]->center_freq))
+					pm_mode, request->channels[i]->center_freq))
 					request->channels[kept++] = request->channels[i];
 			}
 			if (!kept)

@@ -10541,9 +10541,13 @@ policy_mgr_allow_passthru_concurrency(struct wlan_objmgr_psoc *psoc,
 		return true;
 
 	if (policy_mgr_opairshare_sta_coexist_enabled() &&
-	    ((mode == PM_STA_MODE && conn_count) ||
+	    (((mode == PM_STA_MODE ||
+	       (mode == PM_SAP_MODE && policy_mgr_opairshare_is_full_coexist())) &&
+	      conn_count) ||
 	     (mode == PM_PASSTHRU_MODE &&
-	      policy_mgr_mode_specific_connection_count(psoc, PM_STA_MODE, NULL))))
+	      (policy_mgr_mode_specific_connection_count(psoc, PM_STA_MODE, NULL) ||
+	       (policy_mgr_opairshare_is_full_coexist() &&
+		policy_mgr_mode_specific_connection_count(psoc, PM_SAP_MODE, NULL))))))
 		return policy_mgr_opairshare_sta_freq_allowed(psoc, mode, ch_freq);
 
 	if (mode == PM_PASSTHRU_MODE) {
@@ -10639,6 +10643,20 @@ bool policy_mgr_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc,
 					&ch_params, REG_CURRENT_PWR_MODE);
 			if (chan_state == CHANNEL_STATE_DFS)
 				is_dfs_ch = true;
+#ifdef DRIVER_PASSTHRU_MODE
+			/* Phase 2: UNII-1 primary (ch 36-48, 5180-5240 MHz) only
+			 * becomes CHANNEL_STATE_DFS when 160 MHz bonding spans
+			 * UNII-2A (ch 52-64). In full-coexist mode alongside
+			 * PASSTHRU, allow the STA connect to proceed (MLME/FW
+			 * negotiates 80 MHz non-DFS or SBS automatically).
+			 */
+			if (is_dfs_ch && mode == PM_STA_MODE &&
+			    ch_freq >= 5180 && ch_freq <= 5240 &&
+			    policy_mgr_opairshare_is_full_coexist() &&
+			    policy_mgr_mode_specific_connection_count(
+				psoc, PM_PASSTHRU_MODE, NULL))
+				is_dfs_ch = false;
+#endif
 		}
 		/* don't allow 3rd home channel on same MAC
 		 * also check for single mac target which doesn't
@@ -13531,8 +13549,18 @@ QDF_STATUS policy_mgr_check_mon_concurrency(struct wlan_objmgr_psoc *psoc)
 	num_open_session = policy_mgr_get_sap_mode_count(psoc, NULL);
 
 	if (num_open_session) {
-		policy_mgr_err("cannot add monitor mode, due to SAP concurrency");
-		return QDF_STATUS_E_INVAL;
+#ifdef DRIVER_PASSTHRU_MODE
+		if (policy_mgr_opairshare_is_full_coexist() &&
+		    policy_mgr_mode_specific_connection_count(psoc,
+							      PM_PASSTHRU_MODE,
+							      NULL)) {
+			policy_mgr_debug("allow aux monitor mode with SAP in full-coexist passthru mode");
+		} else
+#endif
+		{
+			policy_mgr_err("cannot add monitor mode, due to SAP concurrency");
+			return QDF_STATUS_E_INVAL;
+		}
 	}
 
 	num_open_session = policy_mgr_mode_specific_connection_count(

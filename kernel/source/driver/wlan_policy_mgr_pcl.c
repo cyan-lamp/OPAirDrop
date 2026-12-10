@@ -2002,6 +2002,12 @@ QDF_STATUS policy_mgr_get_pcl(struct wlan_objmgr_psoc *psoc,
 		}
 		break;
 	case 3:
+#ifdef DRIVER_PASSTHRU_MODE
+		if (policy_mgr_opairshare_sta_pcl_override(psoc, mode)) {
+			pcl = PM_5G_24G;
+			break;
+		}
+#endif
 		pcl = policy_mgr_get_pcl_4_port(psoc, mode, conc_system_pref);
 		break;
 	case 4:

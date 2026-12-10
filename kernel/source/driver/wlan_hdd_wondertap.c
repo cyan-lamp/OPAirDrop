@@ -220,8 +220,35 @@ static int opairshare_prepare_sta_dbs(struct hdd_context *hdd_ctx,
 	    !policy_mgr_opairshare_sta_freq_allowed(hdd_ctx->psoc, PM_PASSTHRU_MODE, freq))
 		return 0;
 	if (policy_mgr_get_mode_specific_conn_info(hdd_ctx->psoc,
-		sta_freq, NULL, PM_STA_MODE) != 1 ||
-	    sta_freq[0] < 2412 || sta_freq[0] > 2484)
+		sta_freq, NULL, PM_STA_MODE) != 1)
+		return 0;
+	/* Phase 2: if STA is already on a low-5G or 6 GHz SBS channel alongside
+	 * fixed149 PASSTHRU, proactively request PM_SBS when supported.
+	 */
+	if (policy_mgr_opairshare_is_full_coexist() &&
+	    policy_mgr_is_hw_sbs_capable(hdd_ctx->psoc) &&
+	    policy_mgr_are_sbs_chan(hdd_ctx->psoc, sta_freq[0], 5745)) {
+		if (policy_mgr_is_current_hwmode_sbs(hdd_ctx->psoc))
+			return 0;
+		status = policy_mgr_reset_connection_update(hdd_ctx->psoc);
+		if (QDF_IS_STATUS_ERROR(status))
+			return qdf_status_to_os_return(status);
+		status = policy_mgr_next_actions(hdd_ctx->psoc,
+			adapter->deflink->vdev_id, PM_SBS,
+			POLICY_MGR_UPDATE_REASON_SET_OPER_CHAN,
+			POLICY_MGR_DEF_REQ_ID);
+		pr_info("OPAIRSHARECOEXSBS: submit=%u sta_freq=%u\n",
+			status, sta_freq[0]);
+		if (status == QDF_STATUS_SUCCESS) {
+			status = policy_mgr_wait_for_connection_update(
+				hdd_ctx->psoc);
+			if (QDF_IS_STATUS_ERROR(status))
+				return qdf_status_to_os_return(status);
+		}
+		opairshare_trace_sta_hw(hdd_ctx, "after-sbs");
+		return 0;
+	}
+	if (sta_freq[0] < 2412 || sta_freq[0] > 2484)
 		return 0;
 	if (policy_mgr_is_current_hwmode_dbs(hdd_ctx->psoc))
 		return 0;
@@ -596,6 +623,8 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	enum phy_ch_width ch_width;
 	QDF_STATUS status;
 	int ret;
+	bool session_added = false;
+	bool mgmt_started = false;
 
 	ret = hdd_start_adapter(adapter, true);
 	if (ret) {
@@ -664,6 +693,7 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	policy_mgr_incr_active_session(hdd_ctx->psoc, QDF_PASSTHRU_MODE,
 				       adapter->deflink->vdev_id,
 				       true);
+	session_added = true;
 
 	status = ucfg_dp_passthrough_register_txrx_ops(vdev);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -738,6 +768,7 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	ret = opairshare_pas_mgmt_start(vdev, params->channel.freq);
 	if (ret)
 		goto delete_pe_session;
+	mgmt_started = true;
 
 	opairshare_trace_sta_hw(hdd_ctx, "before-monitor");
 	ret = opairshare_aux_start(hdd_ctx, adapter, params->channel.freq);
@@ -762,6 +793,13 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	return 0;
 
 delete_pe_session:
+	if (mgmt_started)
+		opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
+	if (session_added)
+		policy_mgr_decr_session_set_pcl(hdd_ctx->psoc,
+						QDF_PASSTHRU_MODE,
+						adapter->deflink->vdev_id);
+
 	wlan_hdd_set_roaming_state(adapter->deflink, RSO_PASSTHRU_SET_CHANNEL,
 				   true);
 

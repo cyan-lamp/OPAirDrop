@@ -6196,6 +6196,7 @@ policy_mgr_is_conc_sap_ready_for_mcc_to_scc_trans(
 
 #ifdef DRIVER_PASSTHRU_MODE
 bool policy_mgr_opairshare_sta_coexist_enabled(void);
+bool policy_mgr_opairshare_is_full_coexist(void);
 bool policy_mgr_opairshare_sta_pcl_override(struct wlan_objmgr_psoc *psoc,
 				     enum policy_mgr_con_mode mode);
 bool policy_mgr_opairshare_sta_freq_allowed(struct wlan_objmgr_psoc *psoc,

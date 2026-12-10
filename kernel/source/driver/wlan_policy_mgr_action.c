@@ -1138,11 +1138,17 @@ policy_mgr_get_next_action(struct wlan_objmgr_psoc *psoc,
 		*next_action = (*second_conn_table)[second_index][band];
 #ifdef DRIVER_PASSTHRU_MODE
 		if (policy_mgr_opairshare_sta_coexist_enabled() &&
-		    second_index == PM_PASSTHRU_5_1x1_2x2 &&
-		    band == POLICY_MGR_BAND_24 &&
-		    policy_mgr_is_hw_dbs_capable(psoc) &&
-		    !policy_mgr_is_current_hwmode_dbs(psoc))
-			*next_action = PM_DBS;
+		    second_index == PM_PASSTHRU_5_1x1_2x2) {
+			if (band == POLICY_MGR_BAND_24 &&
+			    policy_mgr_is_hw_dbs_capable(psoc) &&
+			    !policy_mgr_is_current_hwmode_dbs(psoc))
+				*next_action = PM_DBS;
+			else if (policy_mgr_opairshare_is_full_coexist() &&
+				 policy_mgr_is_hw_sbs_capable(psoc) &&
+				 !policy_mgr_is_current_hwmode_sbs(psoc) &&
+				 policy_mgr_are_sbs_chan(psoc, ch_freq, 5745))
+				*next_action = PM_SBS;
+		}
 #endif
 		break;
 	case 2:
