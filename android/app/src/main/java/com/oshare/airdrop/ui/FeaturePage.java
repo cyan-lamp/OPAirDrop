@@ -153,6 +153,8 @@ public final class FeaturePage {
         // 针对物理上无法避免的 5 GHz 异频（非 149）/ DFS 冲突，提供传输期按需独占射频开关。
         body.addView(chrome.sectionTitle("无线共存"), chrome.margins(6, 0));
         body.addView(exclusive5gCard(), chrome.margins(0, 8));
+
+        body.addView(chrome.sectionTitle("省电策略"), chrome.margins(6, 0));
         body.addView(bleWakeCard(), chrome.margins(0, 8));
 
         // 接收文件保存位置原先在设置页的「接收」里。那一块撤了，但这一项是唯一还在用的接收设置，

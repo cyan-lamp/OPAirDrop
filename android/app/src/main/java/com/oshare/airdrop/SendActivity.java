@@ -1569,16 +1569,15 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         card.setLayoutParams(params);
 
         TextView head = new TextView(this);
-        head.setText("没看到 iPhone？");
+        head.setText("未看到附近设备？");
         head.setTextSize(15);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setTextColor(S.text);
         card.addView(head);
 
-        // 只说 iPhone 上真正需要动的那两件事，一行一件，不解释原因。它不需要打开任何分享面板，
-        // 也不需要装任何东西：AirDrop 在「所有人」状态下自己会在这条直连链路上应答。
-        card.addView(tipLine("AirDrop 设为「所有人（10 分钟）」", dp(10)));
-        card.addView(tipLine("iPhone 保持解锁、亮屏", dp(6)));
+        // 只说对端设备上真正需要动的那两件事，一行一件，不解释原因。
+        card.addView(tipLine("对方设备隔空投送设为「所有人（10分钟）」", dp(10)));
+        card.addView(tipLine("对方设备保持屏幕唤醒状态", dp(6)));
         return card;
     }
 

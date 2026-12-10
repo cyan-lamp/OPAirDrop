@@ -1568,8 +1568,8 @@ start_daemon() {
     DAEMON_PID=
     DAEMON_TUN=absent
     n=0
-    while [ "$n" -lt 10 ]; do
-        sleep 1
+    while [ "$n" -lt 50 ]; do
+        sleep 0.2
         n=$((n + 1))
         DAEMON_PID=$(ctl_daemon) && break
     done
@@ -1587,7 +1587,7 @@ start_daemon() {
     # `radio-state` is written by the actor and not re-derived here.
     DAEMON_TUN=pending
     n=0
-    while [ "$n" -lt 20 ]; do
+    while [ "$n" -lt 100 ]; do
         if grep -q TUN_READY "$STATE/awdld.log" 2>/dev/null; then
             DAEMON_TUN=up
             say "DAEMON_TUN $(grep -m 1 TUN_READY "$STATE/awdld.log")"
@@ -1598,7 +1598,7 @@ start_daemon() {
             return 0
         fi
         pidof awdld >/dev/null 2>&1 || { DAEMON_TUN=gone; break; }
-        sleep 1
+        sleep 0.2
         n=$((n + 1))
     done
     [ "$DAEMON_TUN" = gone ] && say "awdld exited before the tunnel came up: $(tail -n 1 "$STATE/awdld.log" 2>/dev/null)"
