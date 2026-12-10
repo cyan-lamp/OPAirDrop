@@ -509,25 +509,46 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         density = getResources().getDisplayMetrics().density;
         PeerNames.load(this);
 
-        hotspotBlocked = HotspotState.active(this);
         Intent source = getIntent();
-        if (hotspotBlocked && !shared(source)) {
-            subtitleText = "";
+        hotspotBlocked = HotspotState.active(this);
+        if (hotspotBlocked) {
+            // 存在硬冲突热点（如 5G/6G 热点）：先保持透明不弹发送面板，
+            // 等用户在系统级弹窗点「开启」关闭热点后再弹出发送面板；点「取消」则直接退出。
+            com.oshare.airdrop.net.CoexArbiter.requestResolve(
+                    this,
+                    () -> {
+                        if (pageGone || isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        hotspotBlocked = false;
+                        initAndShowPanel(source);
+                    },
+                    () -> {
+                        if (!pageGone && !isFinishing()) {
+                            finish();
+                        }
+                    });
+            return;
         }
+        initAndShowPanel(source);
+    }
 
+    private void initAndShowPanel(Intent source) {
+        if (panel != null) {
+            return;
+        }
         panel = new SendPanel(this, this);
         panel.build();
         panel.show();
         panel.slideIn();
 
-        if (!hotspotBlocked) {
-            // 这一页在人眼前的这段时间里，流体云该有（判据见 {@link SendSession}）。
-            SendSession.opened();
-            // STA 共存的会话因子：发送页开了。射频策略（共享/独占/恢复）由 RadioSession
-            // 按开关与会话状态统一裁决，页面自己不碰射频。
-            RadioSession.setSendActive(this, true);
-            sendSessionActive = true;
-        }
+        // 这一页在人眼前的这段时间里，流体云该有（判据见 {@link SendSession}）。
+        SendSession.opened();
+        // STA 共存的会话因子：发送页开了。射频策略（共享/独占/恢复）由 RadioSession
+        // 按开关与会话状态统一裁决，页面自己不碰射频。
+        RadioSession.setSendActive(this, true);
+        sendSessionActive = true;
+
         // 告诉卡片由谁画：不 attach 的话 SendHost 没有 Context，begin/progress/finished 全都
         // 悄悄 return——卡片一帧都不会出现，而日志里什么都没有。页面活着它就活着。
         SendHost.attach(this);
@@ -536,11 +557,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         SendHost.register(cardCancel);
         HotspotState.addWatcher(hotspotWatcher);
 
+        if (started && !preview()) {
+            startDiscovery();
+        }
         // 2026-11-29：卡片上不再有【重试】，所以这条入口连同 ACTION_RETRY 一起删掉了。
         // 重来的路在面板上：文件还选着、设备还在列表里，再点一次那一台就是新的开始。
         if (shared(source)) {
             startIntake(source);
-        } else if (!hotspotBlocked) {
+        } else {
             // 空手来的（首页「发送文件」）：先把文件选出来，再谈发给谁。
             requestFiles();
         }
@@ -751,11 +775,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
     }
 
-    /** 同步个人热点状态：热点开启时停止雷达与扫描并居中提示，关闭后若面板仍开则自动恢复。 */
+    /** 同步个人热点状态：面板尚未构建时不抢跑；面板已展示时按实时热点态启停发现。 */
     private void syncHotspotState() {
+        if (panel == null) {
+            return;
+        }
         boolean blocked = HotspotState.active(this) && phase == SendPhase.IDLE;
         if (blocked) {
-            boolean changed = !hotspotBlocked;
             hotspotBlocked = true;
             if (sendSessionActive) {
                 RadioSession.setSendActive(this, false);
@@ -765,12 +791,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             stopDiscovery();
             found = new ArrayList<>();
             reachable = new ArrayList<>();
-            if (changed || radarView != null) {
-                renderStage();
-            }
             return;
         }
-        boolean wasBlocked = hotspotBlocked;
         hotspotBlocked = false;
         if (!sendSessionActive) {
             SendSession.opened();
@@ -779,16 +801,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
         if (started && !preview()) {
             startDiscovery();
-        }
-        if (wasBlocked) {
-            if (!shared(getIntent()) && files.isEmpty() && !intakePending && !picking) {
-                subtitleText = "正在准备……";
-                if (subtitle != null) {
-                    subtitle.setText(subtitleText);
-                }
-                requestFiles();
-            }
-            renderStage();
         }
     }
 
@@ -1139,25 +1151,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 这里把引用也放掉，免得还回去的时候叫醒一个不在屏上的。
         radarView = null;
         grid.clearViews();
-
-        if (hotspotBlocked) {
-            LinearLayout middle = new LinearLayout(this);
-            middle.setOrientation(LinearLayout.VERTICAL);
-            middle.setGravity(Gravity.CENTER);
-            middle.setPadding(dp(24), 0, dp(24), 0);
-
-            TextView notice = new TextView(this);
-            notice.setText("个人热点已开启，请先关闭热点以使用隔空投送");
-            notice.setTextSize(16);
-            notice.setTypeface(Typeface.DEFAULT_BOLD);
-            notice.setTextColor(S.text);
-            notice.setGravity(Gravity.CENTER);
-            middle.addView(notice);
-
-            stage.addView(middle, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
-            return;
-        }
 
         if (found.isEmpty()) {
             // 空态自己居中：外面这一层已经改成顶部对齐，留给设备列表从左上角排。

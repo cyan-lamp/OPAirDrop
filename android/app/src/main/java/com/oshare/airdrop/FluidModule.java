@@ -1,5 +1,6 @@
 package com.oshare.airdrop;
 
+import com.oshare.airdrop.hook.CoexDialogHook;
 import com.oshare.airdrop.hook.KeepAlive;
 
 import android.animation.ValueAnimator;
@@ -195,6 +196,11 @@ public final class FluidModule extends XposedModule {
             watchPluginLoader();
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "插件加载监听没装上：" + t, t);
+        }
+        try {
+            CoexDialogHook.install(this, loader);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "系统级冲突仲裁弹窗那一刀没装上：" + t, t);
         }
     }
 

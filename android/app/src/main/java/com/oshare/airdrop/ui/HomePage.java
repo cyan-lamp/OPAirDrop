@@ -120,6 +120,20 @@ public final class HomePage {
                 if (receiveSub != null) {
                     receiveSub.setText("请先关闭热点以使用隔空投送");
                 }
+                com.oshare.airdrop.net.CoexArbiter.requestResolve(host, () -> {
+                    if (!HotspotState.active(host)) {
+                        ReceiveService.enable(host, ReceiveService.DEFAULT_WINDOW_MINUTES);
+                        Notices.ensure(host);
+                        chrome.say("已关闭个人热点并开启隔空投送");
+                        String blindAfter = Notices.shortGap(host);
+                        chrome.setPill(listenPill,
+                                blindAfter != null ? blindAfter : "监听中",
+                                blindAfter != null ? S.orange : S.green);
+                        if (receiveSub != null) {
+                            receiveSub.setText(listenState());
+                        }
+                    }
+                });
                 return;
             }
             // 和控制中心那块【AirDrop】磁贴走同一条路：都读写 ReceiveService 的 manual 凭据。

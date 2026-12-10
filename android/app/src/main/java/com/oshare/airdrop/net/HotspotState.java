@@ -13,6 +13,7 @@ import android.content.IntentFilter;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.lang.reflect.Method;
 import java.net.Inet4Address;
@@ -70,6 +71,8 @@ public final class HotspotState {
     private static volatile boolean active;
     private static volatile Boolean broadcastActive;
     private static volatile boolean loggedProbeMethod;
+    private static volatile long lastEnablingAt;
+    private static volatile boolean reachedEnabledSinceEnabling;
 
     /** 缓存反射结果：-1 未探测，0 不可用，1 getWifiApState，2 isWifiApEnabled。 */
     private static volatile int reflectMode = -1;
@@ -160,16 +163,57 @@ public final class HotspotState {
                     String action = intent.getAction();
                     if (ACTION_WIFI_AP_STATE_CHANGED.equals(action)) {
                         int state = intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1);
-                        if (state == WIFI_AP_STATE_ENABLED) {
-                            broadcastActive = Boolean.TRUE;
-                            update(app, true, "broadcast state=13");
+                        CoexArbiter.invalidateCache();
+                        if (state == WIFI_AP_STATE_ENABLING) {
+                            lastEnablingAt = SystemClock.uptimeMillis();
+                            reachedEnabledSinceEnabling = false;
+                        } else if (state == WIFI_AP_STATE_ENABLED) {
+                            boolean conflict = CoexArbiter.isHotspotHardConflict(app);
+                            if (CoexArbiter.lastProbedApFreq() > 0) {
+                                reachedEnabledSinceEnabling = true;
+                                lastEnablingAt = 0L;
+                                broadcastActive = Boolean.TRUE;
+                                boolean airdropActive = ReceiveService.running()
+                                        || ReceiveService.manual(app)
+                                        || Listener.busy()
+                                        || SendSession.busy()
+                                        || !AwdlPower.sleeping();
+                                if (conflict && airdropActive && !CoexArbiter.isSuppressingYieldDialog()) {
+                                    Log.i(TAG, "hotspot| 检测到 5G/6G 冲突热点已开启(state=13)且隔空投送活跃 -> 触发反向系统弹窗");
+                                    CoexArbiter.requestYieldForActiveHotspot(app);
+                                } else {
+                                    update(app, conflict, "broadcast state=13");
+                                }
+                            } else {
+                                Log.i(TAG, "hotspot| 忽略瞬态 state=13（iw dev 无活跃 AP 信道，等待结果）");
+                            }
                         } else if (state == WIFI_AP_STATE_DISABLED
                                 || state == WIFI_AP_STATE_FAILED
                                 || state == WIFI_AP_STATE_DISABLING) {
+                            long enablingAt = lastEnablingAt;
+                            boolean failedStart = (state == WIFI_AP_STATE_FAILED)
+                                    || (state == WIFI_AP_STATE_DISABLED
+                                    && !reachedEnabledSinceEnabling
+                                    && enablingAt != 0L
+                                    && (SystemClock.uptimeMillis() - enablingAt) <= 6000L);
+                            if (state != WIFI_AP_STATE_DISABLING) {
+                                lastEnablingAt = 0L;
+                            }
                             broadcastActive = Boolean.FALSE;
                             update(app, false, "broadcast state=" + state);
+                            if (failedStart && !CoexArbiter.isSuppressingYieldDialog()) {
+                                boolean airdropActive = ReceiveService.running()
+                                        || ReceiveService.manual(app)
+                                        || Listener.busy()
+                                        || SendSession.busy()
+                                        || !AwdlPower.sleeping();
+                                if (airdropActive) {
+                                    Log.i(TAG, "hotspot| 检测到热点开启失败(state=" + state
+                                            + ")且隔空投送活跃 -> 触发反向系统弹窗");
+                                    CoexArbiter.requestYieldForHotspot(app);
+                                }
+                            }
                         }
-                        // state == WIFI_AP_STATE_ENABLING (12)：不做任何处理（保护情况 2）。
                     } else if (ACTION_TETHER_STATE_CHANGED.equals(action)) {
                         ArrayList<String> list = intent.getStringArrayListExtra(EXTRA_ACTIVE_TETHER);
                         if (list == null) {
@@ -177,13 +221,16 @@ public final class HotspotState {
                         }
                         if (list != null) {
                             boolean wifiTether = hasActiveWifiTether(list);
-                            // 仅在状态真正成立或撤销时对齐；避免 ENABLING 阶段误判。
+                            CoexArbiter.invalidateCache();
+                            // 仅在状态真正成立或撤销时对齐；避免 ENABLING 阶段误判，且过滤 2.4G 可共存热点。
                             Boolean probed = probeWifiManager(app);
                             if (probed != null) {
-                                update(app, probed, "tether+wifiManager=" + probed);
+                                boolean conflict = probed && CoexArbiter.isHotspotHardConflict(app);
+                                update(app, conflict, "tether+wifiManager=" + probed + "/conflict=" + conflict);
                             } else {
                                 broadcastActive = wifiTether;
-                                update(app, wifiTether, "tether=" + list);
+                                boolean conflict = wifiTether && CoexArbiter.isHotspotHardConflict(app);
+                                update(app, conflict, "tether=" + list + "/conflict=" + conflict);
                             }
                         }
                     }
@@ -237,6 +284,10 @@ public final class HotspotState {
     }
 
     private static void update(Context app, boolean now, String source) {
+        if (now && CoexArbiter.isYieldPending()) {
+            Log.i(TAG, "hotspot| 反向让位弹窗等待用户选择，暂不更新热点冲突态 (" + source + ")");
+            return;
+        }
         boolean changed;
         synchronized (HotspotState.class) {
             changed = active != now;
@@ -273,7 +324,23 @@ public final class HotspotState {
         });
     }
 
+    /** 读取底层个人热点原始开关态（不区分频段），供仲裁器等待热点完全关闭使用。 */
+    public static boolean rawActive(Context context) {
+        if (context == null) {
+            return active;
+        }
+        Context app = context.getApplicationContext();
+        return probeRawHotspot(app);
+    }
+
     private static boolean probeNow(Context app) {
+        if (!probeRawHotspot(app)) {
+            return false;
+        }
+        return CoexArbiter.isHotspotHardConflict(app);
+    }
+
+    private static boolean probeRawHotspot(Context app) {
         Boolean fromWifi = probeWifiManager(app);
         if (fromWifi != null) {
             return fromWifi;

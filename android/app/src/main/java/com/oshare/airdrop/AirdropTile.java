@@ -1,6 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.CoexArbiter;
 import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.receive.Notices;
 import com.oshare.airdrop.net.StackKeeper;
@@ -99,7 +100,15 @@ public final class AirdropTile extends TileService {
     public void onClick() {
         super.onClick();
         if (HotspotState.active(this)) {
-            Log.i(TAG, "tile| hotspot active, ignoring click");
+            Log.i(TAG, "tile| hotspot hard conflict -> requesting system-level coex dialog");
+            CoexArbiter.requestResolve(this, () -> {
+                if (!HotspotState.active(this)) {
+                    ReceiveService.enable(this, ReceiveService.DEFAULT_WINDOW_MINUTES);
+                    askedAt = SystemClock.uptimeMillis();
+                    ReceiveService.poke(this);
+                }
+                render();
+            });
             render();
             return;
         }
