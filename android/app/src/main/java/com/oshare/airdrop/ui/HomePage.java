@@ -6,6 +6,7 @@ import com.oshare.airdrop.MainActivity;
 import com.oshare.airdrop.Native;
 import com.oshare.airdrop.receive.Notices;
 import com.oshare.airdrop.ReceiveService;
+import com.oshare.airdrop.net.DriverSetup;
 import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.net.RootInfo;
 import com.oshare.airdrop.SendActivity;
@@ -66,6 +67,10 @@ public final class HomePage {
     public View view() {
         LinearLayout body = chrome.pageBody();
 
+        if (DriverSetup.driverUpdateAvailable(host)) {
+            body.addView(driverUpdateCard(), chrome.margins(6, 12));
+        }
+
         // 6dp：题头自己只有 8dp 下留白、没有上留白，直接贴着滚动容器的 4dp 顶边会顶到导航
         // 胶囊下沿上。不是 16——那是原来那张开场白卡片的间距，一张 48dp 高的卡片才需要那么多。
         body.addView(chrome.sectionTitle("传输"), chrome.margins(6, 0));
@@ -78,6 +83,24 @@ public final class HomePage {
         body.addView(devCard(), chrome.margins(0, 16));
 
         return chrome.scroller(body);
+    }
+
+    /** 覆盖升级后检测到内核仍运行旧版驱动时，在首页顶部给出轻量跳转提示，更新完成后自动消失。 */
+    private View driverUpdateCard() {
+        LinearLayout card = chrome.rowCard();
+        TextView pill = chrome.statusPill("去更新", S.accent);
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON,
+                "检测到新版内核驱动",
+                "点击前往功能页一键更新（自动卸旧装新）",
+                pill);
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> {
+            if (host instanceof MainActivity) {
+                ((MainActivity) host).openFeatureTab();
+            }
+        });
+        return card;
     }
 
     /**

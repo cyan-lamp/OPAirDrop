@@ -885,7 +885,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{
                     Manifest.permission.BLUETOOTH_ADVERTISE,
-                    Manifest.permission.BLUETOOTH_CONNECT}, ASK_BLE);
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_SCAN}, ASK_BLE);
             return;
         }
         reknock(this);

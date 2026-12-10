@@ -85,6 +85,7 @@ public final class Notices {
             Manifest.permission.POST_NOTIFICATIONS,
             Manifest.permission.BLUETOOTH_ADVERTISE,
             Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
     };
 
     /** 与 {@link ReceiveService} 同一个偏好文件：这是同一个应用的状态，不另开一份。 */

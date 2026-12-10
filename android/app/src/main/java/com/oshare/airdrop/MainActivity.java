@@ -469,6 +469,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] granted) {
         super.onRequestPermissionsResult(code, permissions, granted);
+        com.oshare.airdrop.net.AwdlPower.evaluate(this);
         if (code != Notices.REQUEST) {
             return;
         }
@@ -1320,6 +1321,11 @@ public final class MainActivity extends Activity {
      * 读一次设置盘）的旧做法，换来的只有滚动条归零和一次读盘延迟。状态画在首页上，
      * 首页重建就够了；设置页只有「设置真的变了」时才需要动，那条路走 {@link #refresh()}。
      */
+    /** 供首页提示条直达「功能」页（如检测到新版内核驱动待更新）。 */
+    public void openFeatureTab() {
+        selectTab(1, true);
+    }
+
     private void refreshHome() {
         if (pages == null || isFinishing() || isDestroyed()) {
             return;
