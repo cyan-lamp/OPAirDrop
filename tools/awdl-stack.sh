@@ -2096,9 +2096,22 @@ cmd_boot() {
         fi
     fi
 
-    # Cold path. Modules live without a marker for this boot means a stack was
-    # swapped by something else, or the marker went with $STATE; `load_stack`
-    # cannot work on top of either, and guessing which is worse than saying so.
+    # Cold path. If `wonder` or `opairshare_wonder_provider` is already loaded without a
+    # marker in the current `$STATE` (e.g., upgrading directly from v1.0.0 whose state lived
+    # in `/data/local/tmp/opairdrop/state`), cleanly unload the legacy stack first instead of
+    # failing with rc=3.
+    if loaded wonder || loaded opairshare_wonder_provider; then
+        [ -n "$RECOVER_WIFI" ] || RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
+        say "LEGACY_STACK_DETECTED live modules without current-dir marker; unloading before swap (wifi=$RECOVER_WIFI)"
+        stop_daemon || true
+        pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
+        iw dev "$AWDL_IF" del 2>/dev/null || true
+        iw dev opairsharerx0 del 2>/dev/null || true
+        echo 0 > "$STATE/wifi-before"
+        restore_drivers || true
+        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+        clear_ko_fp
+    fi
     for m in wonder opairshare_wonder_provider; do
         if loaded "$m"; then
             say "unexpected live module $m; a stack is up without a marker for this boot"
