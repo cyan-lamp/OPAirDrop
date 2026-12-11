@@ -51,15 +51,353 @@ fn main() {
     std::process::exit(1);
 }
 
+/// Platform-independent CLI & control-channel parsers (compiled and unit-tested on all hosts).
+mod cli {
+    use opairdrop_awdl::SOCIAL_CHANNEL;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Args {
+        pub iface: String,
+        pub tun: String,
+        pub name: String,
+        pub channel: u8,
+        pub channel_given: bool,
+        pub rate: u8,
+        pub uid: Option<u32>,
+        pub burst: Option<u8>,
+        pub ctl: Option<String>,
+        pub no_live: bool,
+        pub he80: bool,
+        pub tx_addba: bool,
+        pub wonder_ven: Option<String>,
+        pub wifi_if: String,
+        pub rate_wide: String,
+        pub rate_busy_bytes: u64,
+        /// Optional path to `awdl-stack.sh` for in-process zero-`su` dormant sleep/wake.
+        pub stack_script: Option<String>,
+        pub quiet: bool,
+    }
+
+    impl Args {
+        pub fn with_default_name(name: String) -> Self {
+            Args {
+                iface: "wondertap0".into(),
+                tun: "awdltun0".into(),
+                name,
+                channel: SOCIAL_CHANNEL,
+                channel_given: false,
+                rate: 36,
+                uid: None,
+                burst: None,
+                ctl: None,
+                no_live: false,
+                he80: false,
+                tx_addba: false,
+                wonder_ven: None,
+                wifi_if: "wonder0".into(),
+                rate_wide: "2 2 1 2 9".into(),
+                rate_busy_bytes: 32_768,
+                stack_script: None,
+                quiet: false,
+            }
+        }
+    }
+
+    pub fn parse_args_from<I, S>(iter: I, default_name: String) -> Result<Args, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut args = Args::with_default_name(default_name);
+        let mut it = iter.into_iter();
+        while let Some(flag) = it.next() {
+            match flag.as_ref() {
+                "--iface" => {
+                    args.iface = it.next().ok_or("--iface needs a value")?.as_ref().to_string()
+                }
+                "--tun" => args.tun = it.next().ok_or("--tun needs a value")?.as_ref().to_string(),
+                "--name" => {
+                    args.name = it.next().ok_or("--name needs a value")?.as_ref().to_string()
+                }
+                "--channel" => {
+                    args.channel = it
+                        .next()
+                        .ok_or("--channel needs a value")?
+                        .as_ref()
+                        .parse()
+                        .map_err(|_| "--channel is not a number")?;
+                    args.channel_given = true;
+                }
+                "--rate" => {
+                    args.rate = it
+                        .next()
+                        .ok_or("--rate needs a value")?
+                        .as_ref()
+                        .parse()
+                        .map_err(|_| "--rate is not a number")?;
+                }
+                "--uid" => {
+                    args.uid = Some(
+                        it.next()
+                            .ok_or("--uid needs a value")?
+                            .as_ref()
+                            .parse()
+                            .map_err(|_| "--uid is not a number")?,
+                    );
+                }
+                "--quiet" => args.quiet = true,
+                "--no-live" => args.no_live = true,
+                "--he80" => args.he80 = true,
+                "--tx-addba" => args.tx_addba = true,
+                "--wonder-ven" => {
+                    args.wonder_ven = Some(
+                        it.next()
+                            .ok_or("--wonder-ven needs a value")?
+                            .as_ref()
+                            .to_string(),
+                    );
+                }
+                "--wifi-if" => {
+                    args.wifi_if = it
+                        .next()
+                        .ok_or("--wifi-if needs a value")?
+                        .as_ref()
+                        .to_string();
+                }
+                "--rate-wide" => {
+                    args.rate_wide = it
+                        .next()
+                        .ok_or("--rate-wide needs a value")?
+                        .as_ref()
+                        .to_string();
+                }
+                "--rate-busy-bytes" => {
+                    args.rate_busy_bytes = it
+                        .next()
+                        .ok_or("--rate-busy-bytes needs a value")?
+                        .as_ref()
+                        .parse()
+                        .map_err(|_| "--rate-busy-bytes is not a number")?;
+                }
+                "--stack-script" => {
+                    args.stack_script = Some(
+                        it.next()
+                            .ok_or("--stack-script needs a value")?
+                            .as_ref()
+                            .to_string(),
+                    );
+                }
+                "--ctl" => {
+                    args.ctl = Some(it.next().ok_or("--ctl needs a value")?.as_ref().to_string())
+                }
+                "--burst" => {
+                    args.burst = Some(
+                        it.next()
+                            .ok_or("--burst needs a value")?
+                            .as_ref()
+                            .parse()
+                            .map_err(|_| "--burst is not a number")?,
+                    );
+                }
+                other => return Err(format!("unknown argument {other}")),
+            }
+        }
+        Ok(args)
+    }
+
+    /// What the user wants the radio to be doing.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Want {
+        Share,
+        Exclusive,
+    }
+
+    impl Want {
+        pub fn parse(text: &str) -> Option<Want> {
+            match text.trim() {
+                "share" => Some(Want::Share),
+                "exclusive" => Some(Want::Exclusive),
+                _ => None,
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn word(self) -> &'static str {
+            match self {
+                Want::Share => "share",
+                Want::Exclusive => "exclusive",
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn svc_arg(self) -> &'static str {
+            match self {
+                Want::Share => "enable",
+                Want::Exclusive => "enable",
+            }
+        }
+    }
+
+    /// Power-state command written to `<ctl>/power-req` as `sleep <seq>` or `wake <seq>`.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum PowerCmd {
+        Sleep,
+        Wake,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct PowerReq {
+        pub cmd: PowerCmd,
+        pub seq: u64,
+    }
+
+    impl PowerReq {
+        pub fn parse(text: &str) -> Option<PowerReq> {
+            let mut parts = text.split_whitespace();
+            let cmd = match parts.next()? {
+                "sleep" => PowerCmd::Sleep,
+                "wake" => PowerCmd::Wake,
+                _ => return None,
+            };
+            let seq: u64 = parts.next()?.parse().ok()?;
+            if seq == 0 || parts.next().is_some() {
+                return None;
+            }
+            Some(PowerReq { cmd, seq })
+        }
+    }
+
+    /// Parse the `link-freq` note (MHz) into an AWDL channel number.
+    pub fn channel_from_note(text: &str) -> Option<u8> {
+        let mhz: u16 = text.trim().parse().ok()?;
+        opairdrop_awdl::frame::channel_of_mhz(mhz)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parse_args_defaults() {
+            let args = parse_args_from::<[&str; 0], &str>([], "TestHost".into()).unwrap();
+            assert_eq!(args.iface, "wondertap0");
+            assert_eq!(args.tun, "awdltun0");
+            assert_eq!(args.name, "TestHost");
+            assert_eq!(args.channel, SOCIAL_CHANNEL);
+            assert!(!args.channel_given);
+            assert_eq!(args.rate, 36);
+            assert_eq!(args.uid, None);
+            assert_eq!(args.burst, None);
+            assert_eq!(args.ctl, None);
+            assert_eq!(args.stack_script, None);
+            assert!(!args.he80);
+            assert!(!args.tx_addba);
+            assert!(!args.no_live);
+            assert!(!args.quiet);
+        }
+
+        #[test]
+        fn parse_args_full_android_invocation() {
+            let argv = [
+                "--uid",
+                "10415",
+                "--name",
+                "OnePlus 13",
+                "--he80",
+                "--tx-addba",
+                "--wonder-ven",
+                "/data/user/0/com.oshare.airdrop/files/kernel/wonder-ven",
+                "--wifi-if",
+                "wonder0",
+                "--rate-wide",
+                "2 2 1 2 9",
+                "--rate-busy-bytes",
+                "65536",
+                "--burst",
+                "4",
+                "--ctl",
+                "/data/data/com.oshare.airdrop/files",
+                "--stack-script",
+                "/data/user/0/com.oshare.airdrop/files/kernel/awdl-stack.sh",
+                "--channel",
+                "149",
+            ];
+            let args = parse_args_from(argv, "Default".into()).unwrap();
+            assert_eq!(args.uid, Some(10415));
+            assert_eq!(args.name, "OnePlus 13");
+            assert!(args.he80);
+            assert!(args.tx_addba);
+            assert_eq!(args.rate_busy_bytes, 65536);
+            assert_eq!(args.burst, Some(4));
+            assert_eq!(args.ctl.as_deref(), Some("/data/data/com.oshare.airdrop/files"));
+            assert_eq!(
+                args.stack_script.as_deref(),
+                Some("/data/user/0/com.oshare.airdrop/files/kernel/awdl-stack.sh")
+            );
+            assert_eq!(args.channel, 149);
+            assert!(args.channel_given);
+        }
+
+        #[test]
+        fn parse_args_rejects_invalid_and_missing_values() {
+            assert!(parse_args_from(["--unknown"], "H".into()).is_err());
+            assert!(parse_args_from(["--uid"], "H".into()).is_err());
+            assert!(parse_args_from(["--uid", "abc"], "H".into()).is_err());
+            assert!(parse_args_from(["--burst", "999"], "H".into()).is_err());
+            assert!(parse_args_from(["--stack-script"], "H".into()).is_err());
+        }
+
+        #[test]
+        fn parse_want_variants() {
+            assert_eq!(Want::parse("share\n"), Some(Want::Share));
+            assert_eq!(Want::parse("  exclusive  "), Some(Want::Exclusive));
+            assert_eq!(Want::parse(""), None);
+            assert_eq!(Want::parse("auto"), None);
+        }
+
+        #[test]
+        fn parse_power_req_valid_and_invalid() {
+            assert_eq!(
+                PowerReq::parse("sleep 42\n"),
+                Some(PowerReq {
+                    cmd: PowerCmd::Sleep,
+                    seq: 42
+                })
+            );
+            assert_eq!(
+                PowerReq::parse("  wake   1765432100001  "),
+                Some(PowerReq {
+                    cmd: PowerCmd::Wake,
+                    seq: 1765432100001
+                })
+            );
+            assert_eq!(PowerReq::parse("sleep 0"), None);
+            assert_eq!(PowerReq::parse("sleep"), None);
+            assert_eq!(PowerReq::parse("sleep 1 extra"), None);
+            assert_eq!(PowerReq::parse("reboot 5"), None);
+            assert_eq!(PowerReq::parse(""), None);
+        }
+
+        #[test]
+        fn parse_channel_from_note() {
+            assert_eq!(channel_from_note("5745\n"), Some(149));
+            assert_eq!(channel_from_note("5220"), Some(44));
+            assert_eq!(channel_from_note("2437"), Some(6));
+            assert_eq!(channel_from_note("not-a-freq"), None);
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod device {
     use std::io::{self, Write};
     use std::os::fd::{AsRawFd, RawFd};
     use std::process::Command;
 
+    use crate::cli::{self, Args};
     use opairdrop_awdl::link::Step;
     use opairdrop_awdl::linux::{poll_fixed, RawSocket, TunDevice};
-    use opairdrop_awdl::{Link, Mac, NodeInfo, SOCIAL_CHANNEL};
+    use opairdrop_awdl::{Link, Mac, NodeInfo};
 
     /// The largest frame this link will ever see: a full-size 802.11 A-MSDU (up to 11,454 B)
     /// plus MAC header and radiotap.
@@ -99,107 +437,74 @@ mod device {
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 
-    struct Args {
-        iface: String,
-        tun: String,
-        name: String,
-        channel: u8,
-        /// Whether `--channel` was typed, as opposed to inferred from the link.
-        ///
-        /// Kept separate from `channel` because "149" and "the default, which happens to
-        /// be 149" are different statements: the first is an instruction, the second is a
-        /// guess that a note beside this binary is allowed to overrule.
-        channel_given: bool,
-        rate: u8,
-        /// The process the tunnel politically belongs to, if one was named.
-        ///
-        /// The route the tunnel needs lives in a table Android reaches only through a
-        /// policy rule, and a rule has to name who it applies to. This process runs as
-        /// root and cannot work that out for the app, so it is told.
-        uid: Option<u32>,
-        /// How many availability windows of a slot a small packet is repeated into.
-        ///
-        /// Left `None` to take the compiled default. A switch rather than a constant
-        /// because it is a property of the peer's listening phase, not of us: the four
-        /// windows of a slot are only all needed if the peer is on an unknown one, and
-        /// sweeping the count from a shell is the only way to tell "the peer is late"
-        /// from "the peer is not on this slot at all".
-        burst: Option<u8>,
-        /// A directory this process may watch for the user's radio preference, and
-        /// write its answer back into.
-        ///
-        /// A directory rather than a socket because the two halves live in different
-        /// security domains and only one direction of that crossing is cheap: the app's
-        /// private directory is `drwx------` and owned by the app, so the filesystem
-        /// already answers "who may ask" for us. An abstract socket has no such owner
-        /// — every app on the phone can connect to it — and would need `SO_PEERCRED` on
-        /// top of a policy question this build has not answered.
-        ///
-        /// Left `None`, no control channel is opened at all and the radio is whatever
-        /// `awdl-stack.sh` left it as.
-        ctl: Option<String>,
-        /// Refuse to answer outside the slot map, i.e. restore the rule as it stood before
-        /// [`opairdrop_awdl::link::Link`] started treating freshly heard payload as proof
-        /// that the sender is listening.
-        ///
-        /// Only here to make the two runs of an A/B differ in nothing else. Not a
-        /// deployment switch: the default is what fixes the ack latency.
-        no_live: bool,
-        /// Advertise Wi-Fi 6 HE80 capability (`ext_flags |= 0x0100`) in AWDL TLV 12.
-        /// Only pass when the underlying radio vdev runs at 80 MHz (`state/wide`).
-        he80: bool,
-        /// Proactively send 802.11 TX ADDBA Request (TID 0, win 64, Immediate BA, A-MSDU)
-        /// to unicast peers so they open RX BlockAck scoreboards for hardware DP TX A-MPDU.
-        tx_addba: bool,
-        /// Optional path to `wonder-ven` binary; when provided, `awdld` runs the built-in
-        /// narrow/wide rate controller directly in-process (replacing the external
-        /// `awdl-stack.sh ratewatch` shell loop and its per-second fork/exec overhead).
-        wonder_ven: Option<String>,
-        /// Underlying Wi-Fi passthrough interface for `wonder-ven` (default `wonder0`).
-        wifi_if: String,
-        /// Space-separated `wonder-ven <if> rate ...` spec for wide transfer mode.
-        rate_wide: String,
-        /// Byte threshold per second on the TUN interface to switch from narrow to wide.
-        rate_busy_bytes: u64,
-        quiet: bool,
-    }
-
-    impl Default for Args {
-        fn default() -> Self {
-            Args {
-                iface: "wondertap0".into(),
-                tun: "awdltun0".into(),
-                name: hostname(),
-                channel: SOCIAL_CHANNEL,
-                channel_given: false,
-                rate: 36,
-                uid: None,
-                burst: None,
-                ctl: None,
-                no_live: false,
-                he80: false,
-                tx_addba: false,
-                wonder_ven: None,
-                wifi_if: "wonder0".into(),
-                rate_wide: "2 2 1 2 9".into(),
-                rate_busy_bytes: 32_768,
-                quiet: false,
-            }
-        }
-    }
-
     pub fn run() {
         if let Err(code) = real_main() {
             std::process::exit(code);
         }
     }
 
+    fn open_link(args: &Args, last_service_raw: &str) -> Result<Link<RawSocket, TunDevice>, String> {
+        let mac = read_mac(&args.iface)
+            .map_err(|err| format!("cannot read {}'s address: {err}", args.iface))?;
+        let tun = TunDevice::open(&args.tun)
+            .map_err(|err| format!("cannot open a TUN device: {err}"))?;
+        if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
+            eprintln!("awdld: warning: could not configure {}: {err}", args.tun);
+        }
+        let local = link_local(&args.tun).ok().flatten();
+        println!(
+            "TUN_READY name={} ll={} mtu={}",
+            args.tun,
+            local.as_deref().unwrap_or("none"),
+            mtu(&args.tun).unwrap_or(0)
+        );
+        let radio = RawSocket::open(&args.iface)
+            .map_err(|err| format!("cannot open {}: {err}", args.iface))?;
+        if !args.quiet {
+            println!(
+                "LINK_UP iface={} ifindex={} mac={} tun={} name={} channel={} rate={}M",
+                radio.ifname(),
+                radio.ifindex(),
+                mac,
+                args.tun,
+                args.name,
+                args.channel,
+                args.rate
+            );
+            let _ = io::stdout().flush();
+        }
+        let mut node = NodeInfo::master_of(mac, args.name.clone(), args.channel);
+        node.he80 = args.he80;
+        let start = now_us();
+        // Seed `sui` from monotonic milliseconds so `sleep`/`wake` cycles never
+        // repeat `0x0008`/`0x0009` against an iPhone that cached the previous run's index.
+        node.service_update_index = (((start / 1_000) as u16) & 0x7fff).max(1);
+        let mut link = Link::new(radio, tun, node, start, args.rate);
+        link.set_dms(true);
+        if let Some(copies) = args.burst {
+            link.set_burst(copies);
+        }
+        if args.no_live {
+            link.set_live_override(false);
+        }
+        if args.tx_addba {
+            link.set_tx_addba(true);
+        }
+        if !last_service_raw.is_empty() {
+            let active = last_service_raw.starts_with("on");
+            let (on, sui) = link.set_service_state(active, start);
+            println!("SERVICE_STATE active={on} sui=0x{sui:04x} raw='{last_service_raw}'");
+            let _ = io::stdout().flush();
+        }
+        Ok(link)
+    }
+
     fn real_main() -> Result<(), i32> {
-        let mut args = match parse_args() {
+        let mut args = match cli::parse_args_from(std::env::args().skip(1), hostname()) {
             Ok(args) => args,
             Err(err) => {
                 eprintln!("awdld: {err}");
-                eprintln!("usage: awdld [--iface NAME] [--tun NAME] [--name HOST] [--channel N] [--rate N] [--uid N] [--burst N] [--ctl DIR] [--no-live] [--he80] [--tx-addba] [--quiet]");
+                eprintln!("usage: awdld [--iface NAME] [--tun NAME] [--name HOST] [--channel N] [--rate N] [--uid N] [--burst N] [--ctl DIR] [--stack-script PATH] [--no-live] [--he80] [--tx-addba] [--quiet]");
                 return Err(2);
             }
         };
@@ -235,56 +540,23 @@ mod device {
             return Err(1);
         }
 
-        let mac = match read_mac(&args.iface) {
-            Ok(mac) => mac,
+        let mut link = match open_link(&args, "") {
+            Ok(link) => Some(link),
             Err(err) => {
-                eprintln!("awdld: cannot read {}'s address: {err}", args.iface);
-                return Err(1);
-            }
-        };
-
-        let tun = match TunDevice::open(&args.tun) {
-            Ok(tun) => tun,
-            Err(err) => {
-                eprintln!("awdld: cannot open a TUN device: {err}");
-                return Err(1);
-            }
-        };
-        if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
-            // Not fatal: an interface that is up but unconfigured still carries frames,
-            // and a caller may have set it up already.
-            eprintln!("awdld: warning: could not configure {}: {err}", args.tun);
-        }
-        let local = link_local(&args.tun).ok().flatten();
-        println!(
-            "TUN_READY name={} ll={} mtu={}",
-            args.tun,
-            local.as_deref().unwrap_or("none"),
-            mtu(&args.tun).unwrap_or(0)
-        );
-
-        let radio = match RawSocket::open(&args.iface) {
-            Ok(socket) => socket,
-            Err(err) => {
-                eprintln!("awdld: cannot open {}: {err}", args.iface);
+                eprintln!("awdld: {err}");
                 return Err(1);
             }
         };
         if !args.quiet {
-            println!(
-                "LINK_UP iface={} ifindex={} mac={} tun={} name={} channel={} rate={}M",
-                radio.ifname(),
-                radio.ifindex(),
-                mac,
-                args.tun,
-                args.name,
-                args.channel,
-                args.rate
-            );
             // Where the number came from, because the three cases are not
             // interchangeable: `flag` is an instruction, `link-freq` is the channel the
             // radio was actually fed, and `social-guess` is the default nobody verified.
             println!("CHANNEL own={} src={channel_src}", args.channel);
+            println!(
+                "BURST copies={} over={}B",
+                link.as_ref().unwrap().burst(),
+                opairdrop_awdl::link::BURST_MAX
+            );
             let _ = io::stdout().flush();
         }
         if channel_src == "social-guess" {
@@ -293,35 +565,6 @@ mod device {
                  because something has to be announced, not because the radio is there",
                 args.channel
             );
-        }
-
-        let mut node = NodeInfo::master_of(mac, args.name.clone(), args.channel);
-        node.he80 = args.he80;
-        let start = now_us();
-        // Seed `sui` from monotonic milliseconds so `sleep`/`wake` daemon restarts never
-        // repeat `0x0008`/`0x0009` against an iPhone that cached the previous run's index.
-        node.service_update_index = (((start / 1_000) as u16) & 0x7fff).max(1);
-        let mut link = Link::new(radio, tun, node, start, args.rate);
-        link.set_dms(true);
-        if let Some(copies) = args.burst {
-            link.set_burst(copies);
-        }
-        if args.no_live {
-            link.set_live_override(false);
-        }
-        if args.tx_addba {
-            link.set_tx_addba(true);
-        }
-        if !args.quiet {
-            // Printed because a sweep is read afterwards from logs that all look alike:
-            // the run's own statement of how many copies it sent is the only thing that
-            // separates a run at one from a run at four.
-            println!(
-                "BURST copies={} over={}B",
-                link.burst(),
-                opairdrop_awdl::link::BURST_MAX
-            );
-            let _ = io::stdout().flush();
         }
         // Printed unconditionally, unlike BURST: a log that does not say which arm of the
         // A/B it came from is a log that cannot be compared against the other arm.
@@ -333,13 +576,14 @@ mod device {
         );
         let _ = io::stdout().flush();
 
-        let radio_fd: RawFd = link.radio().as_raw_fd();
-        let tun_fd = link.tunnel().fd();
+        let start = now_us();
+        let mut radio_fd: RawFd = link.as_ref().unwrap().radio().as_raw_fd();
+        let mut tun_fd = link.as_ref().unwrap().tunnel().fd();
 
         let mut frame_buf = vec![0u8; FRAME_BUF];
         let mut packet_buf = vec![0u8; PACKET_BUF];
         let mut last_status = start;
-        let mut last_stats = link.stats();
+        let mut last_stats = link.as_ref().unwrap().stats();
         // 只打一次：这台 iPhone 的 presence 帧长什么样，看一行就够。
         let mut tlvs_logged = false;
         let mut mismatch_reported = false;
@@ -350,6 +594,11 @@ mod device {
             .ctl
             .as_deref()
             .and_then(|dir| radio::Radio::open(dir, args.uid, now_us()));
+        let mut power_ctl = args
+            .ctl
+            .as_deref()
+            .zip(args.stack_script.as_deref())
+            .and_then(|(dir, script)| PowerControl::open(dir, script, args.uid));
         let service_state_path = args
             .ctl
             .as_deref()
@@ -389,12 +638,13 @@ mod device {
         }
 
         loop {
+            let active_link = link.as_mut().expect("active link");
             // Both timers, and the wakeup is whichever comes first. A link that only
             // woke for presence frames would sit on a queued packet for up to a period.
             // Asked as one question rather than a `min` here, because an empty queue
             // answers zero to "when may a frame go" and a zero here would mean "wake
             // immediately" — see `Link::wake_in`.
-            let due = link.wake_in(now_us());
+            let due = active_link.wake_in(now_us());
             // Round sub-millisecond waits up to 1 ms so `poll(..., 0)` does not spin at
             // 100% CPU for the final millisecond before every PSF/MIF/burst timer.
             // When `inotify` is watching `--ctl`, remove the 50 ms idle cap and sleep up
@@ -433,7 +683,7 @@ mod device {
                 // arrived before.
                 let stamp = now_us();
                 for _ in 0..DRAIN {
-                    match link.down_step(&mut frame_buf, stamp) {
+                    match active_link.down_step(&mut frame_buf, stamp) {
                         Ok(Step::Forwarded | Step::Discarded) => {}
                         Ok(Step::Empty) => break,
                         Err(err) => {
@@ -462,7 +712,7 @@ mod device {
                 // one at a time would charge the later ones for the earlier ones' copies.
                 let stamp = now_us();
                 for _ in 0..DRAIN {
-                    match link.up_step(&mut packet_buf, stamp) {
+                    match active_link.up_step(&mut packet_buf, stamp) {
                         Ok(Step::Forwarded | Step::Discarded) => {}
                         Ok(Step::Empty) => break,
                         Err(err) => {
@@ -486,16 +736,16 @@ mod device {
                 }
             }
 
-            if link.announce(now_us()).unwrap_or(false) && !args.quiet {
+            if active_link.announce(now_us()).unwrap_or(false) && !args.quiet {
                 // Presence frames are the only sign of life a peer sees, so the first
                 // handful are worth a line each.
-                if link.stats().presence <= 3 {
+                if active_link.stats().presence <= 3 {
                     println!(
                         "PRESENCE #{} slot={} next_tu={} aw={}",
-                        link.stats().presence,
-                        link.schedule().slot_index(now_us()),
-                        link.schedule().next_slot_tu(now_us()),
-                        link.schedule().aw_counter(now_us())
+                        active_link.stats().presence,
+                        active_link.schedule().slot_index(now_us()),
+                        active_link.schedule().next_slot_tu(now_us()),
+                        active_link.schedule().aw_counter(now_us())
                     );
                     let _ = io::stdout().flush();
                 }
@@ -503,7 +753,7 @@ mod device {
 
             // After the presence frames, so data rides the window a PSF has just named
             // rather than competing with it for the boundary.
-            link.flush(now_us());
+            active_link.flush(now_us());
 
             let mut ctl_event = false;
             if ready[2] {
@@ -533,7 +783,7 @@ mod device {
                         if !trimmed.is_empty() && trimmed != last_service_raw {
                             last_service_raw = trimmed.to_string();
                             let active = trimmed.starts_with("on");
-                            let (on, sui) = link.set_service_state(active, poll_now);
+                            let (on, sui) = active_link.set_service_state(active, poll_now);
                             println!("SERVICE_STATE active={on} sui=0x{sui:04x} raw='{trimmed}'");
                             let _ = io::stdout().flush();
                         }
@@ -542,53 +792,30 @@ mod device {
             }
 
             if let Some(rc) = rate_ctl.as_mut() {
-                rc.tick(now_us(), link.schedule().describe_peer());
+                rc.tick(now_us(), active_link.schedule().describe_peer());
             }
 
             let now = now_us();
             if now.saturating_sub(last_status) >= STATUS_EVERY_US {
                 last_status = now;
-                let stats = link.stats();
+                let stats = active_link.stats();
                 // A channel that changes under us — the STA roamed, or a coex policy
                 // moved the tap — leaves every slot in the schedule open at the wrong
                 // frequency, and that is indistinguishable from a peer that left: the
                 // frame count still rises, `err` still converges, `peer=` still names a
                 // MAC. Said once, because a line every five seconds is a line nobody
                 // reads.
-                if !mismatch_reported && link.off_channel() {
+                if !mismatch_reported && active_link.off_channel() {
                     mismatch_reported = true;
                     eprintln!(
                         "awdld: CHANNEL_MISMATCH the last frame that carried a frequency \
                          arrived on {} ({} MHz) but this node announces {}",
-                        link.phy_channel().unwrap_or(0),
-                        link.phy_mhz().unwrap_or(0),
-                        link.node().channel
+                        active_link.phy_channel().unwrap_or(0),
+                        active_link.phy_mhz().unwrap_or(0),
+                        active_link.node().channel
                     );
                 }
                 if !args.quiet && stats != last_stats {
-                    // `err` is the number that says whether the clock is converging: it
-                    // is the offset in TU between this node's slot boundary and the
-                    // peer's, and a link that is hearing the peer but not following it
-                    // shows a large steady value here while everything else looks fine.
-                    // Two maps, because they answer two questions and printing one of them
-                    // as "the map" is what hid the defect for a whole round: `own` is what
-                    // this node announces, all sixteen on its channel; `peer` is what it
-                    // believes about the phone and what the gate obeys. A `peer=none` on a
-                    // live link is the interesting one — either no map is being read, or
-                    // every one of them names no slot on this channel, and `maps=` tells
-                    // the two apart.
-                    // The first field is the one that was missing for a whole round: `phy`
-                    // is the frequency the driver stamped on the last frame from the air,
-                    // and `own` is the channel this node advertises. They are printed
-                    // together because they can disagree, and when they do every slot in
-                    // the schedule is a window that never opens — the link still shows a
-                    // peer, a converging error and a rising frame count, so nothing else
-                    // in this line would say so.
-                    // `radio=` is on this line rather than in its own because the two
-                    // numbers answer the same question and only make sense together:
-                    // `phy=149` says where the tap is, and `radio=share sta=5220` says
-                    // where the station went, which is the whole reason a shared radio
-                    // costs 45% and an exclusive one costs nothing.
                     let radio_line = match radio.as_ref() {
                         Some(radio) => radio.describe(),
                         None => "off".to_string(),
@@ -596,38 +823,29 @@ mod device {
                     println!(
                         "STAT {} phy={} peer={} peer_age={} err={}tu elect={} slot={} next_tu={} aw={} own={} radio={} peer_map={}",
                         stats,
-                        match (link.phy_channel(), link.phy_mhz()) {
-                            (Some(ch), Some(mhz)) if link.off_channel() =>
+                        match (active_link.phy_channel(), active_link.phy_mhz()) {
+                            (Some(ch), Some(mhz)) if active_link.off_channel() =>
                                 format!("{ch}!{mhz}MHz"),
                             (Some(ch), _) => ch.to_string(),
                             _ => "?".to_string(),
                         },
-                        link.peer()
+                        active_link.peer()
                             .map(|mac| mac.to_string())
                             .unwrap_or_else(|| "none".to_string()),
-                        link.peer_age_ms(now)
+                        active_link.peer_age_ms(now)
                             .map(|ms| ms.to_string())
                             .unwrap_or_else(|| "none".to_string()),
-                        link.phase_err_tu(),
-                        if link.node().height == 0 { "self" } else { "follow" },
-                        link.schedule().slot_index(now),
-                        link.schedule().next_slot_tu(now),
-                        link.schedule().aw_counter(now),
-                        link.schedule().describe(),
+                        active_link.phase_err_tu(),
+                        if active_link.node().height == 0 { "self" } else { "follow" },
+                        active_link.schedule().slot_index(now),
+                        active_link.schedule().next_slot_tu(now),
+                        active_link.schedule().aw_counter(now),
+                        active_link.schedule().describe(),
                         radio_line,
-                        link.schedule().describe_peer()
+                        active_link.schedule().describe_peer()
                     );
-                    // 对端此刻还在不在 AWDL 链路上：时钟源 peer 最近一次 presence 帧距今多少毫秒。
-                    // 这是 2026-11-27 新判据的唯一数据源——mDNS 应答会休眠、8770 会拒连，而 PSF
-                    // presence 是「它在链路上」这件事本身。先只打印，不改任何行为。
-                    //
-                    // 标定（2026-11-27 实测）：`now` 本身就是**微秒**，不需要 TU×1024 折算——
-                    // 第一版按 TU 折算，量出 41 789 秒这种荒唐值，正是这一步错的。
-                    // 认下对端的第一拍，把它 presence 帧里的 TLV 清单打一行。取证的唯一
-                    // 目的：确认 AWDL-17 说的 Version / Device Class 在这台 iPhone 上是
-                    // 哪两个 type。见 `Link::peer_tlvs`。
                     if !tlvs_logged {
-                        if let Some(list) = link.peer_tlvs() {
+                        if let Some(list) = active_link.peer_tlvs() {
                             let dumped: Vec<String> = list
                                 .iter()
                                 .map(|(kind, len)| format!("{kind}:{len}"))
@@ -636,82 +854,107 @@ mod device {
                             tlvs_logged = true;
                         }
                     }
-                    let pres_ago_ms = link
+                    let pres_ago_ms = active_link
                         .last_presence_us()
                         .map(|us| now.saturating_sub(us) / 1000);
                     println!(
                         "PRES ago_ms={:?} now_us={} pres_us={:?}",
                         pres_ago_ms,
                         now,
-                        link.last_presence_us()
+                        active_link.last_presence_us()
                     );
                     let _ = io::stdout().flush();
                 }
                 last_stats = stats;
             }
-        }
-    }
 
-    fn parse_args() -> Result<Args, String> {
-        let mut args = Args::default();
-        let mut it = std::env::args().skip(1);
-        while let Some(flag) = it.next() {
-            match flag.as_str() {
-                "--iface" => args.iface = it.next().ok_or("--iface needs a value")?,
-                "--tun" => args.tun = it.next().ok_or("--tun needs a value")?,
-                "--name" => args.name = it.next().ok_or("--name needs a value")?,
-                "--channel" => {
-                    args.channel = it
-                        .next()
-                        .ok_or("--channel needs a value")?
-                        .parse()
-                        .map_err(|_| "--channel is not a number")?;
-                    args.channel_given = true;
+            // Zero-`su` power control (`power-req` -> `power-state`): checked after active_link
+            // borrow ends so `link = None` can drop AF_PACKET + TUN cleanly before `sleep-iface`.
+            let power_req = power_ctl.as_mut().and_then(|pc| pc.check(ctl_event, now_us()));
+            if let Some(req) = power_req {
+                let pc = power_ctl.as_mut().unwrap();
+                match req.cmd {
+                    cli::PowerCmd::Wake => {
+                        pc.publish(&format!("working {}", req.seq));
+                        let _ = pc.run_script("post-wake");
+                        pc.publish(&format!("awake {}", req.seq));
+                        println!("POWER_WAKE_ALIVE seq={}", req.seq);
+                        let _ = io::stdout().flush();
+                    }
+                    cli::PowerCmd::Sleep => {
+                        pc.publish(&format!("working {}", req.seq));
+                        drop(link.take());
+                        match pc.run_script("sleep-iface") {
+                            Ok(()) => {
+                                pc.publish(&format!("sleeping {}", req.seq));
+                                println!("POWER_SLEEP seq={}", req.seq);
+                                let _ = io::stdout().flush();
+                            }
+                            Err(err) => {
+                                eprintln!("awdld: POWER_SLEEP_FAILED {err}");
+                                pc.publish(&format!("failed {} {err}", req.seq));
+                            }
+                        }
+                        // Pure dormant loop: zero network FDs, zero timer wakeups, blocks in
+                        // kernel `poll([ctl_fd], -1)` until the app writes `power-req`.
+                        loop {
+                            let wait_ms = if ctl_fd >= 0 { -1 } else { 500 };
+                            let dready = match poll_fixed([ctl_fd], wait_ms) {
+                                Ok(r) => r,
+                                Err(_) => {
+                                    std::thread::sleep(std::time::Duration::from_millis(200));
+                                    [false]
+                                }
+                            };
+                            if dready[0] {
+                                if let Some(watch) = ctl_watch.as_ref() {
+                                    watch.drain();
+                                }
+                            }
+                            if let Some(dreq) = pc.poll_req() {
+                                pc.last_seq = dreq.seq;
+                                match dreq.cmd {
+                                    cli::PowerCmd::Sleep => {
+                                        pc.publish(&format!("sleeping {}", dreq.seq));
+                                    }
+                                    cli::PowerCmd::Wake => {
+                                        pc.publish(&format!("working {}", dreq.seq));
+                                        if let Err(err) = pc.run_script("wake-iface") {
+                                            eprintln!("awdld: POWER_WAKE_FAILED {err}");
+                                            pc.publish(&format!("failed {} {err}", dreq.seq));
+                                            continue;
+                                        }
+                                        match open_link(&args, &last_service_raw) {
+                                            Ok(new_link) => {
+                                                radio_fd = new_link.radio().as_raw_fd();
+                                                tun_fd = new_link.tunnel().fd();
+                                                last_stats = new_link.stats();
+                                                last_status = now_us();
+                                                mismatch_reported = false;
+                                                if let Some(rc) = rate_ctl.as_mut() {
+                                                    rc.reset();
+                                                }
+                                                link = Some(new_link);
+                                                let _ = pc.run_script("post-wake");
+                                                pc.publish(&format!("awake {}", dreq.seq));
+                                                println!("POWER_WAKE seq={}", dreq.seq);
+                                                let _ = io::stdout().flush();
+                                                break;
+                                            }
+                                            Err(err) => {
+                                                eprintln!("awdld: POWER_WAKE_OPEN_FAILED {err}");
+                                                pc.publish(&format!("failed {} {err}", dreq.seq));
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                "--rate" => {
-                    args.rate = it
-                        .next()
-                        .ok_or("--rate needs a value")?
-                        .parse()
-                        .map_err(|_| "--rate is not a number")?
-                }
-                "--uid" => {
-                    args.uid = Some(
-                        it.next()
-                            .ok_or("--uid needs a value")?
-                            .parse()
-                            .map_err(|_| "--uid is not a number")?,
-                    )
-                }
-                "--quiet" => args.quiet = true,
-                "--no-live" => args.no_live = true,
-                "--he80" => args.he80 = true,
-                "--tx-addba" => args.tx_addba = true,
-                "--wonder-ven" => {
-                    args.wonder_ven = Some(it.next().ok_or("--wonder-ven needs a value")?)
-                }
-                "--wifi-if" => args.wifi_if = it.next().ok_or("--wifi-if needs a value")?,
-                "--rate-wide" => args.rate_wide = it.next().ok_or("--rate-wide needs a value")?,
-                "--rate-busy-bytes" => {
-                    args.rate_busy_bytes = it
-                        .next()
-                        .ok_or("--rate-busy-bytes needs a value")?
-                        .parse()
-                        .map_err(|_| "--rate-busy-bytes is not a number")?;
-                }
-                "--ctl" => args.ctl = Some(it.next().ok_or("--ctl needs a value")?),
-                "--burst" => {
-                    args.burst = Some(
-                        it.next()
-                            .ok_or("--burst needs a value")?
-                            .parse()
-                            .map_err(|_| "--burst is not a number")?,
-                    )
-                }
-                other => return Err(format!("unknown argument {other}")),
             }
         }
-        Ok(args)
     }
 
     /// Non-blocking Linux `inotify` watcher on `--ctl` so `service-state` / `radio-share`
@@ -901,6 +1144,110 @@ mod device {
                 }
             }
         }
+
+        fn reset(&mut self) {
+            self.wide = false;
+            self.quiet_ticks = 0;
+            self.last_bytes = None;
+        }
+    }
+
+    /// Zero-`su` dormant sleep/wake controller over `<ctl>/power-req` and `<ctl>/power-state`.
+    struct PowerControl {
+        req: std::path::PathBuf,
+        state: std::path::PathBuf,
+        owner: Option<u32>,
+        script: String,
+        script_dir: std::path::PathBuf,
+        last_seq: u64,
+        last_poll_us: u64,
+    }
+
+    impl PowerControl {
+        fn open(ctl_dir: &str, script: &str, owner: Option<u32>) -> Option<Self> {
+            let base = std::path::Path::new(ctl_dir);
+            let script_path = std::path::Path::new(script);
+            if !base.is_dir() || !script_path.is_file() {
+                return None;
+            }
+            let script_dir = script_path.parent()?.to_path_buf();
+            let req = base.join("power-req");
+            let state = base.join("power-state");
+            // Ignore any stale request left on disk from an earlier daemon run.
+            let last_seq = std::fs::read_to_string(&req)
+                .ok()
+                .and_then(|t| cli::PowerReq::parse(&t))
+                .map(|r| r.seq)
+                .unwrap_or(0);
+            let pc = Self {
+                req,
+                state,
+                owner,
+                script: script.to_string(),
+                script_dir,
+                last_seq,
+                last_poll_us: 0,
+            };
+            pc.publish("awake 0");
+            println!("POWER_CTL ready=1 script={script} last_seq={last_seq}");
+            let _ = io::stdout().flush();
+            Some(pc)
+        }
+
+        fn check(&mut self, ctl_event: bool, now_us: u64) -> Option<cli::PowerReq> {
+            if !ctl_event && now_us.saturating_sub(self.last_poll_us) < 500_000 {
+                return None;
+            }
+            self.last_poll_us = now_us;
+            let req = self.poll_req()?;
+            self.last_seq = req.seq;
+            Some(req)
+        }
+
+        fn poll_req(&self) -> Option<cli::PowerReq> {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&self.req).ok()?;
+            if let Some(expected) = self.owner {
+                let uid = meta.uid();
+                if uid != expected && uid != 0 {
+                    return None;
+                }
+            }
+            let text = std::fs::read_to_string(&self.req).ok()?;
+            let req = cli::PowerReq::parse(&text)?;
+            if req.seq <= self.last_seq {
+                return None;
+            }
+            Some(req)
+        }
+
+        fn publish(&self, line: &str) {
+            let tmp = self.state.with_extension("tmp");
+            if std::fs::write(&tmp, format!("{line}\n")).is_err() {
+                return;
+            }
+            if let Ok(c) = std::ffi::CString::new(tmp.as_os_str().as_encoded_bytes()) {
+                // SAFETY: `c` is a valid NUL-terminated path.
+                unsafe {
+                    libc::chmod(c.as_ptr(), 0o644);
+                }
+            }
+            let _ = std::fs::rename(&tmp, &self.state);
+        }
+
+        fn run_script(&self, subcmd: &str) -> Result<(), String> {
+            let status = Command::new("/system/bin/sh")
+                .arg(&self.script)
+                .arg(subcmd)
+                .env("BASE", &self.script_dir)
+                .status()
+                .map_err(|e| format!("{subcmd} spawn: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("{subcmd} rc={}", status.code().unwrap_or(-1)))
+            }
+        }
     }
 
     impl Drop for RateController {
@@ -1059,14 +1406,7 @@ mod device {
     fn link_freq_channel() -> Option<u8> {
         let exe = std::env::current_exe().ok()?;
         let path = exe.parent()?.join("link-freq");
-        channel_from_note(&std::fs::read_to_string(path).ok()?)
-    }
-
-    /// Parse the note: a single frequency in MHz, which is what `iw` reports and what
-    /// the tap is fed; the channel is derived because that is what goes into a frame.
-    fn channel_from_note(text: &str) -> Option<u8> {
-        let mhz: u16 = text.trim().parse().ok()?;
-        opairdrop_awdl::frame::channel_of_mhz(mhz)
+        cli::channel_from_note(&std::fs::read_to_string(path).ok()?)
     }
 
     /// The first link-local address on `iface`, from `/proc/net/if_inet6`.
@@ -1156,6 +1496,7 @@ mod device {
     /// mtime is a syscall, not a fork. Only while a request is in flight does this fork
     /// anything, and then only twice a second.
     mod radio {
+        use crate::cli::Want;
         use std::os::unix::fs::MetadataExt;
         use std::path::{Path, PathBuf};
         use std::process::Command;
@@ -1177,44 +1518,6 @@ mod device {
         /// slow to associate is not a failure, and the ones that never do are the case
         /// that has to be reported rather than papered over.
         const ON_LIMIT_US: u64 = 20_000_000;
-
-        /// What the user wants the radio to be doing.
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        pub enum Want {
-            /// The station keeps the radio. Loss depends on the channel it picks, which
-            /// is why this is reported as a measurement and never as a guarantee.
-            Share,
-            /// The radio belongs to the tap. The phone is offline for the duration.
-            Exclusive,
-        }
-
-        impl Want {
-            fn parse(text: &str) -> Option<Want> {
-                match text.trim() {
-                    "share" => Some(Want::Share),
-                    "exclusive" => Some(Want::Exclusive),
-                    _ => None,
-                }
-            }
-
-            fn word(self) -> &'static str {
-                match self {
-                    Want::Share => "share",
-                    Want::Exclusive => "exclusive",
-                }
-            }
-
-            fn svc_arg(self) -> &'static str {
-                // 2026-11-25 会话制改造：「保持 WiFi 开启」——两种状态都不再关 Wi-Fi。
-                // Exclusive 的「断开 AP」由应用侧执行（WifiManager.disableNetwork，
-                // 恢复走 enableNetwork），守护只保证 Wi-Fi 总开关是开的：STA 接口存在，
-                // 应用才有东西可断。
-                match self {
-                    Want::Share => "enable",
-                    Want::Exclusive => "enable",
-                }
-            }
-        }
 
         /// Where a request stands. `Pending` is a phase and not a wait, so the loop can
         /// keep carrying frames while the framework thinks about it.

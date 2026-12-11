@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 解包内核模块并通过 {@code su} 执行 {@code awdl-stack.sh}。
@@ -52,6 +53,11 @@ public final class DriverSetup {
     /** The manifest staged next to the modules; see {@code stageKernelAssets} in build.gradle. */
     private static final String MANIFEST = "SHA256SUMS";
     private static final String LOADED_KO_FP_FILE = "stack-ko-sha";
+    private static final String POWER_REQ_FILE = "power-req";
+    private static final String POWER_STATE_FILE = "power-state";
+    private static final long POWER_ACK_MS = 600L;
+    private static final long POWER_DONE_MS = 10_000L;
+    private static final AtomicLong POWER_SEQ = new AtomicLong(System.currentTimeMillis());
     private static volatile String bundledKoFingerprint;
     /**
      * How long {@code boot} is given before the app stops waiting for an answer.
@@ -281,15 +287,102 @@ public final class DriverSetup {
         return runRuntime("watch", context);
     }
 
-    /** Lightweight suspend: tears down wonder0/opairsharerx0/awdld to release wakelocks. */
+    /** Lightweight suspend: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
     public static Result sleep(Context context) {
+        Result fast = tryCtlPower(context, "sleep");
+        if (fast != null) {
+            return fast;
+        }
         return runRuntime("sleep", context);
     }
 
-    /** Lightweight resume: brings wonder0/opairsharerx0/awdld back in ~1 s without rmmod,
-     * refreshing userspace `awdld` / `awdl-stack.sh` if the APK was updated via `install -r`. */
+    /** Lightweight resume: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
     public static Result wake(Context context) {
+        Result fast = tryCtlPower(context, "wake");
+        if (fast != null) {
+            return fast;
+        }
         return runRuntime("wake", context);
+    }
+
+    /**
+     * Sends {@code sleep <seq>} or {@code wake <seq>} directly to the resident root {@code awdld}
+     * daemon via {@code files/power-req} (avoiding repeated {@code su} forks on screen/BLE events).
+     * Returns {@code null} if {@code awdld} is not running or reports failure, so callers fall back
+     * seamlessly to {@link #runRuntime(String, Context)}.
+     */
+    private static Result tryCtlPower(Context context, String verb) {
+        File filesDir = context.getFilesDir();
+        File stateFile = new File(filesDir, POWER_STATE_FILE);
+        if (!stateFile.isFile()) {
+            return null;
+        }
+        long seq = POWER_SEQ.incrementAndGet();
+        String seqStr = Long.toString(seq);
+        File reqFile = new File(filesDir, POWER_REQ_FILE);
+        File tmpFile = new File(filesDir, POWER_REQ_FILE + ".tmp");
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmpFile)) {
+                out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+            if (!tmpFile.renameTo(reqFile)) {
+                try (FileOutputStream out = new FileOutputStream(reqFile)) {
+                    out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+            }
+        } catch (IOException e) {
+            Log.w("OPAirDrop", "power-ctl| write failed, fallback su: " + e.getMessage());
+            return null;
+        }
+
+        String wantDone = "sleep".equals(verb) ? ("sleeping " + seqStr) : ("awake " + seqStr);
+        String workingPrefix = "working " + seqStr;
+        String failedPrefix = "failed " + seqStr;
+
+        long startMs = System.currentTimeMillis();
+        boolean acked = false;
+        while (true) {
+            long elapsed = System.currentTimeMillis() - startMs;
+            String line = readPowerState(stateFile);
+            if (line != null) {
+                if (line.equals(wantDone)) {
+                    Log.i("OPAirDrop", "power-ctl| " + verb + " ok (" + elapsed + "ms, zero-su)");
+                    return new Result(0, Collections.singletonList("CTL_POWER " + line),
+                            StackState.read(filesDir), "");
+                }
+                if (line.startsWith(failedPrefix)) {
+                    Log.w("OPAirDrop", "power-ctl| " + verb + " daemon failed (" + line + "), fallback su");
+                    return null;
+                }
+                if (line.startsWith(workingPrefix)) {
+                    acked = true;
+                }
+            }
+            if (!acked && elapsed >= POWER_ACK_MS) {
+                Log.i("OPAirDrop", "power-ctl| " + verb + " no ack in " + elapsed + "ms, fallback su");
+                return null;
+            }
+            if (elapsed >= POWER_DONE_MS) {
+                Log.w("OPAirDrop", "power-ctl| " + verb + " timeout after " + elapsed + "ms, fallback su");
+                return null;
+            }
+            try {
+                Thread.sleep(acked ? 40L : 25L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    private static String readPowerState(File stateFile) {
+        try (FileInputStream in = new FileInputStream(stateFile)) {
+            return read(in).trim();
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private static Result runRuntime(String action, Context context) {

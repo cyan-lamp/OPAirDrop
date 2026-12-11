@@ -1721,7 +1721,7 @@ start_daemon() {
             set -- "$@" --wonder-ven "$BASE/wonder-ven" --wifi-if "$AWDL_IF" \
                 --rate-wide "$RATE_WIDE" --rate-busy-bytes "$RATE_BUSY_BYTES"
         fi
-        exec $launcher "$BASE/awdld" --uid "$uid" "$@" --burst 4 --ctl "$(app_dir)"
+        exec $launcher "$BASE/awdld" --uid "$uid" "$@" --burst 4 --ctl "$(app_dir)" --stack-script "$BASE/awdl-stack.sh"
     ) > "$STATE/awdld.log" 2>&1 &
 
     DAEMON_PID=
@@ -2693,6 +2693,60 @@ cmd_sleep() {
     say 'STACK_SLEEPING wakelocks released'
 }
 
+# Lightweight interface-only suspend invoked by `awdld` itself via `--ctl` power-req:
+# tears down guard, wonder0, and opairsharerx0 so kernel wakelocks are released while
+# `awdld` remains alive in a zero-CPU dormant `poll([ctl_fd], -1)` loop.
+cmd_sleep_iface() {
+    [ "$(id -u)" = 0 ] || die 'must run as root'
+    mkdir -p "$STATE"
+    date +%s > "$STATE/stack-sleeping"
+    stop_guard || true
+    pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    if [ -e "$PCI/$AWDL_IF" ]; then
+        ip link set "$AWDL_IF" down 2>/dev/null || true
+        iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
+    fi
+    if [ -e "$PCI/opairsharerx0" ]; then
+        ip link set opairsharerx0 down 2>/dev/null || true
+        iw dev opairsharerx0 del 2>/dev/null || ip link del opairsharerx0 2>/dev/null || true
+    fi
+    say 'STACK_SLEEPING_IFACE wakelocks released'
+}
+
+# Lightweight interface-only resume invoked by `awdld` before it re-opens AF_PACKET/TUN.
+cmd_wake_iface() {
+    [ "$(id -u)" = 0 ] || die 'must run as root'
+    mkdir -p "$STATE"
+    if ! find_wonder_phy >/dev/null 2>&1; then
+        say 'WAKE_IFACE_SKIPPED driver not loaded'
+        return 1
+    fi
+    rm -f "$STATE/stack-sleeping"
+    LINK_UP_MAX_TRIES=2
+    if ! link_up; then
+        LINK_UP_MAX_TRIES=
+        say "WAKE_IFACE_FAILED link_up ($LINK_UP_ERR)"
+        return 1
+    fi
+    LINK_UP_MAX_TRIES=
+    say 'STACK_WAKE_IFACE ok'
+}
+
+# Post-wake housekeeping invoked by `awdld` after it re-opens `awdltun0` (or on awake route repair).
+cmd_post_wake() {
+    [ "$(id -u)" = 0 ] || die 'must run as root'
+    ensure_tun_route
+    tune_tcp
+    DAEMON_PID=$(ctl_daemon 2>/dev/null || true)
+    DAEMON_TUN=$(tun_dev >/dev/null 2>&1 && echo up || echo absent)
+    boot_receipt 0
+    if listening; then
+        start_guard || true
+    fi
+    say "STACK_POST_WAKE pid=$DAEMON_PID tun=$DAEMON_TUN"
+}
+
 # Ensure Android's IPv6 policy rule (pref 100 -> table 1087) and route for
 # `awdltun0` are intact. Android netd / VPN / network transitions can silently
 # flush custom `ip -6 rule` entries while `awdld` stays alive, leaving multicast
@@ -2722,6 +2776,11 @@ cmd_wake() {
         ensure_tun_route
         say 'WAKE_ALREADY_UP'
         return 0
+    fi
+    # If a dormant `awdld` is still alive while waking via fallback `su`, stop it so
+    # `start_daemon` launches a fresh active instance attached to the new `wonder0`.
+    if [ -e "$STATE/stack-sleeping" ] || [ ! -e "$PCI/$AWDL_IF" ]; then
+        stop_daemon || true
     fi
     rm -f "$STATE/stack-sleeping"
     BOOT_NAME=${2:-}
@@ -2763,7 +2822,10 @@ case "${1:-status}" in
     boot) cmd_boot "$@" ;;
     stop) cmd_stop ;;
     sleep) cmd_sleep ;;
+    sleep-iface) cmd_sleep_iface ;;
     wake) cmd_wake "$@" ;;
+    wake-iface) cmd_wake_iface ;;
+    post-wake) cmd_post_wake ;;
     # `tune_tcp` after the link rather than inside `link_up`: `link` is the entry
     # point that runs with a daemon already up, and it is the one path that never
     # passes through `start_daemon` -- so it is also the one path where the qdisc

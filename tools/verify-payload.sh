@@ -7,12 +7,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../kernel"
 sha256sum -c PAYLOAD.sha256
 
-# 评审 4.2：kernel/source/tools/ 与 tools/kernel/ 的七份脚本逐字节相同——
-# 权威份是 tools/kernel/，这里只校验不删（内核构建流程还引用着这份拷贝）。
-for f in build-baseline.sh build-route-b-provider.sh build-wlan-baseline.sh build-wlan-feature-check.sh module_abi.py module_exports.py sync-source.sh; do
-    if ! diff -q "source/tools/$f" "../tools/kernel/$f" > /dev/null 2>&1; then
-        echo "MISMATCH: kernel/source/tools/$f 与 tools/kernel/$f 不一致" >&2
+# 权威内核构建脚本统一收归 tools/kernel/（不再维护 kernel/source/tools/ 重复副本）。
+for f in build-baseline.sh build-route-b-provider.sh build-wlan-baseline.sh build-wlan-feature-check.sh module_abi.py module_exports.py sync-source.sh apply-source.sh; do
+    if [ ! -f "../tools/kernel/$f" ]; then
+        echo "MISSING: tools/kernel/$f 不存在" >&2
         exit 1
     fi
 done
-echo "kernel tools: 7 files consistent"
+echo "kernel tools: single source verified in tools/kernel/"

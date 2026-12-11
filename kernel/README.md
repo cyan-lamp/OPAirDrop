@@ -51,18 +51,17 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 | --- | --- |
 | `source/driver/` | 51 个覆盖文件；`source-map.json` 逐条给出平台树落点与 sha256 |
 | `source/wonder/` | wonder 驱动与所需 mac80211 接口，23 个文件 |
-| `source/provider/` | provider 与绑定探针，4 个文件 |
+| `source/provider/` | provider 与绑定探针，3 个文件（`wondertap.h` 由 `apply-source.sh` 从 `source/wonder/include/wonder/wondertap.h` 统一复制） |
 | `source/patches/` | 11 个编号补丁（`0001`–`0011`）+ 1 个废弃候选 `0007-session-dp-candidate.patch`（仅供 diff，脚本自动跳过）；新增头文件靠覆盖层拷入 |
 | `source/expected-files.txt` | 构建树相对上游 HEAD 的 115 个改动文件清单，`verify-reproduce.sh` 的比对基准 |
 | `source/expected-absent.txt` | 构建树中存在、但**故意不复现**的 2 个死文件（附 sha256），冷验证据此区分「预期缺失」与真缺口 |
-| `source/tools/` | 上游 7 个脚本：`sync-source.sh`、`build-baseline.sh`、`build-wlan-baseline.sh`、`build-wlan-feature-check.sh`、`build-route-b-provider.sh`、`module_abi.py`、`module_exports.py` |
+| `../tools/kernel/` | 唯一权威的 9 个内核同步/构建/复现脚本（已合并移除旧 `source/tools/` 重复副本） |
 
-`source/driver/legacy/` 中 2 个文件是 2026-11-20 映射事故的物证，**不参与编译、不进 `source-map.json`**，保存目的仅为便于后人对照字节确认「构建树里那两个多余文件确实是它们」：
+`source/driver/legacy/` 中保留 1 个 2026-11-20 映射事故的物证文件，**不参与编译、不进 `source-map.json`**（原 `wondertap.h.hdd-inc-dup` 重复副本已清理）：
 
 | 文件 | sha256 | 是什么 |
 | --- | --- | --- |
 | `target_if_p2p.c.cmn-dead` | `b78fcbd0…ea09` | `qca-wifi-host-cmn/target_if/p2p/src/` 中的死拷贝，BZL 未登记，即 `-110` 超时的根因 |
-| `wondertap.h.hdd-inc-dup` | `42832fe1…0546` | 与 `wonder/include/wonder/wondertap.h` 同 md5 的重复件，全树无 `#include` 指向 |
 
 ## 上游从哪拉、怎么编
 
@@ -152,7 +151,7 @@ cp "$OPAIRSHARE_BUILD_ROOT/baseline-wlan/qca_cld3_peach_v2.ko" /tmp/qca_stripped
 "$STRIP" --strip-debug /tmp/qca_stripped.ko
 
 # 7. ABI 导出门禁 + 重新打包并校验 PAYLOAD.sha256
-python3 kernel/source/tools/module_exports.py /tmp/prev.ko /tmp/qca_stripped.ko
+python3 tools/kernel/module_exports.py /tmp/prev.ko /tmp/qca_stripped.ko
 gzip -9 -n -c /tmp/qca_stripped.ko > kernel/qca_cld3_peach_v2.ko.gz
 # 更新 kernel/PAYLOAD.sha256 中 qca_cld3_peach_v2.ko.gz 的 sha256 后运行：
 bash tools/verify-payload.sh
@@ -163,7 +162,7 @@ bash tools/verify-payload.sh
 装载前先比对，不以「看起来能跑」为准：
 
 1. **是否同一批字节**：设备侧 `su -c sha256sum /data/user/0/com.oshare.airdrop/files/kernel/*.ko`，与载荷表对照；APK 在装载前亦按 SHA-256 逐个核对，核不过即不装。仓库侧可运行 `bash tools/verify-payload.sh`，按 `kernel/PAYLOAD.sha256` 核五份载荷。
-2. **符号 CRC**：`python3 source/tools/module_abi.py check --stock <原厂.ko> --symvers <Module.symvers>`。退出码 `0` 并非「通过」，仅表示「CRC 一致」，对 KCFI、结构体布局、GKI 访问或固件兼容不作结论；`INCOMPLETE` 亦非失败——缺的 104 条为 `cnss_*` / `cld80211_*`，内核 `Module.symvers` 中 `grep -c cnss_` 即为 0，兄弟模块之间的符号不会出现在该文件；判据是 ko↔ko 直比（`__versions` 600/600 零差异）。
+2. **符号 CRC**：`python3 tools/kernel/module_abi.py check --stock <原厂.ko> --symvers <Module.symvers>`。退出码 `0` 并非「通过」，仅表示「CRC 一致」，对 KCFI、结构体布局、GKI 访问或固件兼容不作结论；`INCOMPLETE` 亦非失败——缺的 104 条为 `cnss_*` / `cld80211_*`，内核 `Module.symvers` 中 `grep -c cnss_` 即为 0，兄弟模块之间的符号不会出现在该文件；判据是 ko↔ko 直比（`__versions` 600/600 零差异）。
 3. **装载后**：`dmesg` 不应出现 `disagrees about version`、`Unknown symbol`、`invalid module format`、`KCFI`、`BUG:`、`Oops` 中任一条；`lsmod` 四行俱在；`iw dev wonder0 info` 报 `channel 149 (5745 MHz), width: 80 MHz, center1: 5775 MHz`，`dmesg` 报 `OPAIRSHARE final start: vdev=0 freq=5745 phy=26 tx_ss=2 rx_ss=2`。
 4. **回滚**：`/vendor` 全程未动；`rmmod` 四个自建模块，或直接重启，即回原厂。
 

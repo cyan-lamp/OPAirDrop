@@ -196,6 +196,19 @@ for name, dest in (('wonder', 'vendor/oplus/kernel/wifi/wonder'),
             shutil.copyfile(path, os.path.join(target, entry))
             copied += 1
 
+# Single-source wondertap.h: materialize into provider/ (Bazel package-local) and
+# qca-wifi-host-cmn/qdf/inc/wondertap_base.h (included by qdf_wondertap.h).
+canonical_wt = os.path.join(src, 'wonder', 'include', 'wonder', 'wondertap.h')
+for extra_dest in (
+    'vendor/oplus/kernel/wifi/wonder/include/wonder/wondertap.h',
+    'kernel_platform/opairshare-route-b-provider/wondertap.h',
+    'vendor/qcom/opensource/wlan/qca-wifi-host-cmn/qdf/inc/wondertap_base.h',
+):
+    dst = os.path.join(tree, extra_dest)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(canonical_wt, dst)
+    copied += 1
+
 print(f'overlay: {copied} files copied ({made} new directories), {skipped} skipped')
 PY
 
