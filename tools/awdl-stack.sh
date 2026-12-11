@@ -518,10 +518,112 @@ resume_hal() {
     say 'HAL_RUNNING'
 }
 
+# Locate stock vendor modules dynamically (supports both /vendor/lib/modules and /vendor_dlkm/lib/modules).
+find_stock_ko() {
+    _name=$1
+    _saved=${2:-}
+    if [ -n "$_saved" ] && [ -r "$_saved" ]; then
+        _p=$(cat "$_saved" 2>/dev/null)
+        if [ -n "$_p" ] && [ -r "$_p" ]; then
+            echo "$_p"
+            return 0
+        fi
+    fi
+    for _d in /vendor/lib/modules /vendor_dlkm/lib/modules /system/lib/modules /odm/lib/modules; do
+        if [ -r "$_d/$_name" ]; then
+            echo "$_d/$_name"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Temp-root / strict-SELinux compatibility: some temp-root solutions provide uid=0
+# without permitting insmod directly from app_data_file (/data/user/0/...).
+# Try direct insmod first; on failure, stage a temporary copy under /data/local/tmp
+# with shell_data_file context, retry once, and remove the temp copy immediately.
+insmod_safe() {
+    _ko=$1
+    shift
+    insmod "$_ko" "$@" && return 0
+    case "$_ko" in
+        /data/local/tmp/*) return 1 ;;
+    esac
+    _tmp_dir=/data/local/tmp/opairdrop-ko
+    _tmp_ko="$_tmp_dir/$(basename "$_ko")"
+    mkdir -p "$_tmp_dir" 2>/dev/null || return 1
+    cp -f "$_ko" "$_tmp_ko" 2>/dev/null || return 1
+    chmod 0644 "$_tmp_ko" 2>/dev/null || true
+    chcon u:object_r:shell_data_file:s0 "$_tmp_ko" 2>/dev/null || true
+    say "insmod_safe: direct insmod failed for $(basename "$_ko"); retrying from $_tmp_dir"
+    insmod "$_tmp_ko" "$@"
+    _rc=$?
+    rm -f "$_tmp_ko" 2>/dev/null || true
+    return "$_rc"
+}
+
+# Pre-flight validation before touching Wi-Fi or unloading stock modules:
+#   rc=20  missing or empty .ko payload
+#   rc=21  kernel vermagic mismatch (e.g. after system OTA)
+preflight_check() {
+    PREFLIGHT_RC=0
+    PREFLIGHT_DETAIL=
+    for _ko in opairshare_wonder_provider.ko qca_cld3_peach_v2.ko mac80211.ko wonder.ko; do
+        if [ ! -s "$BASE/$_ko" ]; then
+            PREFLIGHT_RC=20
+            PREFLIGHT_DETAIL="missing kernel module: $_ko"
+            say "PREFLIGHT_FAILED rc=20 $PREFLIGHT_DETAIL"
+            return 20
+        fi
+    done
+    _kver=$(uname -r 2>/dev/null || true)
+    _vm=$(grep -ao 'vermagic=[^ ]*' "$BASE/wonder.ko" 2>/dev/null | head -n 1 | sed 's/^vermagic=//')
+    if [ -n "$_kver" ] && [ -n "$_vm" ] && [ "$_kver" != "$_vm" ]; then
+        # Android GKI modules use a KMI vermagic (e.g. 6.6.118-android15-8-o-4k) that loads
+        # on any GKI kernel sharing the same major.minor, androidXX-Y KMI, and page-size suffix.
+        _k_mm=$(printf '%s' "$_kver" | cut -d. -f1-2)
+        _m_mm=$(printf '%s' "$_vm" | cut -d. -f1-2)
+        _k_kmi=$(printf '%s' "$_kver" | sed -n 's/.*-\(android[0-9][0-9]*-[0-9][0-9]*\)-.*/\1/p')
+        _m_kmi=$(printf '%s' "$_vm" | sed -n 's/.*-\(android[0-9][0-9]*-[0-9][0-9]*\)-.*/\1/p')
+        _k_pg=$(printf '%s' "$_kver" | sed -n 's/.*-\([0-9][0-9]*k\)$/\1/p')
+        _m_pg=$(printf '%s' "$_vm" | sed -n 's/.*-\([0-9][0-9]*k\)$/\1/p')
+        _mismatch=0
+        if [ "$_k_mm" != "$_m_mm" ]; then
+            _mismatch=1
+        elif [ -n "$_k_kmi" ] && [ -n "$_m_kmi" ] && [ "$_k_kmi" != "$_m_kmi" ]; then
+            _mismatch=1
+        elif [ -n "$_k_pg" ] && [ -n "$_m_pg" ] && [ "$_k_pg" != "$_m_pg" ]; then
+            _mismatch=1
+        fi
+        if [ "$_mismatch" = 1 ]; then
+            PREFLIGHT_RC=21
+            PREFLIGHT_DETAIL="kernel mismatch: device=$_kver module=$_vm"
+            say "PREFLIGHT_FAILED rc=21 $PREFLIGHT_DETAIL"
+            return 21
+        fi
+    fi
+    _sq=$(find_stock_ko qca_cld3_peach_v2.ko || true)
+    _sm=$(find_stock_ko mac80211.ko || true)
+    [ -n "$_sq" ] && printf '%s\n' "$_sq" > "$STATE/stock-qca-path" 2>/dev/null || true
+    [ -n "$_sm" ] && printf '%s\n' "$_sm" > "$STATE/stock-mac-path" 2>/dev/null || true
+    if [ -z "$_sq" ]; then
+        say 'PREFLIGHT_WARN stock qca_cld3_peach_v2.ko not found in standard module dirs'
+    fi
+    if [ -z "$_sm" ]; then
+        say 'PREFLIGHT_WARN stock mac80211.ko not found in standard module dirs'
+    fi
+    return 0
+}
+
 # Put the factory build back. Only called while the swap is half done or from
 # `stop`; never after a successful swap in the same run.
+# Best-effort: never exits early before attempting `resume_hal` and Wi-Fi restore,
+# so a partial rollback failure cannot leave the phone offline until reboot.
 restore_drivers() {
-    if loaded wonder; then rmmod wonder; fi
+    _err=0
+    if loaded wonder; then
+        rmmod wonder 2>/dev/null || { say 'restore: rmmod wonder failed'; _err=10; }
+    fi
     if same_boot "$STATE/qca-swapped"; then
         if loaded qca_cld3_peach_v2; then
             # Same gate as `load_stack`, in the other direction: refused once
@@ -530,27 +632,54 @@ restore_drivers() {
             # which made this the one branch that could never be reached here.
             rmmod qca_cld3_peach_v2 || {
                 stop_hal || true
-                rmmod qca_cld3_peach_v2 || return 11
+                rmmod qca_cld3_peach_v2 || { say 'restore: rmmod qca_cld3_peach_v2 failed'; _err=11; }
             }
         fi
-        if loaded opairshare_wonder_provider; then rmmod opairshare_wonder_provider || return 12; fi
-        if ! loaded qca_cld3_peach_v2; then
-            insmod /vendor/lib/modules/qca_cld3_peach_v2.ko || return 13
+        if loaded opairshare_wonder_provider; then
+            rmmod opairshare_wonder_provider || { say 'restore: rmmod provider failed'; [ "$_err" = 0 ] && _err=12; }
         fi
-        rm -f "$STATE/qca-swapped"
-    elif same_boot "$STATE/provider-added"; then
-        if loaded opairshare_wonder_provider; then rmmod opairshare_wonder_provider || return 12; fi
+        if ! loaded qca_cld3_peach_v2; then
+            _stock_qca=$(find_stock_ko qca_cld3_peach_v2.ko "$STATE/stock-qca-path" || echo /vendor/lib/modules/qca_cld3_peach_v2.ko)
+            if insmod "$_stock_qca"; then
+                rm -f "$STATE/qca-swapped"
+            else
+                say "restore: insmod $_stock_qca failed"
+                [ "$_err" = 0 ] && _err=13
+            fi
+        else
+            rm -f "$STATE/qca-swapped"
+        fi
+    elif same_boot "$STATE/provider-added" || loaded opairshare_wonder_provider; then
+        if loaded opairshare_wonder_provider; then
+            rmmod opairshare_wonder_provider || { say 'restore: rmmod provider failed'; [ "$_err" = 0 ] && _err=12; }
+        fi
         rm -f "$STATE/provider-added"
     fi
     if same_boot "$STATE/mac-swapped"; then
-        if loaded mac80211; then rmmod mac80211 || return 14; fi
-        if ! loaded mac80211; then insmod /vendor/lib/modules/mac80211.ko || return 15; fi
-        rm -f "$STATE/mac-swapped"
+        if loaded mac80211; then
+            rmmod mac80211 || { say 'restore: rmmod mac80211 failed'; [ "$_err" = 0 ] && _err=14; }
+        fi
+        if ! loaded mac80211; then
+            _stock_mac=$(find_stock_ko mac80211.ko "$STATE/stock-mac-path" || echo /vendor/lib/modules/mac80211.ko)
+            if insmod "$_stock_mac"; then
+                rm -f "$STATE/mac-swapped"
+            else
+                say "restore: insmod $_stock_mac failed"
+                [ "$_err" = 0 ] && _err=15
+            fi
+        else
+            rm -f "$STATE/mac-swapped"
+        fi
     fi
-    resume_hal || return 4
+    resume_hal || { say 'restore: resume_hal failed'; [ "$_err" = 0 ] && _err=4; }
     desired=$(cat "$STATE/wifi-before" 2>/dev/null || echo 1)
     case "$desired" in 0|1) svc wifi "$([ "$desired" = 1 ] && echo enable || echo disable)" ;; esac
-    say 'STOCK_DRIVERS_RESTORED'
+    if [ "$_err" = 0 ]; then
+        say 'STOCK_DRIVERS_RESTORED'
+    else
+        say "STOCK_DRIVERS_RESTORE_PARTIAL err=$_err"
+    fi
+    return "$_err"
 }
 
 # The qca passthru arguments. Copied verbatim from control.sh (the values were
@@ -566,7 +695,7 @@ load_stack() {
         rmmod qca_cld3_peach_v2 || { say 'cannot unload the factory qca driver'; return 10; }
     fi
     mark qca-swapped
-    insmod "$BASE/opairshare_wonder_provider.ko" || return 11
+    insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
     mark provider-added
     # --- the throughput tuning set, 2026-11-18 -----------------------------------
     #
@@ -662,7 +791,7 @@ load_stack() {
         HT_PARAM=0
     fi
     # shellcheck disable=SC2086  # word splitting is the point: one insmod argument per word
-    insmod "$BASE/qca_cld3_peach_v2.ko" \
+    insmod_safe "$BASE/qca_cld3_peach_v2.ko" \
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
         passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-2} \
         passthru_mon_rings=0 passthru_dry_run=0 passthru_mon_chan_sync=1 passthru_ndi_peer=1 \
@@ -680,7 +809,7 @@ load_stack() {
         || return 12
     rmmod mac80211 || return 13
     mark mac-swapped
-    insmod "$BASE/mac80211.ko" || return 14
+    insmod_safe "$BASE/mac80211.ko" || return 14
     # The one step that needs the HAL gone. `wonder_probe` binds to the provider
     # and then fails to register its mac80211 hardware (`Ret: -12`) while the HAL
     # holds the master device -- and `insmod` still exits 0, so the failure would
@@ -715,7 +844,7 @@ load_stack() {
     n=0
     delay=3
     while :; do
-        insmod "$BASE/wonder.ko" physical_name=wondertap0 virtual_name=wonder0 || return 15
+        insmod_safe "$BASE/wonder.ko" physical_name=wondertap0 virtual_name=wonder0 || return 15
         find_wonder_phy >/dev/null && break
         rmmod wonder 2>/dev/null
         n=$((n + 1))
@@ -1856,8 +1985,12 @@ cmd_guard() {
             break
         fi
         if [ -e "$STATE/boot-running" ]; then
-            sleep 2
-            continue
+            _bpid=$(cat "$STATE/boot-running" 2>/dev/null || true)
+            if [ -n "$_bpid" ] && kill -0 "$_bpid" 2>/dev/null; then
+                sleep 2
+                continue
+            fi
+            rm -f "$STATE/boot-running" 2>/dev/null || true
         fi
         now=$(date +%s)
         if listening; then
@@ -2065,6 +2198,7 @@ cmd_boot() {
                 DAEMON_PID=
                 DAEMON_TUN=absent
                 start_daemon "$BOOT_NAME" || true
+                ensure_tun_route || true
                 rm -f "$STATE/boot-running"
                 boot_receipt 0
                 return 0
@@ -2088,6 +2222,7 @@ cmd_boot() {
                     DAEMON_PID=
                     DAEMON_TUN=absent
                     start_daemon "$BOOT_NAME" || true
+                    ensure_tun_route || true
                     rm -f "$STATE/boot-running"
                     boot_receipt 0
                     return 0
@@ -2120,11 +2255,20 @@ cmd_boot() {
         fi
     done
 
+    if ! preflight_check; then
+        stop_guard || true
+        rm -f "$STATE/boot-running"
+        boot_receipt "$PREFLIGHT_RC" preflight "$PREFLIGHT_DETAIL"
+        return "$PREFLIGHT_RC"
+    fi
+
     if [ -n "$RECOVER_WIFI" ]; then
         wifi_before=$RECOVER_WIFI
     else
         wifi_before=$(wifi_state) || {
             say 'cannot read Wi-Fi state'
+            stop_guard || true
+            rm -f "$STATE/boot-running"
             boot_receipt 2 wifi 'cannot read the Wi-Fi state'
             return 2
         }
@@ -2144,10 +2288,13 @@ cmd_boot() {
     stop_daemon || true
     svc wifi disable
     wifi_wait 0 || {
-        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
-        # No share session is starting, so the phone gets its freezer policy
-        # back the same way it gets its Wi-Fi back.
+        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping" "$STATE/boot-running"
+        # Restore Wi-Fi, freezer policy, and guard cleanly before bailing out.
+        if [ "$wifi_before" = 1 ]; then
+            svc wifi enable || true
+        fi
         freezer_restore || true
+        stop_guard || true
         say 'Wi-Fi did not disable'
         boot_receipt 4 wifi 'Wi-Fi did not disable'
         return 4
@@ -2160,8 +2307,9 @@ cmd_boot() {
         say "DRIVER_SWAP_FAILED rc=$rc"
         dump_driver_diag || true
         restore_drivers || true
-        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping" "$STATE/boot-running"
         freezer_restore || true
+        stop_guard || true
         boot_receipt "$rc" driver-swap "the driver swap failed at rc=$rc"
         return "$rc"
     fi

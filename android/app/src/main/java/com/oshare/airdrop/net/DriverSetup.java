@@ -229,6 +229,8 @@ public final class DriverSetup {
         }
         boolean answered = false;
         try {
+            // 临时 root 可能在冷启动后手动重新注入，每次装驱动前清除旧的 su 路径缓存重新探测。
+            Su.resetSuCache();
             File local = dir(context);
             try {
                 unpack(context, local);
@@ -241,6 +243,9 @@ public final class DriverSetup {
             answered = result.code() != STILL_RUNNING;
             if (result.code() == 0) {
                 AwdlPower.onBooted();
+            }
+            if (answered) {
+                RootInfo.probe(context, null);
             }
             return result;
         } finally {
@@ -386,7 +391,48 @@ public final class DriverSetup {
         }
         int code = process.exitValue();
         drain(output, lines);
+        String rootProblem = detectRootFailure(code, lines);
+        if (!rootProblem.isEmpty()) {
+            Su.resetSuCache();
+            return new Result(code, lines, StackState.read(context.getFilesDir()), rootProblem);
+        }
         return new Result(code, lines, StackState.read(context.getFilesDir()), "");
+    }
+
+    /**
+     * 区分「脚本跑了但某一步失败」与「su 存在但未授权 / 临时 root 已失效」：
+     * 后者脚本压根没跑起来，没有写回执；若直接返回空 problem，界面会回退显示旧回执，误导用户。
+     */
+    private static String detectRootFailure(int code, List<String> lines) {
+        if (code == 0) {
+            return "";
+        }
+        for (String line : lines) {
+            if (line.startsWith("BOOT_RESULT ")
+                    || line.startsWith("STOCK_DRIVERS_")
+                    || line.startsWith("DRIVER_SWAP_")
+                    || line.startsWith("PREFLIGHT_FAILED ")
+                    || line.startsWith("WIFI_BEFORE=")
+                    || line.startsWith("stack already")) {
+                return "";
+            }
+        }
+        if (lines.isEmpty()) {
+            return "Root 授权未通过或已失效（exit=" + code + "），请在 Root 管理器中授权或重新激活临时 Root";
+        }
+        String first = lines.get(0);
+        String lower = first.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("permission denied")
+                || lower.contains("not allowed")
+                || lower.contains("access denied")
+                || lower.contains("denied")
+                || lower.contains("inaccessible")
+                || lower.contains("not found")
+                || lower.contains("must run as root")
+                || lower.startsWith("su:")) {
+            return "Root 授权未通过或已失效（exit=" + code + "）：" + first;
+        }
+        return "";
     }
 
     /**

@@ -10,6 +10,7 @@ import android.app.job.JobService;
 import android.content.Context;
 
 import java.io.File;
+import java.net.NetworkInterface;
 
 /**
  * 开机自动加载驱动的短时后台任务。
@@ -53,8 +54,11 @@ public final class BootDriverJob extends JobService {
             }
             StackState.State current = StackState.read(app.getFilesDir());
             if (current.up() && !BootDriver.uninstalled(app)) {
-                Log.i(TAG, "boot-driver| skipped: stack already up this boot");
-                return;
+                if (isInterfacePresent("awdltun0")) {
+                    Log.i(TAG, "boot-driver| skipped: stack already up and awdltun0 live this boot");
+                    return;
+                }
+                Log.i(TAG, "boot-driver| boot_id unchanged but awdltun0 absent (soft reboot or dead daemon); running fast recovery");
             }
 
             waitForWlan0();
@@ -81,9 +85,8 @@ public final class BootDriverJob extends JobService {
     }
 
     private void waitForWlan0() {
-        File wlan0 = new File("/sys/class/net/wlan0");
         for (int i = 0; i < WLAN_WAIT_ATTEMPTS && !cancelled; i++) {
-            if (wlan0.exists()) {
+            if (isInterfacePresent("wlan0")) {
                 return;
             }
             try {
@@ -92,6 +95,18 @@ public final class BootDriverJob extends JobService {
                 Thread.currentThread().interrupt();
                 return;
             }
+        }
+    }
+
+    /** 兼容收紧 /sys/class/net SELinux 权限的 ROM：同时检查 sysfs 与 NetworkInterface。 */
+    private static boolean isInterfacePresent(String name) {
+        if (new File("/sys/class/net/" + name).exists()) {
+            return true;
+        }
+        try {
+            return NetworkInterface.getByName(name) != null;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

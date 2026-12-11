@@ -283,6 +283,9 @@ public final class StackState {
                 return "原因没有写";
             }
             switch (stage) {
+                case "preflight":
+                    return "安装前预检未通过" + codeInWords()
+                            + (detail().isEmpty() ? "" : "：" + detailInWords());
                 case "wifi":
                     return "Wi-Fi 这一步没过" + (detail().isEmpty() ? "" : "：" + detailInWords());
                 case "precondition":
@@ -323,6 +326,10 @@ public final class StackState {
                     return "（rc=15：insmod wonder.ko 失败）";
                 case 16:
                     return "（rc=16：wonder.ko 装上了但没注册出 wiphy，多半是 -12：HAL 没停干净或内存不够）";
+                case 20:
+                    return "（rc=20：缺少驱动模块文件，请尝试重新安装应用）";
+                case 21:
+                    return "（rc=21：驱动与当前系统内核版本不匹配）";
                 default:
                     return "（rc=" + rc() + "）";
             }
