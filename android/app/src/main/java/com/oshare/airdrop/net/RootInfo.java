@@ -79,7 +79,7 @@ public final class RootInfo {
         if (!probing.compareAndSet(false, true)) {
             return;
         }
-        new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
             try {
                 boolean granted = suGranted();
                 String[] manager = findManager(context);
@@ -91,7 +91,7 @@ public final class RootInfo {
                 android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
                 main.post(done);
             }
-        }, "opairdrop-root-probe").start();
+        });
     }
 
     /** su 是否真的授权了：跑一句 id -u，拿到 uid 0 才算。 */

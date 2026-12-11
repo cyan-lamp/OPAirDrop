@@ -122,7 +122,7 @@ public final class AppUpdater {
         }
         coldStartChecked = true;
         String current = currentVersion(host);
-        new Thread(() -> {
+        AppExecutors.net().execute(() -> {
             Release latest = fetchLatest(current);
             if (latest.problem != null || latest.tag == null) {
                 return;
@@ -136,7 +136,7 @@ public final class AppUpdater {
                 }
                 showUpdateDialog(host, chrome, latest, current);
             });
-        }, "opairdrop-cold-update").start();
+        });
     }
 
     /** 页面 onResume 时调用：若刚从「安装未知应用」系统设置页授权返回，自动续装已下载 APK。 */

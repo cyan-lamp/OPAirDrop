@@ -57,11 +57,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 | `source/expected-absent.txt` | 构建树中存在、但**故意不复现**的 2 个死文件（附 sha256），冷验证据此区分「预期缺失」与真缺口 |
 | `../tools/kernel/` | 唯一权威的 9 个内核同步/构建/复现脚本（已合并移除旧 `source/tools/` 重复副本） |
 
-`source/driver/legacy/` 中保留 1 个 2026-11-20 映射事故的物证文件，**不参与编译、不进 `source-map.json`**（原 `wondertap.h.hdd-inc-dup` 重复副本已清理）：
-
-| 文件 | sha256 | 是什么 |
-| --- | --- | --- |
-| `target_if_p2p.c.cmn-dead` | `b78fcbd0…ea09` | `qca-wifi-host-cmn/target_if/p2p/src/` 中的死拷贝，BZL 未登记，即 `-110` 超时的根因 |
+注：原 `source/driver/legacy/` 下的 2 个不参与编译死文件已清理（`expected-absent.txt` 仍保留其历史 sha256 记录供冷验证比对）。
 
 ## 上游从哪拉、怎么编
 

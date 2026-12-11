@@ -380,22 +380,41 @@ public final class AwdlPower {
     }
 
     private static boolean needAwake(Context app, boolean bleScanActive) {
-        if (SendSession.busy() || Listener.busy()) {
-            return true;
-        }
-        if (HotspotState.active(app)) {
+        return Policy.shouldKeepAwake(
+                SendSession.busy() || Listener.busy(),
+                HotspotState.active(app),
+                SendSession.active(),
+                screenOn,
+                ReceiveService.listening(app),
+                bleScanActive,
+                android.os.SystemClock.elapsedRealtime(),
+                bleWakeUntil);
+    }
+
+    /** Pure policy logic for AWDL wake/sleep arbitration (unit-testable without Android Looper). */
+    static final class Policy {
+        private Policy() {}
+
+        static boolean shouldKeepAwake(boolean busy, boolean hotspotActive, boolean sendActive,
+                boolean screenOn, boolean receiveListening, boolean bleScanActive,
+                long nowElapsedMs, long bleWakeUntilMs) {
+            if (busy) {
+                return true;
+            }
+            if (hotspotActive) {
+                return false;
+            }
+            if (sendActive) {
+                return true;
+            }
+            if (screenOn && receiveListening) {
+                if (bleScanActive) {
+                    return nowElapsedMs < bleWakeUntilMs;
+                }
+                return true;
+            }
             return false;
         }
-        if (SendSession.active()) {
-            return true;
-        }
-        if (screenOn && ReceiveService.listening(app)) {
-            if (bleScanActive) {
-                return android.os.SystemClock.elapsedRealtime() < bleWakeUntil;
-            }
-            return true;
-        }
-        return false;
     }
 
     /** 本次开机已装过自建驱动才值得 sleep/wake；未装驱动时绝不无端跑 su。 */

@@ -180,6 +180,7 @@ public final class VideoMirror {
             // 转置模式输出已是「用户看到的方向」，再写旋转提示就会二次旋转。
             if (!transpose && rotation != 0) muxer.setOrientationHint(rotation);
             int outVideo = -1, outAudio = -1;
+            QuickTimePcm.EncodedAudio fallbackAudio = null;
             MediaCodec.BufferInfo decoded = new MediaCodec.BufferInfo();
             MediaCodec.BufferInfo encoded = new MediaCodec.BufferInfo();
             boolean fed = false, decodedEnd = false, encodedEnd = false;
@@ -255,11 +256,22 @@ public final class VideoMirror {
                             if (MediaFormat.MIMETYPE_AUDIO_AAC.equals(audioMime)) {
                                 outAudio = muxer.addTrack(audioFormat);
                             } else {
-                                // MediaMuxer 只收 AAC。实况视频里出现过 PCM（IMG_8707.MOV
-                                // 就是 pcm_s16le），旧实现在这里直接抛异常，整条合成回退成
-                                // 「照片 + 一个 mov」。丢音频保住画面，比拆成两个文件有意义。
-                                android.util.Log.w("VideoMirror",
-                                        "实况音频是 " + audioMime + "，无法封装进 MP4，丢弃音频轨");
+                                fallbackAudio = QuickTimePcm.tryEncode(normalized);
+                                if (fallbackAudio != null) {
+                                    outAudio = muxer.addTrack(fallbackAudio.format);
+                                    Log.i("VideoMirror", "实况音频 " + audioMime + " ("
+                                            + fallbackAudio.sourceFourcc + ") -> AAC 保留");
+                                } else {
+                                    Log.w("VideoMirror",
+                                            "实况音频是 " + audioMime + "，无法封装进 MP4，丢弃音频轨");
+                                }
+                            }
+                        } else {
+                            fallbackAudio = QuickTimePcm.tryEncode(normalized);
+                            if (fallbackAudio != null) {
+                                outAudio = muxer.addTrack(fallbackAudio.format);
+                                Log.i("VideoMirror", "实况 QuickTime " + fallbackAudio.sourceFourcc
+                                        + " -> AAC 保留 (" + fallbackAudio.samples.size() + " frames)");
                             }
                         }
                         muxer.start();
@@ -280,19 +292,23 @@ public final class VideoMirror {
             }
             if (frames == 0) throw new IOException("没有可用的视频帧");
             if (outAudio >= 0) {
-                audio.selectTrack(audioIndex);
-                MediaFormat format = audio.getTrackFormat(audioIndex);
-                int capacity = format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)
-                        ? Math.max(1 << 20, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)) : 1 << 20;
-                ByteBuffer buffer = ByteBuffer.allocateDirect(capacity);
-                MediaCodec.BufferInfo sample = new MediaCodec.BufferInfo();
-                for (;;) {
-                    buffer.clear();
-                    int size = audio.readSampleData(buffer, 0);
-                    if (size < 0) break;
-                    sample.set(0, size, audio.getSampleTime(), audio.getSampleFlags());
-                    muxer.writeSampleData(outAudio, buffer, sample);
-                    audio.advance();
+                if (fallbackAudio != null) {
+                    fallbackAudio.writeTo(muxer, outAudio);
+                } else {
+                    audio.selectTrack(audioIndex);
+                    MediaFormat format = audio.getTrackFormat(audioIndex);
+                    int capacity = format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)
+                            ? Math.max(1 << 20, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)) : 1 << 20;
+                    ByteBuffer buffer = ByteBuffer.allocateDirect(capacity);
+                    MediaCodec.BufferInfo sample = new MediaCodec.BufferInfo();
+                    for (;;) {
+                        buffer.clear();
+                        int size = audio.readSampleData(buffer, 0);
+                        if (size < 0) break;
+                        sample.set(0, size, audio.getSampleTime(), audio.getSampleFlags());
+                        muxer.writeSampleData(outAudio, buffer, sample);
+                        audio.advance();
+                    }
                 }
             }
             muxer.stop();

@@ -333,10 +333,10 @@ public final class FeaturePage {
         driverNote.setText(RUNNING_LINE);
         followDriver(run, 0);
 
-        new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
             DriverSetup.Result result = DriverSetup.boot(host, airdropName);
             host.runOnUiThread(() -> showDriver(run, result));
-        }, "opairdrop-driver").start();
+        });
     }
 
     /**
@@ -362,10 +362,10 @@ public final class FeaturePage {
         driverNote.setText("正在卸载驱动、恢复原厂驱动与网络环境…");
         followUninstall(0);
 
-        new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
             DriverSetup.Result result = DriverSetup.run("stop", host);
             host.runOnUiThread(() -> showUninstall(result));
-        }, "opairdrop-uninstall").start();
+        });
     }
 
     private void followUninstall(int seconds) {

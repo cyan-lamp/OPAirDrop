@@ -87,7 +87,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 | `passthru_awdl_fw_addba` | `1` | 建好 TDLS Peer 后由固件发起硬件 TX ADDBA 协商 |
 | `passthru_awdl_target_assoc` | `1` | 下发完整 `WMI_PEER_ASSOC_CMDID`（VHT80 2SS + A-MPDU 能力） |
 | `passthru_awdl_auto_rate` | `Y` | 启用 WCN7851 硬件原生 Smart RC 速率自适应 |
-| `passthru_sta_coexist` | `3` | 全频段自动 STA 共存（含 2.4 GHz 真双频 DBS） |
+| `passthru_sta_coexist` | `5`（原基准为 `3`） | 全频段自动 STA 共存（含 2.4 GHz 真双频 DBS、5 GHz 160 MHz、6 GHz 与 Wi-Fi 7 MLO） |
 
 ### 2. 实机 5 轮连续验证成绩（OnePlus 13 ↔ iPhone）
 

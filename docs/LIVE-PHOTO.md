@@ -90,6 +90,14 @@ moov
 **参考样本**：`.work/tmp/live/apple.mov`（从 iPhone 15 Pro 实况里剥出的真 QuickTime，
 4,150,780 字节，三条 mebx 轨齐全）。**造的时候直接复用它，不要从零拼 box。**
 
+**音轨注意（2026-12-11 实机修复）**：iPhone 实况伴随 MOV 的 `soun` 轨常为 QuickTime v2
+未压缩线性 PCM（`lpcm`，48 kHz 单声道 16-bit LE），Android `MediaExtractor` 不识别该
+sample description，会将其报成 `application/octet-stream`；即便识别为 `audio/raw`，
+`MediaMuxer` 的 MP4 输出也只接受 AAC。因此在 `MotionPhoto.remuxToMp4()`（后置重封装）与
+`VideoMirror.transcode()`（前置翻转）中，若 `MediaExtractor` 未发现可直通的 AAC 音轨，
+会自动回退至 `QuickTimePcm.tryEncode()` 纯字节解析 `lpcm`/`sowt`/`twos`/`in24`/`in32`/
+`fl32`/`raw ` 并通过 `MediaCodec` 编码为 AAC-LC（128 kbps）混流进 MP4，确保相册播放保留原声。
+
 ### 1.3 Android / 通用 Motion Photo
 
 ```

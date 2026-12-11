@@ -600,7 +600,7 @@ public final class MotionPhoto {
             // 方向在 MOV/MP4 里是 tkhd 矩阵，MediaMuxer 重封装会把它重建成恒等。
             // 不显式带过去，iPhone 后置实况落下来视频就是横的（2026-12-02 13:14 实测：
             // 封面 Orientation=6，而视频 tkhd 是 a=1 b=0 c=0 d=1）。
-            remuxToMp4(source, target, rotationOf(normalized));
+            remuxToMp4(source, target, rotationOf(normalized), normalized);
             return withIsomBrand(Files.readAllBytes(target.toPath()));
         } finally {
             source.delete();
@@ -651,8 +651,8 @@ public final class MotionPhoto {
         return VideoMirror.mirrorVideo(input, output);
     }
 
-    /** MOV/MP4 → 标准 MP4：音视频轨 passthrough 重封装（无重编码），元数据轨丢弃。 */
-    private static void remuxToMp4(File mov, File mp4, int rotation) throws IOException {
+    /** MOV/MP4 → 标准 MP4：视频与 AAC 音轨 passthrough，QuickTime PCM 音轨转 AAC，元数据轨丢弃。 */
+    private static void remuxToMp4(File mov, File mp4, int rotation, byte[] rawBytes) throws IOException {
         android.media.MediaExtractor extractor = new android.media.MediaExtractor();
         android.media.MediaMuxer muxer = null;
         String step = "A:setDataSource";
@@ -662,14 +662,19 @@ public final class MotionPhoto {
             java.util.Map<Integer, Integer> trackMap = new java.util.HashMap<>();
             int maxInput = 1 << 20;
             int kept = 0;
+            boolean hasMuxableAudio = false;
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 android.media.MediaFormat format = extractor.getTrackFormat(i);
                 String mime = format.getString(android.media.MediaFormat.KEY_MIME);
-                boolean keep = mime != null
-                        && (mime.startsWith("video/") || mime.startsWith("audio/"));
+                boolean isVideo = mime != null && mime.startsWith("video/");
+                boolean isAac = android.media.MediaFormat.MIMETYPE_AUDIO_AAC.equals(mime);
+                boolean keep = isVideo || isAac;
                 Log.i("MotionPhoto", "remux track " + i + " " + mime + (keep ? " 保留" : " 丢弃"));
                 if (!keep) {
                     continue;
+                }
+                if (isAac) {
+                    hasMuxableAudio = true;
                 }
                 extractor.selectTrack(i);
                 if (format.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -686,6 +691,17 @@ public final class MotionPhoto {
             }
             if (kept == 0) {
                 throw new IOException("MOV 里没有可保留的音视频轨");
+            }
+            QuickTimePcm.EncodedAudio pcmAudio = null;
+            int pcmOutTrack = -1;
+            if (!hasMuxableAudio && muxer != null) {
+                step = "B2:pcm-aac";
+                pcmAudio = QuickTimePcm.tryEncode(rawBytes);
+                if (pcmAudio != null) {
+                    pcmOutTrack = muxer.addTrack(pcmAudio.format);
+                    Log.i("MotionPhoto", "remux track soun(" + pcmAudio.sourceFourcc
+                            + ") -> AAC 保留 (" + pcmAudio.samples.size() + " frames)");
+                }
             }
             step = "C:start";
             // 必须赶在 start() 之前：MediaMuxer 只在这时接受方向提示。
@@ -719,6 +735,10 @@ public final class MotionPhoto {
                 }
                 samples++;
                 extractor.advance();
+            }
+            if (pcmAudio != null && pcmOutTrack >= 0) {
+                step = "D2:write-pcm-aac";
+                pcmAudio.writeTo(muxer, pcmOutTrack);
             }
             Log.i("MotionPhoto", "remux copied " + samples + " samples, last track " + lastTrack);
             step = "E:stop";

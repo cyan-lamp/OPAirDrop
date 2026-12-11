@@ -26,6 +26,12 @@
 - **`awdld` 零 `su` 休眠/唤醒控制通道与内核脚本去重（`awdld.rs`、`awdl-stack.sh`、`DriverSetup`、`tools/kernel/`）**：
   - `awdld` 复用 `--ctl` `inotify` 监听 `files/power-req`（`sleep <seq>` / `wake <seq>`）并回写 `files/power-state`，在进程内完成接口拆建（`sleep-iface` / `wake-iface` / `post-wake`）与纯阻塞休眠 `poll([ctl_fd], -1)`，免去每次亮息屏/BLE 唤醒 fork `su`（守护未运行时自动回退 `su`），实测休眠 `~489 ms`、唤醒 `~1.39 s`。
   - 合并 3 份重复 `wondertap.h` 与 `tools/kernel/` 构建脚本为单一源头，`awdld.rs` 新增 CLI/控制协议单元测试。
+- **修复接收 iPhone 实况照片播放无声（`QuickTimePcm`、`MotionPhoto`、`VideoMirror`）**：
+  - 根因：iPhone 原生实况 `.MOV` 常带 QuickTime v2 `lpcm` 线性 PCM 音轨，Android `MediaExtractor` 将其报成 `application/octet-stream` 导致重封装与前置翻转均丢弃音轨。
+  - 新增 `QuickTimePcm` 纯字节解析 `lpcm`/`sowt`/`twos`/`in24`/`in32`/`fl32`/`raw ` 并经 `MediaCodec` 编码为 AAC-LC（128 kbps）混流进 MP4（原生 AAC 仍零重编码直通），同时覆盖后置重封装与前置翻转链路并补齐单元测试（含真实 `apple.mov` 样本）。
+- **工程结构整理与线程池统一（`AppExecutors`、`PeerProber`、`OshareIdentity`、`SendIntents`、`tools/dev/`）**：
+  - 新增 `AppExecutors` 统一命名 daemon 线程池，收拢 14 个类中的 25 处零散 `new Thread(...)`；从 `Peers.java` 拆出 `PeerProber` 与 `PortProbe.warm()`（减 670 行），从 `SendActivity.java` 拆出 `OshareIdentity` 与 `SendIntents`（减 ~250 行）。
+  - 归档开发/抓包脚本至 `tools/dev/`，删除不参与编译的 `kernel/source/driver/legacy/`，精简 `DriverSetup` 重复解析逻辑并补充 `DriverSetupTest` / `AwdlPowerTest` / `QuickTimePcmTest`（Android 单元测试增至 120 项）。
 
 ## 1.0.2（2026-12-10）
 

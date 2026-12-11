@@ -491,7 +491,7 @@ public final class SettingsPage {
         }
         exporting = true;
         chrome.say("正在导出日志…");
-        new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
             try {
                 int count = Diagnostics.exportToDocuments(host);
                 host.runOnUiThread(() -> {
@@ -508,7 +508,7 @@ public final class SettingsPage {
                     chrome.say("导出失败：" + failed.getMessage());
                 });
             }
-        }, "opairdrop-log-export").start();
+        });
     }
 
     private void showLogViewer() {
@@ -539,7 +539,7 @@ public final class SettingsPage {
         copyBtn.setOnClickListener(v -> {
             copyBtn.setEnabled(false);
             copyBtn.setText("采集中…");
-            new Thread(() -> {
+            com.oshare.airdrop.AppExecutors.io().execute(() -> {
                 String report = Diagnostics.buildClipboardReport(host);
                 host.runOnUiThread(() -> {
                     try {
@@ -558,7 +558,7 @@ public final class SettingsPage {
                         copyBtn.setEnabled(true);
                     }, 1500L);
                 });
-            }, "opairdrop-diag-copy").start();
+            });
         });
         chrome.pressable(copyBtn);
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
@@ -621,7 +621,7 @@ public final class SettingsPage {
         ref[0] = dialog;
         dialog.show();
 
-        new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
             String text = Diagnostics.readRecentLogs(host);
             host.runOnUiThread(() -> {
                 if (!dialog.isShowing()) {
@@ -633,7 +633,7 @@ public final class SettingsPage {
                     thumb.invalidate();
                 });
             });
-        }, "opairdrop-log-view").start();
+        });
     }
 
     /** 右侧四角圆润、带上下指示箭头且支持按住直接拖动的滚动滑块（高度 1.5×）。 */

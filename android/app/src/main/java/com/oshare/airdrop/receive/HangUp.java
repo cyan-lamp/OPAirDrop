@@ -106,7 +106,7 @@ public final class HangUp {
         if (peer == null) {
             return;
         }
-        Thread cutting = new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.net().execute(() -> {
             long asked = android.os.SystemClock.elapsedRealtime();
             try {
                 peer.shutdownOutput();
@@ -121,9 +121,7 @@ public final class HangUp {
             }
             Log.i("OPAirDrop", "refuse: fin+drain+close done in "
                     + (android.os.SystemClock.elapsedRealtime() - asked) + " ms");
-        }, "opairdrop-refuse");
-        cutting.setDaemon(true);
-        cutting.start();
+        });
     }
 
     /** 把对端还在灌的数据读完丢掉，直到 EOF 或超时——缓冲空了 close 才是 FIN 而不是 RST。 */
@@ -158,7 +156,7 @@ public final class HangUp {
         if (peer == null) {
             return;
         }
-        Thread cutting = new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.net().execute(() -> {
             long asked = android.os.SystemClock.elapsedRealtime();
             try {
                 // 先设，再关。
@@ -173,8 +171,6 @@ public final class HangUp {
             }
             Log.i("OPAirDrop", "hangup: RST handed to the kernel after "
                     + (android.os.SystemClock.elapsedRealtime() - asked) + " ms");
-        }, "opairdrop-hangup");
-        cutting.setDaemon(true);
-        cutting.start();
+        });
     }
 }

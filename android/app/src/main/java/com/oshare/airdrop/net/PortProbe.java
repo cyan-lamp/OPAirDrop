@@ -1,7 +1,12 @@
 package com.oshare.airdrop.net;
 
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.function.Consumer;
 
 /**
  * 端口探测的唯一执行器（评审拆分路线的第 4 刀：从 {@code Peers} 里切出来的执行层）。
@@ -98,5 +103,37 @@ public final class PortProbe {
      */
     public static boolean refused(String why) {
         return why.contains("ECONNREFUSED") || why.contains("Connection refused");
+    }
+
+    /** 连发几个预热的空包（RFC 863 discard），触发内核 IPv6 邻居解析（NS/NA）。 */
+    public static final int WARM_PULSES = 3;
+    public static final int WARM_PORT = 9;
+
+    /** 发送 UDP 邻居表预热脉冲，避免首次 SYN 吃 1 秒 RTO。 */
+    public static void warm(Peers.Peer peer, Consumer<String> trace) {
+        InetAddress target;
+        try {
+            target = Peers.address(peer);
+        } catch (IOException no) {
+            trace.accept("warm " + peer.name + ": no usable address (" + no.getMessage() + ")");
+            return;
+        }
+        byte[] one = new byte[1];
+        DatagramSocket socket = null;
+        try {
+            socket = new DatagramSocket(null);
+            socket.bind(new InetSocketAddress(InetAddress.getByName("::"), 0));
+            for (int i = 0; i < WARM_PULSES; i++) {
+                socket.send(new DatagramPacket(one, one.length, target, WARM_PORT));
+            }
+            trace.accept("warm " + peer.name + "@" + peer.address + ": " + WARM_PULSES
+                    + " probes out, the first SYN will not wait for a neighbour");
+        } catch (Exception failed) {
+            trace.accept("warm " + peer.name + "@" + peer.address + " failed: " + failed);
+        } finally {
+            if (socket != null) {
+                socket.close();
+            }
+        }
     }
 }

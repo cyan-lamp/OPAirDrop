@@ -94,9 +94,7 @@ public final class HansGuard {
         app = context == null ? null : context.getApplicationContext();
         Log.i(TAG, "hans guard: 已就绪，规则在服务启动、每次接收/发送前各写一次（不轮询）");
         // 启动时补一次。放后台线程：这里要起 su，不能在服务 onCreate 的主线程上卡住。
-        Thread warm = new Thread(() -> ensure("服务启动"), "hans-start");
-        warm.setDaemon(true);
-        warm.start();
+        com.oshare.airdrop.AppExecutors.io().execute(() -> ensure("服务启动"));
     }
 
     /**

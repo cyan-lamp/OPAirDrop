@@ -181,7 +181,7 @@ public final class ReceiveService extends Service {
      */
     private static void armGuard(Context context) {
         Context app = context.getApplicationContext();
-        new Thread(() -> {
+        AppExecutors.io().execute(() -> {
             DriverSetup.Result result = DriverSetup.watch(app);
             int code = result.code();
             if (code != 0) {
@@ -194,7 +194,7 @@ public final class ReceiveService extends Service {
                 }
                 Log.w(TAG, "看护者没能起来：code=" + code + (why.isEmpty() ? "" : " " + why));
             }
-        }, "opairdrop-guard").start();
+        });
     }
 
     /** 剩下的毫秒数；0 表示一直开；负数表示已经过期。 */

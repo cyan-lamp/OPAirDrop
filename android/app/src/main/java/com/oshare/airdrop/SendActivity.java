@@ -594,33 +594,16 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * {@link ShareIntake#resolve} 里才变成文件——在这里替它判空会让「只分享一句话」变成静默失败。
      */
     private static boolean shared(Intent intent) {
-        if (intent == null) {
-            return false;
-        }
-        String action = intent.getAction();
-        return Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
+        return com.oshare.airdrop.send.SendIntents.isShare(intent);
     }
 
-    /**
-     * 让人挑文件。
-     *
-     * <p>用 {@code OPEN_DOCUMENT} 而不是 {@code GET_CONTENT}：前者给的是长期可读的 URI、来源是
-     * 系统文档服务，相册、云盘、下载都在同一个选择器里，而且不需要任何存储权限。
-     *
-     * <p>选完之后不直接发：这一页本来就是「先看见谁在，再点谁」。选择器只是把手上空着这件事
-     * 补上，发不发仍然由人决定。
-     */
     private void requestFiles() {
         if (picking) {
             return;
         }
         picking = true;
-        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        picker.addCategory(Intent.CATEGORY_OPENABLE);
-        picker.setType("*/*");
-        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         try {
-            startActivityForResult(picker, PICK_FILES);
+            startActivityForResult(com.oshare.airdrop.send.SendIntents.pickerIntent(), PICK_FILES);
         } catch (ActivityNotFoundException none) {
             picking = false;
             Log.w(TAG, "no document picker on this device", none);
@@ -639,41 +622,13 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
         picking = false;
 
-        Intent share = shareOf(result, data);
+        Intent share = com.oshare.airdrop.send.SendIntents.shareOf(result, data);
         if (share == null) {
-            // 取消就是「不发了」。面板这时还是空的，留着它只会让人再点一次返回。
             panel.close();
             return;
         }
-        // 换成那条 intent 再走一遍：下面所有代码只有「读这条 intent 里的文件」一种说法，
-        // 不会出现「选出来的文件」和「分享进来的文件」两套处理。
         setIntent(share);
         startIntake(share);
-    }
-
-    /** 选择器的结果拼成一条我们认识的 {@code SEND_MULTIPLE}；一个文件都没有时返回 {@code null}。 */
-    private static Intent shareOf(int result, Intent data) {
-        if (result != RESULT_OK || data == null) {
-            return null;
-        }
-        ArrayList<android.net.Uri> uris = new ArrayList<>();
-        ClipData clip = data.getClipData();
-        if (clip != null) {
-            for (int index = 0; index < clip.getItemCount(); index++) {
-                android.net.Uri uri = clip.getItemAt(index).getUri();
-                if (uri != null) {
-                    uris.add(uri);
-                }
-            }
-        } else if (data.getData() != null) {
-            uris.add(data.getData());
-        }
-        if (uris.isEmpty()) {
-            return null;
-        }
-        Intent share = new Intent(Intent.ACTION_SEND_MULTIPLE);
-        share.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
-        return share;
     }
 
 
@@ -1608,7 +1563,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (subtitle != null) {
             subtitle.setText(subtitleText);
         }
-        new Thread(() -> intake(source, cancel), "opairdrop-intake").start();
+        AppExecutors.io().execute(() -> intake(source, cancel));
     }
 
     private void intake(Intent source, AtomicBoolean cancel) {
@@ -1755,7 +1710,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         List<List<String>> lanes = Collections.singletonList(paths);
         Log.i(TAG, "send uses " + lanes.size() + " lane(s) for " + paths.size() + " file(s)");
 
-        new Thread(() -> {
+        AppExecutors.net().execute(() -> {
             // 这一趟走到哪儿了。写在对象里是因为它由进度回调填、由 catch 读。
             //
             // 两件事必须分开记：{@code moving} 是「对面已经点了接受」（进度相位进了 SENDING），
@@ -1892,7 +1847,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     }
                 }
             }
-        }, "opairdrop-send").start();
+        });
     }
 
     /**
@@ -2053,7 +2008,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         CountDownLatch finished = new CountDownLatch(lanes.size());
         for (int lane = 0; lane < lanes.size(); lane++) {
             int index = lane;
-            Thread worker = new Thread(() -> {
+            AppExecutors.net().execute(() -> {
                 try {
                     frames[index] = transfer(peer, lanes.get(index), flight, index, tuned);
                 } catch (Throwable failed) {
@@ -2065,9 +2020,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 } finally {
                     finished.countDown();
                 }
-            }, "opairdrop-send-" + index);
-            worker.setDaemon(true);
-            worker.start();
+            });
         }
         finished.await();
         Throwable failed = flight.failure.get();
@@ -2226,7 +2179,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (PeerNames.get(peer) != null && PeerNames.apple(peer) != null) {
             return;
         }
-        new Thread(() -> {
+        AppExecutors.net().execute(() -> {
             SettingsScreen tuned = Tuning.read(this);
             int connectMs = (int) Tuning.ms(tuned, "client.connect_timeout_ms", CONNECT_TIMEOUT_MS);
             int readMs = Math.max(DISCOVER_READ_TIMEOUT_MS,
@@ -2260,7 +2213,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 // 超时/其它失败：可能是链路抖动，也可能是对面锁屏。不改结论，下一轮再问。
                 // 不记日志——每台每 8 秒一次，会把日志冲掉。
             }
-        }, "opairdrop-name-" + peer.name).start();
+        });
     }
 
     /** 写一句状态。存进表里，重建之后还能重放。 */
@@ -2336,12 +2289,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     }
 
     private static String modelName() {
-        String maker = android.os.Build.MANUFACTURER == null ? "" : android.os.Build.MANUFACTURER;
-        String model = android.os.Build.MODEL == null ? "Android" : android.os.Build.MODEL;
-        if (model.toLowerCase(Locale.US).startsWith(maker.toLowerCase(Locale.US))) {
-            return model;
-        }
-        return (maker + " " + model).trim();
+        return com.oshare.airdrop.send.OshareIdentity.modelName();
     }
 
     /**
@@ -2398,34 +2346,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     /** 对齐一加互传 {@code com.oplus.oshare.utils.y.h(Context)}：蓝牙名称 → 系统设备名 → Build.MODEL。 */
     private String oshareDeviceName() {
-        try {
-            android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
-            if (adapter != null
-                    && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-                            == PackageManager.PERMISSION_GRANTED) {
-                String btName = adapter.getName();
-                if (btName != null && !btName.trim().isEmpty()) {
-                    return btName.trim();
-                }
-            }
-        } catch (Throwable ignored) {
-            // 权限受限或系统蓝牙服务暂不可用时回退系统设置项。
-        }
-        try {
-            String global = android.provider.Settings.Global.getString(getContentResolver(), "device_name");
-            if (global != null && !global.trim().isEmpty()) {
-                return global.trim();
-            }
-            String secure = android.provider.Settings.Secure.getString(getContentResolver(), "bluetooth_name");
-            if (secure != null && !secure.trim().isEmpty()) {
-                return secure.trim();
-            }
-        } catch (Throwable ignored) {
-            // 忽略设置项读取异常。
-        }
-        return android.os.Build.MODEL != null && !android.os.Build.MODEL.trim().isEmpty()
-                ? android.os.Build.MODEL.trim()
-                : modelName();
+        return com.oshare.airdrop.send.OshareIdentity.deviceName(this);
     }
 
     /** 后台读取一加互传本地账号缓存，拿回后刷新标题下方「本设备：……」一行。 */
@@ -2433,9 +2354,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         if (!loadingOshareAccount.compareAndSet(false, true)) {
             return;
         }
-        new Thread(() -> {
+        AppExecutors.io().execute(() -> {
             try {
-                String name = readOshareAccountName();
+                String name = com.oshare.airdrop.send.OshareIdentity.readAccountName();
                 if (name != null) {
                     cachedOshareAccount = name;
                     runOnUiThread(() -> {
@@ -2447,76 +2368,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             } finally {
                 loadingOshareAccount.set(false);
             }
-        }, "opairdrop-oshare-account").start();
-    }
-
-    /**
-     * 通过 root 读取 {@code /data/user/0/com.coloros.oshare/shared_prefs/share_config.xml} 中的
-     * {@code key_account} JSON，逻辑与 {@code AccountManger.D()} 保持一致。
-     */
-    private static String readOshareAccountName() {
-        String xml = runSuCat("/data/user/0/com.coloros.oshare/shared_prefs/share_config.xml");
-        if (xml == null || xml.isEmpty()) {
-            xml = runSuCat("/data/data/com.coloros.oshare/shared_prefs/share_config.xml");
-        }
-        if (xml == null || xml.isEmpty()) {
-            return null;
-        }
-        try {
-            org.xmlpull.v1.XmlPullParser parser = android.util.Xml.newPullParser();
-            parser.setInput(new java.io.StringReader(xml));
-            String rawJson = null;
-            for (int event = parser.getEventType();
-                 event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT;
-                 event = parser.next()) {
-                if (event == org.xmlpull.v1.XmlPullParser.START_TAG
-                        && "string".equals(parser.getName())
-                        && "key_account".equals(parser.getAttributeValue(null, "name"))) {
-                    rawJson = parser.nextText();
-                    break;
-                }
-            }
-            if (rawJson == null || rawJson.trim().isEmpty()) {
-                return "";
-            }
-            org.json.JSONObject json = new org.json.JSONObject(rawJson);
-            boolean modified = json.optBoolean("nameModified",
-                    "true".equalsIgnoreCase(json.optString("nameModified")));
-            String userName = json.optString("userName", "").trim();
-            String accountName = json.optString("accountName", "").trim();
-            String chosen = modified ? userName : accountName;
-            if (chosen.isEmpty()) {
-                chosen = modified ? accountName : userName;
-            }
-            return chosen;
-        } catch (Throwable err) {
-            Log.w(TAG, "oshare account parse failed: " + err.getClass().getSimpleName());
-            return null;
-        }
-    }
-
-    /** 以全局挂载命名空间（-mm）执行 su 读取跨应用配置文件，退回普通 su -c。 */
-    private static String runSuCat(String path) {
-        String[][] attempts = {
-                {"su", "-mm", "-c", "cat " + path},
-                {"su", "-c", "cat " + path},
-        };
-        for (String[] cmd : attempts) {
-            Su.Result result = Su.exec(3_000, false, cmd);
-            if (!result.started) {
-                Log.w(TAG, "oshare account su error: " + result.error);
-                continue;
-            }
-            if (result.timedOut) {
-                continue;
-            }
-            if (result.exit == 0 && !result.output.isEmpty()) {
-                return result.output;
-            }
-            Log.w(TAG, "oshare account su exit=" + result.exit
-                    + " len=" + result.output.length() + " cmd=" + cmd[1]);
-        }
-        return null;
+        });
     }
 
     /** 我在这台机器上的名字：设置里的 {@code device.name}，没设就用系统设备名。 */

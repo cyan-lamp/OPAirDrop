@@ -267,9 +267,7 @@ public final class Publish {
             throw new IOException(reason);
         }
         // 一次接收结束就把 hans 放行规则异步补一遍：不阻塞 Publish 锁与完成卡发布。
-        Thread hans = new Thread(() -> HansGuard.ensure("接收完成"), "opairdrop-hans-done");
-        hans.setDaemon(true);
-        hans.start();
+        com.oshare.airdrop.AppExecutors.io().execute(() -> HansGuard.ensure("接收完成"));
         // 报的是真正落到公共目录的字节数，不是收到的：有文件没存下时，这两个数不一样，
         // 而通知上那句话说的是「存到」，不该把没存下的算进去。
         return new Result(entries, landed, skipped, reason);

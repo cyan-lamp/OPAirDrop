@@ -424,10 +424,10 @@ public final class AboutActivity extends Activity {
         checking = true;
         newer = null;
         updateLine.setText("正在检查…");
-        new Thread(() -> {
+        AppExecutors.net().execute(() -> {
             AppUpdater.Release result = AppUpdater.fetchLatest(currentVersion);
             runOnUiThread(() -> settle(result));
-        }, "opairdrop-update").start();
+        });
     }
 
     private void settle(AppUpdater.Release result) {

@@ -6,12 +6,12 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `driver/` | 51 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256；`driver/legacy/` 另有 2 个不参与编译、不进 `source-map.json` 的物证文件 |
-| `wonder/` | wonder 驱动与 mac80211 接口，23 个文件 |
-| `provider/` | provider 与绑定探针，4 个文件；Bazel 目标 `//opairshare-route-b-provider:opairshare_wonder_provider`、`:opairshare_route_b_probe` |
+| `driver/` | 51 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256 |
+| `wonder/` | wonder 驱动与 mac80211 接口，23 个文件（`include/wonder/wondertap.h` 为唯一权威头文件） |
+| `provider/` | provider 与绑定探针，3 个文件；Bazel 目标 `//opairshare-route-b-provider:opairshare_wonder_provider`、`:opairshare_route_b_probe` |
 | `patches/` | 11 个编号补丁（`0001`–`0011`）+ 废弃候选 `0007-session-dp-candidate.patch` |
 | `expected-files.txt` / `expected-absent.txt` | 115 个改动文件清单 / 2 个故意不复现的死文件（附 sha256），供 `verify-reproduce.sh` 比对 |
-| `tools/` | 上游 7 个构建脚本 |
+| `../../tools/kernel/` | 唯一权威构建与同步脚本（原 `source/tools/` 重复副本已移除） |
 
 ## 上游基线
 

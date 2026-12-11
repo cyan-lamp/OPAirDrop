@@ -18,7 +18,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -146,23 +148,10 @@ public final class DriverSetup {
             return cached;
         }
         try {
-            String manifest = read(context.getAssets().open(ASSETS + "/" + MANIFEST));
-            String peach = null;
-            String wonder = null;
-            for (String line : manifest.split("\n")) {
-                String trimmed = line.trim();
-                int space = trimmed.indexOf(' ');
-                if (space < 0) {
-                    continue;
-                }
-                String hash = trimmed.substring(0, space);
-                String name = trimmed.substring(space + 1).trim();
-                if ("qca_cld3_peach_v2.ko".equals(name)) {
-                    peach = hash;
-                } else if ("wonder.ko".equals(name)) {
-                    wonder = hash;
-                }
-            }
+            Map<String, String> entries = parseManifest(
+                    read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
+            String peach = entries.get("qca_cld3_peach_v2.ko");
+            String wonder = entries.get("wonder.ko");
             if (peach != null && wonder != null) {
                 cached = peach + ":" + wonder;
                 bundledKoFingerprint = cached;
@@ -171,6 +160,34 @@ public final class DriverSetup {
         } catch (IOException ignored) {
         }
         return "";
+    }
+
+    /**
+     * Parses {@code SHA256SUMS} into {@code filename -> sha256}, ignoring comments, blank lines,
+     * and any path-traversal entry containing {@code /} or {@code ..}.
+     */
+    static Map<String, String> parseManifest(String manifest) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (manifest == null || manifest.isEmpty()) {
+            return out;
+        }
+        for (String line : manifest.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            int space = trimmed.indexOf(' ');
+            if (space <= 0) {
+                continue;
+            }
+            String hash = trimmed.substring(0, space).trim();
+            String name = trimmed.substring(space + 1).trim();
+            if (hash.isEmpty() || name.isEmpty() || name.contains("/") || name.contains("..")) {
+                continue;
+            }
+            out.put(name, hash);
+        }
+        return out;
     }
 
     /** What a run produced: the script's own lines, its status, and the receipt as a sentence. */
@@ -394,10 +411,7 @@ public final class DriverSetup {
         }
         String d = local.getAbsolutePath();
         String cmd = "D=" + quote(d) + "\n"
-                + "L=" + quote(LEGACY_PAYLOAD) + "\n"
-                + "if [ ! -d \"$D/state\" ] && [ -d \"$L/state\" ]; then\n"
-                + "  mkdir -p \"$D/state\" && cp -af \"$L/state\"/. \"$D/state\"/ 2>/dev/null || true\n"
-                + "fi\n"
+                + legacyMigrateSnippet(false)
                 + "chmod 755 \"$D/awdl-stack.sh\" \"$D/awdld\" 2>/dev/null || true\n"
                 + "BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" " + action + "\n";
         return exec(cmd, context, null);
@@ -489,7 +503,7 @@ public final class DriverSetup {
      * 脚本每个入口在校验 {@code id -u == 0} 后首行固定打印 {@code STACK_SCRIPT_BEGIN}；
      * 若退出非零且从未出现该标记，说明压根没进到 root 脚本，直接报错而不回退展示旧回执。
      */
-    private static String detectRootFailure(int code, List<String> lines) {
+    static String detectRootFailure(int code, List<String> lines) {
         if (code == 0) {
             return "";
         }
@@ -505,43 +519,38 @@ public final class DriverSetup {
     }
 
     /**
-     * The command handed to {@code su -c}.
-     *
-     * <p>Three parts: make the payload directory, refresh it only if the hashes say it is stale,
-     * run the script. The refresh is conditional because the payload is 38 MB and {@code start}
-     * may be pressed several times a session; it is a {@code sha256sum -c} of the manifest that
-     * was copied along with the modules, so the answer is about the bytes on the device and not
-     * about what this build believes it shipped.
-     *
-     * <p>{@code chmod 755} is repeated after every copy rather than once: {@code cp} from an
-     * app directory produces 0600 files (the app's umask follows it), and a helper without the
-     * execute bit fails with EACCES deep inside the script, where the message is about the
-     * tap rather than about the file.
+     * Builds the {@code su -c} shell snippet that runs {@code awdl-stack.sh <arguments>} directly
+     * inside {@code payload} (the app-private {@code files/kernel} directory).
      */
     public static String command(String payload, String source, String arguments) {
+        return command(payload, arguments);
+    }
+
+    public static String command(String payload, String arguments) {
         StringBuilder sb = new StringBuilder();
         sb.append("D=").append(quote(payload)).append("\n");
-        sb.append("S=").append(quote(source)).append("\n");
-        sb.append("L=").append(quote(LEGACY_PAYLOAD)).append("\n");
         sb.append("mkdir -p \"$D\" || exit 90\n");
-        if (!payload.equals(source)) {
-            sb.append("if ! (cd \"$D\" && sha256sum -c \"$S/").append(MANIFEST).append("\" >/dev/null 2>&1); then\n");
-            sb.append("  cp -f \"$S\"/* \"$D\"/ || exit 91\n");
-            sb.append("fi\n");
-        } else {
-            // 首次从旧目录 /data/local/tmp/opairdrop 迁入 App 私有目录时，顺手迁走 state 并清理旧运行载荷。
-            sb.append("if [ -d \"$L\" ] && [ \"$D\" != \"$L\" ]; then\n");
-            sb.append("  if [ ! -d \"$D/state\" ] && [ -d \"$L/state\" ]; then\n");
-            sb.append("    mkdir -p \"$D/state\" && cp -af \"$L/state\"/. \"$D/state\"/ 2>/dev/null || true\n");
-            sb.append("  fi\n");
+        sb.append(legacyMigrateSnippet(true));
+        sb.append("chmod 755 \"$D/awdl-stack.sh\" \"$D/wonder-ven\" \"$D/awdld\" || exit 92\n");
+        sb.append("BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" ").append(arguments).append("\n");
+        return sb.toString();
+    }
+
+    /** Shell snippet migrating legacy {@code /data/local/tmp/opairdrop/state} into {@code $D/state}. */
+    private static String legacyMigrateSnippet(boolean cleanupLegacyPayload) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("L=").append(quote(LEGACY_PAYLOAD)).append("\n");
+        sb.append("if [ -d \"$L\" ] && [ \"$D\" != \"$L\" ]; then\n");
+        sb.append("  if [ ! -d \"$D/state\" ] && [ -d \"$L/state\" ]; then\n");
+        sb.append("    mkdir -p \"$D/state\" && cp -af \"$L/state\"/. \"$D/state\"/ 2>/dev/null || true\n");
+        sb.append("  fi\n");
+        if (cleanupLegacyPayload) {
             sb.append("  rm -rf \"$L/state\" \"$L/awdl-stack.sh\" \"$L/awdld\" \"$L/wonder-ven\" ")
                     .append("\"$L/SHA256SUMS\" \"$L/link-freq\" \"$L/qca_cld3_peach_v2.ko\" ")
                     .append("\"$L/mac80211.ko\" \"$L/opairshare_wonder_provider.ko\" \"$L/wonder.ko\" 2>/dev/null || true\n");
             sb.append("  rmdir \"$L\" 2>/dev/null || true\n");
-            sb.append("fi\n");
         }
-        sb.append("chmod 755 \"$D/awdl-stack.sh\" \"$D/wonder-ven\" \"$D/awdld\" || exit 92\n");
-        sb.append("BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" ").append(arguments).append("\n");
+        sb.append("fi\n");
         return sb.toString();
     }
 
@@ -555,24 +564,12 @@ public final class DriverSetup {
         if (!local.isDirectory() && !local.mkdirs()) {
             throw new IOException("建不了目录 " + local.getAbsolutePath());
         }
-        String manifest = read(context.getAssets().open(ASSETS + "/" + MANIFEST));
+        Map<String, String> entries = parseManifest(
+                read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
         int written = 0;
-        for (String line : manifest.split("\n")) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                continue;
-            }
-            int space = trimmed.indexOf(' ');
-            if (space < 0) {
-                continue;
-            }
-            String hash = trimmed.substring(0, space);
-            String name = trimmed.substring(space + 1).trim();
-            if (name.isEmpty() || name.contains("/")) {
-                // The manifest is ours, so a path here means it was tampered with or written
-                // by a build that changed shape. Refusing is cheaper than explaining a traversal.
-                continue;
-            }
+        for (Map.Entry<String, String> e : entries.entrySet()) {
+            String name = e.getKey();
+            String hash = e.getValue();
             File target = new File(local, name);
             if (target.isFile() && hash.equals(sha256(target))) {
                 continue;
@@ -599,15 +596,11 @@ public final class DriverSetup {
         if (!local.isDirectory() && !local.mkdirs()) {
             return;
         }
-        String manifest = read(context.getAssets().open(ASSETS + "/" + MANIFEST));
-        for (String line : manifest.split("\n")) {
-            String trimmed = line.trim();
-            int space = trimmed.indexOf(' ');
-            if (space < 0) {
-                continue;
-            }
-            String hash = trimmed.substring(0, space);
-            String name = trimmed.substring(space + 1).trim();
+        Map<String, String> entries = parseManifest(
+                read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
+        for (Map.Entry<String, String> e : entries.entrySet()) {
+            String name = e.getKey();
+            String hash = e.getValue();
             if (!"awdld".equals(name) && !"awdl-stack.sh".equals(name)) {
                 continue;
             }

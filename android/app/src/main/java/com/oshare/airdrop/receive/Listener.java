@@ -756,7 +756,7 @@ public final class Listener {
             return;
         }
         serving.incrementAndGet();
-        Thread thread = new Thread(() -> {
+        com.oshare.airdrop.AppExecutors.net().execute(() -> {
             try {
                 AwdlPower.evaluate(context);
                 handle(peer);
@@ -765,9 +765,7 @@ public final class Listener {
                     ReceiveService.onTransferEnded(context);
                 }
             }
-        }, "opairdrop-peer");
-        thread.setDaemon(true);
-        thread.start();
+        });
     }
 
     /**
@@ -952,9 +950,7 @@ public final class Listener {
         long nowMs = android.os.SystemClock.uptimeMillis();
         if (nowMs - lastHansEnsureAt >= 60_000L) {
             lastHansEnsureAt = nowMs;
-            Thread warm = new Thread(() -> HansGuard.ensure("接收前"), "hans-before-receive");
-            warm.setDaemon(true);
-            warm.start();
+            com.oshare.airdrop.AppExecutors.io().execute(() -> HansGuard.ensure("接收前"));
         }
         // 一次接收，三个表面：本应用的通知、互传那张卡片、以及页面上的进度。它们说的是同一
         // 件事，所以由同一个对象发出去，而不是各自在自己那一层里再算一遍（见 ReceiveHost）。

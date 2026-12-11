@@ -30,9 +30,7 @@ public final class BootDriverJob extends JobService {
     public boolean onStartJob(JobParameters params) {
         cancelled = false;
         Context app = getApplicationContext();
-        Thread worker = new Thread(() -> runBringUp(app, params), "opairdrop-boot-driver");
-        worker.setDaemon(true);
-        worker.start();
+        com.oshare.airdrop.AppExecutors.io().execute(() -> runBringUp(app, params));
         return true;
     }
 
