@@ -4853,6 +4853,8 @@ static const uint8_t opairshare_awdl_bssid[QDF_MAC_ADDR_SIZE] = {
 	0x00, 0x25, 0x00, 0xff, 0x94, 0x73
 };
 
+extern unsigned int passthru_awdl_tx_he;
+
 static void opairshare_sta_create_fake_bss(tp_wma_handle wma, uint8_t vdev_id)
 {
 	static const uint8_t legacy_11a[8] = {12, 18, 24, 36, 48, 72, 96, 108};
@@ -4902,6 +4904,31 @@ static void opairshare_sta_create_fake_bss(tp_wma_handle wma, uint8_t vdev_id)
 	assoc->peer_ht_rates.num_rates = 16;
 	for (i = 0; i < 16; i++)
 		assoc->peer_ht_rates.rates[i] = i;
+	if (READ_ONCE(passthru_awdl_tx_he)) {
+		unsigned int he_mode = READ_ONCE(passthru_awdl_tx_he);
+		uint32_t he_mcs = (he_mode == 2) ? 0xfff5U : 0xfffaU;
+
+		assoc->he_flag = 1;
+		assoc->peer_phymode = WMI_HOST_MODE_11AX_HE80;
+		WMI_HECAP_MAC_32BITBA_SET(assoc->peer_he_cap_macinfo[0], 1);
+		WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
+		WMI_HECAP_MAC_AMSDUINAMPDU_SET(assoc->peer_he_cap_macinfo[1], 1);
+		WMI_HECAP_PHY_CBW_SET(assoc->peer_he_cap_phyinfo, 0x02);
+		WMI_HECAP_PHY_LDPC_SET(assoc->peer_he_cap_phyinfo, 1);
+		if (he_mode >= 3)
+			WMI_HECAP_PHY_LTFGIFORHE_SET(assoc->peer_he_cap_phyinfo, 1);
+		WMI_HECAP_PHY_PETHRESPRESENT_SET(assoc->peer_he_cap_phyinfo, 1);
+		WMI_HECAP_PHY_4XLTFAND800NSECSGI_SET(assoc->peer_he_cap_phyinfo, 1);
+		assoc->peer_ppet.numss_m1 = 1;
+		assoc->peer_ppet.ru_bit_mask = 0x07;
+		assoc->peer_ppet.ppet16_ppet8_ru3_ru0[0] = 0x38e38U;
+		assoc->peer_ppet.ppet16_ppet8_ru3_ru0[1] = 0x38e38U;
+		assoc->peer_he_mcs_count = 1;
+		assoc->peer_he_rx_mcs_set[0] = he_mcs;
+		assoc->peer_he_tx_mcs_set[0] = he_mcs;
+		WMI_HEOPS_DEFPE_SET(assoc->peer_he_ops, 4);
+		WMI_HEOPS_BSSCOLORDISABLE_SET(assoc->peer_he_ops, 1);
+	}
 
 	st = wmi_unified_peer_assoc_send(wma->wmi_handle, assoc);
 	qdf_mem_free(assoc);

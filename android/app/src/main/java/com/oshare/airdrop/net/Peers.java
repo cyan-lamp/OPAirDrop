@@ -1117,7 +1117,7 @@ private Thread thread;
                 // 重开」立刻被当成「不聋了」，退避每轮都被洗回 5 秒，翻倍那行代码一次也没生效过。
                 // 2026-11-19 18:39 的现场：连着六行 `nothing from anyone for 20 05x ms`，一次
                 // 40 秒都没有。复位挪到真正收到别人的地址记录那里（见 absorb 的 `addr` 分支）。
-                if (deaf && now >= nextDeaf) {
+                if (!isBusy() && deaf && now >= nextDeaf) {
                     // 表里一台都没有的时候，沉默是**意料之中**的：这条链路上没有谁该说话。拆
                     // socket 治不了这件事，而每拆一次都要把路上的应答丢掉一遍（见
                     // {@link #DEAF_SILENCE_MS}）。所以这条路退到最长的那一档，只当慢速自检。
@@ -1805,6 +1805,22 @@ private Thread thread;
         boolean deaf = LivenessState.deaf(lastForeign, now);
         synchronized (peers) {
             if (isBusy()) {
+                wasBusy = true;
+                return 0;
+            }
+            if (wasBusy) {
+                wasBusy = false;
+                lastForeign = now;
+                for (Peer peer : peers.values()) {
+                    if (peer.seenAt < now) {
+                        peer.seenAt = now;
+                    }
+                    if (peer.heardFrom < now) {
+                        peer.heardFrom = now;
+                    }
+                    peer.knocks = 0;
+                }
+                trace("transfer ended — refreshed liveness grace for " + peers.size() + " peer(s)");
                 return 0;
             }
             // 先办「回来了」，再办「走了」。这一步必须在浏览线程上：守望量到了就写在碑上，
@@ -1921,6 +1937,7 @@ private Thread thread;
      * 判死在 {@link #knock} 拿到结果之后。
      */
     private volatile boolean transferring;
+    private boolean wasBusy;
 
     /** 发送或接收大文件传输中暂停后台 8770 探活与单播催问，避免 AWDL 满载时反复超时抢占射频。 */
     public void setTransferring(boolean busy) {

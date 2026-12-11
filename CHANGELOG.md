@@ -53,6 +53,10 @@
   - `ReceiveModeReceiver` 要求发送方持有 `STATUS_BAR_SERVICE`（只有 SystemUI 有），其他 App 不能再用一条广播把接收打开成「所有人」。
   - `awdl-stack.sh` 新增驱动栈互斥锁：boot / stop / sleep / wake 以及 `awdld` 调用的 sleep-iface / wake-iface 同一时刻只跑一个，拿不到锁以 `rc=23`（`STACK_BUSY`）退出、不写回执；guard 在锁被占用时不再 revive；`link_up` 每个失败出口写明原因。`awdld` 已应答的 power-req 超时后不再回退 `su`，序号以 `power-req` / `power-state` 里已有的值为下限。`awdld` 的 sleep-iface 失败（如被锁拒绝）后，下一次 sleep 请求会重做 sleep-iface，不再直接回「sleeping」而让 wonder0 一直开着。
   - `AwdlPower` 唤醒连续失败按 30 秒、2 分钟退避，第 3 次后暂停自动唤醒，直到手动打开接收、打开发送页或重装驱动；`su` 回退的 wake/sleep 逐行写入日志。
+- **TX 满血 Wi-Fi 6 HE80 默认启用、按对端 MAC 动态兼容老机型、TCP 缓冲调优与接收期发送面板防掉线（`qca_cld3_peach_v2.ko.gz`、`wma_opairshare_awdl_target.h`、`wma_mgmt.c`、`wma_utils.c`、`awdl-stack.sh`、`Peers.java`）**：
+  - **HE80 默认开启与老机型自动兼容**：补齐 `16 µs` PE padding（`DEFPE=4` / `peer_ppet=0x38e38`）、`1x LTF + 0.8µs GI`、`32BITBA=1` 与 `fake_bss` 对齐后，`passthru_awdl_tx_he` 默认升为 `3`（实测最高 **112 MPDU/PPDU** 聚合，一加 13 → iPhone 15 Pro 稳定 **55.5–56.9 MB/s**、峰值 **67.8–81 MB/s**，→ iPhone 13 稳定 **54.1 MB/s**、硬件丢包 `0.0186%`）；同时驱动被动嗅探对端 AWDL TLV 12（`Data Path State`）能力位并按 MAC 缓存，Wi-Fi 6+ 机型自动协商 HE80、802.11ac 老机型（iPhone XS/XR/X/8/7 等）自动回退 VHT80。
+  - **TCP 发送缓冲与 TUN 队列调优**：`tools/awdl-stack.sh` 在 `cubic + fq` 基础上持久化 `net.core.wmem_max=16777216`、`net.ipv4.tcp_wmem="524288 2097152 16777216"` 与 `awdltun0 txqueuelen 1000`，停止栈时完整还原原值。
+  - **修复接收文件后发送面板瞬间掉设备**：`Peers` 在活跃传输期间暂停 `deaf` 重开 mDNS 套接字，并在传输结束时刷新在册设备存活时间戳与探测计数，避免接收刚结束时附近 iPhone 被误判过期移除。
 - **内核驱动 7 项吞吐、稳定性与 Wi-Fi 6 TX 协商优化（`qca_cld3_peach_v2.ko.gz`、`dp_tx.c`、`wma_opairshare_awdl_target.h`、`wma_opairshare_pas_mgmt.h`、`wlan_hdd_opairshare_aux_rx.h`、`wlan_hdd_opairshare_awdl_rx_dedup.h`、`wlan_hdd_wondertap.c`）**：
   - **TX BA 掉聚合自动自愈**：持续单播发送连续 `>= 64` 个未聚合 PPDU 时自动调度工作队列执行 `DELBA + ADDBA(buf=64)`（每 peer 10 s 冷却，支持 `passthru_awdl_ba_auto_reneg` 实时开关），自愈偶发 BA 未建成导致的发送掉速。
   - **TX 协商速率升级（实验开关 `passthru_awdl_tx_he`）**：远端 AWDL peer 关联新增运行期可写参数 `passthru_awdl_tx_he`（默认关闭走满血 VHT80，实测一加 13 → iPhone 15 Pro 发送 **55.3 MB/s**、硬件丢包 `0.0018%`、平均 37 MPDU/PPDU；设为 `1` 可测试 `11AX_HE80` + 2×2 MCS 0–11，待后续补齐 PE padding / fake BSS 对齐后再评估默认开启）。

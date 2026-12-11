@@ -1228,6 +1228,10 @@ tune_tcp() {
                 # tcp_mtu_probing=1 + tcp_min_snd_mss=48, which mistakes brief RF/slot-8
                 # RTOs for an ICMP blackhole and collapses MSS 1386 -> 689 -> 170 -> 48 B!
                 printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
+                [ -e "$STATE/wmem-before" ] || cat /proc/sys/net/core/wmem_max > "$STATE/wmem-before" 2>/dev/null || true
+                [ -e "$STATE/tcp-wmem-before" ] || cat /proc/sys/net/ipv4/tcp_wmem > "$STATE/tcp-wmem-before" 2>/dev/null || true
+                printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
+                printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
             fi
             ;;
         *)
@@ -1250,6 +1254,7 @@ tune_tcp() {
             have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
             ;;
     esac
+    ip link set dev "$dev" txqueuelen 1000 2>/dev/null || true
     say "TCP_TUNING cc=$cc qdisc=$(printf '%s' "$have" | cut -d' ' -f2) dev=$dev"
 }
 
@@ -1261,6 +1266,16 @@ tune_tcp() {
 # needs no equivalent -- it lives on the tunnel, and the tunnel goes with the
 # daemon.
 restore_cc() {
+    if [ -e "$STATE/wmem-before" ]; then
+        wmem_was=$(cat "$STATE/wmem-before" 2>/dev/null)
+        [ -n "$wmem_was" ] && printf '%s' "$wmem_was" > /proc/sys/net/core/wmem_max 2>/dev/null || true
+        rm -f "$STATE/wmem-before"
+    fi
+    if [ -e "$STATE/tcp-wmem-before" ]; then
+        twmem_was=$(cat "$STATE/tcp-wmem-before" 2>/dev/null)
+        [ -n "$twmem_was" ] && printf '%s' "$twmem_was" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
+        rm -f "$STATE/tcp-wmem-before"
+    fi
     was=$(cat "$STATE/cc-before" 2>/dev/null)
     [ -n "$was" ] || return 0
     cur=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)

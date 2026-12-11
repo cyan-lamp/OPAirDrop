@@ -63,10 +63,10 @@ static unsigned int passthru_awdl_tx_ampdu_size = 64;
 module_param(passthru_awdl_tx_ampdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_ampdu_size,
 	"VDEV custom TX A-MPDU aggregation size (1..64, default 64)");
-static bool passthru_awdl_tx_he;
-module_param(passthru_awdl_tx_he, bool, 0644);
+unsigned int passthru_awdl_tx_he = 3;
+module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
-	"Experimental: negotiate 11AX_HE80 peer assoc for remote AWDL peers (default false; Apple AWDL prefers VHT80)");
+	"TX HE80 mode for remote AWDL peers (0=VHT80, 1=HE80+16usPE MCS0-11, 2=HE80+16usPE MCS0-9, 3=auto per-peer HE80+16usPE+1xLTF default, 4=force HE80+16usPE+1xLTF)");
 static bool passthru_awdl_ba_auto_reneg = true;
 module_param(passthru_awdl_ba_auto_reneg, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
@@ -82,6 +82,7 @@ static bool opairshare_target_fault, opairshare_target_armed;
 struct opairshare_target_peer {
     u8 mac[ETH_ALEN];
     bool used, created, mapped, associated, deleting, unmapped, delete_response;
+    bool he_active;
     u16 peer_id;
     int auth_error;
     int assoc_status;
@@ -89,6 +90,105 @@ struct opairshare_target_peer {
     unsigned long last_ba_reneg_jiffies;
 };
 static struct opairshare_target_peer opairshare_targets[OPAIRSHARE_TARGET_SLOTS];
+
+/* Per-MAC HE80 capability cache populated passively from incoming AWDL
+ * Action frames (TLV 12 Data Path State, ext_flags bit 0x0100). Allows
+ * passthru_awdl_tx_he=3 to negotiate HE80 for Wi-Fi 6+ peers (iPhone 11+)
+ * while keeping legacy 802.11ac peers (iPhone XS/XR/X/8/7) on VHT80.
+ */
+#define OPAIRSHARE_HE_CAP_SLOTS 32
+struct opairshare_he_cap_entry {
+    u8 mac[ETH_ALEN];
+    bool valid;
+    bool he_capable;
+    unsigned long stamp;
+};
+static struct opairshare_he_cap_entry opairshare_he_cap_cache[OPAIRSHARE_HE_CAP_SLOTS];
+static DEFINE_SPINLOCK(opairshare_he_cap_lock);
+
+void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
+{
+    const u8 *ta;
+    u32 off;
+    bool found = false, he_cap = false;
+    unsigned long flags, now;
+    unsigned int i, oldest = 0;
+
+    /* 24B 802.11 hdr + 16B AWDL action preamble + >=3B TLV header */
+    if (!frame || len < 43)
+        return;
+    if ((frame[0] & 0xfc) != 0xd0 || frame[24] != 0x7f ||
+        frame[25] != 0x00 || frame[26] != 0x17 || frame[27] != 0xf2 ||
+        frame[28] != 0x08)
+        return;
+    ta = frame + 10;
+    if (!is_valid_ether_addr(ta))
+        return;
+
+    for (off = 40; off + 3 <= len; ) {
+        u8 kind = frame[off];
+        u16 tlen = (u16)frame[off + 1] | ((u16)frame[off + 2] << 8);
+
+        if (off + 3 + tlen > len)
+            break;
+        if (kind == 12) { /* TLV_DATA_PATH_STATE */
+            found = true;
+            if (tlen >= 15) {
+                const u8 *body = frame + off + 3;
+                u16 ext_flags = (u16)body[13] | ((u16)body[14] << 8);
+                he_cap = !!(ext_flags & 0x0100);
+            } else {
+                he_cap = false;
+            }
+            break;
+        }
+        off += 3 + tlen;
+    }
+    if (!found)
+        return;
+
+    now = jiffies;
+    spin_lock_irqsave(&opairshare_he_cap_lock, flags);
+    for (i = 0; i < OPAIRSHARE_HE_CAP_SLOTS; i++) {
+        if (opairshare_he_cap_cache[i].valid &&
+            ether_addr_equal(opairshare_he_cap_cache[i].mac, ta)) {
+            opairshare_he_cap_cache[i].he_capable = he_cap;
+            opairshare_he_cap_cache[i].stamp = now;
+            spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+            return;
+        }
+        if (!opairshare_he_cap_cache[i].valid) {
+            oldest = i;
+            break;
+        }
+        if (time_before(opairshare_he_cap_cache[i].stamp,
+                        opairshare_he_cap_cache[oldest].stamp))
+            oldest = i;
+    }
+    memcpy(opairshare_he_cap_cache[oldest].mac, ta, ETH_ALEN);
+    opairshare_he_cap_cache[oldest].valid = true;
+    opairshare_he_cap_cache[oldest].he_capable = he_cap;
+    opairshare_he_cap_cache[oldest].stamp = now;
+    spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+}
+
+static int opairshare_awdl_peer_he_cap(const u8 *mac)
+{
+    unsigned long flags;
+    unsigned int i;
+    int res = -1;
+
+    spin_lock_irqsave(&opairshare_he_cap_lock, flags);
+    for (i = 0; i < OPAIRSHARE_HE_CAP_SLOTS; i++) {
+        if (opairshare_he_cap_cache[i].valid &&
+            ether_addr_equal(opairshare_he_cap_cache[i].mac, mac)) {
+            res = opairshare_he_cap_cache[i].he_capable ? 1 : 0;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+    return res;
+}
 static struct opairshare_target_peer *opairshare_target_find(const u8 *mac)
 {
     unsigned int i;
@@ -118,9 +218,10 @@ static int opairshare_target_state_get(char *out, const struct kernel_param *kp)
         struct opairshare_target_peer *t = &opairshare_targets[i];
         if (!t->used) continue;
         count += scnprintf(out + count, PAGE_SIZE - count,
-            "slot=%u mac=%pM created=%u mapped=%u assoc=%u assoc_st=%d deleting=%u unmapped=%u reply=%u peer=%u auth_error=%d\n",
+            "slot=%u mac=%pM created=%u mapped=%u assoc=%u assoc_st=%d he=%u deleting=%u unmapped=%u reply=%u peer=%u auth_error=%d\n",
             i, t->mac, t->created, t->mapped, t->associated, t->assoc_status,
-            t->deleting, t->unmapped, t->delete_response, t->peer_id, t->auth_error);
+            t->he_active, t->deleting, t->unmapped, t->delete_response,
+            t->peer_id, t->auth_error);
     }
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     return count;
@@ -449,27 +550,48 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	assoc->peer_ht_rates.num_rates = 16;
 	for (i = 0; i < 16; i++)
 		assoc->peer_ht_rates.rates[i] = i;
-	if (READ_ONCE(passthru_awdl_tx_he)) {
-		assoc->he_flag = 1;
-		assoc->peer_phymode = WMI_HOST_MODE_11AX_HE80;
-		WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
-		WMI_HECAP_MAC_AMSDUINAMPDU_SET(assoc->peer_he_cap_macinfo[1], 1);
-		WMI_HECAP_PHY_CBW_SET(assoc->peer_he_cap_phyinfo, 0x02);
-		WMI_HECAP_PHY_LDPC_SET(assoc->peer_he_cap_phyinfo, 1);
-		WMI_HECAP_PHY_LTFGIFORHE_SET(assoc->peer_he_cap_phyinfo, 1);
-		WMI_HECAP_PHY_4XLTFAND800NSECSGI_SET(assoc->peer_he_cap_phyinfo, 1);
-		assoc->peer_he_mcs_count = 1;
-		assoc->peer_he_rx_mcs_set[0] = 0xfffa;
-		assoc->peer_he_tx_mcs_set[0] = 0xfffa;
-		WMI_HEOPS_BSSCOLORDISABLE_SET(assoc->peer_he_ops, 1);
-	}
+	{
+		unsigned int he_mode = READ_ONCE(passthru_awdl_tx_he);
+		int peer_he = opairshare_awdl_peer_he_cap(t->mac);
+		bool use_he = false;
 
-	status = wmi_unified_peer_assoc_send(wma->wmi_handle, assoc);
-	kfree(assoc);
-	t->assoc_status = (int)status;
-	WRITE_ONCE(t->associated, QDF_IS_STATUS_SUCCESS(status));
-	pr_info("OPAIRSHARETARGETASSOC: vdev=%u mac=%pM he=%u status=%u\n",
-		id, t->mac, READ_ONCE(passthru_awdl_tx_he), status);
+		if (he_mode == 3)
+			use_he = (peer_he == 1);
+		else if (he_mode != 0)
+			use_he = true;
+
+		t->he_active = use_he;
+		if (use_he) {
+			uint32_t he_mcs = (he_mode == 2) ? 0xfff5U : 0xfffaU;
+
+			assoc->he_flag = 1;
+			assoc->peer_phymode = WMI_HOST_MODE_11AX_HE80;
+			WMI_HECAP_MAC_32BITBA_SET(assoc->peer_he_cap_macinfo[0], 1);
+			WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
+			WMI_HECAP_MAC_AMSDUINAMPDU_SET(assoc->peer_he_cap_macinfo[1], 1);
+			WMI_HECAP_PHY_CBW_SET(assoc->peer_he_cap_phyinfo, 0x02);
+			WMI_HECAP_PHY_LDPC_SET(assoc->peer_he_cap_phyinfo, 1);
+			if (he_mode >= 3)
+				WMI_HECAP_PHY_LTFGIFORHE_SET(assoc->peer_he_cap_phyinfo, 1);
+			WMI_HECAP_PHY_PETHRESPRESENT_SET(assoc->peer_he_cap_phyinfo, 1);
+			WMI_HECAP_PHY_4XLTFAND800NSECSGI_SET(assoc->peer_he_cap_phyinfo, 1);
+			assoc->peer_ppet.numss_m1 = 1;
+			assoc->peer_ppet.ru_bit_mask = 0x07;
+			assoc->peer_ppet.ppet16_ppet8_ru3_ru0[0] = 0x38e38U;
+			assoc->peer_ppet.ppet16_ppet8_ru3_ru0[1] = 0x38e38U;
+			assoc->peer_he_mcs_count = 1;
+			assoc->peer_he_rx_mcs_set[0] = he_mcs;
+			assoc->peer_he_tx_mcs_set[0] = he_mcs;
+			WMI_HEOPS_DEFPE_SET(assoc->peer_he_ops, 4);
+			WMI_HEOPS_BSSCOLORDISABLE_SET(assoc->peer_he_ops, 1);
+		}
+		status = wmi_unified_peer_assoc_send(wma->wmi_handle, assoc);
+		kfree(assoc);
+		t->assoc_status = (int)status;
+		WRITE_ONCE(t->associated, QDF_IS_STATUS_SUCCESS(status));
+		pr_info("OPAIRSHARETARGETASSOC: vdev=%u mac=%pM he_mode=%u peer_he=%d use_he=%u status=%u\n",
+			id, t->mac, he_mode, peer_he, use_he, status);
+	}
 
 	if (READ_ONCE(passthru_awdl_auto_rate) && QDF_IS_STATUS_SUCCESS(status)) {
 		QDF_STATUS r_st;
