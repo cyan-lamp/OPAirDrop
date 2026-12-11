@@ -6,10 +6,12 @@ import com.oshare.airdrop.net.DeviceKind;
 import com.oshare.airdrop.ui.Ui;
 
 import android.content.Context;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -409,6 +411,66 @@ public final class SendViews {
         @Override
         public void getOutline(android.graphics.Outline outline) {
             outline.setOval(getBounds());
+        }
+    }
+
+    /**
+     * 浅色模式下返回键外圈的单层柔护阴影：沿 {@link BevelCircle} 的上下高光淡化分布
+     * （顶部最实、底部次之、左右自然淡出），仅做一次高斯柔化并用 {@code clipOutPath}
+     * 挖空圆内区域，避免多层叠影或把 75% 半透圆底压暗。
+     */
+    public static final class BevelHalo extends View {
+        private static final float PAD_DP = 12f;
+        private final int padPx;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path innerPath = new Path();
+
+        public BevelHalo(Context host, float density) {
+            super(host);
+            this.padPx = padPx(density);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setMaskFilter(new BlurMaskFilter(
+                    Ui.dp(density, 6f), BlurMaskFilter.Blur.NORMAL));
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+            setClickable(false);
+            setFocusable(false);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        public static int padPx(float density) {
+            return Math.round(Ui.dp(density, PAD_DP));
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float r = Math.min(w, h) / 2f - padPx;
+            innerPath.reset();
+            if (r <= 0f) {
+                return;
+            }
+            innerPath.addCircle(cx, cy, r, Path.Direction.CW);
+            // 与 BevelCircle 的 SweepGradient 光效角度完全对齐：
+            // 270°（0.75）正上最强、90°（0.25）正下次之，左右两侧（0°/180°）自然淡出到透明。
+            paint.setShader(new SweepGradient(cx, cy,
+                    new int[]{0x00000000, 0x1F000000, 0x00000000, 0x2E000000, 0x00000000},
+                    new float[]{0.04f, 0.25f, 0.46f, 0.75f, 0.96f}));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float r = Math.min(w, h) / 2f - padPx;
+            if (r <= 0f) {
+                return;
+            }
+            canvas.save();
+            canvas.clipOutPath(innerPath);
+            canvas.drawCircle(w / 2f, h / 2f, r, paint);
+            canvas.restore();
         }
     }
 }

@@ -617,23 +617,46 @@ public final class GlassDialog {
             if (w <= 0 || h <= 0) {
                 return;
             }
-            // 仅顶部极细高光描边（0.75dp）：平直顶边保持高光，进入左右圆角区域（topR）开始对称淡化至透明。
-            float topStroke = 0.75f * density;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(topStroke);
-            int hiTop = light ? 0xD9FFFFFF : 0x6BFFFFFF;
-            int hiMid = light ? 0x59FFFFFF : 0x2BFFFFFF;
             float cornerStop = Math.min(0.45f, topR / Math.max(1f, w));
             float midStop = cornerStop * 0.45f;
-            paint.setShader(new LinearGradient(
-                    0f, 0f, w, 0f,
-                    new int[]{0x00FFFFFF, hiMid, hiTop, hiTop, hiMid, 0x00FFFFFF},
-                    new float[]{0f, midStop, cornerStop, 1f - cornerStop, 1f - midStop, 1f},
-                    Shader.TileMode.CLAMP));
+            paint.setStyle(Paint.Style.STROKE);
             canvas.save();
-            canvas.clipRect(0f, 0f, w, topR + 2f * density);
-            buildPath(topStroke / 2f, w, h);
-            canvas.drawPath(path, paint);
+            canvas.clipRect(0f, 0f, w, topR + 3f * density);
+            if (light) {
+                // 浅色模式双层玻璃倒角描边：
+                // 1) 最外缘 0.75dp 冷灰暗线（16% 黑）先把面板轮廓从浅色底上切出来；
+                float outerStroke = 0.75f * density;
+                paint.setStrokeWidth(outerStroke);
+                paint.setShader(new LinearGradient(
+                        0f, 0f, w, 0f,
+                        new int[]{0x00000000, 0x12000000, 0x29000000, 0x29000000, 0x12000000, 0x00000000},
+                        new float[]{0f, midStop, cornerStop, 1f - cornerStop, 1f - midStop, 1f},
+                        Shader.TileMode.CLAMP));
+                buildPath(outerStroke / 2f, w, h);
+                canvas.drawPath(path, paint);
+
+                // 2) 紧贴暗线内侧 1.0dp 纯白折射高光（95% 白），有外侧暗线托底后通透清晰。
+                float hiStroke = 1.0f * density;
+                paint.setStrokeWidth(hiStroke);
+                paint.setShader(new LinearGradient(
+                        0f, 0f, w, 0f,
+                        new int[]{0x00FFFFFF, 0x73FFFFFF, 0xF2FFFFFF, 0xF2FFFFFF, 0x73FFFFFF, 0x00FFFFFF},
+                        new float[]{0f, midStop, cornerStop, 1f - cornerStop, 1f - midStop, 1f},
+                        Shader.TileMode.CLAMP));
+                buildPath(outerStroke + hiStroke / 2f, w, h);
+                canvas.drawPath(path, paint);
+            } else {
+                // 深色模式保留单层极细顶部高光描边（0.75dp）。
+                float topStroke = 0.75f * density;
+                paint.setStrokeWidth(topStroke);
+                paint.setShader(new LinearGradient(
+                        0f, 0f, w, 0f,
+                        new int[]{0x00FFFFFF, 0x2BFFFFFF, 0x6BFFFFFF, 0x6BFFFFFF, 0x2BFFFFFF, 0x00FFFFFF},
+                        new float[]{0f, midStop, cornerStop, 1f - cornerStop, 1f - midStop, 1f},
+                        Shader.TileMode.CLAMP));
+                buildPath(topStroke / 2f, w, h);
+                canvas.drawPath(path, paint);
+            }
             canvas.restore();
             paint.setShader(null);
         }

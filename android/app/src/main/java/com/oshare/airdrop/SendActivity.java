@@ -1004,6 +1004,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(dp(20), 0, dp(20), 0);
+        column.setClipChildren(false);
+        column.setClipToPadding(false);
         content.addView(column, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -1047,6 +1049,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(0, dp(14), 0, dp(10));
+        bar.setClipChildren(false);
+        bar.setClipToPadding(false);
 
         // 返回键：圆底 + 正中央的箭头。用图片而不是「‹」字形——字形在不同字体里重心偏上偏左，
         // 看着总不像居中；矢量箭头几何重心就在视口中心，配 Gravity.CENTER 才是真的居中。
@@ -1061,7 +1065,20 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         arrow.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
         back.addView(arrow, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
         back.setOnClickListener(view -> panel.close());
-        bar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        if (S.light) {
+            // 浅色模式下在返回键底层挂一层跟随 BevelCircle 光效淡化的单层柔护阴影；
+            // 外层槽位仍保持 44×44dp，不改变标题和分隔线的对齐位置。
+            FrameLayout backSlot = new FrameLayout(this);
+            backSlot.setClipChildren(false);
+            backSlot.setClipToPadding(false);
+            int haloSize = dp(44) + SendViews.BevelHalo.padPx(density) * 2;
+            backSlot.addView(new SendViews.BevelHalo(this, density),
+                    new FrameLayout.LayoutParams(haloSize, haloSize, Gravity.CENTER));
+            backSlot.addView(back, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+            bar.addView(backSlot, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        } else {
+            bar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);

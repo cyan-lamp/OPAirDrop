@@ -121,6 +121,8 @@ public final class SendPanel {
     private final FrameLayout backdrop;
     /** 面板背后的半透明暗罩，随拖动/滑入滑出平滑淡入淡出。 */
     private final View scrim;
+    /** 面板顶缘外侧的柔和抬升阴影（内部完全镂空，不透黑也不压暗整屏）。 */
+    private final EdgeShadow edgeShadow;
     /** 面板在父容器中的自然顶部偏移（40dp = 一加互传 coui_panel_min_padding_top）。 */
     private final int baseTopPx;
     /** 根：负责下滑关闭与上滑进入。它在配置变更时**不**重建，重建的是它里面的内容。 */
@@ -165,6 +167,7 @@ public final class SendPanel {
         this.backdrop = new FrameLayout(context);
         this.scrim = new View(context);
         this.scrim.setOnClickListener(view -> close());
+        this.edgeShadow = new EdgeShadow(context);
         this.sheet = new Sheet(context);
     }
 
@@ -231,6 +234,7 @@ public final class SendPanel {
             sheet.invalidate();
         }
         sheet.setForeground(GlassDialog.sheetBorderForeground(density, host.light(), topCornerPx));
+        edgeShadow.invalidate();
         tintSheet();
     }
 
@@ -302,6 +306,13 @@ public final class SendPanel {
 
         backdrop.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 外阴影视图仅覆盖面板顶缘 + 圆角条带（上方留出 PAD_DP 给高斯模糊向外柔化扩散）。
+        int shadowPadPx = dp(EdgeShadow.PAD_DP);
+        int shadowHeightPx = shadowPadPx + Math.round(topCornerPx) + dp(8);
+        FrameLayout.LayoutParams shadowLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, shadowHeightPx);
+        shadowLp.topMargin = Math.max(0, baseTopPx - shadowPadPx);
+        backdrop.addView(edgeShadow, shadowLp);
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         sheetLp.topMargin = baseTopPx;
@@ -361,10 +372,12 @@ public final class SendPanel {
      */
     public void slideIn() {
         sheet.setVisibility(View.INVISIBLE);
+        edgeShadow.setVisibility(View.INVISIBLE);
         sheet.post(() -> {
             int height = sheet.getHeight();
             place(height > 0 ? height : dp(600));
             sheet.setVisibility(View.VISIBLE);
+            edgeShadow.setVisibility(View.VISIBLE);
             layer(true);
             slideTo(offset(), 0f, ENTER_MS, new DecelerateInterpolator(1.6f),
                     () -> layer(false));
@@ -770,10 +783,64 @@ public final class SendPanel {
         if (delta != 0) {
             sheet.offsetTopAndBottom(delta);
         }
+        int shadowDelta = (whole - edgeShadow.padTopPx()) - edgeShadow.getTop();
+        if (shadowDelta != 0) {
+            edgeShadow.offsetTopAndBottom(shadowDelta);
+        }
         // 小数部分给渲染层。1400 像素高的面板，手指慢速拖动时每个事件只走零点几像素，全压进
         // top 就只能取整：走三帧才动一像素，读起来是「一格一格地跳」。这不到一像素的余量交给
         // translationY，合成器按亚像素插值，位移就是连续的。
-        sheet.setTranslationY((float) (placed - floor));
+        float sub = (float) (placed - floor);
+        sheet.setTranslationY(sub);
+        edgeShadow.setTranslationY(sub);
+    }
+
+    /**
+     * 面板顶部圆角轮廓外侧的单层高斯柔化抬升阴影：
+     * 仅占顶部约 70dp 条带并启用单次 {@code BlurMaskFilter} 高斯模糊，同时用 {@code clipOutPath}
+     * 彻底挖空面板内部，既无多层色带阶梯、也不透黑或压暗整屏。
+     */
+    private final class EdgeShadow extends View {
+        static final float PAD_DP = 20f;
+        private final int padPx;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final Path innerPath = new Path();
+        private final RectF box = new RectF();
+
+        EdgeShadow(Context context) {
+            super(context);
+            this.padPx = dp(PAD_DP);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setMaskFilter(new android.graphics.BlurMaskFilter(
+                    dp(11), android.graphics.BlurMaskFilter.Blur.NORMAL));
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        }
+
+        int padTopPx() {
+            return Math.min(baseTopPx, padPx);
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            int padTop = padTopPx();
+            if (w <= 0 || h <= padTop) {
+                return;
+            }
+            float sheetTop = padTop;
+            float c = topCornerPx;
+
+            innerPath.reset();
+            box.set(0f, sheetTop, w, h + c);
+            innerPath.addRoundRect(box, new float[]{c, c, c, c, 0f, 0f, 0f, 0f}, Path.Direction.CW);
+
+            canvas.save();
+            canvas.clipOutPath(innerPath);
+            paint.setColor(host.light() ? 0x24000000 : 0x38000000);
+            canvas.drawPath(innerPath, paint);
+            canvas.restore();
+        }
     }
 
     /** 面板此刻真正画在哪。就是 {@link #placed}——不读 {@code getTop()}，理由见那里。 */
