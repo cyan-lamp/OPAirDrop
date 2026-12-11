@@ -721,9 +721,6 @@ public final class FeaturePage {
     /** 卸载收尾：不论成败都整页重画——盘面（原厂驱动）已经变了，就地改四个控件改不完。 */
     private void showUninstall(DriverSetup.Result result) {
         uninstallBusy = false;
-        for (String line : result.lines()) {
-            Log.i(TAG, "uninstall| " + line);
-        }
         Log.i(TAG, "uninstall| code=" + result.code()
                 + (result.problem().isEmpty() ? "" : " problem=" + result.problem()));
         boolean ok = result.problem().isEmpty() && result.code() == 0;
@@ -783,9 +780,6 @@ public final class FeaturePage {
         }
         driverBusy = false;
         StackState.State state = result.state();
-        for (String line : result.lines()) {
-            Log.i(TAG, "driver| " + line);
-        }
         if (!result.problem().isEmpty()) {
             // The one thing worth having in the log when the screen says "没有 root": the run
             // never reached the script, so there are no lines above to explain it.

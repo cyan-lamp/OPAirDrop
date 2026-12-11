@@ -565,9 +565,35 @@ insmod_safe() {
 # Pre-flight validation before touching Wi-Fi or unloading stock modules:
 #   rc=20  missing or empty .ko payload
 #   rc=21  kernel vermagic mismatch (e.g. after system OTA)
+#   rc=22  unsupported hardware platform or Wi-Fi chip
 preflight_check() {
     PREFLIGHT_RC=0
     PREFLIGHT_DETAIL=
+    _plat=$(getprop ro.board.platform 2>/dev/null || true)
+    if [ -n "$_plat" ] && [ "$_plat" != sun ]; then
+        PREFLIGHT_RC=22
+        PREFLIGHT_DETAIL="unsupported platform: $_plat (expected sun / SM8750)"
+        say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
+        return 22
+    fi
+    _pci_seen=0
+    _pci_match=0
+    for _pdev in /sys/bus/pci/devices/*; do
+        [ -r "$_pdev/vendor" ] && [ -r "$_pdev/device" ] || continue
+        _pci_seen=1
+        _pv=$(cat "$_pdev/vendor" 2>/dev/null || true)
+        _pd=$(cat "$_pdev/device" 2>/dev/null || true)
+        if [ "$_pv" = 0x17cb ] && [ "$_pd" = 0x110e ]; then
+            _pci_match=1
+            break
+        fi
+    done
+    if [ "$_pci_seen" = 1 ] && [ "$_pci_match" = 0 ]; then
+        PREFLIGHT_RC=22
+        PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7851 17cb:110e)"
+        say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
+        return 22
+    fi
     for _ko in opairshare_wonder_provider.ko qca_cld3_peach_v2.ko mac80211.ko wonder.ko; do
         if [ ! -s "$BASE/$_ko" ]; then
             PREFLIGHT_RC=20
@@ -1490,6 +1516,8 @@ dump_radio_snapshot() {
     modem="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || echo -)"
     fwtype="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype 2>/dev/null || echo -)"
     say "DIAG_RADIO ifaces=[${summary:-none}] coex=$coex modem=$modem fwtype=$fwtype"
+    _sta_info=$(cmd wifi status 2>/dev/null | grep -E 'Wifi is |SSID:|Frequency:|Link speed:|Wi-Fi standard:|MLD ' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+    [ -n "$_sta_info" ] && say "DIAG_STA $_sta_info"
 }
 
 cmd_start() {
@@ -1564,6 +1592,7 @@ cmd_start() {
 
 cmd_stop() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
+    say 'STACK_SCRIPT_BEGIN'
     # Stop awdld before tearing down interfaces / rmmod so it doesn't hold wondertap0 or /dev/tun.
     stop_daemon || true
     if [ -e "$PCI/$AWDL_IF" ]; then
@@ -1980,6 +2009,11 @@ cmd_guard() {
     quiet=
     revive_n=0
     while :; do
+        if [ ! -d "/data/data/$APP" ]; then
+            say 'GUARD_EXIT app uninstalled; stopping awdld'
+            stop_daemon || true
+            break
+        fi
         if [ -e "$STATE/stack-sleeping" ]; then
             say 'GUARD_EXIT stack is sleeping (zero-poll power save)'
             break
@@ -2048,6 +2082,7 @@ cmd_guard() {
 # minutes and leave before the person ever reached the tile.
 cmd_watch() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
+    say 'STACK_SCRIPT_BEGIN'
     start_guard
 }
 
@@ -2147,6 +2182,7 @@ clear_ko_fp() {
 
 cmd_boot() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
+    say 'STACK_SCRIPT_BEGIN'
     BOOT_NAME=${2:-}
     mkdir -p "$STATE"
     if [ -n "$BOOT_NAME" ]; then
@@ -2628,78 +2664,18 @@ fi
 RATE_NARROW='1 0 1 1 7'
 RATE_BUSY_BYTES=${RATE_BUSY_BYTES:-32768}
 
-cmd_ratewatch() {
-    [ "$(id -u)" = 0 ] || die 'must run as root'
-    log=$STATE/rate2phase.txt
-    cur=narrow
-    quiet=0
-    last=''
-    say "RATEWATCH_START cur=$cur wide='$RATE_WIDE' narrow='$RATE_NARROW' busy=$RATE_BUSY_BYTES"
-    while [ -e "$PCI/$AWDL_IF" ] || [ -e "$STATE/stack-boot" ]; do
-        # Keep 20 MHz (RATE_NARROW) while idle so iPhone discovery slots can always
-        # decode our mDNS multicast frames, and widen to 80 MHz 2SS (RATE_WIDE) as
-        # soon as a transfer starts. With passthru_awdl_auto_rate=Y, both states keep
-        # WMI_FIXED_RATE_NONE (0xff) so WCN7851 hardware Smart RC adapts MCS per-PPDU.
-        map=$(grep -o 'peer_map=[0-9,]*' "$STATE/awdld.log" 2>/dev/null | tail -1 | cut -d= -f2) || true
-        n=$(printf '%s\n' "$map" | tr ',' '\n' | grep -c '^149$') || true
-        moved=0
-        dev=$(tun_dev) || dev=''
-        if [ -n "$dev" ]; then
-            rx=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null) || rx=''
-            tx=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null) || tx=''
-            if [ -n "$rx" ] && [ -n "$tx" ]; then
-                now=$((rx + tx))
-                if [ -n "$last" ]; then
-                    moved=$((now - last))
-                    [ "$moved" -lt 0 ] && moved=0
-                fi
-                last=$now
-            fi
-        fi
-        if [ "$cur" = narrow ] && [ "$moved" -ge "$RATE_BUSY_BYTES" ]; then
-            "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1 || \
-                { sleep 1; "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1; }
-            rc=$?
-            if [ "$rc" = 0 ]; then
-                cur=wide; quiet=0
-                printf 'all:5' > /sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger 2>/dev/null || true
-                printf '1' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
-            fi
-            printf '%s SWITCH_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
-        elif [ "$cur" = wide ]; then
-            if [ "$moved" -lt "$RATE_BUSY_BYTES" ]; then quiet=$((quiet + 1)); else quiet=0; fi
-            if [ "$quiet" -eq 2 ] && [ "${n:-0}" -ge 10 ]; then
-                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1
-                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_WIDE >/dev/null 2>&1
-                rc=$?
-                printf '%s RECOVER_WIDE rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
-            elif [ "$quiet" -ge 6 ]; then
-                "$BASE/wonder-ven" "$AWDL_IF" rate $RATE_NARROW >/dev/null 2>&1
-                rc=$?
-                if [ "$rc" = 0 ]; then
-                    cur=narrow; quiet=0
-                    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
-                fi
-                printf '%s SWITCH_NARROW rc=%s moved=%s slots=%s pm=%s\n' "$(date +%s)" "$rc" "$moved" "$n" "$map" >> "$log"
-            fi
-        fi
-        sleep 1
-    done
-    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
-    say 'RATEWATCH_STOP link gone'
-}
-
 # ---------------------------------------------------------------------------
 # Lightweight power sleep / wake (no rmmod/insmod, zero Wi-Fi blink)
 #
-# Tears down only awdld + ratewatch + guard + wonder0 + opairsharerx0 so the
-# driver releases both `wlan_passthrough` (+ PCIe runtime PM lock) and
+# Tears down only awdld + guard + wonder0 + opairsharerx0 so the driver
+# releases both `wlan_passthrough` (+ PCIe runtime PM lock) and
 # `monitor_mode_wakelock`, allowing full SoC deep sleep while keeping the
 # patched qca_cld3_peach_v2.ko loaded and wlan0 untouched. `wake` brings the
 # link back in ~1 s.
 # ---------------------------------------------------------------------------
 cmd_sleep() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
+    say 'STACK_SCRIPT_BEGIN'
     mkdir -p "$STATE"
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
@@ -2735,6 +2711,7 @@ ensure_tun_route() {
 
 cmd_wake() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
+    say 'STACK_SCRIPT_BEGIN'
     mkdir -p "$STATE"
     if ! find_wonder_phy >/dev/null 2>&1; then
         say 'WAKE_SKIPPED driver not loaded'
@@ -2796,7 +2773,6 @@ case "${1:-status}" in
     exclusive) cmd_exclusive ;;
     status) cmd_status ;;
     guard) cmd_guard ;;
-    ratewatch) cmd_ratewatch ;;
     watch) cmd_watch ;;
     *)
         echo 'Usage: awdl-stack.sh start|boot|stop|sleep|wake|link|share|exclusive|status|guard|watch'

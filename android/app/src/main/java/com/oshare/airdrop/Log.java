@@ -42,8 +42,8 @@ public final class Log {
     private static final String KEY = "log.level";
     private static final String TAG_DEFAULT = "OPAirDrop";
 
-    /** 设置页修改后会立刻重读，而写入在别的线程上，所以是 volatile。默认 debug。 */
-    private static volatile int level = DEBUG;
+    /** 设置页修改后会立刻重读，而写入在别的线程上，所以是 volatile。Release 默认 info，Debug 默认 debug。 */
+    private static volatile int level = BuildConfig.DEBUG ? DEBUG : INFO;
 
     private Log() {}
 
@@ -64,7 +64,7 @@ public final class Log {
     public static int levelOf(Context app) {
         SettingsScreen screen = Tuning.read(app);
         if (screen == null) {
-            return DEBUG;
+            return BuildConfig.DEBUG ? DEBUG : INFO;
         }
         String value = screen.setting(KEY).value();
         switch (value) {

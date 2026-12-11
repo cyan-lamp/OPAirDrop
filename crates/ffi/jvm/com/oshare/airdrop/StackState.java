@@ -330,6 +330,8 @@ public final class StackState {
                     return "（rc=20：缺少驱动模块文件，请尝试重新安装应用）";
                 case 21:
                     return "（rc=21：驱动与当前系统内核版本不匹配）";
+                case 22:
+                    return "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8750 + WCN7851）";
                 default:
                     return "（rc=" + rc() + "）";
             }

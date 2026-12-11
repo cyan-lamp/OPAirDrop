@@ -79,12 +79,19 @@ public final class AwdlPower {
         return thread;
     });
 
+    /** 电源状态机：用单一受锁枚举替代多布尔标志，消除主线程与 worker 线程之间的状态竞争。 */
+    private enum State {
+        AWAKE,
+        SLEEPING_OUT,
+        SLEEPING,
+        WAKING
+    }
+
+    private static final Object STATE_LOCK = new Object();
     private static volatile Context appContext;
     private static volatile boolean installed;
     private static volatile boolean screenOn = true;
-    private static volatile boolean sleeping;
-    private static volatile boolean sleepRunning;
-    private static volatile boolean waking;
+    private static volatile State state = State.AWAKE;
     private static volatile long lastRepairAt;
     private static volatile long bleWakeUntil;
     private static volatile Runnable pendingSleep;
@@ -183,11 +190,11 @@ public final class AwdlPower {
     }
 
     public static boolean sleeping() {
-        return sleeping;
+        return state == State.SLEEPING;
     }
 
     public static boolean waking() {
-        return waking;
+        return state == State.WAKING;
     }
 
     public static boolean screenOn() {
@@ -197,8 +204,9 @@ public final class AwdlPower {
     /** 功能页完成驱动安装/建链后同步状态：此时链路刚起，处于清醒态。 */
     public static void onBooted() {
         cancelSleep();
-        sleeping = false;
-        waking = false;
+        synchronized (STATE_LOCK) {
+            state = State.AWAKE;
+        }
     }
 
     /** 无参重载：给不持 Context 的静态状态位（{@link SendSession}）调用。 */
@@ -218,7 +226,9 @@ public final class AwdlPower {
             return;
         }
         Context app = context.getApplicationContext();
-        if (waking || sleepRunning || DriverSetup.busy() || !driverReadyThisBoot(app)) {
+        State cur = state;
+        if (cur == State.WAKING || cur == State.SLEEPING_OUT
+                || DriverSetup.busy() || !driverReadyThisBoot(app)) {
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
@@ -258,21 +268,29 @@ public final class AwdlPower {
                 screenOn = pm.isInteractive();
             }
         }
-        boolean need = needAwake(app);
+        boolean bleScanActive = syncBleScanner(app);
+        boolean need = needAwake(app, bleScanActive);
         if (need) {
             cancelSleep();
-            if (sleeping || sleepRunning || (!StackKeeper.link() && driverReadyThisBoot(app))) {
-                if (!waking) {
-                    waking = true;
-                    StackKeeper.nudge();
-                    ReceiveService.refresh(app);
-                    AirdropTile.refresh(app);
-                    WORKER.execute(() -> doWake(app));
+            boolean shouldWake = false;
+            synchronized (STATE_LOCK) {
+                if (state != State.WAKING
+                        && (state == State.SLEEPING || state == State.SLEEPING_OUT
+                                || (!StackKeeper.link() && driverReadyThisBoot(app)))) {
+                    state = State.WAKING;
+                    shouldWake = true;
                 }
+            }
+            if (shouldWake) {
+                StackKeeper.nudge();
+                ReceiveService.refresh(app);
+                AirdropTile.refresh(app);
+                WORKER.execute(() -> doWake(app));
             }
             return;
         }
-        if (sleeping || sleepRunning || !driverReadyThisBoot(app)) {
+        State cur = state;
+        if (cur == State.SLEEPING || cur == State.SLEEPING_OUT || !driverReadyThisBoot(app)) {
             return;
         }
         scheduleSleep(app);
@@ -318,7 +336,7 @@ public final class AwdlPower {
             return;
         }
         Context app = context.getApplicationContext();
-        boolean wasSleeping = sleeping;
+        boolean wasSleeping = (state == State.SLEEPING);
         extendBleWindow(app, BLE_WAKE_WINDOW_MS);
         if (wasSleeping || !StackKeeper.link()) {
             Log.i(TAG, "power| BLE knock detected (rssi=" + rssi + "), waking AWDL for "
@@ -345,26 +363,33 @@ public final class AwdlPower {
         MAIN.postDelayed(expire, delay);
     }
 
-    private static boolean needAwake(Context app) {
+    /** 显式同步 BLE 硬件扫描开关（有副作用，仅由 {@link #evaluate} 统一调用）。 */
+    private static boolean syncBleScanner(Context app) {
         boolean busy = SendSession.busy() || Listener.busy();
         boolean receiveOn = ReceiveService.listening(app);
         boolean hotspotOn = HotspotState.active(app);
         boolean sendOpen = SendSession.active();
-        // 活跃传输或发送面板打开期间暂停 BLE 硬件扫描，减少蓝牙射频竞争与耗电；结束后自动恢复。
         boolean wantBleScan = screenOn && receiveOn && !hotspotOn && !busy && !sendOpen
                 && BleWakeScanner.enabled(app);
-        boolean bleScanActive = BleWakeScanner.sync(app, wantBleScan);
+        return BleWakeScanner.sync(app, wantBleScan);
+    }
 
-        if (busy) {
+    /** 纯判断：当前是否需要 AWDL 保持清醒，无任何副作用。 */
+    private static boolean needAwake(Context app) {
+        return needAwake(app, BleWakeScanner.active());
+    }
+
+    private static boolean needAwake(Context app, boolean bleScanActive) {
+        if (SendSession.busy() || Listener.busy()) {
             return true;
         }
-        if (hotspotOn) {
+        if (HotspotState.active(app)) {
             return false;
         }
-        if (sendOpen) {
+        if (SendSession.active()) {
             return true;
         }
-        if (screenOn && receiveOn) {
+        if (screenOn && ReceiveService.listening(app)) {
             if (bleScanActive) {
                 return android.os.SystemClock.elapsedRealtime() < bleWakeUntil;
             }
@@ -396,7 +421,8 @@ public final class AwdlPower {
                 : SLEEP_DELAY_MS;
         Runnable task = () -> {
             pendingSleep = null;
-            if (needAwake(app) || sleeping || !driverReadyThisBoot(app)) {
+            if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
+                    || !driverReadyThisBoot(app)) {
                 return;
             }
             WORKER.execute(() -> doSleep(app));
@@ -406,10 +432,13 @@ public final class AwdlPower {
     }
 
     private static void doSleep(Context app) {
-        if (needAwake(app) || sleeping || DriverSetup.busy()) {
-            return;
+        synchronized (STATE_LOCK) {
+            if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
+                    || DriverSetup.busy()) {
+                return;
+            }
+            state = State.SLEEPING_OUT;
         }
-        sleepRunning = true;
         DriverSetup.Result result;
         try {
             Log.i(TAG, "power| suspending AWDL link (screenOn=" + screenOn
@@ -426,22 +455,36 @@ public final class AwdlPower {
                 }
             }
             result = DriverSetup.sleep(app);
-        } finally {
-            sleepRunning = false;
+        } catch (Throwable failed) {
+            synchronized (STATE_LOCK) {
+                if (state == State.SLEEPING_OUT) {
+                    state = State.AWAKE;
+                }
+            }
+            throw failed;
         }
         if (result.code() == 0) {
-            sleeping = true;
-            waking = false;
+            synchronized (STATE_LOCK) {
+                state = State.SLEEPING;
+            }
             Log.i(TAG, "power| AWDL link sleeping (wakelocks released)");
             // 休眠耗时约 0.5 s；若期间用户重新开了接收/亮屏/打开发送页，立即反手唤醒，绝不卡死在 sleeping。
             if (needAwake(app)) {
                 Log.i(TAG, "power| needAwake flipped true during sleep, waking immediately");
+                synchronized (STATE_LOCK) {
+                    state = State.WAKING;
+                }
                 doWake(app);
                 return;
             }
             ReceiveService.refresh(app);
             AirdropTile.refresh(app);
         } else {
+            synchronized (STATE_LOCK) {
+                if (state == State.SLEEPING_OUT) {
+                    state = State.AWAKE;
+                }
+            }
             Log.w(TAG, "power| sleep failed rc=" + result.code() + " " + result.problem()
                     + tailOutput(result));
         }
@@ -449,23 +492,29 @@ public final class AwdlPower {
 
     private static void doWake(Context app) {
         if (!needAwake(app) || DriverSetup.busy()) {
-            waking = false;
+            synchronized (STATE_LOCK) {
+                if (state == State.WAKING) {
+                    state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                }
+            }
             return;
         }
-        if (!sleeping && StackKeeper.link()) {
-            waking = false;
-            return;
+        synchronized (STATE_LOCK) {
+            if (state == State.AWAKE && StackKeeper.link()) {
+                return;
+            }
+            state = State.WAKING;
         }
-        waking = true;
         Log.i(TAG, "power| waking AWDL link...");
         // 与 awdl-stack.sh wake 并行提前拉起 BLE 广播，让附近 Apple 设备的分享面板更早锁定本机。
         if (ReceiveService.running()) {
             Listener.of(app).retryAnnouncing();
         }
         DriverSetup.Result result = DriverSetup.wake(app);
-        waking = false;
         if (result.code() == 0) {
-            sleeping = false;
+            synchronized (STATE_LOCK) {
+                state = State.AWAKE;
+            }
             Log.i(TAG, "power| AWDL link awake");
             if (ReceiveService.running()) {
                 Listener.of(app).rebindAnnouncing();
@@ -479,6 +528,11 @@ public final class AwdlPower {
                 scheduleSleep(app);
             }
         } else {
+            synchronized (STATE_LOCK) {
+                if (state == State.WAKING) {
+                    state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                }
+            }
             Log.w(TAG, "power| wake failed rc=" + result.code() + " " + result.problem()
                     + tailOutput(result));
             ReceiveService.refresh(app);

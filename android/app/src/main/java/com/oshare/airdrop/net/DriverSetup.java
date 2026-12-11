@@ -1,15 +1,18 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.Log;
 import com.oshare.airdrop.StackState;
 
 import android.content.Context;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,24 +23,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Getting the kernel modules onto the phone and running the bring-up script.
+ * 解包内核模块并通过 {@code su} 执行 {@code awdl-stack.sh}。
  *
- * <p># What it does, in order
- *
- * <p>1. Unpacks {@code assets/kernel/} into the app's own {@code files/kernel/}, skipping any
- * file whose SHA-256 already matches the manifest. 2. Hands the directory to {@code su} with
- * one command that copies it to {@code /data/local/tmp/opairdrop} — only when the copy there
- * does not already match — and runs {@code awdl-stack.sh boot}. 3. Reads the receipt the script
- * publishes and returns it, already parsed.
- *
- * <p># Why two directories and not one
- *
- * <p>{@code insmod} from an app-private directory is denied by SELinux, so the modules have to
- * live somewhere the kernel will accept; {@code /data/local/tmp} is where the driver has been
- * loaded from all along. The app cannot write there (it is {@code shell}-owned), so the copy is
- * done by the same {@code su} that loads the modules. That is also why the two steps are not
- * separate calls: two {@code su} invocations would double the prompt and could leave the
- * payload half-copied with no receipt saying so.
+ * <p>1. 将 {@code assets/kernel/} 按 SHA-256 增量解包到应用私有目录 {@code files/kernel/}；
+ * 2. 直接在私有目录运行 {@code awdl-stack.sh}（若遇受限 SELinux 无法从私有目录 {@code insmod}，
+ * 由脚本内 {@code insmod_safe} 自动暂存 {@code /data/local/tmp/opairdrop-ko/} 重试并清理）；
+ * 3. 输出逐行实时写入诊断日志（保留真实时间戳），脚本结束后读取 {@code files/stack-state} 回执。
  *
  * <p># Why the manifest is checked twice
  *
@@ -277,7 +268,8 @@ public final class DriverSetup {
      */
     public static Result run(String arguments, Context context) {
         String runtimeDir = dir(context).getAbsolutePath();
-        return exec(command(runtimeDir, runtimeDir, arguments), context);
+        String logPrefix = arguments.startsWith("stop") ? "uninstall" : "driver";
+        return exec(command(runtimeDir, runtimeDir, arguments), context, logPrefix);
     }
 
     /** Alias for {@link #running()} used by {@link AwdlPower} to avoid overlapping boot. */
@@ -315,17 +307,16 @@ public final class DriverSetup {
                 + "fi\n"
                 + "chmod 755 \"$D/awdl-stack.sh\" \"$D/awdld\" 2>/dev/null || true\n"
                 + "BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" " + action + "\n";
-        return exec(cmd, context);
+        return exec(cmd, context, null);
     }
 
     /**
      * Runs one shell line through {@code su} and collects what it said.
      *
-     * <p>Split out of {@link #run} so that {@link #watch} can hand in a command without the
-     * payload check; everything else about the call -- the reader thread, the deadline, the
-     * refusal to kill a script that outlived it -- is the same for both.
+     * <p>When {@code logPrefix} is non-null, each output line is logged immediately as it arrives
+     * so long bring-up/teardown runs preserve real per-step timestamps in diagnostic logs.
      */
-    private static Result exec(String command, Context context) {
+    private static Result exec(String command, Context context, String logPrefix) {
         List<String> lines = new ArrayList<>();
         Process process;
         try {
@@ -335,20 +326,22 @@ public final class DriverSetup {
             return new Result(-1, lines, StackState.read(context.getFilesDir()),
                     "没有 root：找不到 su（" + noSu.getMessage() + "）");
         }
-        StringBuilder output = new StringBuilder();
-        // Read on a thread of its own, and let `waitFor` own the clock.
-        //
-        // What used to be here read the pipe to EOF *before* calling `waitFor`, so the timeout
-        // could only ever be reached by a script that had already exited: a hung boot was both
-        // unbounded and silent. The deadline is time spent by the script, so it has to be
-        // enforced by something that is not blocked on the script's output.
+        // Read line-by-line on a dedicated daemon thread so `waitFor` owns the deadline AND
+        // every line gets its real arrival timestamp in Diagnostics.
         Thread reader = new Thread(() -> {
-            byte[] buffer = new byte[4096];
-            try (InputStream in = process.getInputStream()) {
-                int n;
-                while ((n = in.read(buffer)) > 0) {
-                    synchronized (output) {
-                        output.append(new String(buffer, 0, n, StandardCharsets.UTF_8));
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    synchronized (lines) {
+                        lines.add(trimmed);
+                    }
+                    if (logPrefix != null) {
+                        Log.i("OPAirDrop", logPrefix + "| " + trimmed);
                     }
                 }
             } catch (IOException closed) {
@@ -363,96 +356,59 @@ public final class DriverSetup {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             process.destroy();
-            return new Result(-1, lines, StackState.read(context.getFilesDir()),
+            return new Result(-1, snapshotLines(lines), StackState.read(context.getFilesDir()),
                     "调用 su 被中断");
         }
         if (!finished) {
-            // Deliberately not `destroy()`. `su` does not forward the signal to the shell it
-            // started, so killing the wrapper would leave the driver swap half done and still
-            // running as root -- the one outcome worse than waiting. The script publishes its
-            // own receipt when it is done, so the honest answer is "not yet" and the app's next
-            // tick reads the real one.
             if (RUNNING.get()) {
-                // So that {@link #running()} can tell "the caller gave up waiting" from "the
-                // script is still working": this reference is the only thing that knows.
                 overran = process;
             }
-            return new Result(STILL_RUNNING, drain(output, lines),
+            return new Result(STILL_RUNNING, snapshotLines(lines),
                     StackState.read(context.getFilesDir()),
                     "脚本 " + TIMEOUT_SECONDS + " 秒仍在运行");
         }
-        // Only if it is ours. This line used to clear the field unconditionally, which was
-        // harmless while `run` had one caller; with `watch` on the same path it is not: a guard
-        // start finishing while a timed-out `boot` still owns the handle would drop it, and then
-        // `running()` answers "yes" for as long as the app lives -- greying out both buttons on
-        // the feature page with nothing running.
         if (overran == process) {
             overran = null;
         }
+        try {
+            reader.join(500L);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
         int code = process.exitValue();
-        drain(output, lines);
-        String rootProblem = detectRootFailure(code, lines);
+        List<String> collected = snapshotLines(lines);
+        String rootProblem = detectRootFailure(code, collected);
         if (!rootProblem.isEmpty()) {
             Su.resetSuCache();
-            return new Result(code, lines, StackState.read(context.getFilesDir()), rootProblem);
+            return new Result(code, collected, StackState.read(context.getFilesDir()), rootProblem);
         }
-        return new Result(code, lines, StackState.read(context.getFilesDir()), "");
+        return new Result(code, collected, StackState.read(context.getFilesDir()), "");
+    }
+
+    private static List<String> snapshotLines(List<String> lines) {
+        synchronized (lines) {
+            return new ArrayList<>(lines);
+        }
     }
 
     /**
-     * 区分「脚本跑了但某一步失败」与「su 存在但未授权 / 临时 root 已失效」：
-     * 后者脚本压根没跑起来，没有写回执；若直接返回空 problem，界面会回退显示旧回执，误导用户。
+     * 区分「脚本已拿到 root 但在某一步失败」与「su 存在但未授权 / 临时 root 已失效」：
+     * 脚本每个入口在校验 {@code id -u == 0} 后首行固定打印 {@code STACK_SCRIPT_BEGIN}；
+     * 若退出非零且从未出现该标记，说明压根没进到 root 脚本，直接报错而不回退展示旧回执。
      */
     private static String detectRootFailure(int code, List<String> lines) {
         if (code == 0) {
             return "";
         }
         for (String line : lines) {
-            if (line.startsWith("BOOT_RESULT ")
-                    || line.startsWith("STOCK_DRIVERS_")
-                    || line.startsWith("DRIVER_SWAP_")
-                    || line.startsWith("PREFLIGHT_FAILED ")
-                    || line.startsWith("WIFI_BEFORE=")
-                    || line.startsWith("stack already")) {
+            if ("STACK_SCRIPT_BEGIN".equals(line)) {
                 return "";
             }
         }
         if (lines.isEmpty()) {
             return "Root 授权未通过或已失效（exit=" + code + "），请在 Root 管理器中授权或重新激活临时 Root";
         }
-        String first = lines.get(0);
-        String lower = first.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("permission denied")
-                || lower.contains("not allowed")
-                || lower.contains("access denied")
-                || lower.contains("denied")
-                || lower.contains("inaccessible")
-                || lower.contains("not found")
-                || lower.contains("must run as root")
-                || lower.startsWith("su:")) {
-            return "Root 授权未通过或已失效（exit=" + code + "）：" + first;
-        }
-        return "";
-    }
-
-    /**
-     * Appends what the reader thread has produced so far.
-     *
-     * <p>Guarded because it is called while that thread may still be running -- that is the whole
-     * point of the timeout path. Whatever arrived late is not lost: it is appended to a buffer
-     * nobody reads again, which is cheaper than a lock held across a blocking read.
-     */
-    private static List<String> drain(StringBuilder output, List<String> lines) {
-        String text;
-        synchronized (output) {
-            text = output.toString();
-        }
-        for (String line : text.split("\n")) {
-            if (!line.trim().isEmpty()) {
-                lines.add(line.trim());
-            }
-        }
-        return lines;
+        return "Root 授权未通过或已失效（exit=" + code + "）：" + lines.get(0);
     }
 
     /**
