@@ -9,6 +9,7 @@ import com.oshare.airdrop.net.BootDriver;
 import com.oshare.airdrop.net.DriverSetup;
 import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.receive.Listener;
+import com.oshare.airdrop.receive.LiveCard;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.MainActivity;
 import com.oshare.airdrop.SendActivity;
@@ -114,6 +115,7 @@ public final class FeaturePage {
     private TextView autoBootValue;
     private TextView exclusive5gValue;
     private TextView bleWakeValue;
+    private TextView liveAutoCloseValue;
 
     /** 卸载在跑。和安装互斥：两个都动内核模块，一起来只会把回执写乱。 */
     private boolean uninstallBusy;
@@ -156,6 +158,9 @@ public final class FeaturePage {
 
         body.addView(chrome.sectionTitle("省电策略"), chrome.margins(6, 0));
         body.addView(bleWakeCard(), chrome.margins(0, 8));
+
+        body.addView(chrome.sectionTitle("通知管理"), chrome.margins(6, 0));
+        body.addView(liveAutoCloseCard(), chrome.margins(0, 8));
 
         // 接收文件保存位置原先在设置页的「接收」里。那一块撤了，但这一项是唯一还在用的接收设置，
         // 于是单独拎出来放在这里：它和驱动/射频一样是「按了就换行为」的东西，留一席之地。
@@ -481,6 +486,41 @@ public final class FeaturePage {
                     if (opt && !BleWakeScanner.hasPermission(host)) {
                         host.requestPermissions(
                                 new String[]{android.Manifest.permission.BLUETOOTH_SCAN}, 0x51A0);
+                    }
+                }));
+        return card;
+    }
+
+    private View liveAutoCloseCard() {
+        LinearLayout card = chrome.rowCard();
+        boolean on = LiveCard.autoCloseEnabled(host);
+
+        LinearLayout trailing = chrome.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        liveAutoCloseValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        trailing.addView(liveAutoCloseValue);
+
+        SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
+                chrome.dp(14), chrome.dp(18));
+        chevronLp.leftMargin = chrome.dp(6);
+        trailing.addView(chevron, chevronLp);
+
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON,
+                "流体云自动关闭",
+                "发送或接收完成卡 5 秒后自动销卡",
+                trailing);
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
+                card, row,
+                LiveCard.autoCloseEnabled(host),
+                "完成卡常驻流体云，需手动点击「完成」或「打开文件」后关闭",
+                "发送或接收完成卡弹出 5 秒后自动销卡，不再占用流体云胶囊",
+                opt -> {
+                    LiveCard.setAutoCloseEnabled(host, opt);
+                    if (liveAutoCloseValue != null) {
+                        liveAutoCloseValue.setText(opt ? "打开" : "关闭");
                     }
                 }));
         return card;

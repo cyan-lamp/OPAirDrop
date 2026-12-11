@@ -234,6 +234,71 @@ public final class LiveCard {
      */
     private static final int DONE_BASE = 0x0C00;
 
+    private static final String PREFS = "live_card";
+    private static final String KEY_AUTO_CLOSE = "auto_close_done";
+    private static final long AUTO_CLOSE_MS = 5_000L;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final java.util.Map<Integer, Runnable> PENDING_AUTO_CLOSE =
+            new java.util.HashMap<>();
+
+    /** 是否开启「流体云自动关闭」：开启后发送/接收完成卡 5 秒自动销卡（默认关闭）。 */
+    public static boolean autoCloseEnabled(Context context) {
+        if (context == null) {
+            return false;
+        }
+        return context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_CLOSE, false);
+    }
+
+    public static void setAutoCloseEnabled(Context context, boolean on) {
+        if (context == null) {
+            return;
+        }
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_AUTO_CLOSE, on)
+                .apply();
+    }
+
+    private static void cancelAutoClose(int id) {
+        synchronized (PENDING_AUTO_CLOSE) {
+            Runnable existing = PENDING_AUTO_CLOSE.remove(id);
+            if (existing != null) {
+                MAIN.removeCallbacks(existing);
+            }
+        }
+    }
+
+    private static void scheduleAutoClose(Context context, int id) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            return;
+        }
+        final Context app = context.getApplicationContext();
+        final Runnable[] holder = new Runnable[1];
+        holder[0] = () -> {
+            synchronized (PENDING_AUTO_CLOSE) {
+                if (PENDING_AUTO_CLOSE.get(id) != holder[0]) {
+                    return;
+                }
+                PENDING_AUTO_CLOSE.remove(id);
+            }
+            NotificationManager manager = app.getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.cancel(id);
+            }
+        };
+        synchronized (PENDING_AUTO_CLOSE) {
+            Runnable existing = PENDING_AUTO_CLOSE.put(id, holder[0]);
+            if (existing != null) {
+                MAIN.removeCallbacks(existing);
+            }
+        }
+        MAIN.postDelayed(holder[0], AUTO_CLOSE_MS);
+        Log.i(TAG, "live card: 完成卡 5 秒后自动销卡 (id=" + id + ")");
+    }
+
     /** 一趟传输一张完成卡：同一次会话反复投都落在同一张上（收尾会重复调）。 */
     private static int doneId(String key) {
         if (key == null || key.isEmpty()) {
@@ -405,6 +470,9 @@ public final class LiveCard {
     /** 收尾：进度拉满，短句换成结果。 */
     public static void finish(Context context, String title, String shortText) {
         post(context, title, shortText, 100, true, true, null, null, null);
+        if (autoCloseEnabled(context)) {
+            scheduleAutoClose(context, sCardId);
+        }
     }
 
     /**
@@ -473,6 +541,9 @@ public final class LiveCard {
         // 这条在 `OpenLink` 的类注释里早就写明白了，只是这里没跟上。
         postInner(context, title, headline, detail, 100, true, true, open,
                 openLabel == null ? "打开文件" : openLabel, null, null, null);
+        if (autoCloseEnabled(context)) {
+            scheduleAutoClose(context, sCardId);
+        }
     }
 
     /**
@@ -487,6 +558,9 @@ public final class LiveCard {
     public static void finishWithLink(Context context, String title, String shortText, PendingIntent open) {
         // 同上：直接落界面（`OpenLink` 自己撤卡），不套广播。
         post(context, title, shortText, 100, true, true, open, "打开链接", null);
+        if (autoCloseEnabled(context)) {
+            scheduleAutoClose(context, sCardId);
+        }
     }
 
     /**
@@ -606,6 +680,7 @@ public final class LiveCard {
     /** 按 id 撤一条邀请（接受/拒绝/超时都撤）。 */
     /** 按指定 id 撤卡（【完成】广播用）。 */
     public static void dropById(Context context, int id) {
+        cancelAutoClose(id);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             manager.cancel(id);
@@ -613,6 +688,7 @@ public final class LiveCard {
     }
 
     public static void dropInvite(Context context, int id) {
+        cancelAutoClose(id);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             manager.cancel(id);
@@ -759,6 +835,7 @@ public final class LiveCard {
 
     public static void drop(Context context) {
         sInviteId = 0;
+        cancelAutoClose(sCardId);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             manager.cancel(sCardId);
@@ -1119,6 +1196,7 @@ public final class LiveCard {
             manager.cancel(sCardId);
         }
         lastShape = shape;
+        cancelAutoClose(sCardId);
         manager.notify(sCardId, card);
         Log.i(TAG, "live card: " + title + " · " + shortText + " · " + percent + "%"
                 + (rebuilt ? " (rebuilt " + shape + ")" : "")
