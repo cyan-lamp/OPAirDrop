@@ -372,13 +372,13 @@ public final class TileUiHook {
         DetailPanel(Context ctx, boolean isDark) {
             this.context = ctx.getApplicationContext();
 
-            // 控制中心在浅色/深色模式下展开面板均使用深色磨砂底，统一采用亮色文字配色。
-            int primaryText = 0xF2FFFFFF;
-            int secondaryText = 0x99FFFFFF;
-            int dividerColor = 0x1AFFFFFF;
+            // 控制中心在浅色/深色模式下展开面板均使用深色磨砂底，完全对齐 OShare (coui dark) 配色。
+            int primaryText = 0xE6FFFFFF;
+            int secondaryText = 0x8AFFFFFF;
+            int dividerColor = 0x33FFFFFF;
             int rippleColor = 0x20FFFFFF;
-            int radioRingColor = 0x66FFFFFF;
-            int accentBlue = 0xFF0066FF;
+            int radioRingColor = 0x4DFFFFFF;
+            int accentBlue = 0xFF1A8CFF;
 
             root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -424,9 +424,9 @@ public final class TileUiHook {
             View divider = new View(ctx);
             divider.setBackgroundColor(dividerColor);
             LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(ctx, 0.5f)));
-            divLp.leftMargin = dp(ctx, 20);
-            divLp.rightMargin = dp(ctx, 20);
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(ctx, 0.33f)));
+            divLp.leftMargin = dp(ctx, 16.5f);
+            divLp.rightMargin = dp(ctx, 16.5f);
             root.addView(divider, divLp);
 
             // Row 2: 接收关闭
@@ -533,21 +533,22 @@ public final class TileUiHook {
             TextView titleTv = new TextView(ctx);
             titleTv.setText(title);
             titleTv.setTextColor(primaryText);
-            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
             titleTv.setSingleLine(true);
             titleTv.setIncludeFontPadding(false);
-            titleTv.setTypeface(resolveOplusMedium());
+            titleTv.setTypeface(resolveOplusRegular());
             textCol.addView(titleTv);
 
             TextView subTv = new TextView(ctx);
             subTv.setText(subtitle);
             subTv.setTextColor(secondaryText);
-            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             subTv.setSingleLine(true);
             subTv.setIncludeFontPadding(false);
+            subTv.setTypeface(resolveOplusRegular());
             LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            subLp.topMargin = dp(ctx, 3.5f);
+            subLp.topMargin = dp(ctx, 3.3f);
             textCol.addView(subTv, subLp);
 
             if (subOut != null && subOut.length > 0) {
@@ -558,14 +559,14 @@ public final class TileUiHook {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             LinearLayout.LayoutParams radioLp = new LinearLayout.LayoutParams(
-                    dp(ctx, 22), dp(ctx, 22));
+                    dp(ctx, 24), dp(ctx, 24));
             radioLp.setMarginStart(dp(ctx, 16));
             row.addView(radio, radioLp);
             return row;
         }
     }
 
-    /** ColorOS 风格圆形单选指示器：选中为实心蓝圈配白色中心圆点，未选中为细描边空心圆。 */
+    /** ColorOS 原生单选指示器（1:1 对齐 OShare coui_btn_radio_on / coui_btn_radio_off 24dp 矢量规格）。 */
     private static final class RadioCircleView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int accentColor;
@@ -591,19 +592,27 @@ public final class TileUiHook {
             float h = getHeight();
             float cx = w / 2f;
             float cy = h / 2f;
-            float r = Math.min(w, h) * 0.44f;
+            float scale = Math.min(w, h) / 24f;
             if (checked) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(accentColor);
-                canvas.drawCircle(cx, cy, r, paint);
+                canvas.drawCircle(cx, cy, 10.0f * scale, paint);
                 paint.setColor(Color.WHITE);
-                canvas.drawCircle(cx, cy, r * 0.38f, paint);
+                canvas.drawCircle(cx, cy, 6.0f * scale, paint);
             } else {
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(Math.max(2f, Math.min(w, h) * 0.085f));
+                paint.setStrokeWidth(1.3f * scale);
                 paint.setColor(ringColor);
-                canvas.drawCircle(cx, cy, r - paint.getStrokeWidth() * 0.5f, paint);
+                canvas.drawCircle(cx, cy, 9.2f * scale, paint);
             }
+        }
+    }
+
+    private static Typeface resolveOplusRegular() {
+        try {
+            return Typeface.create("OPlusSans 3.0", Typeface.NORMAL);
+        } catch (Throwable ignored) {
+            return Typeface.DEFAULT;
         }
     }
 

@@ -1195,7 +1195,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         scroller.setVerticalScrollBarEnabled(true);
         scroller.setScrollbarFadingEnabled(true);
         scroller.setClipToPadding(false);
-        scroller.setPadding(0, 0, 0, dp(8));
+        // 顶部留白 8dp：配合分隔线 bottomMargin 4dp 与头像 4dp 内缩，视觉间距由 8dp 增至 16dp（原距离的 2 倍）。
+        scroller.setPadding(0, dp(8), 0, dp(8));
         scroller.addView(rows, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         stage.addView(scroller, new LinearLayout.LayoutParams(
