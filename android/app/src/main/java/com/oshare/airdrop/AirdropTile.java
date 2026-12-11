@@ -61,9 +61,6 @@ public final class AirdropTile extends TileService {
     /** 磁贴的样子只能在主线程上改，而 {@link #refresh} 是从看护线程上被叫到的。 */
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    /** 控制中心展开期间按整秒刷新 mm:ss 副标题的回调；收起面板时立即撤掉，零后台唤醒。 */
-    private final Runnable tickRunnable = this::render;
-
     /**
      * 此刻被系统绑着的那一个实例。没有人在看这一格的时候是 {@code null}。
      *
@@ -93,7 +90,6 @@ public final class AirdropTile extends TileService {
 
     @Override
     public void onStopListening() {
-        MAIN.removeCallbacks(tickRunnable);
         if (bound == this) {
             bound = null;
         }
@@ -240,6 +236,7 @@ public final class AirdropTile extends TileService {
             Log.i(TAG, "tile| hotspot active -> forced inactive");
             tile.setState(Tile.STATE_INACTIVE);
             tile.setSubtitle(null);
+            tile.setStateDescription("OFF:0");
             tile.setLabel(getString(R.string.tile_airdrop));
             tile.setIcon(Icon.createWithResource(this, R.drawable.tile_airdrop));
             tile.updateTile();
@@ -259,31 +256,18 @@ public final class AirdropTile extends TileService {
         Log.i(TAG, "tile| wanted=" + wanted + " live=" + live + " linked=" + linked
                 + " waking=" + waking + " sleeping=" + sleeping + " settling=" + settling);
 
-        MAIN.removeCallbacks(tickRunnable);
         tile.setState(TileState.stateOf(wanted, live, effectiveLinked));
         if (live && !linked && waking) {
             tile.setSubtitle("正在唤醒链路…");
         } else if (live && (linked || sleeping)) {
-            long left = ReceiveService.remaining(this);
-            if (left > 0) {
-                long totalSecs = (left + 999L) / 1000L;
-                String countdown = String.format(
-                        java.util.Locale.US, "%02d:%02d", totalSecs / 60L, totalSecs % 60L);
-                tile.setSubtitle(countdown);
-                if (bound == this) {
-                    long rem = left % 1000L;
-                    long delay = (rem == 0L ? 1000L : rem) + 20L;
-                    MAIN.postDelayed(tickRunnable, delay);
-                }
-            } else if (left < 0) {
-                tile.setSubtitle("传输完成后关闭");
-            } else {
-                tile.setSubtitle(null);
-            }
+            tile.setSubtitle("所有人");
         } else {
             tile.setSubtitle(TileState.subtitleOf(wanted, live, effectiveLinked, settling,
                     StackKeeper.note()));
         }
+        tile.setStateDescription(wanted
+                ? "EVERYONE_10M:" + ReceiveService.until(this)
+                : "OFF:0");
         Log.i(TAG, "tile| state=" + tile.getState());
         tile.setLabel(getString(R.string.tile_airdrop));
         // 用应用自己的图标（蓝色圆点 + 两道环），取的是**裁剪过视口**的那一份

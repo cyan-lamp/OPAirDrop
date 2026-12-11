@@ -775,11 +775,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * - 列表为空（雷达等待新设备开 AirDrop）：2 秒轮换新 3 字节随机 tag，防止 iPhone 在关闭态
      *   已对旧 `(RPA, tag)` 去重、打开 AirDrop 后白等太久才被叫醒；
      * - 列表非空：6 秒低频轮换，确保多设备场景下第二台刚开 AirDrop 的 iPhone 也能被及时叫醒；
-     * - goodbye / 端口首拒连事件驱动 reknock 冷却：500 ms（合并同一轮休眠并发信号，不挡第二台设备）。
+     * - goodbye / 端口首拒连事件驱动 reknock 冷却：350 ms（合并同一轮休眠并发信号，不挡 480 ms 补敲与第二台设备）。
      */
     private static final long BLE_REFRESH_EMPTY_MS = 2_000L;
-    private static final long BLE_REFRESH_ACTIVE_MS = 6_000L;
-    private static final long BLE_REKNOCK_COOLDOWN_MS = 500L;
+    private static final long BLE_REFRESH_ACTIVE_MS = 8_000L;
+    private static final long BLE_REKNOCK_COOLDOWN_MS = 350L;
     private volatile long lastReknockAt;
 
     private final Runnable bleRefresh = new Runnable() {
@@ -929,6 +929,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         super.onStop();
         started = false;
         stopDiscovery();
+        // 息屏或退到后台且无进行中传输时立即释放发送会话占位，避免阻止 AWDL 息屏休眠。
+        if (sendSessionActive && phase == SendPhase.IDLE) {
+            RadioSession.setSendActive(this, false);
+            SendSession.closed();
+            sendSessionActive = false;
+        }
     }
 
     /**
@@ -1002,7 +1008,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         column.addView(topBar());
-        column.addView(subtitleLine());
+        column.addView(headerDivider());
 
         stage = new LinearLayout(this);
         stage.setOrientation(LinearLayout.VERTICAL);
@@ -1062,7 +1068,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         titles.setPadding(dp(14), 0, 0, 0);
 
         TextView title = new TextView(this);
-        title.setText("与 iPhone 互传");
+        title.setText("隔空投送");
         title.setTextSize(22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(S.text);
@@ -1070,7 +1076,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
         TextView self = new TextView(this);
         self.setTextSize(12.5f);
-        self.setTextColor(S.textDim);
+        self.setTextColor(S.light ? 0xFF2B2D30 : 0xFFE6E6E6);
         self.setPadding(0, dp(3), 0, 0);
         self.setText(selfSubtitle());
         selfLine = self;
@@ -1081,14 +1087,16 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         return bar;
     }
 
-    /** 标题下面那一行：发了什么。 */
-    private View subtitleLine() {
-        subtitle = new TextView(this);
-        subtitle.setTextSize(12.5f);
-        subtitle.setTextColor(S.textDim);
-        subtitle.setPadding(dp(2), 0, 0, dp(6));
-        subtitle.setText(subtitleText);
-        return subtitle;
+    /** 标题栏与设备区域之间的细分隔线：左右与 column 内边距（返回键左缘）对齐且对称。 */
+    private View headerDivider() {
+        View line = new View(this);
+        line.setBackgroundColor(S.divider);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Math.round(density * 0.6f)));
+        lp.bottomMargin = dp(4);
+        line.setLayoutParams(lp);
+        return line;
     }
 
     // ------------------------------------------------------------------ 中部
@@ -1525,15 +1533,15 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         card.setLayoutParams(params);
 
         TextView head = new TextView(this);
-        head.setText("未看到附近设备？");
+        head.setText("未看到附近 Apple 设备？");
         head.setTextSize(15);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setTextColor(S.text);
         card.addView(head);
 
-        // 只说对端设备上真正需要动的那两件事，一行一件，不解释原因。
-        card.addView(tipLine("对方设备隔空投送设为「所有人（10分钟）」", dp(10)));
-        card.addView(tipLine("对方设备保持屏幕唤醒状态", dp(6)));
+        card.addView(tipLine("打开双方设备蓝牙", dp(10)));
+        card.addView(tipLine("将 Apple 设备隔空投送设为「所有人（10分钟）」", dp(6)));
+        card.addView(tipLine("保持 Apple 设备屏幕唤醒状态", dp(6)));
         return card;
     }
 
@@ -1605,6 +1613,17 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     : files.size() + " 个文件 · " + size(totalBytes);
             if (subtitle != null) {
                 subtitle.setText(subtitleText);
+            }
+            if (files.isEmpty()) {
+                android.widget.Toast.makeText(
+                        SendActivity.this, "无效文件，请重新选择", android.widget.Toast.LENGTH_SHORT).show();
+                queuedPeer = null;
+                if (panel != null) {
+                    panel.close();
+                } else {
+                    finish();
+                }
+                return;
             }
             if (queuedPeer != null) {
                 Peers.Peer pending = queuedPeer;

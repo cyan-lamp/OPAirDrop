@@ -233,7 +233,6 @@ public final class StackKeeper {
      * <p>两个表面，因为这条路径上应用可能没有打开——通知栏那条和磁贴那一格就是全部。
      */
     private static void push(Context context) {
-        ReceiveService.refresh(context);
         AirdropTile.refresh(context);
     }
 }

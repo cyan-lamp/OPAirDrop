@@ -32,6 +32,16 @@
 - **工程结构整理与线程池统一（`AppExecutors`、`PeerProber`、`OshareIdentity`、`SendIntents`、`tools/dev/`）**：
   - 新增 `AppExecutors` 统一命名 daemon 线程池，收拢 14 个类中的 25 处零散 `new Thread(...)`；从 `Peers.java` 拆出 `PeerProber` 与 `PortProbe.warm()`（减 670 行），从 `SendActivity.java` 拆出 `OshareIdentity` 与 `SendIntents`（减 ~250 行）。
   - 归档开发/抓包脚本至 `tools/dev/`，删除不参与编译的 `kernel/source/driver/legacy/`，精简 `DriverSetup` 重复解析逻辑并补充 `DriverSetupTest` / `AwdlPowerTest` / `QuickTimePcmTest`（Android 单元测试增至 120 项）。
+- **控制中心磁贴展开面板与移除常驻通知（`TileUiHook`、`AirdropTile`、`ReceiveModeReceiver`、`ReceiveService`、`AwdlPower`、`StackKeeper`）**：
+  - 控制中心「隔空投送」磁贴支持展开切换接收模式（关闭 / 所有人 10 分钟 / 所有人永久），统一暗底亮字视觉并与首页实时同步；
+  - 移除接收服务常驻通知，保持通知栏清爽（邀请、传输进度与结果流体云/通知不受影响）。
+- **首页图标重绘与发送面板交互精修（`IconView`、`HomePage`、`SendActivity`、`SendPanel`）**：
+  - 重绘首页 11 枚矢量图标，优化首页与发送面板文案、返回按钮左对齐与分隔线；
+  - 移除发送面板窗口级 `FLAG_DIM_BEHIND` 全屏压暗，改为仅在毛玻璃内部叠加 35% 自适应罩层（浅色 `0x59F2F3F5` 灰白亮罩、深色 `0x59000000` 黑色暗罩），同步增强「本设备：…」文字对比度；删除文件数量/大小副标题行，选择已删/失效文件时弹出「无效文件，请重新选择」Toast 并自动关闭。
+- **发送面板防闪烁根治与 AWDL 睡眠唤醒全链路提速（`LivenessState`、`PeerProber`、`Peers`、`SendActivity`、`AwdlPower`、`SendSession`、`Announcer`、`Listener`、`awdl-stack.sh`）**：
+  - 针对 iOS 接收端 ~20 s 硬换班机制，将二次 BLE 补敲由依赖探测回调改为独立 **480 ms** 定时器并将事件冷却降至 **350 ms**，`VERIFY_WINDOW_MS` 压回 **1,500 ms**（锁屏/离场不可达 2 次 ~1.0 s 快退），实测连续换班 **233–234 ms 无感唤醒、0 闪烁**；
+  - 修复关闭 Wi-Fi 时的休眠/唤醒异常及息屏时发送面板未释放导致的 AWDL 不休眠；
+  - `awdl-stack.sh` 唤醒热路径跳过 `settings get`（省 ~300–500 ms）与 `wait_sta` 并异步化 `post-wake` 杂项；`Peers` 增加刚切上 `awdltun0` 前 2 秒 `deaf` 冷同步保护；`AwdlPower` 增加亮屏/解锁 **8 秒预热唤醒** 与关闭发送面板 **5 秒 BLE 扫描交接窗口**（消除关面板瞬间先睡发撤回再被对端敲醒导致的 iPhone 侧闪掉）。
 - **一键导出脱敏诊断包与运行日志压缩导出（`DiagSanitizer`、`DiagBundle`、`Diagnostics`、`SettingsPage`、`.github/ISSUE_TEMPLATE/bug_report.md`）**：
   - 新增 `DiagSanitizer` 与 `DiagBundle`，在设置页「日志与诊断包」提供**一键导出脱敏诊断包**（`opairdrop-diag-YYYYMMDD-HHmmss.zip`），单次 Root 探测打包脱敏环境快照（含硬件平台/PCI ID/`lsmod`/`passthru_*`/`stack-state`/路由）、过滤后内核 `dmesg.log`、`daemon/` 守护日志（`awdld.log`/`guard.log` 及可选 `hans.log`/`netfix.log`）、脱敏 `settings.conf` 与全部留存运行日志（纯 `.log` 后缀，杜绝 `.log.txt` 双重后缀），无 Root 时仍优雅降级完成导出。
   - 「导出日志」升级为单包 ZIP 压缩导出（`opairdrop-logs-YYYYMMDD-HHmmss.zip`，保留多日纯 `.log` 原始日志），与脱敏诊断包共用毛玻璃完成弹窗并支持「立即分享」；单日志导出 `MediaStore` MIME 修正为 `application/octet-stream` 防止系统追加 `.txt`。

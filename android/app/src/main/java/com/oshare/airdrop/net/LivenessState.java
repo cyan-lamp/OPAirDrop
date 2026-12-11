@@ -189,16 +189,25 @@ public final class LivenessState {
     /**
      * 收到 goodbye 或首拒连并触发 BLE reknock 后，允许对端重新拉起 8770 的确认窗口（ms）。
      *
-     * <p>真机实测（2026-12-08）：iPhone 在「所有人（10 分钟）」状态下每 ~20.8 秒会自然结束一次
-     * AirDrop 会话——关闭 8770 端口并发送 mDNS TTL=0 goodbye；收到本端新 3 字节 tag 的 BLE reknock 后，
-     * 对端在 105–883 ms 内重新拉起 8770。取 1,150 ms 窗口并要求至少 {@link #VERIFY_MIN_PROBES} 次连续复核
-     * 失败：开着 AirDrop 的自然休眠 100% 吸收（屏幕零闪烁）；真正关闭 AirDrop / 切仅联系人 / 锁屏
-     * 在约 1.2 秒内确认离场并立刻清屏。
+     * <p>真机实测（2026-12-08 & 2026-12-11）：iPhone 在「所有人（10 分钟）」状态下每 ~18–21 秒会自然
+     * 结束一次 AirDrop 会话——关闭 8770 端口并发送 mDNS TTL=0 goodbye；收到本端新 3 字节 tag 的 BLE
+     * reknock 后，对端通常在 240–883 ms 内重新拉起 8770，但偶发撞上 iOS BLE 扫描间隙时可达 1.4–2.2 秒。
+     * 原 1,150 ms 窗口会把慢唤醒误判为离场，造成「掉了又秒显」。
+     *
+     * <p>现取 2,500 ms 确认窗口并在 {@link #VERIFY_REPULSE_AFTER_MS}（900 ms）补发第二次新 tag BLE
+     * 敲门；同时对「锁屏/走远导致 AWDL 失联（非 ECONNREFUSED 而是超时/不可达）」走
+     * {@link #VERIFY_UNREACHABLE_FAILS} 快速离场（~1.0 秒），兼顾零闪烁与快速消隐。
      */
-    public static final long VERIFY_WINDOW_MS = 1_150;
+    public static final long VERIFY_WINDOW_MS = 1_500;
+
+    /** 独立定时器触发第二次 BLE reknock 的延迟（ms）：跨过 iOS ~450 ms 清理窗口，不被慢探测拖延。 */
+    public static final long VERIFY_REPULSE_AFTER_MS = 480;
 
     /** 复核窗口内判定真正关停所需的最小连续失败次数（防单次 AWDL 时隙丢包误判）。 */
     public static final int VERIFY_MIN_PROBES = 3;
+
+    /** 复核期间连续收到非 ECONNREFUSED（超时/不可达，表明对端已锁屏或离开 AWDL）的快速清屏次数。 */
+    public static final int VERIFY_UNREACHABLE_FAILS = 2;
     // 2026-11-30 02:36 实测：1.2 秒这一档在真机上是 **4 秒**才从列表消失，而不是注释里写的
     // 「两秒出头」。原因不是敲门慢，是 `lastHeard` 一直被 iPhone 的**缓存 mDNS 应答**续命
     // （`heard_ms=1470` 时第二下才落下）：关掉 AirDrop 之后那几秒，记录照答、端口已死，

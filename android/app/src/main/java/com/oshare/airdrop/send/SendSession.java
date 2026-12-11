@@ -34,7 +34,7 @@ public final class SendSession {
     /** 发送页离开了。传输还没完的时候不能连带把它也清掉。 */
     public static void closed() {
         open = false;
-        AwdlPower.evaluate();
+        AwdlPower.onSendClosed();
     }
 
     /** 一个传输开始了。 */

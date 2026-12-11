@@ -1195,27 +1195,34 @@ link_up() {
     # Resolved here as well as in `start` because `link` is an entry point of its
     # own with no start around it, and a `link` that skipped this would read
     # source=no-sta on a station that is about to associate.
-    [ -n "$RADIO_WANT" ] || RADIO_WANT=$(radio_want)
-    # 2026-12-05: 仅在 Wi-Fi 开关开启且 wlan0 已 UP 时才短等（最多 2 秒）读 STA 信道用于日志；
-    # 之前无条件 wait_sta 15 导致关闭 Wi-Fi 后每次 cmd_wake 都会白白死等 15 秒才拉起 wonder0！
-    # （AWDL 固定跑 5745 MHz，根本不依赖 STA 关联完成。）
-    if [ "$RADIO_WANT" = share ] && [ "$(hal_state)" = running ]; then
-        _wifi_on=$(settings get global wifi_on 2>/dev/null || echo 0)
-        if [ "$_wifi_on" = 1 ] && [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ]; then
-            wait_sta 2 || true
+    if [ "$FAST_WAKE" = 1 ]; then
+        # 休眠快速唤醒路径：AWDL 固定跑 5745 MHz，跳过 `settings get` (JVM 冷启动 ~300-500ms) 与 wait_sta。
+        freq=$SOCIAL_FREQ
+        freq_source=fast-wake
+        say "link_freq=$freq source=$freq_source"
+    else
+        [ -n "$RADIO_WANT" ] || RADIO_WANT=$(radio_want)
+        # 2026-12-05: 仅在 Wi-Fi 开关开启且 wlan0 已 UP 时才短等（最多 2 秒）读 STA 信道用于日志；
+        # 之前无条件 wait_sta 15 导致关闭 Wi-Fi 后每次 cmd_wake 都会白白死等 15 秒才拉起 wonder0！
+        # （AWDL 固定跑 5745 MHz，根本不依赖 STA 关联完成。）
+        if [ "$RADIO_WANT" = share ] && [ "$(hal_state)" = running ]; then
+            _wifi_on=$(settings get global wifi_on 2>/dev/null || echo 0)
+            if [ "$_wifi_on" = 1 ] && [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ]; then
+                wait_sta 2 || true
+            fi
         fi
-    fi
 
-    # Resolved here rather than at the top of the file, because on the `link`
-    # entry point the STA may have associated since the caller last looked. The
-    # frequency no longer depends on it -- only the `source=` tag does, which is
-    # what makes `status` readable next to STAT. On the cold path of
-    # `start`/`boot` the HAL is still stopped, so this reads `no-sta` and that is
-    # the truth for that moment; `choose_radio` reports the radio state after.
-    pair=$(pick_freq)
-    freq=${pair% *}
-    freq_source=${pair#* }
-    say "link_freq=$freq source=$freq_source"
+        # Resolved here rather than at the top of the file, because on the `link`
+        # entry point the STA may have associated since the caller last looked. The
+        # frequency no longer depends on it -- only the `source=` tag does, which is
+        # what makes `status` readable next to STAT. On the cold path of
+        # `start`/`boot` the HAL is still stopped, so this reads `no-sta` and that is
+        # the truth for that moment; `choose_radio` reports the radio state after.
+        pair=$(pick_freq)
+        freq=${pair% *}
+        freq_source=${pair#* }
+        say "link_freq=$freq source=$freq_source"
+    fi
 
     if [ ! -e "$PCI/$AWDL_IF" ]; then
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
@@ -2241,11 +2248,12 @@ cmd_boot() {
             fi
             LINK_UP_MAX_TRIES=
             case "$LINK_UP_ERR" in
-                *'Operation not supported'*|*'Invalid argument'*)
+                *'Operation not supported'*|*'Invalid argument'*|*'No such device'*|*'wonder'*|'')
                     RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
-                    say "link_up refused ($LINK_UP_ERR); rebinding full driver stack (wifi=$RECOVER_WIFI)"
+                    say "link_up refused (${LINK_UP_ERR:-wonder phy absent}); rebinding full driver stack (wifi=$RECOVER_WIFI)"
                     stop_daemon || true
                     iw dev "$AWDL_IF" del 2>/dev/null || true
+                    iw dev opairsharerx0 del 2>/dev/null || true
                     echo 0 > "$STATE/wifi-before"
                     restore_drivers || true
                     rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
@@ -2723,12 +2731,15 @@ cmd_wake_iface() {
         return 1
     fi
     rm -f "$STATE/stack-sleeping"
+    FAST_WAKE=1
     LINK_UP_MAX_TRIES=2
     if ! link_up; then
+        FAST_WAKE=
         LINK_UP_MAX_TRIES=
         say "WAKE_IFACE_FAILED link_up ($LINK_UP_ERR)"
         return 1
     fi
+    FAST_WAKE=
     LINK_UP_MAX_TRIES=
     say 'STACK_WAKE_IFACE ok'
 }
@@ -2738,13 +2749,16 @@ cmd_post_wake() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     ensure_tun_route
     tune_tcp
-    DAEMON_PID=$(ctl_daemon 2>/dev/null || true)
-    DAEMON_TUN=$(tun_dev >/dev/null 2>&1 && echo up || echo absent)
-    boot_receipt 0
-    if listening; then
-        start_guard || true
-    fi
-    say "STACK_POST_WAKE pid=$DAEMON_PID tun=$DAEMON_TUN"
+    # boot_receipt 与 start_guard 放后台异步执行，避免阻塞 awdld 向 App 返回 wake ok（省 ~300ms）。
+    (
+        DAEMON_PID=$(ctl_daemon 2>/dev/null || true)
+        DAEMON_TUN=$(tun_dev >/dev/null 2>&1 && echo up || echo absent)
+        boot_receipt 0
+        if listening; then
+            start_guard || true
+        fi
+    ) >/dev/null 2>&1 &
+    say "STACK_POST_WAKE ok"
 }
 
 # Ensure Android's IPv6 policy rule (pref 100 -> table 1087) and route for
@@ -2767,9 +2781,20 @@ cmd_wake() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     say 'STACK_SCRIPT_BEGIN'
     mkdir -p "$STATE"
+    BOOT_NAME=${2:-}
+    if [ -n "$BOOT_NAME" ]; then
+        printf '%s' "$BOOT_NAME" > "$STATE/boot-name"
+    elif [ -f "$STATE/boot-name" ]; then
+        BOOT_NAME=$(cat "$STATE/boot-name" 2>/dev/null) || BOOT_NAME=
+    fi
     if ! find_wonder_phy >/dev/null 2>&1; then
+        if loaded opairshare_wonder_provider || loaded wonder; then
+            say 'WAKE_REBIND wonder phy absent while driver loaded; delegating to cmd_boot'
+            cmd_boot boot "$BOOT_NAME"
+            return $?
+        fi
         say 'WAKE_SKIPPED driver not loaded'
-        return 0
+        return 2
     fi
     if [ ! -e "$STATE/stack-sleeping" ] && [ -e "$PCI/$AWDL_IF" ] && \
        ctl_daemon >/dev/null 2>&1 && tun_dev >/dev/null 2>&1; then
@@ -2783,14 +2808,10 @@ cmd_wake() {
         stop_daemon || true
     fi
     rm -f "$STATE/stack-sleeping"
-    BOOT_NAME=${2:-}
-    if [ -n "$BOOT_NAME" ]; then
-        printf '%s' "$BOOT_NAME" > "$STATE/boot-name"
-    elif [ -f "$STATE/boot-name" ]; then
-        BOOT_NAME=$(cat "$STATE/boot-name" 2>/dev/null) || BOOT_NAME=
-    fi
+    FAST_WAKE=1
     LINK_UP_MAX_TRIES=2
     if ! link_up; then
+        FAST_WAKE=
         LINK_UP_MAX_TRIES=
         case "$LINK_UP_ERR" in
             *'Operation not supported'*|*'Invalid argument'*)
@@ -2802,6 +2823,7 @@ cmd_wake() {
         say 'WAKE_FAILED link_up'
         return 1
     fi
+    FAST_WAKE=
     LINK_UP_MAX_TRIES=
     DAEMON_PID=
     DAEMON_TUN=absent

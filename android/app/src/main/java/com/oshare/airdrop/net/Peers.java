@@ -769,6 +769,8 @@ private Thread thread;
      * 因为那时候要问的是「安静了多久」，而这个数是按次计的不是按时间计的。
      */
     private static final int DEAF_QUERIES = 4;
+    /** 刚切上新网卡（如 awdltun0 刚唤醒）时的冷同步保护期：2 秒内不因 4 次快查无应答误拆 5353 socket。 */
+    private static final long DEAF_COLD_MIN_MS = 2_000;
 
     /**
      * 链路安静了多久，才允许认定「我们聋了、该重开 socket」。**20 秒，不是 4 秒。**
@@ -1057,7 +1059,17 @@ private Thread thread;
                     if (rebind() || nudged) {
                         nextAsk = 0;
                         if (MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                            // 网卡刚唤醒就绪：立即补发一次新 tag BLE 敲门（避免唤醒前发出的敲门被对端白答到空网卡），
+                            // 同时清除 recall 冷却并立即 + 600ms 后各试连一次历史设备，加速解锁后秒显。
+                            watcher.onPortRefused();
+                            prober.resetRecallCooldown();
                             launchRecall();
+                            schedule(knocker, () -> {
+                                if (running && MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                                    prober.resetRecallCooldown();
+                                    launchRecall();
+                                }
+                            }, 600L);
                         }
                     }
                 }
@@ -1093,7 +1105,9 @@ private Thread thread;
                 //     重开之后计时从 {@link #openedAt} 重新起，不然 `lastForeign == 0` 会被算成
                 //     「从纪元开始就没声音」。
                 long quiet = now - (lastForeign == 0 ? openedAt : lastForeign);
-                boolean deaf = heardEver ? quiet > DEAF_SILENCE_MS : askedSinceOpen >= DEAF_QUERIES;
+                boolean deaf = heardEver
+                        ? quiet > DEAF_SILENCE_MS
+                        : (askedSinceOpen >= DEAF_QUERIES && quiet >= DEAF_COLD_MIN_MS);
                 boolean empty;
                 synchronized (peers) {
                     empty = peers.isEmpty();

@@ -92,11 +92,27 @@ final class PeerProber {
                 + " — pulsing BLE reknock & verifying port " + peer.port + " for "
                 + LivenessState.VERIFY_WINDOW_MS + " ms");
         host.watcher.onPortRefused();
-        host.schedule(host.knocker, () -> verifyStep(peer, started),
+        // 独立 480ms 定时补敲：跨过 iOS 20s 换班时约 450ms 的旧监听清理冷却期，不再等慢探测返回才补敲。
+        host.schedule(host.knocker, () -> {
+            if (!host.running || host.isBusy()) {
+                return;
+            }
+            boolean stillVerifying;
+            synchronized (host.peers) {
+                stillVerifying = host.peers.get(peer.name) == peer
+                        && peer.reknockAt == started && !peer.gone;
+            }
+            if (stillVerifying) {
+                Peers.trace("verify: " + peer.name + " repulsing BLE at "
+                        + (System.currentTimeMillis() - started) + " ms");
+                host.watcher.onPortRefused();
+            }
+        }, LivenessState.VERIFY_REPULSE_AFTER_MS);
+        host.schedule(host.knocker, () -> verifyStep(peer, started, 0),
                 LivenessState.REKNOCK_GRACE_MS);
     }
 
-    private void verifyStep(Peers.Peer peer, long started) {
+    private void verifyStep(Peers.Peer peer, long started, int unreachableFails) {
         if (!host.running) {
             return;
         }
@@ -126,6 +142,7 @@ final class PeerProber {
         long nextDelay = -1;
         boolean markedGone = false;
         boolean needRouteRepair = false;
+        int nextUnreachableFails = unreachableFails;
         synchronized (host.peers) {
             if (host.peers.get(peer.name) != peer || peer.reknockAt != started) {
                 if (peer.reknockAt == started) {
@@ -165,12 +182,20 @@ final class PeerProber {
                 Peers.trace("verify: " + peer.name + " routing error (" + why
                         + ") — cancelling verify");
             } else {
-                if (PortProbe.refused(why)) {
+                boolean refused = PortProbe.refused(why);
+                if (refused) {
                     peer.linkAt = now;
+                    nextUnreachableFails = 0;
+                } else {
+                    nextUnreachableFails = unreachableFails + 1;
                 }
                 peer.knocks++;
                 long elapsed = now - started;
-                nextDelay = LivenessState.verifyNextDelayMs(started, peer.knocks, now);
+                if (nextUnreachableFails >= LivenessState.VERIFY_UNREACHABLE_FAILS) {
+                    nextDelay = -1;
+                } else {
+                    nextDelay = LivenessState.verifyNextDelayMs(started, peer.knocks, now);
+                }
                 if (nextDelay < 0) {
                     peer.reknockAt = 0;
                     peer.knocking = false;
@@ -180,6 +205,8 @@ final class PeerProber {
                     }
                     Peers.trace("verify: " + peer.name + " still closed at port " + peer.port
                             + " after " + peer.knocks + " probes over " + elapsed + " ms (" + why
+                            + (nextUnreachableFails >= LivenessState.VERIFY_UNREACHABLE_FAILS
+                                    ? ", unreachable fast-drop" : "")
                             + ") — hiding now");
                 } else {
                     Peers.trace("verify: " + peer.name + " port " + peer.port + " closed in " + took
@@ -197,7 +224,9 @@ final class PeerProber {
             return;
         }
         if (nextDelay >= 0) {
-            host.schedule(host.knocker, () -> verifyStep(peer, started), nextDelay);
+            final int finalUnreachable = nextUnreachableFails;
+            host.schedule(host.knocker,
+                    () -> verifyStep(peer, started, finalUnreachable), nextDelay);
         }
     }
 
@@ -290,6 +319,11 @@ final class PeerProber {
         if (revived || markedGone) {
             host.feed.publish(host.snapshot(), null);
         }
+    }
+
+    /** AWDL 刚唤醒后清除 recall 冷却，允许立即及 600ms 同步后各试连一次历史对端。 */
+    void resetRecallCooldown() {
+        lastRecallAt = 0;
     }
 
     /** 冷启动名单并行复核：最多 6 条历史记录同时短超时试连，连上即刻上屏。 */

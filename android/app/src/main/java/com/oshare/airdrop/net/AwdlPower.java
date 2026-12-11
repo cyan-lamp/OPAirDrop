@@ -53,24 +53,27 @@ public final class AwdlPower {
     private static final String TAG = "OPAirDrop";
 
     /**
-     * 息屏/空闲后延迟多久挂起 AWDL。
-     *
-     * <p>2026-12-06：从 500 ms 调整为 1500 ms。用户关闭 AirDrop 接收时，{@code Responder.stop()}
-     * 会跨 0 / 120 / 240 ms 连发 3 份 {@code TTL=0} 撤回包，而 {@code awdld} 在 Wi-Fi 共存下
-     * 等待对齐对端 ch149 时隙可能耗掉 300–460 ms。原先 500 ms 就把 {@code awdld} 挂起拆掉，
-     * 撤回包还没发完链路就没了，且对端随后探测 8770 端口只能等到黑洞超时而拿不到立刻的 TCP RST，
-     * 导致 iPhone 分享面板要等好几秒才把我们删掉。1.5 秒既能确保撤回包与 RST 完整送达，又对息屏
-     * 省电几乎无感。
+     * 关闭接收 / 关发送面板后延迟多久挂起 AWDL：
+     * {@code Responder.stop()} 跨 0 / 120 / 240 ms 连发 3 份 {@code TTL=0} 撤回包，
+     * 500 ms 足以让撤回包与 TCP RST 送达，无需再叠加二次等待。
      */
-    private static final long SLEEP_DELAY_MS = 1200L;
-    /** BLE 待机窗口到期后快速挂起 AWDL（无需等待手动关接收的 1.2s 撤回窗口）。 */
+    private static final long SLEEP_DELAY_MS = 500L;
+    /** 接收开启期间息屏的防抖延迟：doSleep 内还会等 350 ms 送出 TTL=0 撤回包，合计 ~650 ms。 */
+    private static final long SCREEN_OFF_SLEEP_DELAY_MS = 300L;
+    /** BLE 待机窗口到期后快速挂起 AWDL。 */
     private static final long BLE_IDLE_SLEEP_DELAY_MS = 300L;
+    /** doSleep 主动停播 mDNS 后给 TTL=0 撤回包穿过对端 ch149 时隙的缓冲（ms）。 */
+    private static final long GOODBYE_FLUSH_MS = 350L;
     /** 方案 C：收到附近 Apple AirDrop BLE 敲门广播后保持 AWDL 清醒的窗口（45 秒，新敲门/传输自动续期）。 */
     private static final long BLE_WAKE_WINDOW_MS = 45_000L;
     /** 传输结束后的短冷却窗口（15 秒）：允许对方连续发第二波文件，之后快速休眠省电。 */
     private static final long POST_TRANSFER_COOLDOWN_MS = 15_000L;
-    /** 手动刚打开接收开关时给 20 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
-    private static final long MANUAL_WARM_WINDOW_MS = 20_000L;
+    /** 手动刚打开接收开关时给 12 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
+    private static final long MANUAL_WARM_WINDOW_MS = 12_000L;
+    /** 亮屏/解锁且接收开关开启时给 8 秒预热唤醒窗口，提前拉起 AWDL 实现解锁即秒显，超时无活动自动睡回省电态。 */
+    private static final long SCREEN_ON_WARM_WINDOW_MS = 8_000L;
+    /** 关闭发送面板时给 BLE 硬件扫描 5 秒交接窗口，避免刚关面板就先睡掉 AWDL（导致对端 iPhone 掉线）再被对端 BLE 敲醒闪回。 */
+    private static final long POST_SEND_HANDOFF_MS = 5_000L;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
@@ -153,9 +156,10 @@ public final class AwdlPower {
                     String action = intent.getAction();
                     if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                         onScreenChange(app, false, action);
-                    } else if (Intent.ACTION_SCREEN_ON.equals(action)
-                            || Intent.ACTION_USER_PRESENT.equals(action)) {
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                         onScreenChange(app, true, action);
+                    } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                        onUserUnlocked(app);
                     } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
                         int btState = intent.getIntExtra(
                                 BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
@@ -184,9 +188,23 @@ public final class AwdlPower {
         Log.i(TAG, "power| screen " + (on ? "ON" : "OFF") + " (" + source + ")");
         if (on && ReceiveService.listening(app)) {
             BleWakeScanner.boost(app);
+            extendBleWindow(app, SCREEN_ON_WARM_WINDOW_MS);
         }
-        ReceiveService.onScreenStateChanged(app, on);
         evaluate(app, on);
+    }
+
+    private static void onUserUnlocked(Context app) {
+        if (!screenOn) {
+            onScreenChange(app, true, Intent.ACTION_USER_PRESENT);
+            return;
+        }
+        if (ReceiveService.listening(app)) {
+            Log.i(TAG, "power| user unlocked — warming AWDL for "
+                    + (SCREEN_ON_WARM_WINDOW_MS / 1000L) + "s");
+            BleWakeScanner.boost(app);
+            extendBleWindow(app, SCREEN_ON_WARM_WINDOW_MS);
+            evaluate(app, true);
+        }
     }
 
     public static boolean sleeping() {
@@ -283,7 +301,6 @@ public final class AwdlPower {
             }
             if (shouldWake) {
                 StackKeeper.nudge();
-                ReceiveService.refresh(app);
                 AirdropTile.refresh(app);
                 WORKER.execute(() -> doWake(app));
             }
@@ -294,6 +311,19 @@ public final class AwdlPower {
             return;
         }
         scheduleSleep(app);
+    }
+
+    /** 发送面板关闭时：若亮屏且接收开着，给 BLE 扫描 5 秒交接窗口，无缝承接附近仍在发送的 iPhone，避免先睡再醒导致对端闪掉。 */
+    public static void onSendClosed() {
+        Context app = appContext;
+        if (app == null) {
+            return;
+        }
+        if (screenOn && ReceiveService.listening(app)) {
+            BleWakeScanner.boost(app);
+            extendBleWindow(app, POST_SEND_HANDOFF_MS);
+        }
+        evaluate(app);
     }
 
     /** 刚手动打开接收时给一小段热身窗口，避免刚点磁贴对方立即发送时多等一次 BLE 扫描。 */
@@ -336,12 +366,14 @@ public final class AwdlPower {
             return;
         }
         Context app = context.getApplicationContext();
-        boolean wasSleeping = (state == State.SLEEPING);
+        State current = state;
         extendBleWindow(app, BLE_WAKE_WINDOW_MS);
-        if (wasSleeping || !StackKeeper.link()) {
-            Log.i(TAG, "power| BLE knock detected (rssi=" + rssi + "), waking AWDL for "
-                    + (BLE_WAKE_WINDOW_MS / 1000L) + "s");
+        // 已清醒且链路在线，或正在唤醒中：纯续期窗口，避免每条敲门广播重复触发 evaluate/syncBleScanner。
+        if ((current == State.AWAKE && StackKeeper.link()) || current == State.WAKING) {
+            return;
         }
+        Log.i(TAG, "power| BLE knock detected (rssi=" + rssi + "), waking AWDL for "
+                + (BLE_WAKE_WINDOW_MS / 1000L) + "s");
         evaluate(app);
     }
 
@@ -404,7 +436,7 @@ public final class AwdlPower {
             if (hotspotActive) {
                 return false;
             }
-            if (sendActive) {
+            if (sendActive && screenOn) {
                 return true;
             }
             if (screenOn && receiveListening) {
@@ -435,9 +467,14 @@ public final class AwdlPower {
         if (pendingSleep != null) {
             return;
         }
-        long delayMs = (screenOn && ReceiveService.listening(app) && BleWakeScanner.active())
-                ? BLE_IDLE_SLEEP_DELAY_MS
-                : SLEEP_DELAY_MS;
+        long delayMs;
+        if (screenOn && ReceiveService.listening(app) && BleWakeScanner.active()) {
+            delayMs = BLE_IDLE_SLEEP_DELAY_MS;
+        } else if (!screenOn && ReceiveService.listening(app)) {
+            delayMs = SCREEN_OFF_SLEEP_DELAY_MS;
+        } else {
+            delayMs = SLEEP_DELAY_MS;
+        }
         Runnable task = () -> {
             pendingSleep = null;
             if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
@@ -463,12 +500,10 @@ public final class AwdlPower {
             Log.i(TAG, "power| suspending AWDL link (screenOn=" + screenOn
                     + " receive=" + ReceiveService.listening(app)
                     + " send=" + SendSession.active() + ")");
-            if (ReceiveService.running()) {
-                Listener.of(app).pauseAnnouncing();
-                // 留出 ~450 ms 让 Responder.stop() 刚写入 awdltun0 的首轮 TTL=0 撤回包穿过对端时隙，
-                // 避免锁屏瞬间直接杀掉 awdld 导致对端仍需等 8 秒 AWDL 超时才消隐。
+            if (ReceiveService.running() && Listener.of(app).pauseAnnouncing()) {
+                // 仅在确实刚停掉活跃 Responder 并发出 TTL=0 撤回包时，留出 ~350 ms 穿过对端 ch149 时隙。
                 try {
-                    Thread.sleep(450L);
+                    Thread.sleep(GOODBYE_FLUSH_MS);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
@@ -496,7 +531,6 @@ public final class AwdlPower {
                 doWake(app);
                 return;
             }
-            ReceiveService.refresh(app);
             AirdropTile.refresh(app);
         } else {
             synchronized (STATE_LOCK) {
@@ -525,12 +559,12 @@ public final class AwdlPower {
             state = State.WAKING;
         }
         Log.i(TAG, "power| waking AWDL link...");
-        // 与 awdl-stack.sh wake 并行提前拉起 BLE 广播，让附近 Apple 设备的分享面板更早锁定本机。
+        // 与 DriverSetup.wake 并行提前预热 BLE 广播（不提前 bind awdltun0 mDNS，避免网卡未就绪报错）。
         if (ReceiveService.running()) {
-            Listener.of(app).retryAnnouncing();
+            Listener.of(app).prewarmBle();
         }
         DriverSetup.Result result = DriverSetup.wake(app);
-        if (result.code() == 0) {
+        if (result.code() == 0 && StackKeeper.link()) {
             synchronized (STATE_LOCK) {
                 state = State.AWAKE;
             }
@@ -540,7 +574,6 @@ public final class AwdlPower {
             }
             Peers.nudgeAwake();
             StackKeeper.nudge();
-            ReceiveService.refresh(app);
             AirdropTile.refresh(app);
             // 唤醒耗时 1-2 s；若期间已息屏或关开关，补挂一次休眠裁决。
             if (!needAwake(app)) {
@@ -552,9 +585,9 @@ public final class AwdlPower {
                     state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
                 }
             }
-            Log.w(TAG, "power| wake failed rc=" + result.code() + " " + result.problem()
+            Log.w(TAG, "power| wake failed rc=" + result.code()
+                    + " tun=" + StackKeeper.link() + " " + result.problem()
                     + tailOutput(result));
-            ReceiveService.refresh(app);
             AirdropTile.refresh(app);
         }
     }

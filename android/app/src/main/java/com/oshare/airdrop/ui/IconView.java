@@ -170,166 +170,262 @@ public final class IconView extends View {
         c.drawCircle(cx, cy, w * 0.07f, paint);
     }
 
-    /** 上传：托盘开口朝上，箭头从托盘里向上指出去。 */
+    /** 首页双色浅填充辅助：在轮廓下方铺一层 14% 不透明度的同色柔光底，提升图标层次感。 */
+    private void fillSoftPath(Canvas c, Path path) {
+        int savedColor = paint.getColor();
+        Paint.Style savedStyle = paint.getStyle();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor((savedColor & 0x00FFFFFF) | 0x24000000);
+        c.drawPath(path, paint);
+        paint.setColor(savedColor);
+        paint.setStyle(savedStyle);
+    }
+
+    private void fillSoftRoundRect(Canvas c, float l, float t, float r, float b, float rx, float ry) {
+        int savedColor = paint.getColor();
+        Paint.Style savedStyle = paint.getStyle();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor((savedColor & 0x00FFFFFF) | 0x24000000);
+        c.drawRoundRect(l, t, r, b, rx, ry, paint);
+        paint.setColor(savedColor);
+        paint.setStyle(savedStyle);
+    }
+
+    /** 发送文件：圆角浅底托盘 + 轻盈向上箭头。 */
     private void send(Canvas c, float cx, float cy, float w, float h) {
         tray(c, cx, cy, w, h);
-        arrow(c, cx, cy, w, h);
+        arrowUp(c, cx, cy, w, h);
     }
 
-    /**
-     * 下载：托盘照旧开口朝上，箭头尖端朝下落进托盘。
-     *
-     * <p># 为什么不再用 {@code rotate(180)} 复用 {@link #arrow}
-     *
-     * <p>上一版是「托盘不动、把箭头绕中心转 180°」。{@code rotate} 是**点对称**：图形上每一点
-     * {@code (cx+dx, cy+dy)} 变成 {@code (cx-dx, cy-dy)}。{@code arrow} 的竖线占
-     * {@code cy-0.38h ~ cy+0.18h}，点对称之后变成 {@code cy-0.18h ~ cy+0.38h}——整支箭**下移
-     * 0.20h**。而托盘底在 {@code cy+0.36h}，于是箭尾（{@code cy+0.38h}）比托盘底还低 0.02h，
-     * 从托盘下方扎了出来；箭尖（{@code cy-0.18h}）又悬在托盘开口上方。两截都在托盘轮廓上，
-     * 读起来就是「箭头和 U 型重合」。
-     *
-     * <p>而且形状也变小了：发送图标占 {@code cy-0.38h ~ cy+0.36h}，旋转后的接收图标只占
-     * {@code cy-0.18h ~ cy+0.38h}，上半屏空着——并排两行，接收那只看起来明显小一号。
-     *
-     * <p># 现在怎么画
-     *
-     * <p>竖线与 {@link #arrow} 画的是**同一根线段**（{@code cy-0.38h ~ cy+0.18h}），只把那一撇
-     * 从顶端换到底端、并且朝下张开。于是两支箭互为镜像：
-     * <ul>
-     *   <li>外接框完全一致（{@code x: ±0.28w}，{@code y: cy-0.38h ~ cy+0.36h}），两个图标等大；</li>
-     *   <li>箭尖落在 {@code cy+0.18h}，在托盘开口（{@code cy+0.02h}）之内 0.16h，离托盘底
-     *       （{@code cy+0.36h}）还空 0.18h——没有任何一笔压在托盘轮廓上。</li>
-     * </ul>
-     */
+    /** 接收文件：同尺寸圆角浅底托盘 + 镜像向下箭头落入托盘。 */
     private void receive(Canvas c, float cx, float cy, float w, float h) {
         tray(c, cx, cy, w, h);
-        // 箭杆：与 arrow() 同一根，长度 0.56h，尾端在 cy-0.38h（和发送图标一样高）。
-        c.drawLine(cx, cy - h * 0.38f, cx, cy + h * 0.18f, paint);
-        // 两撇从箭尖往回斜上去，夹角与 arrow() 的两撇一致（同一组 0.19w / 0.19h 比例）。
-        c.drawLine(cx, cy + h * 0.18f, cx - w * 0.19f, cy - h * 0.01f, paint);
-        c.drawLine(cx, cy + h * 0.18f, cx + w * 0.19f, cy - h * 0.01f, paint);
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawLine(cx, cy - h * 0.36f, cx, cy + h * 0.14f, paint);
+        Path head = new Path();
+        head.moveTo(cx - w * 0.18f, cy - h * 0.04f);
+        head.lineTo(cx, cy + h * 0.15f);
+        head.lineTo(cx + w * 0.18f, cy - h * 0.04f);
+        c.drawPath(head, paint);
     }
 
-    /** 通知与流体云：圆润铃铛轮廓 + 底部铃舌。 */
+    /** 通知与流体云：舒展曲线铃铛 + 柔光内填 + 顶部圆环 + 底部铃舌。 */
     private void bell(Canvas c, float cx, float cy, float w, float h) {
-        Path body = new Path();
-        float topY = cy - h * 0.30f;
-        float midY = cy + h * 0.06f;
+        float topY = cy - h * 0.28f;
+        float bodyY = cy + h * 0.04f;
         float rimY = cy + h * 0.22f;
-        body.moveTo(cx - w * 0.24f, midY);
-        body.cubicTo(cx - w * 0.24f, topY - h * 0.02f, cx + w * 0.24f, topY - h * 0.02f,
-                cx + w * 0.24f, midY);
-        body.lineTo(cx + w * 0.31f, rimY);
-        body.lineTo(cx - w * 0.31f, rimY);
+        Path body = new Path();
+        body.moveTo(cx - w * 0.25f, bodyY);
+        body.cubicTo(cx - w * 0.25f, topY - h * 0.04f, cx + w * 0.25f, topY - h * 0.04f,
+                cx + w * 0.25f, bodyY);
+        body.quadTo(cx + w * 0.27f, cy + h * 0.16f, cx + w * 0.34f, rimY);
+        body.lineTo(cx - w * 0.34f, rimY);
+        body.quadTo(cx - w * 0.27f, cy + h * 0.16f, cx - w * 0.25f, bodyY);
         body.close();
+        fillSoftPath(c, body);
+        paint.setStrokeWidth(w * 0.082f);
         c.drawPath(body, paint);
         // 顶部小挂耳
-        c.drawLine(cx, topY - h * 0.08f, cx, topY - h * 0.01f, paint);
-        // 底部铃舌弧
-        RectF clapper = new RectF(cx - w * 0.10f, rimY - h * 0.02f, cx + w * 0.10f, rimY + h * 0.14f);
-        c.drawArc(clapper, 15f, 150f, false, paint);
+        c.drawLine(cx, topY - h * 0.09f, cx, topY - h * 0.02f, paint);
+        // 底部圆润铃舌
+        RectF clapper = new RectF(cx - w * 0.11f, rimY - h * 0.02f, cx + w * 0.11f, rimY + h * 0.16f);
+        c.drawArc(clapper, 20f, 140f, false, paint);
     }
 
-    /** 收发共用：开口朝上的托盘。 */
+    /** 收发共用：底部圆润的 U 型托盘，内铺柔光底色。 */
     private void tray(Canvas c, float cx, float cy, float w, float h) {
-        Path tray = new Path();
-        tray.moveTo(cx - w * 0.28f, cy + h * 0.02f);
-        tray.lineTo(cx - w * 0.28f, cy + h * 0.36f);
-        tray.lineTo(cx + w * 0.28f, cy + h * 0.36f);
-        tray.lineTo(cx + w * 0.28f, cy + h * 0.02f);
-        c.drawPath(tray, paint);
+        float left = cx - w * 0.31f;
+        float right = cx + w * 0.31f;
+        float top = cy + h * 0.06f;
+        float bottom = cy + h * 0.35f;
+        float r = w * 0.12f;
+
+        Path fill = new Path();
+        fill.moveTo(left, top);
+        fill.lineTo(left, bottom - r);
+        fill.quadTo(left, bottom, left + r, bottom);
+        fill.lineTo(right - r, bottom);
+        fill.quadTo(right, bottom, right, bottom - r);
+        fill.lineTo(right, top);
+        fill.close();
+        fillSoftPath(c, fill);
+
+        Path stroke = new Path();
+        stroke.moveTo(left, top);
+        stroke.lineTo(left, bottom - r);
+        stroke.quadTo(left, bottom, left + r, bottom);
+        stroke.lineTo(right - r, bottom);
+        stroke.quadTo(right, bottom, right, bottom - r);
+        stroke.lineTo(right, top);
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawPath(stroke, paint);
     }
 
-    /** 收发共用：一支向上的箭头。接收时只把这一段旋转 180°（见 {@link #receive}）。 */
-    private void arrow(Canvas c, float cx, float cy, float w, float h) {
-        c.drawLine(cx, cy + h * 0.18f, cx, cy - h * 0.38f, paint);
-        c.drawLine(cx, cy - h * 0.38f, cx - w * 0.19f, cy - h * 0.19f, paint);
-        c.drawLine(cx, cy - h * 0.38f, cx + w * 0.19f, cy - h * 0.19f, paint);
+    /** 发送箭头：与接收箭头严格等高对称。 */
+    private void arrowUp(Canvas c, float cx, float cy, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawLine(cx, cy + h * 0.15f, cx, cy - h * 0.35f, paint);
+        Path head = new Path();
+        head.moveTo(cx - w * 0.18f, cy - h * 0.16f);
+        head.lineTo(cx, cy - h * 0.35f);
+        head.lineTo(cx + w * 0.18f, cy - h * 0.16f);
+        c.drawPath(head, paint);
     }
 
-    /** 盾牌轮廓；{@code check} 为真时中间画一个勾，否则画一个点。 */
+    /** 盾牌（LSPosed 框架 / 安全补丁）：平滑双肩徽章盾 + 柔光底色；check 为真画勾，否则画四角菱形核心。 */
     private void shield(Canvas c, float cx, float cy, float w, float h, boolean check) {
         Path path = new Path();
-        path.moveTo(cx, cy - h * 0.42f);
-        path.lineTo(cx + w * 0.36f, cy - h * 0.22f);
-        path.lineTo(cx + w * 0.36f, cy + h * 0.10f);
-        path.quadTo(cx + w * 0.30f, cy + h * 0.36f, cx, cy + h * 0.44f);
-        path.quadTo(cx - w * 0.30f, cy + h * 0.36f, cx - w * 0.36f, cy + h * 0.10f);
-        path.lineTo(cx - w * 0.36f, cy - h * 0.22f);
+        path.moveTo(cx, cy - h * 0.40f);
+        path.cubicTo(cx + w * 0.16f, cy - h * 0.38f, cx + w * 0.28f, cy - h * 0.30f,
+                cx + w * 0.35f, cy - h * 0.23f);
+        path.lineTo(cx + w * 0.35f, cy + h * 0.04f);
+        path.cubicTo(cx + w * 0.35f, cy + h * 0.26f, cx + w * 0.16f, cy + h * 0.37f,
+                cx, cy + h * 0.42f);
+        path.cubicTo(cx - w * 0.16f, cy + h * 0.37f, cx - w * 0.35f, cy + h * 0.26f,
+                cx - w * 0.35f, cy + h * 0.04f);
+        path.lineTo(cx - w * 0.35f, cy - h * 0.23f);
+        path.cubicTo(cx - w * 0.28f, cy - h * 0.30f, cx - w * 0.16f, cy - h * 0.38f,
+                cx, cy - h * 0.40f);
         path.close();
+
+        fillSoftPath(c, path);
+        paint.setStrokeWidth(w * 0.082f);
         c.drawPath(path, paint);
+
         if (check) {
-            paint.setStrokeWidth(w * 0.075f);
-            c.drawLine(cx - w * 0.14f, cy + h * 0.01f, cx - w * 0.04f, cy + h * 0.11f, paint);
-            c.drawLine(cx - w * 0.04f, cy + h * 0.11f, cx + w * 0.16f, cy - h * 0.11f, paint);
+            Path tick = new Path();
+            tick.moveTo(cx - w * 0.15f, cy + h * 0.01f);
+            tick.lineTo(cx - w * 0.04f, cy + h * 0.12f);
+            tick.lineTo(cx + w * 0.17f, cy - h * 0.11f);
+            paint.setStrokeWidth(w * 0.082f);
+            c.drawPath(tick, paint);
             return;
         }
+        // 精致菱形星芒核心
+        Path diamond = new Path();
+        float dr = w * 0.14f;
+        diamond.moveTo(cx, cy - dr);
+        diamond.quadTo(cx + dr * 0.18f, cy - dr * 0.18f, cx + dr, cy);
+        diamond.quadTo(cx + dr * 0.18f, cy + dr * 0.18f, cx, cy + dr);
+        diamond.quadTo(cx - dr * 0.18f, cy + dr * 0.18f, cx - dr, cy);
+        diamond.quadTo(cx - dr * 0.18f, cy - dr * 0.18f, cx, cy - dr);
+        diamond.close();
         paint.setStyle(Paint.Style.FILL);
-        c.drawCircle(cx, cy - h * 0.02f, w * 0.09f, paint);
+        c.drawPath(diamond, paint);
+        paint.setStyle(Paint.Style.STROKE);
     }
 
+    /** root 权限：圆润终端窗口 + 柔光屏底 + 居中 >_ 命令提示符。 */
     private void terminal(Canvas c, float cx, float cy, float w, float h) {
-        c.drawRoundRect(w * 0.10f, h * 0.16f, w * 0.90f, h * 0.84f,
-                w * 0.18f, w * 0.18f, paint);
-        paint.setStrokeWidth(w * 0.07f);
-        c.drawLine(cx - w * 0.22f, cy - h * 0.04f, cx - w * 0.10f, cy + h * 0.06f, paint);
-        c.drawLine(cx - w * 0.10f, cy + h * 0.06f, cx - w * 0.22f, cy + h * 0.16f, paint);
-        c.drawLine(cx, cy + h * 0.16f, cx + w * 0.24f, cy + h * 0.16f, paint);
+        float l = w * 0.11f, t = h * 0.16f, r = w * 0.89f, b = h * 0.84f;
+        float rad = w * 0.18f;
+        fillSoftRoundRect(c, l, t, r, b, rad, rad);
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawRoundRect(l, t, r, b, rad, rad, paint);
+        Path chevron = new Path();
+        chevron.moveTo(cx - w * 0.21f, cy - h * 0.10f);
+        chevron.lineTo(cx - w * 0.08f, cy + h * 0.01f);
+        chevron.lineTo(cx - w * 0.21f, cy + h * 0.12f);
+        paint.setStrokeWidth(w * 0.078f);
+        c.drawPath(chevron, paint);
+        c.drawLine(cx + w * 0.02f, cy + h * 0.12f, cx + w * 0.23f, cy + h * 0.12f, paint);
     }
 
+    /** 设备型号：纤细全面屏手机 + 柔光屏幕 + 顶部听筒点 + 底部手势条。 */
     private void phone(Canvas c, float cx, float w, float h) {
-        c.drawRoundRect(w * 0.20f, h * 0.06f, w * 0.80f, h * 0.94f,
-                w * 0.16f, w * 0.16f, paint);
-        paint.setStrokeWidth(w * 0.07f);
-        c.drawLine(cx, h * 0.79f, cx, h * 0.85f, paint);
+        float l = w * 0.22f, t = h * 0.08f, r = w * 0.78f, b = h * 0.92f;
+        float rad = w * 0.15f;
+        fillSoftRoundRect(c, l, t, r, b, rad, rad);
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawRoundRect(l, t, r, b, rad, rad, paint);
+        paint.setStrokeWidth(w * 0.072f);
+        c.drawLine(cx - w * 0.06f, h * 0.21f, cx + w * 0.06f, h * 0.21f, paint);
+        c.drawLine(cx - w * 0.11f, h * 0.79f, cx + w * 0.11f, h * 0.79f, paint);
     }
 
+    /** 版本号：圆角信息铭牌 + 柔光底 + 左侧小标识方块 + 右侧两条信息横线。 */
     private void card(Canvas c, float w, float h) {
-        c.drawRoundRect(w * 0.10f, h * 0.20f, w * 0.90f, h * 0.80f,
-                w * 0.16f, w * 0.16f, paint);
-        paint.setStrokeWidth(w * 0.07f);
-        c.drawLine(w * 0.24f, h * 0.40f, w * 0.56f, h * 0.40f, paint);
-        c.drawLine(w * 0.24f, h * 0.60f, w * 0.72f, h * 0.60f, paint);
+        float l = w * 0.10f, t = h * 0.20f, r = w * 0.90f, b = h * 0.80f;
+        float rad = w * 0.16f;
+        fillSoftRoundRect(c, l, t, r, b, rad, rad);
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawRoundRect(l, t, r, b, rad, rad, paint);
+        // 左侧徽标小方格
+        paint.setStyle(Paint.Style.FILL);
+        c.drawRoundRect(w * 0.22f, h * 0.36f, w * 0.38f, h * 0.64f,
+                w * 0.05f, w * 0.05f, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        // 右侧双横线
+        paint.setStrokeWidth(w * 0.075f);
+        c.drawLine(w * 0.48f, h * 0.42f, w * 0.77f, h * 0.42f, paint);
+        c.drawLine(w * 0.48f, h * 0.59f, w * 0.68f, h * 0.59f, paint);
     }
 
+    /** ColorOS 版本：精致 SoC 芯片（8 针均衡分布 + 柔光封装 + 内核方芯）。 */
     private void chip(Canvas c, float cx, float cy, float w, float h) {
-        c.drawRoundRect(w * 0.28f, h * 0.28f, w * 0.72f, h * 0.72f,
-                w * 0.10f, w * 0.10f, paint);
-        paint.setStrokeWidth(w * 0.07f);
-        float[] pins = {0.36f, 0.50f, 0.64f};
+        float l = w * 0.25f, t = h * 0.25f, r = w * 0.75f, b = h * 0.75f;
+        float rad = w * 0.11f;
+        fillSoftRoundRect(c, l, t, r, b, rad, rad);
+        paint.setStrokeWidth(w * 0.08f);
+        c.drawRoundRect(l, t, r, b, rad, rad, paint);
+        // 每边 2 根对称针脚，22dp 下清晰舒朗不粘连
+        paint.setStrokeWidth(w * 0.075f);
+        float[] pins = {0.39f, 0.61f};
         for (float p : pins) {
-            c.drawLine(w * p, h * 0.10f, w * p, h * 0.28f, paint);
-            c.drawLine(w * p, h * 0.72f, w * p, h * 0.90f, paint);
-            c.drawLine(w * 0.10f, h * p, w * 0.28f, h * p, paint);
-            c.drawLine(w * 0.72f, h * p, w * 0.90f, h * p, paint);
+            c.drawLine(w * p, h * 0.11f, w * p, t, paint);
+            c.drawLine(w * p, b, w * p, h * 0.89f, paint);
+            c.drawLine(w * 0.11f, h * p, l, h * p, paint);
+            c.drawLine(r, h * p, w * 0.89f, h * p, paint);
         }
+        // 中央核心晶粒
         paint.setStyle(Paint.Style.FILL);
-        c.drawCircle(cx, cy, w * 0.05f, paint);
+        c.drawRoundRect(cx - w * 0.10f, cy - h * 0.10f, cx + w * 0.10f, cy + h * 0.10f,
+                w * 0.04f, w * 0.04f, paint);
+        paint.setStyle(Paint.Style.STROKE);
     }
 
+    /** Android 版本：柔和半圆机器人头 + 柔光填充 + 对称触角与双眸。 */
     private void android(Canvas c, float cx, float cy, float w, float h) {
-        float r = w * 0.34f;
-        RectF dome = new RectF(cx - r, cy - h * 0.10f, cx + r, cy - h * 0.10f + 2 * r);
-        c.drawArc(dome, 180, 180, false, paint);
-        c.drawLine(cx - r, cy - h * 0.10f, cx + r, cy - h * 0.10f, paint);
-        paint.setStrokeWidth(w * 0.07f);
-        c.drawLine(cx - w * 0.20f, cy - h * 0.28f, cx - w * 0.34f, cy - h * 0.44f, paint);
-        c.drawLine(cx + w * 0.20f, cy - h * 0.28f, cx + w * 0.34f, cy - h * 0.44f, paint);
+        float r = w * 0.35f;
+        float baseY = cy + h * 0.22f;
+        RectF dome = new RectF(cx - r, baseY - r, cx + r, baseY + r);
+        Path head = new Path();
+        head.arcTo(dome, 180f, 180f, true);
+        head.close();
+        fillSoftPath(c, head);
+
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawPath(head, paint);
+        paint.setStrokeWidth(w * 0.075f);
+        c.drawLine(cx - w * 0.18f, baseY - r * 0.86f, cx - w * 0.30f, baseY - r * 1.24f, paint);
+        c.drawLine(cx + w * 0.18f, baseY - r * 0.86f, cx + w * 0.30f, baseY - r * 1.24f, paint);
         paint.setStyle(Paint.Style.FILL);
-        c.drawCircle(cx - w * 0.13f, cy + h * 0.02f, w * 0.045f, paint);
-        c.drawCircle(cx + w * 0.13f, cy + h * 0.02f, w * 0.045f, paint);
+        c.drawCircle(cx - w * 0.13f, baseY - r * 0.36f, w * 0.048f, paint);
+        c.drawCircle(cx + w * 0.13f, baseY - r * 0.36f, w * 0.048f, paint);
+        paint.setStyle(Paint.Style.STROKE);
     }
 
+    /** 内核版本：六齿精密齿轮 + 柔光环体 + 中心轴孔。 */
     private void gear(Canvas c, float cx, float cy, float w) {
-        c.drawCircle(cx, cy, w * 0.24f, paint);
-        paint.setStrokeWidth(w * 0.07f);
-        for (int i = 0; i < 8; i++) {
-            double a = Math.toRadians(i * 45);
+        float outerR = w * 0.26f;
+        int savedColor = paint.getColor();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor((savedColor & 0x00FFFFFF) | 0x24000000);
+        c.drawCircle(cx, cy, outerR, paint);
+        paint.setColor(savedColor);
+        paint.setStyle(Paint.Style.STROKE);
+
+        paint.setStrokeWidth(w * 0.082f);
+        c.drawCircle(cx, cy, outerR, paint);
+        paint.setStrokeWidth(w * 0.095f);
+        for (int i = 0; i < 6; i++) {
+            double a = Math.toRadians(i * 60 - 90);
             float dx = (float) Math.cos(a), dy = (float) Math.sin(a);
-            c.drawLine(cx + dx * w * 0.26f, cy + dy * w * 0.26f,
-                    cx + dx * w * 0.38f, cy + dy * w * 0.38f, paint);
+            c.drawLine(cx + dx * w * 0.27f, cy + dy * w * 0.27f,
+                    cx + dx * w * 0.39f, cy + dy * w * 0.39f, paint);
         }
-        c.drawCircle(cx, cy, w * 0.09f, paint);
+        paint.setStrokeWidth(w * 0.075f);
+        c.drawCircle(cx, cy, w * 0.10f, paint);
     }
 
     private void sliders(Canvas c, float w, float h) {

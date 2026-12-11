@@ -12,9 +12,24 @@ import com.oshare.airdrop.net.RootInfo;
 import com.oshare.airdrop.SendActivity;
 
 import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.Locale;
 
 /**
  * 首页：一眼看完「这台设备现在是什么状况」。
@@ -116,7 +131,7 @@ public final class HomePage {
     private View sendCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.SEND, "发送文件", "选文件，发给附近的 Apple 设备",
+                IconView.SEND, "发送文件", "选文件，发给附近 Apple 设备",
                 chrome.text("›", 20, true, S.textDim));
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_TOP, () -> {
@@ -129,101 +144,342 @@ public final class HomePage {
             }
         });
 
-        // 接收文件原先在「环境」那张卡里。挪到传输板块、紧跟发送文件下面：收发本就是一件事的
-        // 两面，人打开这一页要先看到「我要发」和「我在收」这两个动作，而不是把它们分到两处。
         card.addView(chrome.divider(), chrome.insetDivider());
         TextView[] receiveSubOut = new TextView[1];
         LinearLayout receiveRow = chrome.featureRow(
-                IconView.RECEIVE, "接收文件", listenState(), buildListenPill(), receiveSubOut);
+                IconView.RECEIVE, "接收文件", receiveSubtitle(), buildReceiveTrailing(), receiveSubOut);
         receiveSub = receiveSubOut[0];
+        if (receiveSub != null) {
+            receiveSub.setFontFeatureSettings("tnum");
+        }
         chrome.addRow(card, receiveRow, chrome.rowHeight());
-        chrome.setRowAction(receiveRow, true, Scheme.CORNERS_BOTTOM, () -> {
-            if (HotspotState.active(host)) {
-                chrome.setPill(listenPill, "已停止", S.gray);
-                if (receiveSub != null) {
-                    receiveSub.setText("请先关闭热点以使用隔空投送");
-                }
-                com.oshare.airdrop.net.CoexArbiter.requestResolve(host, () -> {
-                    if (!HotspotState.active(host)) {
-                        ReceiveService.enable(host, ReceiveService.DEFAULT_WINDOW_MINUTES);
-                        Notices.ensure(host);
-                        chrome.say("已关闭个人热点并开启隔空投送");
-                        String blindAfter = Notices.shortGap(host);
-                        chrome.setPill(listenPill,
-                                blindAfter != null ? blindAfter : "监听中",
-                                blindAfter != null ? S.orange : S.green);
-                        if (receiveSub != null) {
-                            receiveSub.setText(listenState());
-                        }
-                    }
-                });
-                return;
+        chrome.setRowAction(receiveRow, true, Scheme.CORNERS_BOTTOM,
+                () -> showReceiveModePopup(receiveRow));
+
+        receiveRow.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                receiveRowAttached = true;
+                updateReceiveRow();
+                scheduleReceiveTick();
             }
-            // 和控制中心那块【AirDrop】磁贴走同一条路：都读写 ReceiveService 的 manual 凭据。
-            // 之前这里直接 listener.start/stop，只动了底层监听、没写凭据，结果磁贴那边（或下次
-            // follow 对齐）一看凭据没变就把接收端改回去——两个开关各说各话。现在拨这一行，就是
-            // 拨那个磁贴：开用 enable(0)（一直开），关用 setManual(false)+apply。
-            boolean wasOn = ReceiveService.listening(host);
-            if (wasOn) {
-                ReceiveService.setManual(host, false);
-                ReceiveService.apply(host);
-                chrome.say("接收文件已关闭");
-            } else {
-                ReceiveService.enable(host, ReceiveService.DEFAULT_WINDOW_MINUTES);
-                // 先起接收端、再要权限：这两件事的顺序决定了人看到什么。反过来问，人可能
-                // 在权限框上犹豫一会儿，而这段时间里开关还是关的——他刚点的那个动作像是没
-                // 生效。接收端先跑起来，权限框只回答「看不看得见」，不决定「收不收」。
-                //
-                // 缺的不是一条权限：没有通知，「有人要发东西给你」这句话一个字也送不出去；
-                // 没有蓝牙广播，对端连这台机器在不在都不知道。两条都在这里问，因为缺任何
-                // 一条，这个开关都是假的。
-                boolean coreReady = Notices.ensure(host);
-                String gap = Notices.gap(host);
-                if (coreReady && !Notices.visualReady(host) && Notices.unseenVisual(host)
-                        && host instanceof MainActivity) {
-                    ((MainActivity) host).showNotificationGuide();
-                }
-                chrome.say(gap == null ? "接收文件已开启（10 分钟自动关闭）" : "接收已开启，但" + gap);
-            }
-            // 就地刷新胶囊与副标题（这一页此刻不重建），磁贴下次展开会自己按新凭据重画。
-            // 权限那条要在拨完之后重新算：`ensure` 只是把框弹出去，答案不会立刻回来。
-            String blind = wasOn ? null : Notices.shortGap(host);
-            chrome.setPill(listenPill,
-                    wasOn ? "已停止" : blind != null ? blind : "监听中",
-                    wasOn ? S.gray : blind != null ? S.orange : S.green);
-            if (receiveSub != null) {
-                receiveSub.setText(listenState());
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                receiveRowAttached = false;
+                RECEIVE_TICKER.removeCallbacks(receiveTick);
             }
         });
         return card;
     }
 
-    /**
-     * 「接收文件」那行的状态胶囊与副标题引用：拨完就地刷新，不必重建整页。
-     * 每次画卡都会重新赋值（{@link #sendCard()} 每次 new）。
-     */
-    private TextView listenPill;
+    private static final Handler RECEIVE_TICKER = new Handler(Looper.getMainLooper());
+    private TextView receiveStatusText;
     private TextView receiveSub;
+    private boolean receiveRowAttached;
 
-    /** 接收文件那行的状态胶囊，每次画卡现取——状态在运行中会变。 */
-    private TextView buildListenPill() {
-        if (HotspotState.active(host)) {
-            listenPill = chrome.statusPill("已停止", S.gray);
-            return listenPill;
+    private final Runnable receiveTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!receiveRowAttached) {
+                return;
+            }
+            updateReceiveRow();
+            scheduleReceiveTick();
         }
-        boolean running = ReceiveService.listening(host);
-        boolean failed = listener.problem();
-        // 在跑、却缺一条权限：这是唯一一个「看起来一切正常、实际全聋」的状态。胶囊这时
-        // 不能说「监听中」——那是在说端口在听，而人关心的是他能不能收到东西。缺的那一块
-        // 必须写在这一行上，否则它只能从「怎么又收不到」这个抱怨里被反推出来。
-        //
-        // 权限排在 `problem()` 之前：库报错是这一版没编好，人自己修不了；权限是他点两下就能
-        // 解决的事，而它恰恰是此刻真正拦住他的那一个。
-        String blind = running ? Notices.shortGap(host) : null;
-        listenPill = chrome.statusPill(
-                blind != null ? blind : failed ? "异常" : running ? "监听中" : "已停止",
-                blind != null ? S.orange : failed ? S.red : running ? S.green : S.gray);
-        return listenPill;
+    };
+
+    /** 接收文件行右侧：状态文字（所有人 / 接收关闭）+ 右向箭头。 */
+    private LinearLayout buildReceiveTrailing() {
+        LinearLayout trailing = chrome.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        receiveStatusText = chrome.text(receiveStatusLabel(), 13.5f, false, S.textDim);
+        receiveStatusText.setPadding(0, 0, chrome.dp(6), 0);
+        trailing.addView(receiveStatusText);
+        trailing.addView(chrome.text("›", 20, true, S.textDim));
+        return trailing;
+    }
+
+    private boolean isReceiveOn() {
+        return !HotspotState.active(host) && ReceiveService.listening(host);
+    }
+
+    private String receiveStatusLabel() {
+        return isReceiveOn() ? "所有人" : "接收关闭";
+    }
+
+    private String receiveSubtitle() {
+        if (!isReceiveOn()) {
+            return "不可被 Apple 设备发现";
+        }
+        long left = ReceiveService.remaining(host);
+        if (left > 0L) {
+            long totalSecs = (left + 999L) / 1000L;
+            return String.format(Locale.US, "%02d : %02d 后将关闭接收",
+                    totalSecs / 60L, totalSecs % 60L);
+        }
+        if (left < 0L) {
+            return "传输完成后将关闭接收";
+        }
+        return "可被附近 Apple 设备发现";
+    }
+
+    private void updateReceiveRow() {
+        if (receiveStatusText != null) {
+            receiveStatusText.setText(receiveStatusLabel());
+        }
+        if (receiveSub != null) {
+            receiveSub.setText(receiveSubtitle());
+        }
+    }
+
+    private void scheduleReceiveTick() {
+        RECEIVE_TICKER.removeCallbacks(receiveTick);
+        if (!receiveRowAttached || !isReceiveOn()) {
+            return;
+        }
+        long left = ReceiveService.remaining(host);
+        if (left <= 0L) {
+            return;
+        }
+        long rem = left % 1000L;
+        long delay = (rem == 0L ? 1000L : rem) + 25L;
+        RECEIVE_TICKER.postDelayed(receiveTick, delay);
+    }
+
+    private void applyReceiveMode(boolean enableEveryone) {
+        if (enableEveryone) {
+            if (HotspotState.active(host)) {
+                updateReceiveRow();
+                com.oshare.airdrop.net.CoexArbiter.requestResolve(host, () -> {
+                    if (!HotspotState.active(host)) {
+                        enableReceiveNow();
+                    }
+                });
+                return;
+            }
+            enableReceiveNow();
+        } else {
+            ReceiveService.setManual(host, false);
+            ReceiveService.apply(host);
+            updateReceiveRow();
+            RECEIVE_TICKER.removeCallbacks(receiveTick);
+            chrome.say("接收文件已关闭");
+        }
+    }
+
+    private void enableReceiveNow() {
+        ReceiveService.enable(host, ReceiveService.DEFAULT_WINDOW_MINUTES);
+        ReceiveService.poke(host);
+        boolean coreReady = Notices.ensure(host);
+        String gap = Notices.gap(host);
+        if (coreReady && !Notices.visualReady(host) && Notices.unseenVisual(host)
+                && host instanceof MainActivity) {
+            ((MainActivity) host).showNotificationGuide();
+        }
+        updateReceiveRow();
+        scheduleReceiveTick();
+        chrome.say(gap == null ? "接收文件已开启（10 分钟自动关闭）" : "接收已开启，但" + gap);
+    }
+
+    /** 点击首页「接收文件」行弹出的毛玻璃悬浮选项窗：所有人（10分钟） / 接收关闭。 */
+    private void showReceiveModePopup(View anchor) {
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        int anchorW = anchor.getWidth();
+        int anchorH = anchor.getHeight();
+        int screenH = host.getResources().getDisplayMetrics().heightPixels;
+
+        final boolean[] dismissing = {false};
+        final Runnable[] closeRef = new Runnable[1];
+        Dialog popup = new Dialog(host) {
+            @Override
+            public void cancel() {
+                if (closeRef[0] != null) {
+                    closeRef[0].run();
+                } else {
+                    super.cancel();
+                }
+            }
+        };
+        popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        popup.setCanceledOnTouchOutside(true);
+
+        int radius = chrome.dp(26);
+        int titleColor = GlassDialog.titleColor(S);
+        int bodyColor = S.textDim;
+        int dividerColor = S.light ? 0x1A000000 : 0x1AFFFFFF;
+        int popupW = chrome.dp(256);
+        int shadowPadX = chrome.dp(12);
+        int shadowPadY = chrome.dp(6);
+
+        FrameLayout card = GlassDialog.newBlurCard(host);
+        card.setBackground(null);
+        card.setForeground(GlassDialog.popupEdgeForeground(
+                radius, host.getResources().getDisplayMetrics().density, S.light));
+        GlassDialog.pinRoundOutline(card, radius);
+
+        View sideShadow = GlassDialog.newPopupOuterShadow(host, radius, shadowPadX, shadowPadY, S.light);
+        FrameLayout shadowHost = new FrameLayout(host) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int cardWSpec = MeasureSpec.makeMeasureSpec(popupW, MeasureSpec.EXACTLY);
+                card.measure(cardWSpec, heightSpec);
+                int totalW = popupW + shadowPadX * 2;
+                int totalH = card.getMeasuredHeight() + shadowPadY * 2;
+                setMeasuredDimension(totalW, totalH);
+                sideShadow.measure(
+                        MeasureSpec.makeMeasureSpec(totalW, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY));
+            }
+
+            @Override
+            protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                sideShadow.layout(0, 0, getMeasuredWidth(), getMeasuredHeight());
+                card.layout(shadowPadX, shadowPadY,
+                        shadowPadX + card.getMeasuredWidth(),
+                        shadowPadY + card.getMeasuredHeight());
+            }
+        };
+        shadowHost.setClipChildren(false);
+        shadowHost.setClipToPadding(false);
+        shadowHost.setAlpha(0f);
+        shadowHost.setScaleX(0.90f);
+        shadowHost.setScaleY(0.90f);
+
+        GradientDrawable rowHighlight = new GradientDrawable();
+        rowHighlight.setCornerRadii(new float[]{
+                0, 0, 0, 0,
+                chrome.dp(22), chrome.dp(22), chrome.dp(22), chrome.dp(22)});
+        rowHighlight.setColor(S.ripple);
+        rowHighlight.setAlpha(255);
+        anchor.setForeground(rowHighlight);
+
+        Runnable closePopup = () -> {
+            if (dismissing[0]) {
+                return;
+            }
+            dismissing[0] = true;
+            shadowHost.animate()
+                    .alpha(0f)
+                    .scaleX(0.90f)
+                    .scaleY(0.90f)
+                    .setDuration(140)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .setUpdateListener(anim -> {
+                        rowHighlight.setAlpha(Math.round(255f * (1f - anim.getAnimatedFraction())));
+                        anchor.invalidateDrawable(rowHighlight);
+                    })
+                    .withEndAction(() -> {
+                        anchor.setForeground(null);
+                        if (popup.isShowing()) {
+                            popup.dismiss();
+                        }
+                    })
+                    .start();
+        };
+        closeRef[0] = closePopup;
+
+        boolean currentlyOn = isReceiveOn();
+
+        LinearLayout list = chrome.column();
+        list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
+
+        boolean[] values = {true, false};
+        String[] labels = {"所有人（10分钟）", "接收关闭"};
+        String[] descs = {"可被附近 Apple 设备发现", "不可被 Apple 设备发现"};
+
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) {
+                View div = new View(host);
+                div.setBackgroundColor(dividerColor);
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, chrome.dp(0.6f)));
+                divLp.leftMargin = chrome.dp(18);
+                divLp.rightMargin = chrome.dp(18);
+                list.addView(div, divLp);
+            }
+            boolean opt = values[i];
+            boolean selected = (opt == currentlyOn);
+
+            LinearLayout item = chrome.row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(chrome.dp(18), chrome.dp(12), chrome.dp(16), chrome.dp(12));
+
+            LinearLayout textCol = chrome.column();
+            TextView tv = chrome.text(labels[i], 15f, selected, titleColor);
+            TextView sub = chrome.text(descs[i], 12f, false, bodyColor);
+            sub.setFontFeatureSettings("tnum");
+            sub.setPadding(0, chrome.dp(3), 0, 0);
+            sub.setLineSpacing(chrome.dp(2), 1f);
+            textCol.addView(tv);
+            textCol.addView(sub);
+            item.addView(textCol, chrome.mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView check = chrome.text(selected ? "✓" : "", 15.5f, true, S.accent);
+            check.setPadding(chrome.dp(10), 0, 0, 0);
+            item.addView(check);
+
+            item.setOnClickListener(v -> {
+                applyReceiveMode(opt);
+                closePopup.run();
+            });
+            chrome.pressable(item);
+            list.addView(item);
+        }
+
+        GlassDialog.installBlur(host, card, S, radius);
+        card.addView(list, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        shadowHost.addView(sideShadow);
+        shadowHost.addView(card);
+
+        int estHeight = chrome.dp(150);
+        boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
+
+        shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                shadowHost.removeOnAttachStateChangeListener(this);
+                shadowHost.postOnAnimation(() -> {
+                    shadowHost.setPivotX(shadowPadX + popupW);
+                    shadowHost.setPivotY(openUp
+                            ? Math.max(shadowPadY, shadowHost.getHeight() - shadowPadY)
+                            : shadowPadY);
+                    shadowHost.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(170)
+                            .setInterpolator(new DecelerateInterpolator(1.8f))
+                            .start();
+                });
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {}
+        });
+
+        popup.setContentView(shadowHost, new ViewGroup.LayoutParams(
+                popupW + shadowPadX * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Window window = popup.getWindow();
+        if (window != null) {
+            window.setWindowAnimations(0);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.x = Math.max(chrome.dp(4), loc[0] + anchorW - popupW - shadowPadX);
+            lp.y = (openUp
+                    ? Math.max(chrome.dp(24), loc[1] + anchorH - estHeight)
+                    : loc[1]) - shadowPadY;
+            lp.width = popupW + shadowPadX * 2;
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            window.setAttributes(lp);
+        }
+        popup.show();
     }
 
     /**

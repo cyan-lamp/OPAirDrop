@@ -10,10 +10,7 @@ import com.oshare.airdrop.receive.LiveCard;
 import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.net.StackKeeper;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Context;
@@ -48,18 +45,10 @@ public final class ReceiveService extends Service {
 
     private static final String TAG = "OPAirDrop";
 
-    /** 通知 id。固定值：这个服务只有一条通知，它表达的是「同一个状态」。 */
-    private static final int NOTIFICATION = 0x0A1D;
+    /** 旧版常驻通知 ID 与渠道名，仅用于升级后清理残留。 */
+    private static final int LEGACY_NOTIFICATION = 0x0A1D;
+    private static final String LEGACY_CHANNEL = "receive";
 
-    private static final String CHANNEL = "receive";
-
-    /**
-     * 手动开关的位置。
-     *
-     * <p>「已经在收」不能当作「该收」的理由：窗口打开时接收端本来就在收，于是窗口一到期的
-     * 判断会看见「还在收」而继续收下去——窗口从此自我续命，永远不会关。这是真机上量到的
-     * 第一个 bug。手动打开的接收端要另有一个凭据，这个文件就是那个凭据。
-     */
     private static final String PREFERENCES = "opairdrop";
 
     private static final String MANUAL = "receive.manual";
@@ -74,31 +63,7 @@ public final class ReceiveService extends Service {
     private static final android.os.Handler CLOSER =
             new android.os.Handler(android.os.Looper.getMainLooper());
 
-    /** 通知栏实时倒计时（mm:ss）刷新器：仅在亮屏时按整秒边界驱动，避免息屏唤醒 CPU。 */
-    private static final android.os.Handler TICKER =
-            new android.os.Handler(android.os.Looper.getMainLooper());
-
-    /**
-     * 这条通知现在挂在通知栏上。
-     *
-     * <p>{@link StackKeeper} 会从它自己的线程上要求改那句话，而改的办法是
-     * {@link NotificationManager#notify}——那条通知不存在的时候发它是「凭空造一条」，所以要有
-     * 一位记着 {@link #startForeground} 有没有真的发生过。它在 {@link #onDestroy} 里落回去，
-     * 于是停止之后再来的更新什么也不做。
-     */
-    private static volatile boolean shown;
-
-    /**
-     * 这个进程里真的有接收端在跑。
-     *
-     * <p>与 {@link #listening} 是两件事，而磁贴需要后者：{@code receive.manual} 是人的**意愿**，
-     * 它写进去之后服务可能根本没起来——磁贴从后台调 {@code startForegroundService} 会被系统拒
-     * （Android 12 起），而人点完就在 iPhone 上找设备了。只看意愿的开关于是会亮一颗假绿灯，
-     * 那比红灯难查得多：红色会让人再点一次，绿色只会让人以为是自己手机的问题。
-     *
-     * <p>写在 {@link #onStartCommand} 挂了通知之后、{@link #onDestroy} 开头落回去，于是它答的是
-     * 「现在有没有人在 8770 上听」，而不是「上一次成没成」。
-     */
+    /** 这个进程里真的有接收端在跑。 */
     private static volatile boolean running;
 
     /** 服务此刻在不在跑。给磁贴与看护共用的活判据。 */
@@ -197,6 +162,15 @@ public final class ReceiveService extends Service {
         });
     }
 
+    /** 这次开启的到期时间戳（毫秒）；0 表示一直开或未开启。 */
+    public static long until(Context context) {
+        if (!manual(context)) {
+            return 0L;
+        }
+        return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .getLong(UNTIL, 0L);
+    }
+
     /** 剩下的毫秒数；0 表示一直开；负数表示已经过期。 */
     public static long remaining(Context context) {
         long until = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -243,14 +217,12 @@ public final class ReceiveService extends Service {
     }
 
     private static void start(Context context) {
+        poke(context);
         Intent intent = new Intent(context, ReceiveService.class);
         try {
-            context.startForegroundService(intent);
+            context.startService(intent);
         } catch (RuntimeException refused) {
-            // Android 12 起，应用在后台时启动前台服务会被拒（ForegroundServiceStartNotAllowed）。
-            // 这不是错误而是系统的取舍：磁贴那一下会带一个几秒的允许窗口，而被拒时人还在
-            // 通知栏里，界面上的开关会如实显示「没开」——所以这里只记一行。
-            Log.w(TAG, "前台服务没能启动：" + refused);
+            Log.i(TAG, "后台 startService 受限，已由绑定维持接收服务：" + refused.getMessage());
         }
     }
 
@@ -405,6 +377,7 @@ public final class ReceiveService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        clearLegacyNotification();
         // hans 豁免自检：APatch 上 /data/adb/service.d 的守护从未被执行，改成服务内每 30 秒查一次
         // BPF 表（见 HansGuard 的注释）。没有 root 时静默，不影响任何功能。
         HansGuard.start(this);
@@ -413,47 +386,36 @@ public final class ReceiveService extends Service {
         }
     }
 
+    private void clearLegacyNotification() {
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.cancel(LEGACY_NOTIFICATION);
+                if (manager.getNotificationChannel(LEGACY_CHANNEL) != null) {
+                    manager.deleteNotificationChannel(LEGACY_CHANNEL);
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     /**
-     * 进入「在收」：挂上身份，起接收端，开始看链路。
-     *
-     * <p>抽出来是因为有两个入口（{@link #onCreate} 与 {@link #onStartCommand}），而它们要做的
-     * 是同一件事。写在两处就会有两种说法，迟早会分家。
+     * 进入「在收」：起接收端，开始看链路。不再挂常驻通知。
      */
     private void up() {
-        startForeground(NOTIFICATION, notification(this));
-        shown = true;
         running = true;
-        // 磁贴那一格此刻可能还停在「正在启动…」：它上一次画是在点击的那一刻，而服务要靠一次
-        // 异步绑定才建得出来，中间没有任何东西会去重画它。这一句就是那个「有人该重画了」。
-        // 没有它，一格图标会一直灰着，而 8770 其实已经在听——2026-11-18 19:55 真机上就是这样，
-        // 而且那一格当时还被写成了点不动的 STATE_UNAVAILABLE。
         AirdropTile.refresh(this);
         Listener.of(this).start();
         // STA 共存的会话因子：监听开（放在 up() 里保证 poke()/bindService 拉起时也通知）。
         RadioSession.setListening(this, true);
         AwdlPower.evaluate(this);
-        // 应用层到这里就齐了。内核层（模块、awdld、awdltun0）这里**不建**：建它要关二十五秒
-        // Wi-Fi，只有功能页那个按钮该做这件事。看护者只负责在它不在时如实说，理由见 StackKeeper。
         StackKeeper.watch(this);
         scheduleCloser(this);
-        scheduleTicker(this);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (!listening(this)) {
-            // 走到这里说明对齐和启动之间状态又变了（窗口刚好到期）。直接退，别留一条
-            // 「正在接收」的通知去解释一件没发生的事。
-            //
-            // 但「直接退」之前必须先 startForeground：这个服务是被 startForegroundService()
-            // 叫起来的，系统从那以后就在等一次 startForeground，五秒等不到就抛
-            // ForegroundServiceDidNotStartInTimeException，而这条异常是主线程上的未捕获
-            // 异常——整个进程被杀。真机上量到过一次：从外面拉起服务时恰好不满足条件，应用
-            // 直接消失，日志里只剩 TUN_READY 之后的空白。所以先挂上再摘掉，那几十毫秒的
-            // 通知一闪是这个 API 的入场费，不是可以省掉的。
-            startForeground(NOTIFICATION, notification(this));
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            shown = false;
             running = false;
             stopSelf();
             return START_NOT_STICKY;
@@ -475,7 +437,6 @@ public final class ReceiveService extends Service {
             }
             if (Listener.busy()) {
                 Log.i(TAG, "10 分钟接收到期，当前仍有活跃传输，顺延至传输完成后关闭");
-                refresh(app);
                 CLOSER.postDelayed(() -> onTransferEnded(app), 3_000L);
                 return;
             }
@@ -491,187 +452,17 @@ public final class ReceiveService extends Service {
 
     @Override
     public void onDestroy() {
-        // 第一句就落回去：从这一刻起 8770 正在关，磁贴不该再亮。下面两步都是「还能收到」的
-        // 最后一段，而人看见的是磁贴那一格。
         running = false;
-        // STA 共存的会话因子：监听关。若发送页也不在，RadioSession 会恢复 AP 关联。
         RadioSession.setListening(this, false);
         AwdlPower.evaluate(this);
-        // 顺序是有讲究的：先叫看护者停手，再关广播，最后把这个进程的前台身份收掉。
-        //
-        // unwatch 只置一个标志（理由见 StackKeeper#unwatch）：它那条线程除了枚举网卡什么都不做，
-        // 一眼就能退出，所以「停」是「下一眼别看」的意思。
         CLOSER.removeCallbacksAndMessages(null);
-        TICKER.removeCallbacksAndMessages(null);
         StackKeeper.unwatch();
         Listener.of(this).stop();
-        shown = false;
         super.onDestroy();
     }
 
     @Override
     public IBinder onBind(Intent intent) {
-        // 这张空位只有一个用途：让 {@link #poke} 那次绑定走得通。绑定在这里不是「对外提供
-        // 服务」，而是唯一一条能把服务实例从后台拉起来的窄门（理由见 poke）。返回 null 会让
-        // 系统把这次绑定当成失败，门就白敲了。
         return SEAT;
-    }
-
-    /**
-     * 重画通知上那句话，不改变这条通知在不在。
-     *
-     * <p>唯一的调用方是 {@link StackKeeper}：它会在自己那条线程上发现「链路没了，正在重建」
-     * 或者「建不起来，因为××」，而这两种情况人只有可能在通知栏上看到——应用没打开（这本来
-     * 就是磁贴那条路径的前提）。
-     *
-     * <p>{@link #shown} 是那道闸：{@code notify} 对一条不存在的通知是「凭空造一条」，会让
-     * 一个已经停掉的接收端在通知栏上留一条假的「正在接收」。所以这里不判断该不该收，只判断
-     * 这条通知此刻在不在栏上。
-     */
-    public static void refresh(Context context) {
-        if (!shown) {
-            TICKER.removeCallbacksAndMessages(null);
-            return;
-        }
-        Context app = context.getApplicationContext();
-        NotificationManager manager = app.getSystemService(NotificationManager.class);
-        if (manager == null) {
-            return;
-        }
-        manager.notify(NOTIFICATION, notification(app));
-        scheduleTicker(app);
-    }
-
-    /** 亮灭屏切换时由 {@link AwdlPower} 调用：息屏立即停表省电，亮屏立刻刷新当前 mm:ss 并续跑。 */
-    public static void onScreenStateChanged(Context context, boolean screenOn) {
-        if (!screenOn) {
-            TICKER.removeCallbacksAndMessages(null);
-            return;
-        }
-        if (shown && running) {
-            refresh(context);
-        }
-    }
-
-    private static void scheduleTicker(Context context) {
-        TICKER.removeCallbacksAndMessages(null);
-        if (!shown || !running || !AwdlPower.screenOn()) {
-            return;
-        }
-        Context app = context.getApplicationContext();
-        long left = remaining(app);
-        if (left <= 0) {
-            return;
-        }
-        // 对齐到下一个整秒边界后 +20ms，确保 mm:ss 逐秒递减不跳秒也不重复刷同一秒。
-        long rem = left % 1000L;
-        long delay = (rem == 0L ? 1000L : rem) + 20L;
-        TICKER.postDelayed(() -> {
-            if (shown && running) {
-                refresh(app);
-            }
-        }, delay);
-    }
-
-    /**
-     * 划掉最近任务时系统会先知会一下还在跑的服务（{@code onTaskRemoved}）。
-     *
-     * <p>2026-11-25 实测：KeepAlive 的钩子拦住了 AMS 杀进程（划卡后 pid 不变），但划卡的
-     * 发起者（OplusAthenaAmManager）自己还会发一轮 forceStop 通知清理广播，NotificationManagerService
-     * 照单全收——进程活着，常驻通知却被摘走了。这里加一手兜底：延迟两秒把通知重新提交
-     * （服务此刻仍是前台，重新 {@code startForeground} 合法且幂等）。延迟是给系统的清理
-     * 留时间——立刻重挂会被随后落下的那轮取消再摘一次。
-     */
-    @Override
-    public void onTaskRemoved(android.content.Intent rootIntent) {
-        super.onTaskRemoved(rootIntent);
-        if (!shown) {
-            return;
-        }
-        CLOSER.postDelayed(() -> {
-            if (shown && running()) {
-                startForeground(NOTIFICATION, notification(this));
-                Log.i(TAG, "划掉任务后重新挂上常驻通知");
-            }
-        }, 2000);
-    }
-
-    /**
-     * 造这条通知。
-     *
-     * <p>静态的，因为它有第二个调用方 {@link #refresh}——那一位手里只有一个 {@code Context}，
-     * 没有 Service 实例，而这正是它存在的前提（服务在跑的时候才有通知要改）。
-     */
-    private static Notification notification(Context context) {
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null) {
-            ensureChannel(manager);
-        }
-
-        return new Notification.Builder(context, CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("隔空投送")
-                .setContentText(line(context))
-                .setContentIntent(open(context))
-                .setOnlyAlertOnce(true)
-                .setOngoing(true)
-                .build();
-    }
-
-    /** 点通知去哪儿：主界面。服务那条与传输那条共用同一个 {@link PendingIntent}。 */
-    private static PendingIntent open(Context context) {
-        return PendingIntent.getActivity(
-                context, 0, new Intent(context, MainActivity.class),
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    }
-
-    /**
-     * 这条渠道，第一次用到时建。**只剩服务身份一条通知**发在它上面。
-     *
-     * <p>低优先级、无声音、无角标：这条渠道上的东西不是请人做什么的请求，是「我在这儿」的
-     * 凭据。传输的进度与结果不走这里——它们走流体云那张卡（{@link LiveCard}），一处一句，
-     * 不再有「同一件事在通知栏和胶囊里各说一遍、数字还对不上」的第二种说法。
-     */
-    private static void ensureChannel(NotificationManager manager) {
-        if (manager.getNotificationChannel(CHANNEL) != null) {
-            return;
-        }
-        NotificationChannel channel = new NotificationChannel(
-                CHANNEL, "接收", NotificationManager.IMPORTANCE_LOW);
-        channel.setShowBadge(false);
-        channel.setSound(null, null);
-        manager.createNotificationChannel(channel);
-    }
-
-    /**
-     * 通知上那句话：一切正常就说端口，链路有问题就说那件事。
-     *
-     * <p>这句话只说我们自己的事：磁贴开着，接收端就在跑。以前它要跟着互传的措辞走
-     * （「所有人（10 分钟）」），那是别人的窗口，已经不再决定我们收不收。
-     *
-     * <p>「正在监听 8770 · 附近设备可发现」在链路没建起来时是**假的**：8770 确实在听，但
-     * iPhone 的分享面板里什么都没有，而人看着这句话只会去对面手机上找问题。所以
-     * {@link StackKeeper#note()} 不空的时候它顶掉这一整句——那是唯一能解释「开着却看不见」
-     * 的地方，而这条路径上应用根本没打开，通知栏就是唯一的屏幕。
-     */
-    private static String line(Context context) {
-        if (AwdlPower.waking()) {
-            return "正在唤醒 AWDL 链路…";
-        }
-        String trouble = StackKeeper.note();
-        if (!trouble.isEmpty()) {
-            return trouble;
-        }
-        long left = remaining(context);
-        if (left > 0) {
-            long totalSecs = (left + 999L) / 1000L;
-            String countdown = String.format(
-                    java.util.Locale.US, "%02d:%02d", totalSecs / 60L, totalSecs % 60L);
-            return "正在接收 · " + countdown + " 后将关闭接收";
-        }
-        if (left < 0) {
-            return "正在接收 · 传输完成后将关闭接收";
-        }
-        return "正在接收 · 附近设备可发现";
     }
 }

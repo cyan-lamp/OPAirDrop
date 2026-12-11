@@ -97,8 +97,9 @@ public final class SendPanel {
     private static final float BLUR_LIGHT_DP = 81f;
     private static final float BLUR_DARK_DP = 81f;
 
-    /** 面板外顶部遮罩最大透明度（对齐 COUIBottomSheetDialog 柔和暗罩）。 */
-    private static final float SCRIM_ALPHA = 0.28f;
+    /** 面板模糊背景之上叠加的 35% 罩层：浅色用灰白色亮罩、深色用黑色暗罩（仅作用于面板玻璃内部，不压暗底层页面）。 */
+    private static final int GLASS_LIGHT_SCRIM = 0x59F2F3F5;
+    private static final int GLASS_DARK_SCRIM = 0x59000000;
 
     /**
      * 往下拖出去多远才算「要关」。按面板高度的比例算，不是固定像素——这块面板在不同分辨率上
@@ -233,13 +234,13 @@ public final class SendPanel {
         tintSheet();
     }
 
-    /** 叠在模糊之上的染色层：已套用 ColorOS 原生 OplusBlurParam 材质时不再二次叠色。 */
+    /** 叠在模糊之上的染色层：浅色叠 35% 灰白色亮罩、深色叠 35% 黑色暗罩，增强前景文字对比度。 */
     private void tintSheet() {
         if (tint == null) {
             return;
         }
         if (glass != null && glass.hasMaterial()) {
-            tint.setBackground(null);
+            tint.setBackground(shape(host.light() ? GLASS_LIGHT_SCRIM : GLASS_DARK_SCRIM));
             return;
         }
         tint.setBackground(shape(glass != null ? host.glassTint() : host.sheetColor()));
@@ -334,10 +335,10 @@ public final class SendPanel {
             window.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
             // 面板会移到屏幕下方再滑上来，布局不能把它裁在窗口里。
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
-            // 用窗口级 FLAG_DIM_BEHIND 做暗罩（与 COUIBottomSheetDialog 一致），避免同窗口内铺黑色
-            // View 叠进 sheet 的缓冲导致毛玻璃发灰。
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(SCRIM_ALPHA);
+            // 不加窗口级 FLAG_DIM_BEHIND 暗罩，保持背后页面原亮度与毛玻璃通透感；
+            // 顶部 40dp 透明空白区仍由 scrim 接管点击关闭。
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0f);
         }
         dialog.setContentView(backdrop);
         // 顶部 40dp 空白区点击关闭由 scrim 的 OnClickListener 走滑出动画，不走 Dialog 瞬时 dismiss。

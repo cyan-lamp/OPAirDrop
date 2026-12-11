@@ -97,6 +97,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
         </activity>
 
         <!-- 发送页，也是本应用在系统分享面板里的入口。
@@ -152,6 +155,15 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- 控制中心长按展开面板的接收模式切换广播落点。 -->
+        <receiver
+            android:name=".ReceiveModeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.oshare.airdrop.ACTION_SET_RECEIVE_MODE" />
+            </intent-filter>
+        </receiver>
 
         <!-- 【打开文件】的落点：先撤卡，再按类型打开相册或文件管理。
 

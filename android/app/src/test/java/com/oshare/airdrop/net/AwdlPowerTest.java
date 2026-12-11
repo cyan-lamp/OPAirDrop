@@ -23,6 +23,11 @@ public class AwdlPowerTest {
     }
 
     @Test
+    public void sendSheetSleepsWhenScreenOff() {
+        assertFalse(AwdlPower.Policy.shouldKeepAwake(false, false, true, false, false, false, 1000, 0));
+    }
+
+    @Test
     public void screenOnReceiveWithoutBleScanStaysAwake() {
         assertTrue(AwdlPower.Policy.shouldKeepAwake(false, false, false, true, true, false, 1000, 0));
     }

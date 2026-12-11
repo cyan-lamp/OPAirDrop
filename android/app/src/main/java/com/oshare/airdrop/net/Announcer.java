@@ -285,7 +285,14 @@ public final class Announcer {
         announcing.start();
     }
 
-    public void end() {
+    /** 仅预热 BLE 广播（不触碰 mDNS/awdltun0），供 AWDL 唤醒前并行拉起发现信号。 */
+    public void prewarmBle() {
+        if (!announced) {
+            overBluetooth(false);
+        }
+    }
+
+    public boolean end() {
         Responder announcing;
         synchronized (lock) {
             announcing = announcer;
@@ -293,6 +300,7 @@ public final class Announcer {
             // 下一次 start 是新的一次「谁去公告」，{@link #begun} 得跟着这条生命周期一起回来。
             begun = false;
         }
+        boolean stoppedResponder = announcing != null;
         if (announcing != null) {
             announcing.stop();
         }
@@ -311,6 +319,7 @@ public final class Announcer {
                 Log.w(TAG, "ble advertisement did not stop: " + refused);
             }
         }
+        return stoppedResponder;
     }
 
     /**

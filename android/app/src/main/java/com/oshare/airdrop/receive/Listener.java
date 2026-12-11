@@ -499,9 +499,20 @@ public final class Listener {
         }
     }
 
-    /** 休眠 AWDL 时同步停掉 mDNS 与 BLE 广播（省电且避免旧 awdltun0 ifindex 悬空）。 */
-    public void pauseAnnouncing() {
-        announcer.end();
+    /** 仅预热 BLE 广播（AWDL 网卡尚未重建时提前发出发现信号，不触发无谓的 awdltun0 bind 失败）。 */
+    public void prewarmBle() {
+        boolean listening;
+        synchronized (lock) {
+            listening = !(worker == null || stopping);
+        }
+        if (listening) {
+            announcer.prewarmBle();
+        }
+    }
+
+    /** 休眠 AWDL 时同步停掉 mDNS 与 BLE 广播（省电且避免旧 awdltun0 ifindex 悬空）；返回是否实际发出过 TTL=0 撤回包。 */
+    public boolean pauseAnnouncing() {
+        return announcer.end();
     }
 
     /** AWDL 唤醒后重建了新 awdltun0（新 ifindex 与新链路本地 IPv6），强制重绑 mDNS 与 BLE 广播。 */
