@@ -1,6 +1,7 @@
 package com.oshare.airdrop.ui;
 
 import com.oshare.airdrop.AboutActivity;
+import com.oshare.airdrop.DiagBundle;
 import com.oshare.airdrop.Diagnostics;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.SettingsScreen;
@@ -460,19 +461,17 @@ public final class SettingsPage {
 
     private View logFileCard() {
         LinearLayout card = chrome.card();
-        card.addView(chrome.text("日志文件", 16, true, S.text));
+        card.addView(chrome.text("日志与诊断包", 16, true, S.text));
 
-        TextView sub = chrome.caption("默认存在应用私有目录，自动仅保留最近 7 天日志。");
+        TextView sub = chrome.caption("默认存在应用私有目录（保留 7 天）；支持压缩导出全部运行日志，或一键生成含守护与内核信息的脱敏诊断包。");
         sub.setPadding(0, chrome.dp(4), 0, chrome.dp(14));
         card.addView(sub);
 
         LinearLayout actions = chrome.row();
         TextView viewBtn = chrome.ghostButton("查看日志", v -> showLogViewer());
-        TextView exportBtn = chrome.mainButton("导出日志", v -> exportLogs());
-        exportBtn.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
-        exportBtn.setTextSize(14);
+        TextView exportBtn = chrome.ghostButton("导出日志", v -> exportLogs());
         GlassDialog.styleGhost(chrome, S, viewBtn, 999);
-        GlassDialog.stylePrimary(chrome, S, exportBtn, 999);
+        GlassDialog.styleGhost(chrome, S, exportBtn, 999);
 
         LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -482,7 +481,132 @@ public final class SettingsPage {
         actions.addView(viewBtn, left);
         actions.addView(exportBtn, right);
         card.addView(actions);
+
+        TextView bundleBtn = chrome.mainButton("一键导出脱敏诊断包", v -> exportDiagnosticBundle());
+        bundleBtn.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
+        bundleBtn.setTextSize(14);
+        GlassDialog.stylePrimary(chrome, S, bundleBtn, 999);
+        LinearLayout.LayoutParams bundleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bundleLp.topMargin = chrome.dp(8);
+        card.addView(bundleBtn, bundleLp);
         return card;
+    }
+
+    private void exportDiagnosticBundle() {
+        if (exporting) {
+            return;
+        }
+        exporting = true;
+        chrome.say("正在采集并打包脱敏诊断包…");
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
+            try {
+                DiagBundle.BundleResult result = Diagnostics.exportDiagnosticBundle(host);
+                host.runOnUiThread(() -> {
+                    exporting = false;
+                    showExportReadyDialog(result, true);
+                });
+            } catch (IOException | RuntimeException failed) {
+                host.runOnUiThread(() -> {
+                    exporting = false;
+                    chrome.say("诊断包导出失败：" + failed.getMessage());
+                });
+            }
+        });
+    }
+
+    private void showExportReadyDialog(DiagBundle.BundleResult result, boolean diagnosticBundle) {
+        if (host.isFinishing() || host.isDestroyed()) {
+            chrome.say((diagnosticBundle ? "已导出诊断包：" : "已导出运行日志：") + result.displayPath);
+            return;
+        }
+        int titleColor = GlassDialog.titleColor(S);
+        int subColor = GlassDialog.subColor(S);
+
+        LinearLayout content = chrome.column();
+        content.setPadding(chrome.dp(20), chrome.dp(18), chrome.dp(20), chrome.dp(16));
+        content.addView(chrome.text(
+                diagnosticBundle ? "脱敏诊断包已导出" : "运行日志已导出",
+                16.5f, true, titleColor));
+
+        String summary;
+        if (diagnosticBundle) {
+            String dmesgNote = result.rootOk
+                    ? (result.hasDmesg ? "含内核 dmesg" : "内核无异常记录")
+                    : "未获 Root，跳过内核与守护日志";
+            String daemonNote = result.daemonLogCount > 0
+                    ? (" + " + result.daemonLogCount + " 份守护日志")
+                    : "";
+            summary = "已自动去除 MAC / IP / SSID / 设备名等个人标识。\n"
+                    + "内容：环境快照 + 脱敏配置 + " + result.logCount + " 份运行日志"
+                    + daemonNote + " + " + dmesgNote
+                    + "（" + Explains.bytes(result.totalBytes) + "）";
+        } else {
+            summary = "已将最近 " + result.logCount + " 份运行日志压缩打包（原始未脱敏，适合本地排查，"
+                    + Explains.bytes(result.totalBytes) + "）。";
+        }
+        TextView detail = chrome.text(summary, 13.5f, false, subColor);
+        detail.setPadding(0, chrome.dp(8), 0, chrome.dp(10));
+        content.addView(detail);
+
+        TextView pathBox = chrome.text(result.displayPath, 12f, false, titleColor);
+        pathBox.setTypeface(Typeface.MONOSPACE);
+        pathBox.setPadding(chrome.dp(12), chrome.dp(10), chrome.dp(12), chrome.dp(10));
+        pathBox.setBackground(GlassDialog.innerBoxBgWhite(chrome, S, 12));
+        content.addView(pathBox);
+
+        final Dialog[] ref = new Dialog[1];
+        LinearLayout btns = chrome.row();
+        LinearLayout.LayoutParams btnsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnsLp.topMargin = chrome.dp(14);
+
+        TextView closeBtn = chrome.ghostButton("完成", v -> {
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
+        });
+        TextView shareBtn = chrome.mainButton("立即分享", v -> {
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
+            shareExportZip(result, diagnosticBundle ? "分享脱敏诊断包" : "分享运行日志");
+        });
+        shareBtn.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
+        shareBtn.setTextSize(14);
+        GlassDialog.styleGhost(chrome, S, closeBtn, 999);
+        GlassDialog.stylePrimary(chrome, S, shareBtn, 999);
+
+        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        right.setMargins(chrome.dp(8), 0, 0, 0);
+        btns.addView(closeBtn, left);
+        btns.addView(shareBtn, right);
+        content.addView(btns, btnsLp);
+
+        Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.88f,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ref[0] = dialog;
+        dialog.show();
+    }
+
+    private void shareExportZip(DiagBundle.BundleResult result, String chooserTitle) {
+        if (result.contentUri == null) {
+            chrome.say("已保存到 " + result.displayPath);
+            return;
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType(DiagBundle.MIME_ZIP);
+            send.putExtra(Intent.EXTRA_STREAM, result.contentUri);
+            send.putExtra(Intent.EXTRA_SUBJECT, result.fileName);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            host.startActivity(Intent.createChooser(send, chooserTitle));
+        } catch (RuntimeException failed) {
+            chrome.say("无法唤起分享，文件已保存在 " + result.displayPath);
+        }
     }
 
     private void exportLogs() {
@@ -490,22 +614,22 @@ public final class SettingsPage {
             return;
         }
         exporting = true;
-        chrome.say("正在导出日志…");
+        chrome.say("正在压缩导出运行日志…");
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
             try {
-                int count = Diagnostics.exportToDocuments(host);
+                DiagBundle.BundleResult result = Diagnostics.exportLogsZip(host);
                 host.runOnUiThread(() -> {
                     exporting = false;
-                    if (count <= 0) {
-                        chrome.say("暂无可导出的日志");
+                    if (result.logCount <= 0) {
+                        chrome.say("暂无可导出的运行日志");
                     } else {
-                        chrome.say("已导出 " + count + " 份日志到 " + Diagnostics.PATH);
+                        showExportReadyDialog(result, false);
                     }
                 });
-            } catch (IOException failed) {
+            } catch (IOException | RuntimeException failed) {
                 host.runOnUiThread(() -> {
                     exporting = false;
-                    chrome.say("导出失败：" + failed.getMessage());
+                    chrome.say("日志导出失败：" + failed.getMessage());
                 });
             }
         });

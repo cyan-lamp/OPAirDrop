@@ -1,0 +1,410 @@
+package com.oshare.airdrop;
+
+import com.oshare.airdrop.net.RootInfo;
+import com.oshare.airdrop.net.Su;
+import com.oshare.airdrop.ui.SettingsFile;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.net.Uri;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * 日志压缩导出与一键导出脱敏诊断包。
+ *
+ * <p>脱敏诊断包（{@code opairdrop-diag-YYYYMMDD-HHmmss.zip}）包含：
+ * <ul>
+ *   <li>{@code snapshot.txt}：脱敏设备/ROM/内核/Root/LSPosed/射频拓扑/驱动参数与模块状态</li>
+ *   <li>{@code dmesg.log}：过滤并脱敏后的无线/驱动内核日志（无 Root 时记录明确提示，不阻断导出）</li>
+ *   <li>{@code daemon/awdld.log}、{@code daemon/guard.log}（及可选 {@code hans.log}/{@code netfix.log}）：脱敏后的守护与保活日志</li>
+ *   <li>{@code settings.conf}：脱敏后的应用配置文件</li>
+ *   <li>{@code logs/airdrop-YYYY-MM-DD.log}：全部留存运行日志（纯 {@code .log} 后缀，已脱敏）</li>
+ * </ul>
+ */
+public final class DiagBundle {
+
+    public static final String MIME_ZIP = "application/zip";
+    private static final String MARKER_DMESG = "===OPAIRDROP_DMESG_BEGIN===";
+    private static final String MARKER_AWDLD = "===OPAIRDROP_AWDLD_LOG_BEGIN===";
+    private static final String MARKER_GUARD = "===OPAIRDROP_GUARD_LOG_BEGIN===";
+    private static final String MARKER_HANS = "===OPAIRDROP_HANS_LOG_BEGIN===";
+    private static final String MARKER_NETFIX = "===OPAIRDROP_NETFIX_LOG_BEGIN===";
+
+    /** 单份待打包日志。 */
+    public static final class LogEntry {
+        public final String name;
+        public final byte[] content;
+
+        public LogEntry(String name, byte[] content) {
+            this.name = name;
+            this.content = content != null ? content : new byte[0];
+        }
+    }
+
+    /** 诊断包 / 日志压缩包导出结果。 */
+    public static final class BundleResult {
+        public final String fileName;
+        public final String displayPath;
+        public final Uri contentUri;
+        public final int logCount;
+        public final int daemonLogCount;
+        public final long totalBytes;
+        public final boolean rootOk;
+        public final boolean hasDmesg;
+
+        public BundleResult(String fileName, String displayPath, Uri contentUri,
+                            int logCount, int daemonLogCount, long totalBytes,
+                            boolean rootOk, boolean hasDmesg) {
+            this.fileName = fileName;
+            this.displayPath = displayPath;
+            this.contentUri = contentUri;
+            this.logCount = logCount;
+            this.daemonLogCount = daemonLogCount;
+            this.totalBytes = totalBytes;
+            this.rootOk = rootOk;
+            this.hasDmesg = hasDmesg;
+        }
+    }
+
+    private DiagBundle() {}
+
+    /**
+     * 将私有目录中全部留存运行日志（最多 7 天）压缩为单个 {@code opairdrop-logs-YYYYMMDD-HHmmss.zip}
+     * 导出到 {@code /sdcard/Documents/AirDrop/}；包内每个日志文件均保持纯 {@code .log} 后缀。
+     */
+    public static BundleResult exportLogsZip(Context ctx) throws IOException {
+        Context app = ctx.getApplicationContext();
+        Diagnostics.flush();
+
+        File[] logFiles = Diagnostics.listLogFiles(app);
+        List<LogEntry> logs = new ArrayList<>(logFiles.length);
+        for (File file : logFiles) {
+            byte[] data = Diagnostics.readAll(file);
+            if (data.length > 0) {
+                logs.add(new LogEntry(file.getName(), data));
+            }
+        }
+        if (logs.isEmpty()) {
+            return new BundleResult("", "", null, 0, 0, 0L, false, false);
+        }
+
+        byte[] zipBytes = buildRawLogsZipBytes(logs);
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        String fileName = "opairdrop-logs-" + stamp + ".zip";
+        Uri uri = Diagnostics.writeToMediaStore(app.getContentResolver(), fileName, MIME_ZIP, zipBytes);
+        return new BundleResult(
+                fileName,
+                Diagnostics.PATH + "/" + fileName,
+                uri,
+                logs.size(),
+                0,
+                zipBytes.length,
+                false,
+                false);
+    }
+
+    /**
+     * 采集并导出完整脱敏诊断包到 {@code /sdcard/Documents/AirDrop/}（后台线程调用）。
+     */
+    public static BundleResult export(Context ctx) throws IOException {
+        Context app = ctx.getApplicationContext();
+        Diagnostics.flush();
+
+        StringBuilder snapshot = new StringBuilder(Diagnostics.buildBaseSnapshot(app));
+        RootInfo.Snapshot rootInfo = RootInfo.get();
+        snapshot.append("Root 管理器: ");
+        if (!rootInfo.checked) {
+            snapshot.append("尚未探测");
+        } else if (rootInfo.granted) {
+            snapshot.append("已授权");
+            if (!rootInfo.manager.isEmpty()) {
+                snapshot.append(" (").append(rootInfo.manager);
+                if (!rootInfo.version.isEmpty()) {
+                    snapshot.append(' ').append(rootInfo.version);
+                }
+                snapshot.append(')');
+            }
+        } else {
+            snapshot.append("未授权");
+            if (!rootInfo.manager.isEmpty()) {
+                snapshot.append(" (").append(rootInfo.manager).append(')');
+            }
+        }
+        snapshot.append(" | su=").append(Su.suBinary()).append('\n');
+
+        RootProbe probe = probeRootDetails(app);
+        snapshot.append(probe.snapshotSection);
+
+        String settingsText = readTextIfExists(SettingsFile.of(app));
+
+        File[] logFiles = Diagnostics.listLogFiles(app);
+        List<LogEntry> logs = new ArrayList<>(logFiles.length);
+        for (File file : logFiles) {
+            byte[] data = Diagnostics.readAll(file);
+            if (data.length > 0) {
+                logs.add(new LogEntry(file.getName(), data));
+            }
+        }
+
+        byte[] zipBytes = buildZipBytes(
+                snapshot.toString(),
+                probe.dmesgSection,
+                settingsText,
+                logs,
+                probe.daemonLogs);
+
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        String fileName = "opairdrop-diag-" + stamp + ".zip";
+        ContentResolver resolver = app.getContentResolver();
+        Uri uri = Diagnostics.writeToMediaStore(resolver, fileName, MIME_ZIP, zipBytes);
+        return new BundleResult(
+                fileName,
+                Diagnostics.PATH + "/" + fileName,
+                uri,
+                logs.size(),
+                probe.daemonLogs.size(),
+                zipBytes.length,
+                probe.rootOk,
+                probe.hasDmesg);
+    }
+
+    /** 纯内存将多日运行日志压缩为 ZIP（保留纯 {@code .log} 后缀，不做脱敏）。 */
+    public static byte[] buildRawLogsZipBytes(List<LogEntry> logs) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(32 * 1024);
+        Set<String> usedNames = new LinkedHashSet<>();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            if (logs != null) {
+                for (LogEntry entry : logs) {
+                    if (entry == null || entry.content.length == 0) {
+                        continue;
+                    }
+                    String normalized = DiagSanitizer.normalizeLogFileName(entry.name);
+                    if (!usedNames.add(normalized)) {
+                        continue;
+                    }
+                    ZipEntry ze = new ZipEntry(normalized);
+                    zos.putNextEntry(ze);
+                    zos.write(entry.content);
+                    zos.closeEntry();
+                }
+            }
+        }
+        return baos.toByteArray();
+    }
+
+    /** 兼容四参重载（无额外守护日志）。 */
+    public static byte[] buildZipBytes(
+            String snapshotText,
+            String dmesgText,
+            String settingsText,
+            List<LogEntry> logs) throws IOException {
+        return buildZipBytes(snapshotText, dmesgText, settingsText, logs, Collections.emptyMap());
+    }
+
+    /**
+     * 纯内存组装脱敏诊断 ZIP（无 Android 依赖，供单测直接验证结构与脱敏效果）。
+     */
+    public static byte[] buildZipBytes(
+            String snapshotText,
+            String dmesgText,
+            String settingsText,
+            List<LogEntry> logs,
+            Map<String, String> daemonLogs) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(32 * 1024);
+        Set<String> usedNames = new LinkedHashSet<>();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            writeUtf8Entry(zos, "snapshot.txt",
+                    DiagSanitizer.sanitizeText(snapshotText != null ? snapshotText : ""));
+            writeUtf8Entry(zos, "dmesg.log",
+                    DiagSanitizer.sanitizeText(dmesgText != null ? dmesgText : ""));
+            if (settingsText != null && !settingsText.isEmpty()) {
+                writeUtf8Entry(zos, "settings.conf",
+                        DiagSanitizer.sanitizeSettingsConf(settingsText));
+            }
+            if (daemonLogs != null) {
+                for (Map.Entry<String, String> item : daemonLogs.entrySet()) {
+                    String content = item.getValue();
+                    if (content == null || content.isEmpty()) {
+                        continue;
+                    }
+                    String normalized = DiagSanitizer.normalizeLogFileName(item.getKey());
+                    String path = "daemon/" + normalized;
+                    if (!usedNames.add(path)) {
+                        continue;
+                    }
+                    writeUtf8Entry(zos, path, DiagSanitizer.sanitizeText(content));
+                }
+            }
+            if (logs != null) {
+                for (LogEntry entry : logs) {
+                    if (entry == null || entry.content.length == 0) {
+                        continue;
+                    }
+                    String normalized = DiagSanitizer.normalizeLogFileName(entry.name);
+                    String path = "logs/" + normalized;
+                    if (!usedNames.add(path)) {
+                        continue;
+                    }
+                    String rawLog = new String(entry.content, StandardCharsets.UTF_8);
+                    writeUtf8Entry(zos, path, DiagSanitizer.sanitizeText(rawLog));
+                }
+            }
+        }
+        return baos.toByteArray();
+    }
+
+    private static void writeUtf8Entry(ZipOutputStream zos, String entryName, String content)
+            throws IOException {
+        ZipEntry entry = new ZipEntry(entryName);
+        zos.putNextEntry(entry);
+        zos.write(content.getBytes(StandardCharsets.UTF_8));
+        zos.closeEntry();
+    }
+
+    private static String readTextIfExists(File file) {
+        if (file == null || !file.isFile()) {
+            return "";
+        }
+        try {
+            byte[] data = Diagnostics.readAll(file);
+            return data.length == 0 ? "" : new String(data, StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    private static final class RootProbe {
+        final boolean rootOk;
+        final boolean hasDmesg;
+        final String snapshotSection;
+        final String dmesgSection;
+        final Map<String, String> daemonLogs;
+
+        RootProbe(boolean rootOk, boolean hasDmesg, String snapshotSection,
+                  String dmesgSection, Map<String, String> daemonLogs) {
+            this.rootOk = rootOk;
+            this.hasDmesg = hasDmesg;
+            this.snapshotSection = snapshotSection;
+            this.dmesgSection = dmesgSection;
+            this.daemonLogs = daemonLogs;
+        }
+    }
+
+    private static RootProbe probeRootDetails(Context app) {
+        String filesDir = app.getFilesDir().getAbsolutePath();
+        String kState = filesDir + "/kernel/state";
+        String cmd = "echo -n '平台/硬件: '; "
+                + "echo -n \"platform=$(getprop ro.board.platform 2>/dev/null || echo -) \"; "
+                + "PCI=$(for d in /sys/bus/pci/devices/*; do "
+                + "  [ -r \"$d/vendor\" ] && [ -r \"$d/device\" ] || continue; "
+                + "  v=$(cat \"$d/vendor\" 2>/dev/null); p=$(cat \"$d/device\" 2>/dev/null); "
+                + "  case \"$v:$p\" in *17cb:*|*168c:*) echo -n \"${v#0x}:${p#0x} \" ;; esac; "
+                + "done); echo \"wlan_pci=${PCI:-none}\"; "
+                + "echo -n '已加载模块: '; "
+                + "lsmod 2>/dev/null | awk 'NR>1 && $1 ~ /^(qca_cld3|mac80211|wonder|opairshare|cfg80211)/ {printf \"%s(%s) \", $1, $3}'; echo ''; "
+                + "echo -n '射频拓扑: '; "
+                + "iw dev 2>/dev/null | awk '"
+                + "/^[[:space:]]*Interface / { iface=$2; type=\"\"; next } "
+                + "/^[[:space:]]*type / { type=$2; next } "
+                + "/^[[:space:]]*channel / { "
+                + "  ch=$2; freq=\"\"; width=\"\"; "
+                + "  for (i=1; i<=NF; i++) { "
+                + "    if ($i ~ /^\\([0-9]+$/) { gsub(/^\\(/, \"\", $i); freq=$i } "
+                + "    if ($i == \"width:\" && (i+1)<=NF) { width=$(i+1) } "
+                + "  } "
+                + "  if (type == \"managed\" || type == \"AP\" || type == \"IBSS\") "
+                + "    printf \"%s(%s:ch%s/%sMHz/%sMHz) \", iface, type, ch, freq, width "
+                + "}'; echo ''; "
+                + "echo -n '驱动参数: '; "
+                + "for p in passthru_sta_coexist passthru_coex_modem_mode passthru_fwtype "
+                + "  passthru_tx_encap passthru_awdl_dp_tx passthru_awdl_ackfilter passthru_awdl_auto_rate; do "
+                + "  v=$(cat /sys/module/qca_cld3_peach_v2/parameters/$p 2>/dev/null || echo -); "
+                + "  echo -n \"$p=$v \"; "
+                + "done; echo ''; "
+                + "echo -n '守护/路由: '; "
+                + "APID=$(pidof awdld 2>/dev/null || echo -); "
+                + "PSTATE=$(cat '" + filesDir + "/power-state' 2>/dev/null | tr '\\n' ' ' || echo -); "
+                + "SSTATE=$(cat '" + filesDir + "/stack-state' 2>/dev/null | tr '\\n' ' ' || echo -); "
+                + "T1087=$(ip -6 rule show 2>/dev/null | grep -c 'lookup 1087'); "
+                + "TUN=$(ip -6 addr show dev awdltun0 2>/dev/null | grep -c 'inet6'); "
+                + "echo \"awdld_pid=$APID power_state=[$PSTATE] stack_state=[$SSTATE] rule_1087=$T1087 awdltun0_v6=$TUN\"; "
+                + "echo -n '原厂模块: '; "
+                + "ls /vendor/lib/modules/qca_cld3*.ko /vendor_dlkm/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''; "
+                + "echo '" + MARKER_DMESG + "'; "
+                + "dmesg 2>/dev/null | grep -E 'OPAIRSHARE|wonder_probe|wonder:|wondertap|qca_cld3_peach|cnss' "
+                + "  | grep -vE 'OPAIRSHAREBRIDGE(SEND|COMP)' | tail -n 400; "
+                + "echo '" + MARKER_AWDLD + "'; "
+                + "tail -c 524288 '" + kState + "/awdld.log' 2>/dev/null; "
+                + "echo ''; echo '" + MARKER_GUARD + "'; "
+                + "tail -c 262144 '" + kState + "/guard.log' 2>/dev/null; "
+                + "echo ''; echo '" + MARKER_HANS + "'; "
+                + "tail -c 131072 /data/local/tmp/opairdrop-hans.log 2>/dev/null; "
+                + "echo ''; echo '" + MARKER_NETFIX + "'; "
+                + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null";
+
+        Su.Result r = Su.sh(cmd, 5_000);
+        if (!r.ok()) {
+            String reason = "Root 探测: 失败 (su=" + Su.suBinary()
+                    + ", started=" + r.started + ", timedOut=" + r.timedOut
+                    + ", exit=" + r.exit
+                    + (r.error.isEmpty() ? "" : ", err=" + r.error) + ")\n";
+            String noDmesg = "# Root 不可用，未能采集内核 dmesg 与守护日志（awdld.log / guard.log）\n# " + reason;
+            return new RootProbe(false, false, reason, noDmesg, Collections.emptyMap());
+        }
+
+        String out = r.output;
+        String snapPart = sliceBefore(out, MARKER_DMESG).trim() + "\n";
+        String dmesgPart = sliceBetween(out, MARKER_DMESG, MARKER_AWDLD).trim();
+        String awdldPart = sliceBetween(out, MARKER_AWDLD, MARKER_GUARD).trim();
+        String guardPart = sliceBetween(out, MARKER_GUARD, MARKER_HANS).trim();
+        String hansPart = sliceBetween(out, MARKER_HANS, MARKER_NETFIX).trim();
+        String netfixPart = sliceAfter(out, MARKER_NETFIX).trim();
+
+        boolean hasDmesg = !dmesgPart.isEmpty();
+        dmesgPart = hasDmesg ? (dmesgPart + "\n") : "# dmesg 中暂无 OPAirDrop / 驱动相关记录\n";
+
+        Map<String, String> daemonLogs = new LinkedHashMap<>();
+        if (!awdldPart.isEmpty()) daemonLogs.put("awdld.log", awdldPart + "\n");
+        if (!guardPart.isEmpty()) daemonLogs.put("guard.log", guardPart + "\n");
+        if (!hansPart.isEmpty()) daemonLogs.put("hans.log", hansPart + "\n");
+        if (!netfixPart.isEmpty()) daemonLogs.put("netfix.log", netfixPart + "\n");
+
+        return new RootProbe(true, hasDmesg, snapPart, dmesgPart, daemonLogs);
+    }
+
+    private static String sliceBefore(String text, String marker) {
+        int idx = text.indexOf(marker);
+        return idx >= 0 ? text.substring(0, idx) : text;
+    }
+
+    private static String sliceBetween(String text, String startMarker, String endMarker) {
+        int start = text.indexOf(startMarker);
+        if (start < 0) {
+            return "";
+        }
+        int contentStart = start + startMarker.length();
+        int end = text.indexOf(endMarker, contentStart);
+        return end >= 0 ? text.substring(contentStart, end) : text.substring(contentStart);
+    }
+
+    private static String sliceAfter(String text, String marker) {
+        int start = text.indexOf(marker);
+        return start >= 0 ? text.substring(start + marker.length()) : "";
+    }
+}

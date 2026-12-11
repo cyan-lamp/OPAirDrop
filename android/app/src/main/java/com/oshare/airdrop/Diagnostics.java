@@ -57,6 +57,9 @@ public final class Diagnostics {
     /** 导出目录的直观路径显示。 */
     public static final String PATH = "/sdcard/" + FOLDER;
 
+    /** 导出单份 .log 日志时使用 octet-stream，避免 MediaStore 把 text/plain 自动改写成 .log.txt 双重后缀。 */
+    private static final String MIME_LOG = "application/octet-stream";
+
     /** 私有日志子目录名。 */
     private static final String LOG_DIR = "logs";
 
@@ -292,10 +295,21 @@ public final class Diagnostics {
                 System.arraycopy(bytes, 0, merged, head.length, bytes.length);
                 bytes = merged;
             }
-            writeToMediaStore(resolver, file.getName(), bytes);
+            String outName = DiagSanitizer.normalizeLogFileName(file.getName());
+            writeToMediaStore(resolver, outName, MIME_LOG, bytes);
             exported++;
         }
         return exported;
+    }
+
+    /** 一键将全部留存 .log 运行日志压缩为单个 ZIP 导出到 Documents/AirDrop。 */
+    public static DiagBundle.BundleResult exportLogsZip(Context ctx) throws IOException {
+        return DiagBundle.exportLogsZip(ctx);
+    }
+
+    /** 一键采集并导出脱敏诊断包（{@code opairdrop-diag-YYYYMMDD-HHmmss.zip}）到 Documents/AirDrop。 */
+    public static DiagBundle.BundleResult exportDiagnosticBundle(Context ctx) throws IOException {
+        return DiagBundle.export(ctx);
     }
 
     /**
@@ -318,6 +332,17 @@ public final class Diagnostics {
      * 采集当前脱敏环境与无线规格快照（建议在后台线程调用）。
      */
     public static String buildDiagnosticSnapshot(Context ctx) {
+        StringBuilder sb = new StringBuilder(buildBaseSnapshot(ctx));
+        // Root 侧实时无线接口、带宽、模块与驱动参数（严格过滤 SSID/MAC）
+        String rootSnap = probeRootRadioAndDriver();
+        if (!rootSnap.isEmpty()) {
+            sb.append(rootSnap);
+        }
+        return sb.toString();
+    }
+
+    /** 采集不依赖 Root 的基础脱敏环境快照（供快照展示与诊断包复用）。 */
+    static String buildBaseSnapshot(Context ctx) {
         Context app = ctx.getApplicationContext();
         StringBuilder sb = new StringBuilder(512);
         sb.append("===== OPAirDrop 诊断快照 (").append(today()).append(' ').append(stamp()).append(") =====\n");
@@ -347,12 +372,6 @@ public final class Diagnostics {
         // Wi-Fi 规格（不输出 SSID / BSSID / MAC / IP）
         sb.append("Wi-Fi 规格: ").append(describeWifi(app)).append('\n');
         sb.append("蜂窝/网络: ").append(describeNetwork(app)).append('\n');
-
-        // Root 侧实时无线接口、带宽、模块与驱动参数（严格过滤 SSID/MAC）
-        String rootSnap = probeRootRadioAndDriver();
-        if (!rootSnap.isEmpty()) {
-            sb.append(rootSnap);
-        }
         return sb.toString();
     }
 
@@ -506,7 +525,7 @@ public final class Diagnostics {
         }
     }
 
-    private static File[] listLogFiles(Context ctx) {
+    static File[] listLogFiles(Context ctx) {
         File dir = logDir(ctx);
         File[] files = dir.listFiles((d, name) -> name.startsWith("airdrop-") && name.endsWith(".log"));
         if (files == null || files.length == 0) {
@@ -516,14 +535,14 @@ public final class Diagnostics {
         return files;
     }
 
-    private static void writeToMediaStore(ContentResolver resolver, String name, byte[] bytes)
+    static Uri writeToMediaStore(ContentResolver resolver, String name, String mimeType, byte[] bytes)
             throws IOException {
         Uri existing = findExistingExport(resolver, name);
         if (existing != null) {
             try (OutputStream out = resolver.openOutputStream(existing, "wt")) {
                 if (out != null) {
                     out.write(bytes);
-                    return;
+                    return existing;
                 }
             } catch (IOException | RuntimeException ignored) {
                 // 旧记录失效则重建。
@@ -531,7 +550,9 @@ public final class Diagnostics {
         }
         ContentValues row = new ContentValues();
         row.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-        row.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        if (mimeType != null && !mimeType.isEmpty()) {
+            row.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+        }
         row.put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER + "/");
         row.put(MediaStore.MediaColumns.IS_PENDING, 1);
 
@@ -556,6 +577,7 @@ public final class Diagnostics {
         ContentValues done = new ContentValues();
         done.put(MediaStore.MediaColumns.IS_PENDING, 0);
         resolver.update(uri, done, null, null);
+        return uri;
     }
 
     private static Uri findExistingExport(ContentResolver resolver, String name) {
@@ -574,7 +596,7 @@ public final class Diagnostics {
         return null;
     }
 
-    private static byte[] readAll(File file) throws IOException {
+    static byte[] readAll(File file) throws IOException {
         long len = file.length();
         if (len <= 0) {
             return new byte[0];
