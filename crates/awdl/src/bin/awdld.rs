@@ -52,6 +52,7 @@ fn main() {
 }
 
 /// Platform-independent CLI & control-channel parsers (compiled and unit-tested on all hosts).
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 mod cli {
     use opairdrop_awdl::SOCIAL_CHANNEL;
 
@@ -113,11 +114,19 @@ mod cli {
         while let Some(flag) = it.next() {
             match flag.as_ref() {
                 "--iface" => {
-                    args.iface = it.next().ok_or("--iface needs a value")?.as_ref().to_string()
+                    args.iface = it
+                        .next()
+                        .ok_or("--iface needs a value")?
+                        .as_ref()
+                        .to_string()
                 }
                 "--tun" => args.tun = it.next().ok_or("--tun needs a value")?.as_ref().to_string(),
                 "--name" => {
-                    args.name = it.next().ok_or("--name needs a value")?.as_ref().to_string()
+                    args.name = it
+                        .next()
+                        .ok_or("--name needs a value")?
+                        .as_ref()
+                        .to_string()
                 }
                 "--channel" => {
                     args.channel = it
@@ -329,7 +338,10 @@ mod cli {
             assert!(args.tx_addba);
             assert_eq!(args.rate_busy_bytes, 65536);
             assert_eq!(args.burst, Some(4));
-            assert_eq!(args.ctl.as_deref(), Some("/data/data/com.oshare.airdrop/files"));
+            assert_eq!(
+                args.ctl.as_deref(),
+                Some("/data/data/com.oshare.airdrop/files")
+            );
             assert_eq!(
                 args.stack_script.as_deref(),
                 Some("/data/user/0/com.oshare.airdrop/files/kernel/awdl-stack.sh")
@@ -443,11 +455,14 @@ mod device {
         }
     }
 
-    fn open_link(args: &Args, last_service_raw: &str) -> Result<Link<RawSocket, TunDevice>, String> {
+    fn open_link(
+        args: &Args,
+        last_service_raw: &str,
+    ) -> Result<Link<RawSocket, TunDevice>, String> {
         let mac = read_mac(&args.iface)
             .map_err(|err| format!("cannot read {}'s address: {err}", args.iface))?;
-        let tun = TunDevice::open(&args.tun)
-            .map_err(|err| format!("cannot open a TUN device: {err}"))?;
+        let tun =
+            TunDevice::open(&args.tun).map_err(|err| format!("cannot open a TUN device: {err}"))?;
         if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
             eprintln!("awdld: warning: could not configure {}: {err}", args.tun);
         }
@@ -870,7 +885,9 @@ mod device {
 
             // Zero-`su` power control (`power-req` -> `power-state`): checked after active_link
             // borrow ends so `link = None` can drop AF_PACKET + TUN cleanly before `sleep-iface`.
-            let power_req = power_ctl.as_mut().and_then(|pc| pc.check(ctl_event, now_us()));
+            let power_req = power_ctl
+                .as_mut()
+                .and_then(|pc| pc.check(ctl_event, now_us()));
             if let Some(req) = power_req {
                 let pc = power_ctl.as_mut().unwrap();
                 match req.cmd {
