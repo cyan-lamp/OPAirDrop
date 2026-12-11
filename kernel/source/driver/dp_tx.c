@@ -8595,6 +8595,10 @@ static uint32_t opairshare_dp_u_last_tx_cnt;
 static uint32_t opairshare_dp_u_last_mcs;
 static uint32_t opairshare_dp_u_last_bw;
 static uint32_t opairshare_dp_u_last_pt;
+static uint32_t opairshare_dp_u_unaggr_streak;
+static uint16_t opairshare_dp_u_unaggr_peer;
+static uint8_t opairshare_dp_u_unaggr_tid;
+extern void opairshare_awdl_ba_reneg_kick(uint16_t peer_id, uint8_t tid);
 
 static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 {
@@ -8852,6 +8856,9 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 	}
 	{
 		unsigned long flags;
+		bool kick_ba = false;
+		uint16_t kick_peer = 0;
+		uint8_t kick_tid = 0;
 
 		spin_lock_irqsave(&opairshare_dp_tx_stat_lock, flags);
 		if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
@@ -8893,10 +8900,26 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 			if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
 				if (ts->ppdu_id != opairshare_dp_u_last_ppdu_id ||
 				    !opairshare_dp_u_cur_ppdu_mpdus) {
+					if (opairshare_dp_u_cur_ppdu_mpdus == 1 &&
+					    ts->peer_id == opairshare_dp_u_unaggr_peer &&
+					    ts->tid == opairshare_dp_u_unaggr_tid) {
+						opairshare_dp_u_unaggr_streak++;
+						if (opairshare_dp_u_unaggr_streak >= 64) {
+							kick_ba = true;
+							kick_peer = ts->peer_id;
+							kick_tid = ts->tid;
+							opairshare_dp_u_unaggr_streak = 0;
+						}
+					} else {
+						opairshare_dp_u_unaggr_peer = ts->peer_id;
+						opairshare_dp_u_unaggr_tid = ts->tid;
+						opairshare_dp_u_unaggr_streak = 1;
+					}
 					opairshare_dp_u_last_ppdu_id = ts->ppdu_id;
 					opairshare_dp_u_cur_ppdu_mpdus = 1;
 					opairshare_dp_u_ppdus++;
 				} else {
+					opairshare_dp_u_unaggr_streak = 0;
 					opairshare_dp_u_cur_ppdu_mpdus++;
 					if (opairshare_dp_u_cur_ppdu_mpdus == 2) {
 						opairshare_dp_u_aggr_ppdus++;
@@ -8921,6 +8944,8 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 			}
 		}
 		spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
+		if (kick_ba)
+			opairshare_awdl_ba_reneg_kick(kick_peer, kick_tid);
 	}
 
 	if (!nbuf) {

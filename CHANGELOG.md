@@ -53,6 +53,11 @@
   - `ReceiveModeReceiver` 要求发送方持有 `STATUS_BAR_SERVICE`（只有 SystemUI 有），其他 App 不能再用一条广播把接收打开成「所有人」。
   - `awdl-stack.sh` 新增驱动栈互斥锁：boot / stop / sleep / wake 以及 `awdld` 调用的 sleep-iface / wake-iface 同一时刻只跑一个，拿不到锁以 `rc=23`（`STACK_BUSY`）退出、不写回执；guard 在锁被占用时不再 revive；`link_up` 每个失败出口写明原因。`awdld` 已应答的 power-req 超时后不再回退 `su`，序号以 `power-req` / `power-state` 里已有的值为下限。`awdld` 的 sleep-iface 失败（如被锁拒绝）后，下一次 sleep 请求会重做 sleep-iface，不再直接回「sleeping」而让 wonder0 一直开着。
   - `AwdlPower` 唤醒连续失败按 30 秒、2 分钟退避，第 3 次后暂停自动唤醒，直到手动打开接收、打开发送页或重装驱动；`su` 回退的 wake/sleep 逐行写入日志。
+- **内核驱动 7 项吞吐、稳定性与 Wi-Fi 6 TX 协商优化（`qca_cld3_peach_v2.ko.gz`、`dp_tx.c`、`wma_opairshare_awdl_target.h`、`wma_opairshare_pas_mgmt.h`、`wlan_hdd_opairshare_aux_rx.h`、`wlan_hdd_opairshare_awdl_rx_dedup.h`、`wlan_hdd_wondertap.c`）**：
+  - **TX BA 掉聚合自动自愈**：持续单播发送连续 `>= 64` 个未聚合 PPDU 时自动调度工作队列执行 `DELBA + ADDBA(buf=64)`（每 peer 10 s 冷却，支持 `passthru_awdl_ba_auto_reneg` 实时开关），自愈偶发 BA 未建成导致的发送掉速。
+  - **TX 协商速率升级至 Wi-Fi 6 `11AX_HE80`**：远端 AWDL peer 关联新增 `passthru_awdl_tx_he`（默认开启，支持运行期 `0/1` 无缝回退 VHT80），填充 `11AX_HE80`、HE MAC/PHY 能力与 2×2 MCS 0–11（`0xfffa`）。
+  - **TX/RX 热路径减负**：稳态 `NATIVE_WIFI` DP TX 跳过冗余 `cds_packet_alloc(~10 KB)` 与二次全帧拷贝，`opairshare_target_learn()` 增加已学习 peer 快速返回；RX 去重缓存由 147 KB 关中断全包拷贝重构为 2.5 KB L1 友好紧凑键表且仅 Retry 帧查表。
+  - **生命周期与容量加固**：修复 `opairshare_aux_inject_mgmt()` RCU 卸载竞态与 `opairshare_pas_rx_auto_start()` 失败时的辅助监听泄漏；AWDL 目标 peer 槽位由 8 扩至 16 并新增 `full=`/`ba_reneg=`/`tx_he=` 状态诊断。
 
 ## 1.0.2（2026-12-10）
 

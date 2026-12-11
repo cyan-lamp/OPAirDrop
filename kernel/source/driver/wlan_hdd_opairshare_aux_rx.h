@@ -362,21 +362,25 @@ void opairshare_aux_inject_mgmt(const uint8_t *frame, uint32_t len,
 
 static void opairshare_aux_route_stop_locked(void)
 {
+	struct net_device *old_target;
+
 	WRITE_ONCE(passthru_awdl_rx_ring_select, 0);
 	WRITE_ONCE(opairshare_aux_forward_enabled, false);
+	old_target = opairshare_aux_target;
+	WRITE_ONCE(opairshare_aux_target, NULL);
 	cancel_delayed_work(&opairshare_aux_dbs_work);
 	atomic_set(&opairshare_aux_last_sta_freq, 0);
 	if (opairshare_aux_tap_registered) {
 		dev_remove_pack(&opairshare_aux_tap); /* synchronize_net drains callbacks */
 		opairshare_aux_tap_registered = false;
 		opairshare_aux_tap.dev = NULL;
+	} else if (old_target) {
+		synchronize_rcu();
 	}
 	opairshare_order_stop();
 	opairshare_awdl_rx_reset();
-	if (opairshare_aux_target) {
-		dev_put(opairshare_aux_target);
-		opairshare_aux_target = NULL;
-	}
+	if (old_target)
+		dev_put(old_target);
 }
 
 static void opairshare_aux_route_stop(void)

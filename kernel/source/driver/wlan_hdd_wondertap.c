@@ -625,6 +625,7 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	int ret;
 	bool session_added = false;
 	bool mgmt_started = false;
+	bool aux_started = false;
 
 	ret = hdd_start_adapter(adapter, true);
 	if (ret) {
@@ -774,6 +775,7 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	ret = opairshare_aux_start(hdd_ctx, adapter, params->channel.freq);
 	if (ret)
 		goto delete_pe_session;
+	aux_started = true;
 
 	/* Real matcher reply before queues/dev are opened to App traffic. */
 	ret = opairshare_pas_rx_auto_start(adapter->deflink->vdev_id,
@@ -793,6 +795,8 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	return 0;
 
 delete_pe_session:
+	if (aux_started)
+		opairshare_aux_stop(hdd_ctx);
 	if (mgmt_started)
 		opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
 	if (session_added)

@@ -1368,6 +1368,69 @@ static void opairshare_bridge_worker(struct work_struct *work)
 			len = opairshare_agg_total(item, fol, nfol);
 			if (!len)
 				goto drop;
+		} else if (READ_ONCE(passthru_awdl_dp_tx) == 2 &&
+			   READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
+			   len >= 26) {
+			/* Fast path for steady-state NATIVE_WIFI DP TX: avoid
+			 * allocating a ~10KB cds_packet + copying twice.
+			 */
+			uint8_t hdr26[26];
+
+			if (!skb_copy_bits(item->skb, item->radiotap_len, hdr26, sizeof(hdr26)) &&
+			    hdr26[0] == 0x88 && hdr26[1] == 0 && !(hdr26[4] & 1)) {
+				opairshare_target_learn(wma, item, id, hdr26 + 4);
+				if (opairshare_target_ensure(wma, item->vdev, id, hdr26 + 4))
+					goto drop;
+				if (opairshare_awdl_target_dp_ready(id, hdr26 + 4)) {
+					extern qdf_nbuf_t dp_tx_send_passthru(
+						struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+						qdf_nbuf_t nbuf);
+					static const uint8_t min_rt[8] = {0, 0, 8, 0, 0, 0, 0, 0};
+					void *dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
+					qdf_nbuf_t dp_skb = dp_soc ?
+						qdf_nbuf_alloc(NULL, len + 8, 64, 4, false) : NULL;
+					uint8_t *dst;
+
+					if (!dp_skb)
+						goto drop;
+					dst = qdf_nbuf_put_tail(dp_skb, len + 8);
+					if (!dst) {
+						qdf_nbuf_free(dp_skb);
+						goto drop;
+					}
+					memcpy(dst, min_rt, 8);
+					if (skb_copy_bits(item->skb, item->radiotap_len, dst + 8, len)) {
+						qdf_nbuf_free(dp_skb);
+						goto drop;
+					}
+					if (item->sequence_valid)
+						opairshare_awdl_sequence_apply(dst + 8, item->sequence_control);
+					if (READ_ONCE(passthru_awdl_tid) >= 0) {
+						int t = READ_ONCE(passthru_awdl_tid);
+
+						if (t == 100)
+							t = atomic_inc_return(&opairshare_awdl_tid_rr) & 7;
+						dst[8 + 24] = (dst[8 + 24] & 0xf0) | (t & 0xf);
+					}
+					if (READ_ONCE(passthru_awdl_ack_policy))
+						dst[8 + 24] = (dst[8 + 24] & 0x9f) |
+							((READ_ONCE(passthru_awdl_ack_policy) & 0x3) << 5);
+					local_bh_disable();
+					dp_skb = dp_tx_send_passthru(dp_soc, id, dp_skb);
+					local_bh_enable();
+					if (dp_skb) {
+						qdf_nbuf_free(dp_skb);
+						goto drop;
+					}
+					if (pack_bulk)
+						atomic64_inc(&opairshare_bulk_packs[1]);
+					consume_skb(item->skb);
+					wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
+					kfree(item);
+					opairshare_bridge_done();
+					continue;
+				}
+			}
 		}
 		status = cds_packet_alloc(len + OPAIRSHARE_AMSDU_OVERHEAD(OPAIRSHARE_AMSDU_MAX_SUBFRAMES),
 			(void **)&data, (void **)&buf);
