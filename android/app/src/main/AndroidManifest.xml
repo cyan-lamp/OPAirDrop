@@ -156,10 +156,15 @@
             </intent-filter>
         </service>
 
-        <!-- 控制中心长按展开面板的接收模式切换广播落点。 -->
+        <!-- 控制中心长按展开面板的接收模式切换广播落点。
+
+             广播由 SystemUI 进程里的 TileUiHook 发出，所以必须导出；但不能谁都能发：
+             否则任何 App 一条广播就能把接收打开成「所有人（10 分钟）」。
+             STATUS_BAR_SERVICE 是签名级权限，SystemUI 持有，普通 App 拿不到。 -->
         <receiver
             android:name=".ReceiveModeReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE">
             <intent-filter>
                 <action android:name="com.oshare.airdrop.ACTION_SET_RECEIVE_MODE" />
             </intent-filter>

@@ -42,6 +42,31 @@ public class DriverSetupTest {
     }
 
     @Test
+    public void detectStackBusyOnlyForLockRefusal() {
+        assertEquals("", DriverSetup.detectStackBusy(0, Collections.emptyList()));
+        // 23 但没有 STACK_BUSY 行：不是锁拒绝，不冒充。
+        assertEquals("", DriverSetup.detectStackBusy(
+                DriverSetup.STACK_BUSY_RC, Collections.singletonList("STACK_SCRIPT_BEGIN")));
+        String busy = DriverSetup.detectStackBusy(DriverSetup.STACK_BUSY_RC, Arrays.asList(
+                "STACK_SCRIPT_BEGIN",
+                "STACK_BUSY boot refused after 30s: another stack operation is running (holder=4242 wake)"));
+        assertTrue(busy.contains("正在进行"));
+    }
+
+    @Test
+    public void parsePowerSeqReadsSecondFieldOfEveryPowerLine() {
+        assertEquals(12L, DriverSetup.parsePowerSeq("wake 12"));
+        assertEquals(12L, DriverSetup.parsePowerSeq("awake 12\n"));
+        assertEquals(1765500000123L,
+                DriverSetup.parsePowerSeq("failed 1765500000123 wake-iface rc=23"));
+        assertEquals(0L, DriverSetup.parsePowerSeq("awake 0"));
+        assertEquals(0L, DriverSetup.parsePowerSeq(""));
+        assertEquals(0L, DriverSetup.parsePowerSeq(null));
+        assertEquals(0L, DriverSetup.parsePowerSeq("working"));
+        assertEquals(0L, DriverSetup.parsePowerSeq("wake soon"));
+    }
+
+    @Test
     public void commandBuildsPrivateDirExecutionWithLegacyMigration() {
         String cmd = DriverSetup.command("/data/user/0/com.oshare.airdrop/files/kernel", "boot 'Air'");
         assertTrue(cmd.contains("D='/data/user/0/com.oshare.airdrop/files/kernel'"));

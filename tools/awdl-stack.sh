@@ -165,7 +165,7 @@ AWDL_IF=wonder0
 # Wide (EHT80 / 80 MHz) is the default profile unless `$STATE/narrow` exists or
 # `WIDE=0` is explicitly requested: `passthru_ht=0 passthru_chan_11ac=1` brings
 # up `chanmode 26 (11BE_EHT80), center_chan 5775, tx_ss=2, rx_ss=2`, while
-# keeping discovery TX conservative (HT20 1SS MCS7) until `ratewatch` widens to
+# keeping discovery TX conservative (HT20 1SS MCS7) until awdld's RateController widens to
 # VHT80 2SS MCS9 once data moves.
 #
 # CRITICAL: `AWDL_PHY_DEF` MUST stay `2` (HT) even in the wide profile --
@@ -337,6 +337,95 @@ say() { echo "$*"; }
 die() { echo "ERROR: $*"; exit 1; }
 
 mkdir -p "$STATE" && chmod 700 "$STATE"
+
+# ---------------------------------------------------------------------------
+# 驱动栈互斥锁
+#
+# boot / start / stop / sleep / wake / link，以及 awdld 自己调用的 sleep-iface /
+# wake-iface，都会动 wonder0、内核模块或 Wi-Fi 开关，同一时刻只能跑一个。App 里的
+# `DriverSetup.RUNNING` 只拦得住 App 自己发起的 boot/stop：su 回退的 wake 可能转进整套
+# cmd_boot，guard 也会自己拉起 boot。两套换驱动叠在一起，正是会让手机丢掉 Wi-Fi 驱动的
+# 那种交错，所以锁放在脚本里，谁来调用都绕不过去。
+#
+# 用 mkdir 而不用 flock：flock 的 fd 会被后台拉起的 awdld / guard 继承，锁就再也放不掉；
+# 目录锁只属于创建它的这个 shell。目录里记「pid 入口」，持有者已经不在（被杀、崩溃）就当
+# 残留接管。同一个 shell 里重入（cmd_wake 转进 cmd_boot）直接放行。
+STACK_LOCK=$STATE/stack.lock
+STACK_LOCK_HELD=
+STACK_LOCK_BUSY=
+
+# 打印仍然活着的持锁者「pid 入口」；锁空闲、或持有者已经不在时什么都不打印。
+stack_lock_holder() {
+    [ -r "$STACK_LOCK/pid" ] || return 0
+    _lk_pid=
+    _lk_cmd=
+    read -r _lk_pid _lk_cmd 2>/dev/null < "$STACK_LOCK/pid"
+    [ -n "$_lk_pid" ] || return 0
+    # 写着自己 pid 却不是自己拿的锁，只能是 pid 复用后的残留。
+    [ "$_lk_pid" = "$$" ] && [ -z "$STACK_LOCK_HELD" ] && return 0
+    kill -0 "$_lk_pid" 2>/dev/null || return 0
+    # pid 可能已被别的进程复用：只认还在跑本脚本的进程。
+    tr '\0' ' ' < "/proc/$_lk_pid/cmdline" 2>/dev/null | grep -q 'awdl-stack' || return 0
+    echo "$_lk_pid ${_lk_cmd:-?}"
+}
+
+# $1 = 最多等几秒，$2 = 记进锁里的入口名。拿到锁返回 0；等不到返回 1，
+# 持锁者留在 STACK_LOCK_BUSY 里。
+stack_lock() {
+    [ -n "$STACK_LOCK_HELD" ] && return 0
+    _lk_left=${1:-0}
+    while :; do
+        if mkdir "$STACK_LOCK" 2>/dev/null; then
+            echo "$$ ${2:-?}" > "$STACK_LOCK/pid"
+            STACK_LOCK_HELD=1
+            return 0
+        fi
+        STACK_LOCK_BUSY=$(stack_lock_holder)
+        if [ -z "$STACK_LOCK_BUSY" ]; then
+            # 没有活着的持有者。刚 mkdir、还没写 pid 的那一瞬间也会走到这里，
+            # 所以没有 pid 的空锁要放满 5 秒才回收。
+            _lk_age=$(( $(date +%s) - $(stat -c %Y "$STACK_LOCK" 2>/dev/null || echo 0) ))
+            if [ -s "$STACK_LOCK/pid" ] || [ "$_lk_age" -ge 5 ]; then
+                say "STACK_LOCK stale ($(cat "$STACK_LOCK/pid" 2>/dev/null || echo 'no pid')); taking over"
+                rm -rf "$STACK_LOCK"
+                continue
+            fi
+        fi
+        [ "$_lk_left" -gt 0 ] || return 1
+        sleep 1
+        _lk_left=$((_lk_left - 1))
+    done
+}
+
+stack_unlock() {
+    [ -n "$STACK_LOCK_HELD" ] || return 0
+    STACK_LOCK_HELD=
+    _lk_pid=
+    [ -r "$STACK_LOCK/pid" ] && read -r _lk_pid _lk_cmd 2>/dev/null < "$STACK_LOCK/pid"
+    [ "$_lk_pid" = "$$" ] && rm -rf "$STACK_LOCK"
+    return 0
+}
+
+# 在锁里跑一个会动驱动栈的入口：$1 = 最多等锁几秒，其余是入口函数和它的参数。
+# 等不到锁时不写回执、不碰任何东西，只打印 STACK_BUSY 并返回 23，
+# 让调用方分得清「这次被拒」和「装/卸失败」。
+locked() {
+    _lk_wait=$1
+    shift
+    _lk_entry=${1#cmd_}
+    if ! stack_lock "$_lk_wait" "$_lk_entry"; then
+        # App 靠这一行区分「root 没拿到」和「脚本跑了但被拒」，被拒也要打。
+        say 'STACK_SCRIPT_BEGIN'
+        say "STACK_BUSY $_lk_entry refused after ${_lk_wait}s: another stack operation is running (holder=${STACK_LOCK_BUSY:-unknown})"
+        return 23
+    fi
+    # `exit`（例如 die）回不到这里，交给 EXIT trap 放锁；cmd_boot 会换成连同 boot-running 一起清的版本。
+    trap 'stack_unlock' EXIT
+    "$@"
+    _lk_rc=$?
+    stack_unlock
+    return "$_lk_rc"
+}
 
 # The app that owns the tunnel is also the app that owns the radio switch. Its
 # private directory is `drwx------` and one uid wide, so the kernel answers "who
@@ -566,6 +655,8 @@ insmod_safe() {
 #   rc=20  missing or empty .ko payload
 #   rc=21  kernel vermagic mismatch (e.g. after system OTA)
 #   rc=22  unsupported hardware platform or Wi-Fi chip
+# (rc=23 is taken too: another entry holds the stack lock -- see `locked`. It is
+# not a preflight failure and writes no receipt.)
 preflight_check() {
     PREFLIGHT_RC=0
     PREFLIGHT_DETAIL=
@@ -1182,7 +1273,13 @@ restore_cc() {
 }
 
 link_up() {
-    phy=$(find_wonder_phy) || { say 'wonder wiphy not present (did wonder.ko load?)'; return 1; }
+    # 每个失败出口都写一句原因：cmd_boot 快路径按它决定要不要整套重绑，日志也照抄它。
+    LINK_UP_ERR=
+    phy=$(find_wonder_phy) || {
+        LINK_UP_ERR='wonder phy absent'
+        say 'wonder wiphy not present (did wonder.ko load?)'
+        return 1
+    }
     say "wonder_phy=$phy"
 
     # Only worth waiting for when the STA is supposed to exist *and* something is
@@ -1227,7 +1324,7 @@ link_up() {
     if [ ! -e "$PCI/$AWDL_IF" ]; then
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
             || iw phy "$phy" interface add "$AWDL_IF" type managed 2>/dev/null \
-            || { say 'interface add failed'; return 1; }
+            || { LINK_UP_ERR='interface add failed'; say "$LINK_UP_ERR"; return 1; }
         say "created $AWDL_IF"
     else
         # A vif that already exists is left exactly where it is. It has to be:
@@ -1266,10 +1363,13 @@ link_up() {
         say 'feed refused; recreating the interface and retrying once'
         iw dev "$AWDL_IF" del 2>/dev/null
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
-            || { say 'interface add failed on retry'; return 1; }
+            || { LINK_UP_ERR='interface add failed on retry'; say "$LINK_UP_ERR"; return 1; }
         echo 0 > "/proc/sys/net/ipv6/conf/$AWDL_IF/accept_dad" 2>/dev/null
-        "$BASE/wonder-ven" "$AWDL_IF" feed "$freq" "$AWDL_BSSID" \
-            || { say 'wonder-ven feed failed; wondertap0 will not come up'; return 1; }
+        "$BASE/wonder-ven" "$AWDL_IF" feed "$freq" "$AWDL_BSSID" || {
+            LINK_UP_ERR='wonder-ven feed failed'
+            say 'wonder-ven feed failed; wondertap0 will not come up'
+            return 1
+        }
     fi
 
     # Wide profile, off unless `$STATE/wide` exists.
@@ -1285,7 +1385,7 @@ link_up() {
     # `chanmode 5 (HT20)` with the wide centre silently dropped.
     if [ "$WIDE_PROFILE" = 1 ]; then
         "$BASE/wonder-ven" "$AWDL_IF" freq "$freq" 2 >/dev/null \
-            || { say 'wide: freq 80 refused'; return 1; }
+            || { LINK_UP_ERR='wide: freq 80 refused'; say "$LINK_UP_ERR"; return 1; }
         say 'wide: cached 80 MHz before first up'
     fi
 
@@ -1505,7 +1605,7 @@ dump_driver_diag() {
 }
 
 dump_radio_snapshot() {
-    local summary coex modem fwtype
+    local summary coex modem fwtype _ws _sta_conn _sta_freq _sta_std _sta_rssi _sta_link _sta_mlo
     summary="$(iw dev 2>/dev/null | awk '
         /^[[:space:]]*Interface / { iface=$2; type=""; next }
         /^[[:space:]]*type / { type=$2; next }
@@ -1523,8 +1623,24 @@ dump_radio_snapshot() {
     modem="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || echo -)"
     fwtype="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype 2>/dev/null || echo -)"
     say "DIAG_RADIO ifaces=[${summary:-none}] coex=$coex modem=$modem fwtype=$fwtype"
-    _sta_info=$(cmd wifi status 2>/dev/null | grep -E 'Wifi is |SSID:|Frequency:|Link speed:|Wi-Fi standard:|MLD ' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
-    [ -n "$_sta_info" ] && say "DIAG_STA $_sta_info"
+    # 只抠排查要用的值。WifiInfo 是一整行，按行 grep 会把 SSID、BSSID、MAC、IP 和 AP MLD
+    # 地址一起带进日志（实测一行 2229 字符），所以逐个取值；信道带宽已经在上面的 DIAG_RADIO 里。
+    _ws=$(cmd wifi status 2>/dev/null)
+    [ -n "$_ws" ] || return 0
+    case "$_ws" in
+        *'Wifi is connected'*) _sta_conn=yes ;;
+        *) _sta_conn=no ;;
+    esac
+    _sta_freq=$(printf '%s\n' "$_ws" | grep -oE 'Frequency: [0-9]+' | head -n 1 | tr -dc '0-9')
+    _sta_std=$(printf '%s\n' "$_ws" | grep -oE 'Wi-Fi standard: [0-9A-Za-z_.]+' | head -n 1 | sed 's/^Wi-Fi standard: //')
+    _sta_rssi=$(printf '%s\n' "$_ws" | grep -oE 'RSSI: -?[0-9]+' | head -n 1 | tr -dc '0-9-')
+    _sta_link=$(printf '%s\n' "$_ws" | grep -oE ', Link speed: [0-9]+' | head -n 1 | tr -dc '0-9')
+    # 只说有没有 MLO，不带地址。
+    case "$(printf '%s\n' "$_ws" | grep -oE 'AP MLD Address: [^,]*' | head -n 1)" in
+        ''|*'<none>'*|*null*) _sta_mlo=no ;;
+        *) _sta_mlo=yes ;;
+    esac
+    say "DIAG_STA connected=$_sta_conn freq=${_sta_freq:--} std=${_sta_std:--} rssi=${_sta_rssi:--} link=${_sta_link:--}Mbps mlo=$_sta_mlo"
 }
 
 cmd_start() {
@@ -2033,6 +2149,13 @@ cmd_guard() {
             fi
             rm -f "$STATE/boot-running" 2>/dev/null || true
         fi
+        # 别的入口正拿着驱动栈锁（装/卸驱动、休眠/唤醒）时，这一轮什么都不做：它们会自己把
+        # wonder0 和 awdld 收拾好，这里再 revive 只会叠出第二套换驱动（例如卸载拆掉 wonder0
+        # 的那几秒里，revive_link 会当成链路丢了去跑 boot）。
+        if [ -n "$(stack_lock_holder)" ]; then
+            sleep 2
+            continue
+        fi
         now=$(date +%s)
         if listening; then
             quiet=
@@ -2211,7 +2334,10 @@ cmd_boot() {
     rm -f "$STATE/stack-sleeping"
     # 建链/换驱动期间置位 boot-running，防止后台 guard 在 wonder0 尚未重建完成时抢先拉起僵尸 awdld。
     echo $$ > "$STATE/boot-running"
-    trap 'rm -f "$STATE/boot-running"' EXIT HUP INT TERM
+    # EXIT 时连同驱动栈锁一起放（`exit` 回不到 `locked` 里）。HUP/INT/TERM 仍只清
+    # boot-running：trap 跑完脚本会接着往下走，这时放锁等于让别人插进换了一半的驱动。
+    trap 'rm -f "$STATE/boot-running"; stack_unlock' EXIT
+    trap 'rm -f "$STATE/boot-running"' HUP INT TERM
     RECOVER_WIFI=
     if same_boot "$STATE/stack-boot"; then
         _cur_fp=$(cat "$STATE/stack-ko-sha" 2>/dev/null || cat "$(app_dir)/stack-ko-sha" 2>/dev/null || true)
@@ -2247,10 +2373,12 @@ cmd_boot() {
                 return 0
             fi
             LINK_UP_MAX_TRIES=
+            # link_up 的每个失败出口都写了 LINK_UP_ERR。这里列的都是接口或驱动本身起不来，
+            # 只能整套重绑；空串兜住将来新加却忘了写原因的出口，日志如实写 unknown。
             case "$LINK_UP_ERR" in
-                *'Operation not supported'*|*'Invalid argument'*|*'No such device'*|*'wonder'*|'')
+                *'Operation not supported'*|*'Invalid argument'*|*'No such device'*|*'wonder'*|*'interface add failed'*|*'freq 80 refused'*|'')
                     RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
-                    say "link_up refused (${LINK_UP_ERR:-wonder phy absent}); rebinding full driver stack (wifi=$RECOVER_WIFI)"
+                    say "link_up failed (${LINK_UP_ERR:-unknown}); rebinding full driver stack (wifi=$RECOVER_WIFI)"
                     stop_daemon || true
                     iw dev "$AWDL_IF" del 2>/dev/null || true
                     iw dev opairsharerx0 del 2>/dev/null || true
@@ -2687,7 +2815,6 @@ cmd_sleep() {
     mkdir -p "$STATE"
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
-    pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
     stop_daemon || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
@@ -2709,7 +2836,6 @@ cmd_sleep_iface() {
     mkdir -p "$STATE"
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
-    pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -2820,7 +2946,7 @@ cmd_wake() {
                 return $?
                 ;;
         esac
-        say 'WAKE_FAILED link_up'
+        say "WAKE_FAILED link_up (${LINK_UP_ERR:-unknown})"
         return 1
     fi
     FAST_WAKE=
@@ -2836,23 +2962,30 @@ cmd_wake() {
     say "STACK_AWAKE pid=$DAEMON_PID tun=$DAEMON_TUN"
 }
 
+# `tune_tcp` after the link rather than inside `link_up`: `link` is the entry
+# point that runs with a daemon already up, and it is the one path that never
+# passes through `start_daemon` -- so it is also the one path where the qdisc
+# would otherwise never be attached.
+cmd_link() {
+    link_up && tune_tcp
+}
+
+# 会动驱动栈的入口都包在 `locked` 里（见文件开头「驱动栈互斥锁」）。换驱动的入口最多等
+# 30 秒，等的多半是一次唤醒或休眠；休眠/唤醒只等 3 秒，撞上的若是装/卸驱动，它跑完自然
+# 会把链路摆好，等下去没有意义。只读的 status，以及自己是循环的 guard/watch 不加锁。
 case "${1:-status}" in
-    start) cmd_start ;;
+    start) locked 30 cmd_start ;;
     # The arguments are passed on: `cmd_boot` reads `$2` as the name the app wants
     # announced, and a call with no arguments leaves the function's `$2` empty --
     # which is how `boot 'Air'` used to start a daemon called `OPAirDrop`.
-    boot) cmd_boot "$@" ;;
-    stop) cmd_stop ;;
-    sleep) cmd_sleep ;;
-    sleep-iface) cmd_sleep_iface ;;
-    wake) cmd_wake "$@" ;;
-    wake-iface) cmd_wake_iface ;;
+    boot) locked 30 cmd_boot "$@" ;;
+    stop) locked 30 cmd_stop ;;
+    sleep) locked 3 cmd_sleep ;;
+    sleep-iface) locked 3 cmd_sleep_iface ;;
+    wake) locked 3 cmd_wake "$@" ;;
+    wake-iface) locked 3 cmd_wake_iface ;;
     post-wake) cmd_post_wake ;;
-    # `tune_tcp` after the link rather than inside `link_up`: `link` is the entry
-    # point that runs with a daemon already up, and it is the one path that never
-    # passes through `start_daemon` -- so it is also the one path where the qdisc
-    # would otherwise never be attached.
-    link) link_up && tune_tcp ;;
+    link) locked 3 cmd_link ;;
     share) cmd_share ;;
     exclusive) cmd_exclusive ;;
     status) cmd_status ;;

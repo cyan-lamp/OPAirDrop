@@ -57,9 +57,6 @@ public final class Diagnostics {
     /** 导出目录的直观路径显示。 */
     public static final String PATH = "/sdcard/" + FOLDER;
 
-    /** 导出单份 .log 日志时使用 octet-stream，避免 MediaStore 把 text/plain 自动改写成 .log.txt 双重后缀。 */
-    private static final String MIME_LOG = "application/octet-stream";
-
     /** 私有日志子目录名。 */
     private static final String LOG_DIR = "logs";
 
@@ -267,41 +264,6 @@ public final class Diagnostics {
         return sb.toString();
     }
 
-    /**
-     * 将私有目录中的所有留存日志复制到 {@code /sdcard/Documents/AirDrop}。
-     * 最新一份日志文件头部自动附带脱敏的设备/内核/无线规格诊断快照。
-     *
-     * @return 成功导出的文件数量
-     */
-    public static int exportToDocuments(Context ctx) throws IOException {
-        flush();
-        File[] files = listLogFiles(ctx);
-        if (files.length == 0) {
-            return 0;
-        }
-        ContentResolver resolver = ctx.getApplicationContext().getContentResolver();
-        String snapshotHeader = buildDiagnosticSnapshot(ctx) + "\n";
-        int exported = 0;
-        for (int i = 0; i < files.length; i++) {
-            File file = files[i];
-            byte[] bytes = readAll(file);
-            if (bytes.length == 0) {
-                continue;
-            }
-            if (i == files.length - 1) {
-                byte[] head = snapshotHeader.getBytes(StandardCharsets.UTF_8);
-                byte[] merged = new byte[head.length + bytes.length];
-                System.arraycopy(head, 0, merged, 0, head.length);
-                System.arraycopy(bytes, 0, merged, head.length, bytes.length);
-                bytes = merged;
-            }
-            String outName = DiagSanitizer.normalizeLogFileName(file.getName());
-            writeToMediaStore(resolver, outName, MIME_LOG, bytes);
-            exported++;
-        }
-        return exported;
-    }
-
     /** 一键将全部留存 .log 运行日志压缩为单个 ZIP 导出到 Documents/AirDrop。 */
     public static DiagBundle.BundleResult exportLogsZip(Context ctx) throws IOException {
         return DiagBundle.exportLogsZip(ctx);
@@ -314,7 +276,10 @@ public final class Diagnostics {
 
     /**
      * 生成「环境与无线规格诊断快照 + 最近日志」文本，供设置页「复制诊断」一键复制反馈。
-     * 严格脱敏：不包含 SSID、BSSID、MAC、IP、手机号或用户文件名。
+     *
+     * <p>快照本身只取规格字段，但最近日志是原文：旧版脚本的 {@code DIAG_STA} 整行带着 SSID、
+     * BSSID、MAC、IP，对端的地址也在里面。所以整段再过一遍 {@link DiagSanitizer}，
+     * 与「导出脱敏诊断包」同一套规则（用户文件名不在它的范围内）。
      */
     public static String buildClipboardReport(Context ctx) {
         String snap = buildDiagnosticSnapshot(ctx);
@@ -325,7 +290,8 @@ public final class Diagnostics {
             recent = "…（已截取最新 48 KB 日志）\n"
                     + (cut > 0 ? recent.substring(cut + 1) : recent.substring(recent.length() - maxTail));
         }
-        return snap + "\n===== 最近运行日志 =====\n" + (recent.isEmpty() ? "（暂无日志）\n" : recent);
+        return DiagSanitizer.sanitizeText(snap + "\n===== 最近运行日志 =====\n"
+                + (recent.isEmpty() ? "（暂无日志）\n" : recent));
     }
 
     /**

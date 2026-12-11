@@ -12,7 +12,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 103 968 | 5 300 417 | `6ad4d4ff586aa7490f2c869f80ccf2289fdfbf64f60453e5fb53251128308142` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU + 全场景无线共存现役版（2026-12-10 `1.0.2`）**：含 `passthru_coex_modem_mode` 5G 蜂窝 WCI-2 抑制（5G NR SA 接收 64.0 MB/s 消除锯齿）、`passthru_sta_coexist=5`（2.4G SAP 并发 + 双 WLAN 5G+2.4G + 6G 扫描/SBS/MLO 归并）、`policy_mgr_check_mon_concurrency` 放行 `opairsharerx0` 及 `wondertap` 异常路径清理防 `PM_PASSTHRU_MODE` 泄漏。gz sha256 `9ce1d54227f7329cbd125fc4aee614004d4759f16ed9a4147cf78e15866b6a36` |
+| `qca_cld3_peach_v2.ko.gz` | 20 103 968 | 5 300 417 | `6ad4d4ff586aa7490f2c869f80ccf2289fdfbf64f60453e5fb53251128308142` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU + 全场景无线共存现役版（2026-12-10 `1.0.2`）**：含 `passthru_coex_modem_mode` 5G 蜂窝 WCI-2 抑制（5G NR SA 接收 64.0 MB/s 消除锯齿）、`passthru_sta_coexist=5`（2.4G SAP 并发 + 双 WLAN 5G+2.4G + 6G 扫描/SBS/MLO 归并，其中 6G/SBS/MLO 未实测）、`policy_mgr_check_mon_concurrency` 放行 `opairsharerx0` 及 `wondertap` 异常路径清理防 `PM_PASSTHRU_MODE` 泄漏。gz sha256 `9ce1d54227f7329cbd125fc4aee614004d4759f16ed9a4147cf78e15866b6a36` |
 | `mac80211.ko.gz` | 17 659 760 | 5 932 779 | `5fb77cc711c94b344be691a5f06d8dc0d382df7aff9b37d42beb024382da9645` | mac80211，将 minstrel_ht 编入模块本身 |
 | `wonder.ko.gz` | 78 720 | 21 911 | `2fe88628892eb48c5abccf5bb312a4d14afce9a760482c5ba00d4d6ef97e9970` | `wonder0` 的驱动（mac80211），已修复 `skb_cloned` Data 帧原地 802.11→802.3 改写污染 `awdld` 抓包缓冲区的缺陷（打通 PC `nekodrop` 非 QoS 互通） |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |

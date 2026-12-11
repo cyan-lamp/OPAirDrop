@@ -901,17 +901,11 @@ mod device {
                     cli::PowerCmd::Sleep => {
                         pc.publish(&format!("working {}", req.seq));
                         drop(link.take());
-                        match pc.run_script("sleep-iface") {
-                            Ok(()) => {
-                                pc.publish(&format!("sleeping {}", req.seq));
-                                println!("POWER_SLEEP seq={}", req.seq);
-                                let _ = io::stdout().flush();
-                            }
-                            Err(err) => {
-                                eprintln!("awdld: POWER_SLEEP_FAILED {err}");
-                                pc.publish(&format!("failed {} {err}", req.seq));
-                            }
-                        }
+                        // The link is already dropped, so the dormant loop below is entered even
+                        // when `sleep-iface` fails (e.g. the stack lock was busy: rc=23). Remember
+                        // that: a later `sleep` must redo the interface step instead of answering
+                        // `sleeping` while wonder0 is still up and holding its wakelocks.
+                        let mut iface_asleep = pc.sleep_iface(req.seq);
                         // Pure dormant loop: zero network FDs, zero timer wakeups, blocks in
                         // kernel `poll([ctl_fd], -1)` until the app writes `power-req`.
                         loop {
@@ -932,9 +926,20 @@ mod device {
                                 pc.last_seq = dreq.seq;
                                 match dreq.cmd {
                                     cli::PowerCmd::Sleep => {
-                                        pc.publish(&format!("sleeping {}", dreq.seq));
+                                        if iface_asleep {
+                                            pc.publish(&format!("sleeping {}", dreq.seq));
+                                        } else {
+                                            pc.publish(&format!("working {}", dreq.seq));
+                                            println!("POWER_SLEEP_RETRY seq={}", dreq.seq);
+                                            let _ = io::stdout().flush();
+                                            iface_asleep = pc.sleep_iface(dreq.seq);
+                                        }
                                     }
                                     cli::PowerCmd::Wake => {
+                                        // `wake-iface` clears stack-sleeping and runs link_up before
+                                        // it can fail, so after any wake attempt the next `sleep`
+                                        // has to run `sleep-iface` again.
+                                        iface_asleep = false;
                                         pc.publish(&format!("working {}", dreq.seq));
                                         if let Err(err) = pc.run_script("wake-iface") {
                                             eprintln!("awdld: POWER_WAKE_FAILED {err}");
@@ -1250,6 +1255,24 @@ mod device {
                 }
             }
             let _ = std::fs::rename(&tmp, &self.state);
+        }
+
+        /// Runs `sleep-iface` for request `seq` and publishes the outcome; true when the
+        /// interface is now asleep.
+        fn sleep_iface(&self, seq: u64) -> bool {
+            match self.run_script("sleep-iface") {
+                Ok(()) => {
+                    self.publish(&format!("sleeping {seq}"));
+                    println!("POWER_SLEEP seq={seq}");
+                    let _ = io::stdout().flush();
+                    true
+                }
+                Err(err) => {
+                    eprintln!("awdld: POWER_SLEEP_FAILED {err}");
+                    self.publish(&format!("failed {seq} {err}"));
+                    false
+                }
+            }
         }
 
         fn run_script(&self, subcmd: &str) -> Result<(), String> {

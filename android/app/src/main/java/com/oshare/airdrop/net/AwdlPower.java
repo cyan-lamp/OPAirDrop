@@ -99,6 +99,10 @@ public final class AwdlPower {
     private static volatile long bleWakeUntil;
     private static volatile Runnable pendingSleep;
     private static volatile Runnable pendingBleExpire;
+    /** 连续唤醒失败次数与下一次允许自动重试的时刻（elapsedRealtime），都在 {@link #STATE_LOCK} 下改。 */
+    private static volatile int wakeFailures;
+    private static volatile long wakeRetryAt;
+    private static volatile Runnable pendingWakeRetry;
 
     private AwdlPower() {}
 
@@ -225,6 +229,7 @@ public final class AwdlPower {
         synchronized (STATE_LOCK) {
             state = State.AWAKE;
         }
+        clearWakeBackoff("driver booted");
     }
 
     /** 无参重载：给不持 Context 的静态状态位（{@link SendSession}）调用。 */
@@ -233,6 +238,12 @@ public final class AwdlPower {
         if (app != null) {
             evaluate(app);
         }
+    }
+
+    /** 发送页到了人眼前：这是人明确要用隔空投送，因连续唤醒失败而暂停的自动唤醒就此恢复。 */
+    public static void onSendOpened() {
+        clearWakeBackoff("send page opened");
+        evaluate();
     }
 
     /**
@@ -247,6 +258,12 @@ public final class AwdlPower {
         State cur = state;
         if (cur == State.WAKING || cur == State.SLEEPING_OUT
                 || DriverSetup.busy() || !driverReadyThisBoot(app)) {
+            return;
+        }
+        if (cur == State.SLEEPING || !StackKeeper.link()) {
+            // 隧道本身不在，不是路由被冲掉：交给 evaluate 走正常唤醒（带失败退避），
+            // 不在这里另起一路 wake——那一路可能转进整套换驱动，而且不受退避约束。
+            MAIN.post(() -> evaluate(app));
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
@@ -292,9 +309,7 @@ public final class AwdlPower {
             cancelSleep();
             boolean shouldWake = false;
             synchronized (STATE_LOCK) {
-                if (state != State.WAKING
-                        && (state == State.SLEEPING || state == State.SLEEPING_OUT
-                                || (!StackKeeper.link() && driverReadyThisBoot(app)))) {
+                if (state != State.WAKING && wantsWake(app)) {
                     state = State.WAKING;
                     shouldWake = true;
                 }
@@ -326,12 +341,82 @@ public final class AwdlPower {
         evaluate(app);
     }
 
+    /**
+     * 该不该发起一次唤醒（调用方持 {@link #STATE_LOCK}）。
+     *
+     * <p>休眠途中（SLEEPING_OUT）总要接着醒回来。其余情况都要求本次开机装过驱动：卸载后、或驱动
+     * 起不来时状态可能停在 SLEEPING，那时每次敲门都去 wake 只会反复跑 su，甚至转进整套换驱动。
+     * 链路已经在（例如 guard 刚重建好）时，wake 只是对一下账，不受失败退避限制。
+     */
+    private static boolean wantsWake(Context app) {
+        if (state == State.SLEEPING_OUT) {
+            return true;
+        }
+        boolean linkUp = StackKeeper.link();
+        if (state != State.SLEEPING && linkUp) {
+            return false;
+        }
+        if (!driverReadyThisBoot(app)) {
+            return false;
+        }
+        return linkUp || Policy.wakeAllowed(
+                wakeFailures, android.os.SystemClock.elapsedRealtime(), wakeRetryAt);
+    }
+
+    /** 记一次链路没起来的唤醒失败，按 {@link Policy#wakeBackoffMs} 定下一次自动重试。 */
+    private static void noteWakeFailure(Context app) {
+        int failures;
+        long backoff;
+        synchronized (STATE_LOCK) {
+            failures = ++wakeFailures;
+            backoff = Policy.wakeBackoffMs(failures);
+            wakeRetryAt = backoff < 0L ? Long.MAX_VALUE
+                    : android.os.SystemClock.elapsedRealtime() + backoff;
+        }
+        if (backoff < 0L) {
+            Log.w(TAG, "power| wake failed " + failures + " times in a row; automatic wake paused"
+                    + " until receive is switched on, the send page opens or the driver is reinstalled");
+            return;
+        }
+        Log.i(TAG, "power| wake failure #" + failures + "; next automatic try in "
+                + (backoff / 1000L) + "s");
+        MAIN.post(() -> {
+            Runnable old = pendingWakeRetry;
+            if (old != null) {
+                MAIN.removeCallbacks(old);
+            }
+            Runnable retry = () -> {
+                pendingWakeRetry = null;
+                evaluate(app);
+            };
+            pendingWakeRetry = retry;
+            MAIN.postDelayed(retry, backoff + 100L);
+        });
+    }
+
+    private static void clearWakeBackoff(String why) {
+        synchronized (STATE_LOCK) {
+            if (wakeFailures == 0) {
+                return;
+            }
+            wakeFailures = 0;
+            wakeRetryAt = 0L;
+        }
+        Runnable old = pendingWakeRetry;
+        if (old != null) {
+            MAIN.removeCallbacks(old);
+            pendingWakeRetry = null;
+        }
+        Log.i(TAG, "power| wake backoff cleared (" + why + ")");
+    }
+
     /** 刚手动打开接收时给一小段热身窗口，避免刚点磁贴对方立即发送时多等一次 BLE 扫描。 */
     public static void onReceiveEnabled(Context context) {
         if (context == null) {
             return;
         }
         Context app = context.getApplicationContext();
+        clearWakeBackoff("receive switched on");
         BleWakeScanner.boost(app);
         extendBleWindow(app, MANUAL_WARM_WINDOW_MS);
         evaluate(app);
@@ -370,6 +455,11 @@ public final class AwdlPower {
         extendBleWindow(app, BLE_WAKE_WINDOW_MS);
         // 已清醒且链路在线，或正在唤醒中：纯续期窗口，避免每条敲门广播重复触发 evaluate/syncBleScanner。
         if ((current == State.AWAKE && StackKeeper.link()) || current == State.WAKING) {
+            return;
+        }
+        if (!StackKeeper.link() && !Policy.wakeAllowed(
+                wakeFailures, android.os.SystemClock.elapsedRealtime(), wakeRetryAt)) {
+            // 失败退避中：窗口照样续，到点的那次重试会读到它；这里不再每 3 秒刷一行日志。
             return;
         }
         Log.i(TAG, "power| BLE knock detected (rssi=" + rssi + "), waking AWDL for "
@@ -426,6 +516,42 @@ public final class AwdlPower {
     /** Pure policy logic for AWDL wake/sleep arbitration (unit-testable without Android Looper). */
     static final class Policy {
         private Policy() {}
+
+        /**
+         * 唤醒连续失败后的自动重试间隔：第 1 次失败后等 30 秒，第 2 次后等 2 分钟，
+         * 第 {@link #WAKE_PAUSE_AFTER} 次后暂停自动唤醒，等人手动开接收、打开发送页或重装驱动。
+         *
+         * <p>没有这一层时，失败后状态回到 SLEEPING，附近 iPhone 的 BLE 敲门（节流 3 秒）每次都会
+         * 再试一遍；而 su 回退的 wake 遇到「驱动在、wonder phy 不在」会转进整套 cmd_boot，
+         * 结果就是反复换驱动、反复断用户的 Wi-Fi。
+         *
+         * <p>放在 Policy 里而不是外层：外层类一初始化就要建主线程 Handler，JVM 单测里会直接失败。
+         */
+        private static final long[] WAKE_BACKOFF_MS = {30_000L, 120_000L};
+        private static final int WAKE_PAUSE_AFTER = 3;
+
+        /**
+         * 连续失败 {@code failures} 次之后要等多久才自动重试：0 表示不用等，
+         * -1 表示暂停自动唤醒（等人手动开接收、打开发送页或重装驱动）。
+         */
+        static long wakeBackoffMs(int failures) {
+            if (failures <= 0) {
+                return 0L;
+            }
+            if (failures >= WAKE_PAUSE_AFTER) {
+                return -1L;
+            }
+            return WAKE_BACKOFF_MS[Math.min(failures, WAKE_BACKOFF_MS.length) - 1];
+        }
+
+        /** 链路没起来时，按失败退避判断此刻能不能再自动试一次唤醒。 */
+        static boolean wakeAllowed(int failures, long nowElapsedMs, long retryAtMs) {
+            long backoff = wakeBackoffMs(failures);
+            if (backoff == 0L) {
+                return true;
+            }
+            return backoff > 0L && nowElapsedMs >= retryAtMs;
+        }
 
         static boolean shouldKeepAwake(boolean busy, boolean hotspotActive, boolean sendActive,
                 boolean screenOn, boolean receiveListening, boolean bleScanActive,
@@ -568,6 +694,7 @@ public final class AwdlPower {
             synchronized (STATE_LOCK) {
                 state = State.AWAKE;
             }
+            clearWakeBackoff("wake ok");
             Log.i(TAG, "power| AWDL link awake");
             if (ReceiveService.running()) {
                 Listener.of(app).rebindAnnouncing();
@@ -588,6 +715,9 @@ public final class AwdlPower {
             Log.w(TAG, "power| wake failed rc=" + result.code()
                     + " tun=" + StackKeeper.link() + " " + result.problem()
                     + tailOutput(result));
+            if (!StackKeeper.link()) {
+                noteWakeFailure(app);
+            }
             AirdropTile.refresh(app);
         }
     }

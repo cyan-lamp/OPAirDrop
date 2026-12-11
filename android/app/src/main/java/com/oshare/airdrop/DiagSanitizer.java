@@ -32,6 +32,25 @@ public final class DiagSanitizer {
             "(?i)\\b(ssid|bssid|serialno|ro\\.serialno|androidboot\\.serialno|imei|imsi|iccid)"
                     + "(\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;\\]\\)]+)");
 
+    /**
+     * {@code cmd wifi status} 首行的写法 {@code Wifi is connected to "<SSID>"} 没有 ssid 键名，
+     * {@link #KV_SECRET_PATTERN} 抓不到；旧版脚本的 DIAG_STA 把这一行原样写进过日志。
+     * 只认带引号的值，免得把「connected to awdltun0」这类普通日志也抹掉。
+     */
+    private static final Pattern CONNECTED_TO_PATTERN = Pattern.compile(
+            "(?i)(\\bconnected to\\s+)(\"[^\"]*\")");
+
+    /**
+     * 一行里的引号串，按出现顺序成对取。用来认网络的 config key：带引号的 SSID 后面直接接安全
+     * 类型，没有任何分隔，例如 WifiInfo 末尾的 {@code Requesting package name: <none>"<SSID>"wpa2-psk}
+     * （OnePlus 13 实测）。引号串紧跟字母在普通日志里几乎不会出现，所以按这个形状打码，不去枚举
+     * 安全类型的写法。
+     *
+     * <p>必须成对地顺序匹配，不能用「引号串 + 后面是字母」的前瞻：那样会从上一个引号串的右引号
+     * 匹配到 SSID 的左引号，把中间一段当成引号串抹掉，反而把 SSID 本身露出来。
+     */
+    private static final Pattern QUOTED_PATTERN = Pattern.compile("\"[^\"\\r\\n]*\"");
+
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?![A-Za-z0-9.-])");
 
@@ -119,15 +138,45 @@ public final class DiagSanitizer {
 
     private static String maskKeyValues(String input) {
         Matcher m = KV_SECRET_PATTERN.matcher(input);
-        if (!m.find()) {
+        String out = input;
+        if (m.find()) {
+            StringBuffer sb = new StringBuffer(input.length());
+            do {
+                m.appendReplacement(sb,
+                        Matcher.quoteReplacement(m.group(1) + m.group(2) + "<REDACTED>"));
+            } while (m.find());
+            m.appendTail(sb);
+            out = sb.toString();
+        }
+        Matcher c = CONNECTED_TO_PATTERN.matcher(out);
+        if (c.find()) {
+            out = c.replaceAll("$1\"<REDACTED>\"");
+        }
+        return maskConfigKeys(out);
+    }
+
+    /** 把紧跟字母的引号串（config key 里的 SSID）换成 {@code "<REDACTED>"}，见 {@link #QUOTED_PATTERN}。 */
+    private static String maskConfigKeys(String input) {
+        Matcher q = QUOTED_PATTERN.matcher(input);
+        StringBuffer sb = null;
+        while (q.find()) {
+            int end = q.end();
+            if (end < input.length() && isAsciiLetter(input.charAt(end))) {
+                if (sb == null) {
+                    sb = new StringBuffer(input.length());
+                }
+                q.appendReplacement(sb, Matcher.quoteReplacement("\"<REDACTED>\""));
+            }
+        }
+        if (sb == null) {
             return input;
         }
-        StringBuffer sb = new StringBuffer(input.length());
-        do {
-            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + m.group(2) + "<REDACTED>"));
-        } while (m.find());
-        m.appendTail(sb);
+        q.appendTail(sb);
         return sb.toString();
+    }
+
+    private static boolean isAsciiLetter(char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
     }
 
     private static String maskEmails(String input) {

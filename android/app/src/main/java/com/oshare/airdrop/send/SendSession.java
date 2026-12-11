@@ -28,7 +28,7 @@ public final class SendSession {
     /** 发送页到了人眼前。 */
     public static void opened() {
         open = true;
-        AwdlPower.evaluate();
+        AwdlPower.onSendOpened();
     }
 
     /** 发送页离开了。传输还没完的时候不能连带把它也清掉。 */

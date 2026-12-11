@@ -57,6 +57,46 @@ public class DiagBundleTest {
     }
 
     @Test
+    public void sanitizeText_masksOldDiagStaLineFromCmdWifiStatus() {
+        // 旧版脚本 DIAG_STA 写进日志的那种整行（字段顺序同 WifiInfo.toString）。
+        String raw = "driver| DIAG_STA Wifi is enabled Wifi is connected to \"My Home 5G\" "
+                + "WifiInfo: SSID: \"My Home 5G\", BSSID: 9c:a6:15:aa:bb:cc, "
+                + "MAC: 3a:1f:5e:dd:ee:ff, IP: /192.168.31.20, Wi-Fi standard: 11ax, "
+                + "RSSI: -52, Link speed: 1201Mbps, Frequency: 5200MHz, "
+                + "Requesting package name: <none>\"My Home 5G\"wpa2-pskMLO Information: , "
+                + "AP MLD Address: <none>\n"
+                + "power| connected to awdltun0";
+
+        String out = DiagSanitizer.sanitizeText(raw);
+
+        assertFalse(out.contains("My Home 5G"));
+        assertTrue(out.contains("connected to \"<REDACTED>\""));
+        assertTrue(out.contains("SSID: <REDACTED>"));
+        assertFalse(out.contains("aa:bb:cc"));
+        assertFalse(out.contains("dd:ee:ff"));
+        assertFalse(out.contains("192.168.31.20"));
+        // 排查要用的值和没带引号的普通日志都留着
+        assertTrue(out.contains("Frequency: 5200MHz"));
+        assertTrue(out.contains("Wi-Fi standard: 11ax"));
+        assertTrue(out.contains("power| connected to awdltun0"));
+        // config key：引号里的 SSID 打码，后面的安全类型留着。
+        assertTrue(out.contains("<none>\"<REDACTED>\"wpa2-psk"));
+    }
+
+    @Test
+    public void sanitizeText_configKeyMaskingPairsQuotesAndLeavesOrdinaryQuotesAlone() {
+        String raw = "a {\"k\":\"v\"} say \"hi\" there\n"
+                + "connected to \"Cafe\" x <none>\"Cafe\"WPA_PSK end";
+
+        String out = DiagSanitizer.sanitizeText(raw);
+
+        assertTrue(out.contains("{\"k\":\"v\"}"));
+        assertTrue(out.contains("say \"hi\" there"));
+        assertFalse(out.contains("Cafe"));
+        assertTrue(out.contains("x <none>\"<REDACTED>\"WPA_PSK end"));
+    }
+
+    @Test
     public void sanitizeSettingsConf_redactsPersonalKeysOnly() {
         String raw = "# OPAirDrop settings\n"
                 + "log.level=info\n"

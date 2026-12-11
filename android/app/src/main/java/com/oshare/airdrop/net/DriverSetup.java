@@ -59,7 +59,16 @@ public final class DriverSetup {
     private static final String POWER_STATE_FILE = "power-state";
     private static final long POWER_ACK_MS = 600L;
     private static final long POWER_DONE_MS = 10_000L;
+    /**
+     * 只是起点：每次发请求前都会抬到 {@code power-req} / {@code power-state} 里已有序号之上
+     * （见 {@link #tryCtlPower}）。单靠墙钟时，时间一往回调，awdld 就把新请求全当旧序号丢掉，
+     * 每次休眠/唤醒都要白等 {@link #POWER_ACK_MS} 再走 su，而且没有任何提示。
+     */
     private static final AtomicLong POWER_SEQ = new AtomicLong(System.currentTimeMillis());
+    /** 脚本拿不到驱动栈锁（另一个装/卸/休眠/唤醒正在跑）时的退出码，见 awdl-stack.sh 的 {@code locked}。 */
+    static final int STACK_BUSY_RC = 23;
+    /** awdld 已接手 power-req 却超过 {@link #POWER_DONE_MS} 没给结果；与 coreutils timeout 同值。 */
+    static final int CTL_TIMEOUT_RC = 124;
     private static volatile String bundledKoFingerprint;
     /**
      * How long {@code boot} is given before the app stops waiting for an answer.
@@ -310,7 +319,8 @@ public final class DriverSetup {
         if (fast != null) {
             return fast;
         }
-        return runRuntime("sleep", context);
+        // su 回退不常走，但走到时往往正是出问题的时候，逐行记下来。
+        return runRuntime("sleep", context, "sleep-su");
     }
 
     /** Lightweight resume: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
@@ -319,14 +329,16 @@ public final class DriverSetup {
         if (fast != null) {
             return fast;
         }
-        return runRuntime("wake", context);
+        // cmd_wake 可能转进整套 cmd_boot（换驱动、开关 Wi-Fi），这一段必须在日志里看得见。
+        return runRuntime("wake", context, "wake-su");
     }
 
     /**
      * Sends {@code sleep <seq>} or {@code wake <seq>} directly to the resident root {@code awdld}
      * daemon via {@code files/power-req} (avoiding repeated {@code su} forks on screen/BLE events).
-     * Returns {@code null} if {@code awdld} is not running or reports failure, so callers fall back
-     * seamlessly to {@link #runRuntime(String, Context)}.
+     * Returns {@code null} if {@code awdld} is not running, never acknowledges, or reports failure,
+     * so callers fall back to the {@code su} script. Once it has acknowledged, a timeout is a
+     * failure ({@link #CTL_TIMEOUT_RC}) instead: the daemon's own script is still running then.
      */
     private static Result tryCtlPower(Context context, String verb) {
         File filesDir = context.getFilesDir();
@@ -334,10 +346,14 @@ public final class DriverSetup {
         if (!stateFile.isFile()) {
             return null;
         }
-        long seq = POWER_SEQ.incrementAndGet();
-        String seqStr = Long.toString(seq);
         File reqFile = new File(filesDir, POWER_REQ_FILE);
         File tmpFile = new File(filesDir, POWER_REQ_FILE + ".tmp");
+        // awdld 只收比它见过的都大的序号：它启动时从 power-req 取起点，之后每收一个就记一个，
+        // 而收下的序号会出现在 power-state 里。两处取大再加一，墙钟往回调也不会被当成旧请求。
+        long floor = Math.max(lastPowerSeq(reqFile), lastPowerSeq(stateFile));
+        POWER_SEQ.accumulateAndGet(floor, Math::max);
+        long seq = POWER_SEQ.incrementAndGet();
+        String seqStr = Long.toString(seq);
         try {
             try (FileOutputStream out = new FileOutputStream(tmpFile)) {
                 out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
@@ -382,8 +398,15 @@ public final class DriverSetup {
                 return null;
             }
             if (elapsed >= POWER_DONE_MS) {
-                Log.w("OPAirDrop", "power-ctl| " + verb + " timeout after " + elapsed + "ms, fallback su");
-                return null;
+                // 走到这里一定已经 acked：awdld 接手了，它的 sleep-iface / wake-iface 还在跑。
+                // 这时回退 su 会和它同时动 wonder0（两边一起 link_up），所以按失败交还给
+                // AwdlPower，由它的退避决定什么时候再试。
+                Log.w("OPAirDrop", "power-ctl| " + verb + " still running after " + elapsed
+                        + "ms; not falling back to su while awdld owns it");
+                return new Result(CTL_TIMEOUT_RC,
+                        Collections.singletonList("CTL_POWER timeout " + verb + " " + seqStr),
+                        StackState.read(filesDir), "awdld 处理 " + verb + " 超过 "
+                        + (POWER_DONE_MS / 1000L) + " 秒");
             }
             try {
                 Thread.sleep(acked ? 40L : 25L);
@@ -391,6 +414,33 @@ public final class DriverSetup {
                 Thread.currentThread().interrupt();
                 return null;
             }
+        }
+    }
+
+    /** {@code power-req} / {@code power-state} 文件里那一行的序号；文件不在或读不出时为 0。 */
+    private static long lastPowerSeq(File file) {
+        if (!file.isFile()) {
+            return 0L;
+        }
+        return parsePowerSeq(readPowerState(file));
+    }
+
+    /**
+     * 取 {@code "<动作> <序号> [原因…]"} 的第二个字段：{@code wake 12}、{@code awake 12}、
+     * {@code failed 12 wake-iface rc=1} 都是 12。不是这个形状时为 0。
+     */
+    static long parsePowerSeq(String line) {
+        if (line == null) {
+            return 0L;
+        }
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length < 2) {
+            return 0L;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(parts[1]));
+        } catch (NumberFormatException notASeq) {
+            return 0L;
         }
     }
 
@@ -403,6 +453,11 @@ public final class DriverSetup {
     }
 
     private static Result runRuntime(String action, Context context) {
+        return runRuntime(action, context, null);
+    }
+
+    /** {@code logPrefix} 非空时逐行落日志，同 {@link #run}。 */
+    private static Result runRuntime(String action, Context context, String logPrefix) {
         File local = dir(context);
         try {
             unpackRuntimeOnly(context, local);
@@ -414,7 +469,7 @@ public final class DriverSetup {
                 + legacyMigrateSnippet(false)
                 + "chmod 755 \"$D/awdl-stack.sh\" \"$D/awdld\" 2>/dev/null || true\n"
                 + "BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" " + action + "\n";
-        return exec(cmd, context, null);
+        return exec(cmd, context, logPrefix);
     }
 
     /**
@@ -489,7 +544,8 @@ public final class DriverSetup {
             Su.resetSuCache();
             return new Result(code, collected, StackState.read(context.getFilesDir()), rootProblem);
         }
-        return new Result(code, collected, StackState.read(context.getFilesDir()), "");
+        return new Result(code, collected, StackState.read(context.getFilesDir()),
+                detectStackBusy(code, collected));
     }
 
     private static List<String> snapshotLines(List<String> lines) {
@@ -516,6 +572,22 @@ public final class DriverSetup {
             return "Root 授权未通过或已失效（exit=" + code + "），请在 Root 管理器中授权或重新激活临时 Root";
         }
         return "Root 授权未通过或已失效（exit=" + code + "）：" + lines.get(0);
+    }
+
+    /**
+     * 脚本拿不到驱动栈锁时以 {@link #STACK_BUSY_RC} 退出，只打一行 {@code STACK_BUSY}，不写回执。
+     * 这时页面若照旧展示回执，会把上一次的「已就绪」当成这一次的结果，所以要给一句话。
+     */
+    static String detectStackBusy(int code, List<String> lines) {
+        if (code != STACK_BUSY_RC) {
+            return "";
+        }
+        for (String line : lines) {
+            if (line.startsWith("STACK_BUSY")) {
+                return "另一个驱动操作（安装、卸载、休眠或唤醒）正在进行，请稍后再试";
+            }
+        }
+        return "";
     }
 
     /**

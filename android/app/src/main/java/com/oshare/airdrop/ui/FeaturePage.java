@@ -843,7 +843,9 @@ public final class FeaturePage {
             driverReceipt.setTextColor(receiptColor(state));
             driverReceipt.setVisibility(state.present() ? View.VISIBLE : View.GONE);
         }
-        if (!state.up()) {
+        // 有 problem 时回执是上一轮的（例如另一个驱动操作正在跑、这次被拒），哪怕它写着 up
+        // 也不是这一次装成的，不能报「已就绪」。
+        if (!state.up() || !result.problem().isEmpty()) {
             chrome.say(result.problem().isEmpty() ? "没装成，原因在卡片上" : result.problem());
             return;
         }

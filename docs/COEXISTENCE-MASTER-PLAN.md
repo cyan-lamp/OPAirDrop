@@ -52,7 +52,7 @@
 | **B1** | 连接 2.4 GHz Wi-Fi（20/40 MHz）+ AWDL | **真 DBS**（`mac0`=2.4G STA，`mac1`=5G ch149 AWDL） | ✅ 已验证（双网零干扰，高速稳态） | 保持现状；确保 `opairshare_coexist_sync_lmac` 与 `opairsharerx0` 跟随 `pas_mac` | 满速并发，Wi-Fi 不断 |
 | **B2** | 连接 5 GHz ch 149 Wi-Fi（20/40/80 MHz）+ AWDL | **SCC 同频**（共用 `mac0` 与 5745 MHz，无切信道开销） | ✅ 已验证（20/80 MHz 均可共存，收发正常） | 保持现状；优化 `mac0` 蓝牙共存/空口退让策略 | 高速共存，Wi-Fi 不断 |
 | **B3** | 连接 5 GHz 非 149 非 DFS（ch 36–48 / 153–165，20/40/80 MHz）+ AWDL | 低 5G（ch 36–48）优先尝试 **SBS 双 MAC**；高 5G（ch 153–165）走 **5G MCC** | ✅ 已验证 5220 MHz 20MHz 可共存 | **Phase 2**：<br>1. `wlan_policy_mgr_action.c` 对 ch 36–48 + ch149 尝试触发 `PM_SBS`（若 FW 广告支持 `PASSTHRU` SBS 则直接零损耗双 MAC）；<br>2. 若 FW 仍落同 MAC MCC，发现期正常共存，高速传输期提供可选“按需独占/MCC 稳态”策略 | 发现正常；SBS 若通则满速，MCC 则中高速共存 |
-| **B4** | 连接 5 GHz **ch 36–48 160 MHz**（跨 UNII-2A DFS ch 52–64）+ AWDL | 160 MHz 覆盖 5170–5330 MHz，被内核判 `is_dfs_ch = true`，且需 160 MHz 硬件模式 | 🟡 休眠态已修复通过；活跃态驱动已合入（待 160 MHz AP 实测） | **Phase 0 + Phase 2**：<br>1. **Phase 0（休眠零干扰）**：彻底修复 `cmd_sleep()`，休眠时拆除 `opairsharerx0` 并释放 `PM_PASSTHRU_MODE`/`QDF_MONITOR_MODE` 全部状态，确保休眠态 160 MHz 100% 原生秒连；<br>2. **Phase 2（活跃共存）**：允许主信道为非 DFS 的 160 MHz AP 在 AWDL 活跃时通过 SBS 或动态降宽至 80 MHz（UNII-1 非 DFS）建链，绝不直接拒绝连接 | 休眠态原生 160 MHz 满血；活跃态不断网/可建链 |
+| **B4** | 连接 5 GHz **ch 36–48 160 MHz**（跨 UNII-2A DFS ch 52–64）+ AWDL | 160 MHz 覆盖 5170–5330 MHz，被内核判 `is_dfs_ch = true`，且需 160 MHz 硬件模式 | ✅ 休眠态已修复通过；活跃态已有用户实测可共存 | **Phase 0 + Phase 2**：<br>1. **Phase 0（休眠零干扰）**：彻底修复 `cmd_sleep()`，休眠时拆除 `opairsharerx0` 并释放 `PM_PASSTHRU_MODE`/`QDF_MONITOR_MODE` 全部状态，确保休眠态 160 MHz 100% 原生秒连；<br>2. **Phase 2（活跃共存）**：允许主信道为非 DFS 的 160 MHz AP 在 AWDL 活跃时通过 SBS 或动态降宽至 80 MHz（UNII-1 非 DFS）建链，绝不直接拒绝连接 | 休眠态原生 160 MHz 满血；活跃态不断网/可建链 |
 | **B5** | 连接 5 GHz 纯 DFS 信道（ch 52–144，20/40/80/160 MHz）+ AWDL | 含雷达检测限制，高通策略禁止单 MAC DFS MCC | 🟡 驱动已放开（待 DFS AP 实测） | **Phase 0 + Phase 2**：休眠态 100% 原生放行；活跃态若位于低 DFS（ch 52–64）且硬件支持 SBS 则走 SBS，否则在扫描/连接阶段放行并在高速传输期采用按需独占或提示 | 休眠态无影响；活跃态可连 Wi-Fi |
 | **B6** | 连接 **6 GHz Wi-Fi（Wi-Fi 6E / Wi-Fi 7，80/160/320 MHz）**+ AWDL | 6 GHz（5955–7115 MHz）与 5 GHz ch149（5745 MHz）在 WCN7851 上可走 **SBS / 异频双 MAC**（320 MHz 需检查是否占满双 MAC） | 🟡 驱动已放开 6G 扫描与白名单（待 6G AP 实测） | **Phase 2**：<br>1. `policy_mgr_opairshare_sta_freq_allowed()` 与 `wlan_policy_mgr_pcl.c` 放开 `WLAN_REG_IS_6GHZ_CHAN_FREQ(sta)`；<br>2. `wlan_hdd_scan.c` 放开 6G 信道扫描；<br>3. `wlan_policy_mgr_action.c` 引导 6G STA 与 ch149 PAS 分落不同 MAC（若 6G 320 MHz 需独占双 MAC，则休眠态满血 320 MHz，活跃期降 160/80 MHz SBS 并发） | 6G 80/160 MHz 真双 MAC 满速并发 |
 | **B7** | 连接 **Wi-Fi 7 MLO（2.4G+5G / 5G+6G / 2.4G+6G 多链路）**+ AWDL | 1 个逻辑 STA 对应 **2 条 `PM_STA_MODE` 链路 vdev**，触发现役 `own > 1` 拒绝 | 🟡 驱动已合入 MLO 链路归并（待 MLO AP 实测） | **Phase 2**：<br>1. `opairshare_sta_counterpart()` 识别 `wlan_vdev_mlme_is_mlo_link_vdev(vdev)`，允许同一 MLO STA 的多条链路进入白名单判定；<br>2. 优先保留与 ch149 无冲突的链路（如 2.4G 或 6G 链路走 DBS/SBS，或 5G ch149 走 SCC）；若另一条链路为 5G 非 149/DFS，利用驱动已有 `policy_mgr_mlo_sta_set_link()` 在 AWDL 传输期临时停用冲突链路（单链路保活不断网），传完调用 `policy_mgr_clear_ml_links_settings_in_fw()` 恢复 MLO 双链路 | **Wi-Fi 7 MLO 不断网 + AWDL 满速**（体验最优） |
@@ -106,7 +106,7 @@
        - `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` (`0xA4`) = `0`（禁止 4G 快速 FTDM 抢占）
        - `WMI_PDEV_PARAM_MWSCOEX_SET_5GNR_PWR_LIMIT` (`0xA5`)（按需在 3–21 dBm 间微调，测试对 5G n78 邻频阻塞的缓解效果，传输结束写 `0` 恢复默认）。
    - **安全护栏**：
-     - 仅在 `awdld` 检测到高速批量数据流（与现有 `ratewatch` 切 80 MHz 同一触发点）时开启，**绝不在空闲/常驻期关闭 WCI-2**；
+     - 仅在 `awdld` 检测到高速批量数据流（与 `awdld` 内置 RateController 切 80 MHz 同一触发点，原 `ratewatch`）时开启，**绝不在空闲/常驻期关闭 WCI-2**；
      - 在 `opairshare_pas_mgmt_abandon()` / `wondertap` 退出 / 驱动卸载路径强制恢复 `WMI_MODEM_STATE_ON`，防止异常退出后遗留状态。
 2. **A/B 实测验证矩阵**：
    - 在 **5G 自动、5G NSA、5G SA、4G LTE** 四种模式下分别对比 `passthru_coex_modem_mode=0` vs `1` vs `2` 的 15 秒 `awdltun0` 吞吐、`TCPOFOQueue` 增量、5G 驻网/VoNR 通话状态。
@@ -165,7 +165,7 @@
 | 阶段 | 核心交付物 | 关键真机测试用例 | 验收硬指标 |
 | --- | --- | --- | --- |
 | **Phase 0** | `awdl-stack.sh` `cmd_sleep` 清理 + `wlan_hdd_wondertap.c` 休眠状态完全释放 | AWDL 休眠后连接 **5G ch 36 160 MHz**、5G DFS、Wi-Fi 7 MLO、双 WLAN、STA+SAP | 100% 原生秒连，无驱动拒绝日志，无 SSR |
-| **Phase 1** | 驱动 `passthru_coex_modem_mode`（`WMI_MODEM_POWER_STATE_CMDID` + MWS 参数）+ `ratewatch` 联动 | 关 Wi-Fi + **5G 自动 / 5G NSA / 5G SA / 4G** 接收 1 GB+ 大文件 | 速率从 6–18 MB/s 提升至 **70+ MB/s**，`TCPOFOQueue` 周期尖峰消失，5G 驻网/通话正常 |
+| **Phase 1** | 驱动 `passthru_coex_modem_mode`（`WMI_MODEM_POWER_STATE_CMDID` + MWS 参数）+ `awdld` RateController 联动（原 `ratewatch`） | 关 Wi-Fi + **5G 自动 / 5G NSA / 5G SA / 4G** 接收 1 GB+ 大文件 | 速率从 6–18 MB/s 提升至 **70+ MB/s**，`TCPOFOQueue` 周期尖峰消失，5G 驻网/通话正常 |
 | **Phase 2** | `wlan_policy_mgr_opairshare_sta_coexist.h` / `pcl.c` / `action.c` / `scan.c` 全频段与 MLO 升级 | **5G ch 36 160 MHz**、**5G ch 44 80 MHz**、**6 GHz Wi-Fi 6E/7**、**Wi-Fi 7 MLO** 在 AWDL 活跃期连接与收发 | 不断网、可建链；6G/低5G 验证 SBS 实际分 MAC 情况；MLO 传输期无缝单链保活、传完恢复双链 |
 | **Phase 3** | 驱动 2-port/3-port 拓扑裁决 + `HotspotState.java` 频段感知 + 双通道/双 WLAN 联调 | **蜂窝+2.4G SAP**、**蜂窝+5G SAP**、**STA+SAP**、**双 WLAN 加速**、**双通道加速** | 合法双 MAC 拓扑全部共存；超 3 信道拓扑零崩溃安全让位 |
 

@@ -28,7 +28,7 @@
 ## 三、速率档位策略（硬件原生 Smart RC 自适应）
 
 - **已解锁 WCN7851 硬件原生自适应速率（`passthru_awdl_auto_rate=Y` / `WMI_FIXED_RATE_NONE=0xff`）**：此前通过 `wonder-ven rate` 锁死固定 MCS9 会关闭固件速率控制，在同频干扰环境下撞满 20 次重传导致收发双卡；驱动放开 `0xff` 后，固件基于 `WMI_PEER_ASSOC` 能力表按帧毫秒级在 VHT80 2SS MCS5–MCS9 间自主调节，同时禁用 ColorOS 17 默认 `tcp_mtu_probing=1`（防止 RTO 触发 PLPMTUD 将 MSS 压至 48 B）。
-- **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate`（叠加 `awdld` 二层 DMS 组播转单播确保 `ff02::fb` mDNS 帧获硬件 ACK 稳定送达 iPhone 发现槽），传输开始后由 `ratewatch` 切至 80 MHz 2SS + `auto_rate`。
+- **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate`（叠加 `awdld` 二层 DMS 组播转单播确保 `ff02::fb` mDNS 帧获硬件 ACK 稳定送达 iPhone 发现槽），传输开始后由 `awdld` 内置 RateController（原 `ratewatch` 脚本循环）切至 80 MHz 2SS + `auto_rate`。
 - **多设备并发锚点对齐**：`awdld` 在检测到与某一对端持续收发单播数据时，自动将时隙调度锚点切换至该对端，避免多台 Apple 设备同时在线时锚点错位引发高重传。
 - **未来 HE80 / EHT80 TX 升级前提**：必须先解析对端 AWDL presence 帧中的能力 TLV，仅对确认支持 HE/EHT 的对端动态启用更高档位，绝不能写死覆盖 Wi-Fi 5 对端。
 
