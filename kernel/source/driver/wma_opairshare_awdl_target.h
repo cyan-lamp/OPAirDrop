@@ -63,10 +63,10 @@ static unsigned int passthru_awdl_tx_ampdu_size = 64;
 module_param(passthru_awdl_tx_ampdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_ampdu_size,
 	"VDEV custom TX A-MPDU aggregation size (1..64, default 64)");
-static bool passthru_awdl_tx_he = true;
+static bool passthru_awdl_tx_he;
 module_param(passthru_awdl_tx_he, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
-	"Negotiate 11AX_HE80 (Wi-Fi 6) peer assoc capabilities for remote AWDL peers (default true)");
+	"Experimental: negotiate 11AX_HE80 peer assoc for remote AWDL peers (default false; Apple AWDL prefers VHT80)");
 static bool passthru_awdl_ba_auto_reneg = true;
 module_param(passthru_awdl_ba_auto_reneg, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
