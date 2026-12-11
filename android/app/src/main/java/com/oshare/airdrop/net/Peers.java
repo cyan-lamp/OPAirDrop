@@ -1024,8 +1024,9 @@ private Thread thread;
                     send(query);
                     asked++;
                     askedSinceOpen++;
-                    // 一台能连的都没有时问得勤一些：那是人正盯着空列表等它出现的时刻。
-                    nextAsk = now + (ready() == 0 ? ASK_EAGER_MS : ASK_EVERY_MS);
+                    // 一台能连的都没有时前 10 秒高频查询（300 ms）保证秒现，超过 10 秒自动退避到 1000 ms 省电。
+                    boolean eager = ready() == 0 && (now - startedAt) < 10_000L;
+                    nextAsk = now + (eager ? ASK_EAGER_MS : ASK_EVERY_MS);
                     // 组播那一份可能谁也没收到。对已经静了一会儿的对端再单独叫一声，见
                     // {@link #prompt}——这一步是为了让「沉默」这件事本身变少，而不是让阈值更耐沉默。
                     prompt(query);

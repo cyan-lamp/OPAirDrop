@@ -118,11 +118,10 @@ public final class RadioSession {
     /** 最近一次进入本类的 Context，供后台线程与看门狗使用。 */
     private static volatile Context appContext;
 
-    /** share 确认后的跨信道检查：250ms 一次，最多 40 次（10 秒）。 */
-    private static final long POLL = 250;
-    private static final int POLLS = 40;
     /** 独占看门狗的节拍。 */
     private static final long WATCHDOG_TICK = 5000;
+    /** 异频 5G 传输期独占的最小文件体积门限（10 MiB）：小文件直接走 MCC 共存瞬间传完，避免断网重连打断前台联网。 */
+    public static final long TRANSFER_EXCLUSIVE_MIN_BYTES = 10L * 1024L * 1024L;
 
     /** wlan0 的名字。ColorOS 的 STA 接口固定是它（共享模式也在这上面关联）。 */
     private static final String STA_IF = "wlan0";
@@ -183,16 +182,30 @@ public final class RadioSession {
         return ACTIVE_TRANSFERS.get() > 0;
     }
 
-    /** 收发传输开始时调用（不限文件大小），必须与 {@link #leaveTransfer} 成对调用。 */
+    /** 收发传输开始时调用（未知大小时默认按需判定），必须与 {@link #leaveTransfer} 成对调用。 */
     public static void enterTransfer(Context context) {
+        enterTransfer(context, 0L);
+    }
+
+    /**
+     * 收发传输开始时调用，必须与 {@link #leaveTransfer} 成对调用。
+     *
+     * <p>当 {@code totalBytes > 0 && totalBytes < TRANSFER_EXCLUSIVE_MIN_BYTES}（10 MiB）时，
+     * 直接走驱动层 MCC 共存不临时断网，避免小图/文档触发 2–4 秒 Wi-Fi 重连开销。
+     */
+    public static void enterTransfer(Context context, long totalBytes) {
         if (context == null) {
             return;
         }
         Context app = context.getApplicationContext();
         appContext = app;
         int count = ACTIVE_TRANSFERS.incrementAndGet();
-        Log.i("OPAirDrop", "射频共存：enterTransfer active=" + count);
+        Log.i("OPAirDrop", "射频共存：enterTransfer active=" + count + " bytes=" + totalBytes);
         if (!transferExclusive5gEnabled(app)) {
+            return;
+        }
+        if (totalBytes > 0 && totalBytes < TRANSFER_EXCLUSIVE_MIN_BYTES) {
+            Log.i("OPAirDrop", "射频共存：小文件（" + totalBytes + " B < 10 MiB）保持 Wi-Fi 共存不断开");
             return;
         }
         submit(() -> {
@@ -337,36 +350,6 @@ public final class RadioSession {
         }
     }
 
-    /** share 确认后：STA 在 149 放行；在其他信道断开热点（Wi-Fi 保持开启）。 */
-    private static void pollShareSettled(int round, int mine) {
-        HANDLER.postDelayed(() -> {
-            if (mine != GENERATION.get()) {
-                return;
-            }
-            Context app = appContext;
-            if (app == null) {
-                return;
-            }
-            RadioShare.State state = RadioShare.read(app.getFilesDir());
-            if (!state.answered()
-                    || state.receipt().standing() != RadioShare.Standing.CONFIRMED) {
-                if (round < POLLS && (sendActive || listening)) {
-                    pollShareSettled(round + 1, mine);
-                }
-                return;
-            }
-            int mhz = state.staMhz();
-            if (mhz > 0 && mhz != 5745) {
-                submit(() -> {
-                    action("会话中·共享：AP 在 " + mhz + " MHz，跨信道，断开热点");
-                    bringDown();
-                });
-            } else if (mhz == 5745) {
-                action("会话中·共享：AP 在 149 信道，同信道共存，热点保持");
-            }
-        }, POLL);
-    }
-
     /** 看门狗的一拍：先把排程标志清掉，再确认一次 down，最后重新排。 */
     private static final Runnable WATCHDOG_ROUND = () -> {
         watchdogScheduled = false;
@@ -428,7 +411,23 @@ public final class RadioSession {
         // 「没连着」不是「被关了」，按它判会把刚恢复成功的动作报成「未生效」
         // （2026-11-27 01:23 真机实测：`flags=0x1003`、`ip link` 里 UP 与 state DOWN 同时出现）。
         try {
-            String line = Su.shStdout("cat /sys/class/net/" + STA_IF + "/flags", 3_000).firstLine();
+            File flagsFile = new File("/sys/class/net/" + STA_IF + "/flags");
+            String line = "";
+            if (flagsFile.canRead()) {
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(
+                                new java.io.FileInputStream(flagsFile),
+                                java.nio.charset.StandardCharsets.UTF_8))) {
+                    String first = br.readLine();
+                    if (first != null) {
+                        line = first.trim();
+                    }
+                } catch (java.io.IOException ignored) {
+                }
+            }
+            if (line.isEmpty()) {
+                line = Su.shStdout("cat /sys/class/net/" + STA_IF + "/flags", 3_000).firstLine();
+            }
             if (line.isEmpty()) {
                 return false;
             }

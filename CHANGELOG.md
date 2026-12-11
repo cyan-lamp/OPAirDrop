@@ -6,6 +6,16 @@
 - **ColorOS 17 控制中心 2×1 / 2×2 磁贴副标题实时 `mm:ss` 倒计时**：新增 `TileUiHook`（复用 `FluidModule` 的 `com.android.systemui` 作用域，无需额外勾选），Hook `OplusQSHighlightTileViewLabelTextHandler.handleSpecialCases*` 放行 `AirdropTile` 的 `secondaryLabel`，并 Hook `OplusQSResizeableTileViewTwoXOne/TwoXTwo.updateLabelDescText*` 对跳秒中的 `mm:ss` 改用 `TextSwitcher.setCurrentText()` 原地更新 + `tnum` 等宽数字，消除整串闪烁；`AirdropTile` 仅在控制中心展开时按秒刷新，收起即停。
 - **常驻通知文案优化**：`ReceiveService` 常驻通知标题改为「隔空投送」，移除「息屏省电休眠中 · 亮屏自动秒恢复」分支，亮屏 BLE 待机期间保持 `正在接收 · mm:ss 后将关闭接收` 实时倒计时。
 - **驱动 `link_up` 遇到 `EINVAL` 自动全量重绑**：`tools/awdl-stack.sh` 在 `ip link set wonder0 up` 报 `EINVAL` 时触发完整重绑恢复。
+- **应用层无线共存精细化（`RadioSession`、`SendActivity`、`Listener`、`CoexArbiter`、`HotspotState`、`FeaturePage`）**：
+  - 发送端开启「异频 5G 传输期独占射频」后，由点击设备即断网改为对端同意 `/Ask`、真正进入 `/Upload`（`Native.Progress.SENDING`）再断网，拒绝/超时零断网；
+  - 收发两端新增 **10 MiB** 门限，`< 10 MiB` 小文件直接走驱动层 MCC 共存不触发 2–4 秒 Wi-Fi 断网重连；
+  - 接收端在字节收完 `meter.close()` 后即提前释放传输期独占，早 1–3 秒恢复 Wi-Fi（不等 `Publish.run()` 搬运与实况封装）；
+  - `HotspotState` 广播回调中的 `CoexArbiter.isHotspotHardConflict()` 全部异步化至 `CoexArbiter.IO`，消除主线程同步 `su -c iw dev` 阻塞；`RadioSession.isDown()` 优先无 root 直读 `/sys/class/net/wlan0/flags` 并清理残留死代码 `pollShareSettled()`。
+- **AWDL 睡眠唤醒与 BLE 省电策略升级（`AwdlPower`、`BleWakeScanner`、`Peers`、`FeaturePage`）**：
+  - `AwdlPower` 新增 `BluetoothAdapter.ACTION_STATE_CHANGED` 监听，关蓝牙再重开蓝牙后自动恢复 BLE 硬件过滤省电待机并补发广播；
+  - `BleWakeScanner` 新增 **RSSI ≥ -78 dBm** 近距离门限（减少公共场所远距陌生 Apple 设备误唤醒）与 **15 秒低延迟分段降档**（亮屏/开接收/重开蓝牙前 15 秒 `SCAN_MODE_LOW_LATENCY`，之后自动降回 `SCAN_MODE_BALANCED`）；
+  - 活跃传输与打开发送页期间自动暂停 BLE 扫描；收完文件后将剩余唤醒窗收敛至 15 秒；BLE 待机到期改用 300 ms 快睡；唤醒时与 `awdl-stack.sh wake` 并行拉起 BLE 广播；发送页空列表 mDNS 查询 10 秒后由 300 ms 自动退避至 1000 ms；省电策略文案统一改为「Apple 设备」。
+- **临时 Root `su` 路径自动探测与诊断增强（`Su`、`DriverSetup`、`RootInfo`、`Diagnostics`）**：`Su.suBinary()` 在默认 `PATH` 找不到 `su` 时自动探测常见临时 root / KSU / APatch / Magisk 绝对路径；`Diagnostics` 改走 `Su.sh()` 并在无 root 时显式输出失败明细。
 
 ## 1.0.2（2026-12-10）
 

@@ -12,6 +12,8 @@ import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 
 import java.util.Collections;
@@ -37,9 +39,17 @@ public final class BleWakeScanner {
     private static final byte[] AIRDROP_FILTER_DATA = new byte[]{0x05};
     private static final byte[] AIRDROP_FILTER_MASK = new byte[]{(byte) 0xff};
     private static final long KNOCK_THROTTLE_MS = 3_000L;
+    /** 近距离唤醒门限（dBm）：过滤隔墙/远距离陌生 Apple 设备的 AirDrop 广播，避免公共场所频繁误唤醒 AWDL。 */
+    static final int MIN_WAKE_RSSI = -78;
+    /** 亮屏或刚开接收前 15 秒使用低延迟扫描（毫秒级命中），之后自动降档为平衡扫描省电。 */
+    private static final long BOOST_DURATION_MS = 15_000L;
 
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Object LOCK = new Object();
     private static volatile boolean scanning;
+    private static volatile int activeScanMode = -1;
+    private static volatile long boostUntil;
+    private static Runnable pendingStepDown;
     private static BluetoothLeScanner activeScanner;
     private static ScanCallback activeCallback;
     private static volatile long lastKnockAt;
@@ -83,6 +93,55 @@ public final class BleWakeScanner {
         return scanning;
     }
 
+    /**
+     * 触发 15 秒低延迟扫描加速窗口（如刚亮屏解锁、刚点开接收开关或蓝牙刚重开），
+     * 到期后自动切回 {@code SCAN_MODE_BALANCED} 省电档。
+     */
+    public static void boost(Context context) {
+        if (context == null || !enabled(context)) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        boostUntil = SystemClock.elapsedRealtime() + BOOST_DURATION_MS;
+        Runnable old = pendingStepDown;
+        if (old != null) {
+            MAIN.removeCallbacks(old);
+        }
+        Runnable stepDown = () -> {
+            pendingStepDown = null;
+            if (scanning && activeScanMode == ScanSettings.SCAN_MODE_LOW_LATENCY) {
+                sync(app, true);
+            }
+        };
+        pendingStepDown = stepDown;
+        MAIN.postDelayed(stepDown, BOOST_DURATION_MS + 150L);
+        if (scanning && activeScanMode != ScanSettings.SCAN_MODE_LOW_LATENCY) {
+            sync(app, true);
+        }
+    }
+
+    /** 蓝牙开关状态变化时同步清理或重启硬件过滤扫描，避免关蓝牙再开蓝牙后卡死在亮屏常醒模式。 */
+    public static void onBluetoothStateChanged(Context context, int btState) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        if (btState == BluetoothAdapter.STATE_OFF || btState == BluetoothAdapter.STATE_TURNING_OFF) {
+            synchronized (LOCK) {
+                scanning = false;
+                activeScanMode = -1;
+                activeScanner = null;
+                activeCallback = null;
+            }
+            Log.i(TAG, "power| Bluetooth OFF -> BLE wake scan cleared");
+            AwdlPower.evaluate(app);
+        } else if (btState == BluetoothAdapter.STATE_ON) {
+            Log.i(TAG, "power| Bluetooth ON -> re-evaluating BLE wake scan");
+            boost(app);
+            AwdlPower.evaluate(app);
+        }
+    }
+
     /** 按需启动或停止硬件过滤扫描；返回扫描是否处于活跃状态。 */
     public static boolean sync(Context context, boolean want) {
         if (!want || context == null || !enabled(context)) {
@@ -94,9 +153,15 @@ public final class BleWakeScanner {
             stop();
             return false;
         }
+        int desiredMode = SystemClock.elapsedRealtime() < boostUntil
+                ? ScanSettings.SCAN_MODE_LOW_LATENCY
+                : ScanSettings.SCAN_MODE_BALANCED;
         synchronized (LOCK) {
-            if (scanning) {
+            if (scanning && activeScanMode == desiredMode) {
                 return true;
+            }
+            if (scanning) {
+                stopLocked();
             }
             BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
             BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
@@ -119,7 +184,7 @@ public final class BleWakeScanner {
                     .setManufacturerData(APPLE_COMPANY_ID, AIRDROP_FILTER_DATA, AIRDROP_FILTER_MASK)
                     .build();
             ScanSettings settings = new ScanSettings.Builder()
-                    .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                    .setScanMode(desiredMode)
                     .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                     .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
                     .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
@@ -143,6 +208,7 @@ public final class BleWakeScanner {
                     synchronized (LOCK) {
                         if (activeCallback == this) {
                             scanning = false;
+                            activeScanMode = -1;
                             activeScanner = null;
                             activeCallback = null;
                         }
@@ -154,12 +220,15 @@ public final class BleWakeScanner {
                 scanner.startScan(Collections.singletonList(filter), settings, cb);
                 activeScanner = scanner;
                 activeCallback = cb;
+                activeScanMode = desiredMode;
                 scanning = true;
-                Log.i(TAG, "power| BLE hardware wake scan started (Apple 0x004c/0x05)");
+                Log.i(TAG, "power| BLE hardware wake scan started (Apple 0x004c/0x05 mode="
+                        + (desiredMode == ScanSettings.SCAN_MODE_LOW_LATENCY ? "LOW_LATENCY" : "BALANCED") + ")");
                 return true;
             } catch (RuntimeException failed) {
                 Log.w(TAG, "power| BLE wake scan start error: " + failed);
                 scanning = false;
+                activeScanMode = -1;
                 activeScanner = null;
                 activeCallback = null;
                 return false;
@@ -169,25 +238,33 @@ public final class BleWakeScanner {
 
     public static void stop() {
         synchronized (LOCK) {
-            if (!scanning && activeScanner == null) {
-                return;
-            }
-            BluetoothLeScanner scanner = activeScanner;
-            ScanCallback cb = activeCallback;
-            scanning = false;
-            activeScanner = null;
-            activeCallback = null;
-            if (scanner != null && cb != null) {
-                try {
-                    scanner.stopScan(cb);
-                    Log.i(TAG, "power| BLE hardware wake scan stopped");
-                } catch (RuntimeException ignored) {
-                }
+            stopLocked();
+        }
+    }
+
+    private static void stopLocked() {
+        if (!scanning && activeScanner == null) {
+            return;
+        }
+        BluetoothLeScanner scanner = activeScanner;
+        ScanCallback cb = activeCallback;
+        scanning = false;
+        activeScanMode = -1;
+        activeScanner = null;
+        activeCallback = null;
+        if (scanner != null && cb != null) {
+            try {
+                scanner.stopScan(cb);
+                Log.i(TAG, "power| BLE hardware wake scan stopped");
+            } catch (RuntimeException ignored) {
             }
         }
     }
 
     private static void handleKnock(Context app, int rssi) {
+        if (rssi != 0 && rssi < MIN_WAKE_RSSI) {
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         if (now - lastKnockAt < KNOCK_THROTTLE_MS) {
             return;

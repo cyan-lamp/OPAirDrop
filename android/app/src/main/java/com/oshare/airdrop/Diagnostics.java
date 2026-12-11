@@ -434,22 +434,14 @@ public final class Diagnostics {
                 + "done; echo ''; "
                 + "echo -n '原厂模块: '; "
                 + "ls /vendor/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''";
-        StringBuilder out = new StringBuilder();
-        try {
-            Process p = new ProcessBuilder("su", "-c", cmd)
-                    .redirectErrorStream(true)
-                    .start();
-            try (BufferedReader br = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    out.append(line.trim()).append('\n');
-                }
-            }
-            p.waitFor(2000, TimeUnit.MILLISECONDS);
-        } catch (Throwable ignored) {
+        com.oshare.airdrop.net.Su.Result r = com.oshare.airdrop.net.Su.sh(cmd, 2_500);
+        if (!r.ok()) {
+            return "Root 探测: 失败 (su=" + com.oshare.airdrop.net.Su.suBinary()
+                    + ", started=" + r.started + ", timedOut=" + r.timedOut
+                    + ", exit=" + r.exit
+                    + (r.error.isEmpty() ? "" : ", err=" + r.error) + ")\n";
         }
-        return out.toString();
+        return r.output.trim() + "\n";
     }
 
     private static String appVersion(Context app) {

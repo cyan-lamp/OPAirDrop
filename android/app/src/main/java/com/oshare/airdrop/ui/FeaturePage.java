@@ -429,14 +429,14 @@ public final class FeaturePage {
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 "异频 5G 传输期独占射频",
-                "非 149 信道 5G 传输时按需断网提速",
+                "非 149 信道 5G 传大文件时按需断网提速",
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 RadioSession.transferExclusive5gEnabled(host),
                 "全程保持 Wi-Fi 不断开，异频 5G 走共存模式",
-                "非 149 信道 5G / DFS 收发期间临时断网提速，传完自动回连（2.4G 与 149 信道不受影响）",
+                "非 149 信道 5G / DFS 传输 ≥10 MB 文件期间临时断网提速，传完自动回连（小文件与 2.4G / 149 信道不受影响）",
                 opt -> {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {
@@ -464,7 +464,7 @@ public final class FeaturePage {
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 "BLE 按需唤醒（省电）",
-                "亮屏待机休眠 AWDL，检测到 iPhone 分享时秒级唤醒",
+                "亮屏待机休眠 AWDL，检测到 Apple 设备分享时秒级唤醒",
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
@@ -472,7 +472,7 @@ public final class FeaturePage {
                 BleWakeScanner.enabled(host),
                 true,
                 "亮屏开接收时全程保持 AWDL 常醒（最快发现，功耗较高）",
-                "仅开蓝牙硬件过滤待机，检测到附近 iPhone 打开隔空投送时自动唤醒（对齐原生 iOS，省电）",
+                "仅开蓝牙硬件过滤待机，检测到附近 Apple 设备打开隔空投送时自动唤醒（对齐原生 iOS，省电）",
                 opt -> {
                     BleWakeScanner.setEnabled(host, opt);
                     if (bleWakeValue != null) {

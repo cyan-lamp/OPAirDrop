@@ -1696,10 +1696,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         liveSendAddress = peer.address == null ? "" : Addresses.bare(peer.address);
         liveSendSnapshot = peer;
         phase = SendPhase.SENDING;
-        if (!radioTransferActive) {
-            radioTransferActive = true;
-            RadioSession.enterTransfer(this);
-        }
         if (peers != null) {
             peers.setTransferring(true);
         }
@@ -1968,6 +1964,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     // 取消：传输已经在进行，人划走面板只是为了看别的，
                                     // 中断它会把已经发出去的半路文件作废。
                                     waitingForPeer = false;
+                                    // 仅在对端同意 /Ask、真正开始 /Upload 时才进入传输期独占裁决（且小文件自动免断网）。
+                                    if (!radioTransferActive) {
+                                        radioTransferActive = true;
+                                        RadioSession.enterTransfer(SendActivity.this, whole);
+                                    }
                                     // 2026-11-28：`whole` 是**这一次投送的总字节**（全部文件，
                                     // 点发送那一刻就定死），而 `done` 只是**这一条车道**已发的
                                     // 字节。之前直接算 done/whole，分母是总量、分子是单车道，

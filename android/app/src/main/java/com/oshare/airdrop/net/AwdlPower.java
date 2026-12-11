@@ -9,6 +9,7 @@ import com.oshare.airdrop.Log;
 import com.oshare.airdrop.ReceiveService;
 import com.oshare.airdrop.send.SendSession;
 
+import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -62,8 +63,12 @@ public final class AwdlPower {
      * 省电几乎无感。
      */
     private static final long SLEEP_DELAY_MS = 1200L;
+    /** BLE 待机窗口到期后快速挂起 AWDL（无需等待手动关接收的 1.2s 撤回窗口）。 */
+    private static final long BLE_IDLE_SLEEP_DELAY_MS = 300L;
     /** 方案 C：收到附近 Apple AirDrop BLE 敲门广播后保持 AWDL 清醒的窗口（45 秒，新敲门/传输自动续期）。 */
     private static final long BLE_WAKE_WINDOW_MS = 45_000L;
+    /** 传输结束后的短冷却窗口（15 秒）：允许对方连续发第二波文件，之后快速休眠省电。 */
+    private static final long POST_TRANSFER_COOLDOWN_MS = 15_000L;
     /** 手动刚打开接收开关时给 20 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
     private static final long MANUAL_WARM_WINDOW_MS = 20_000L;
 
@@ -131,6 +136,7 @@ public final class AwdlPower {
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context ctx, Intent intent) {
@@ -143,6 +149,13 @@ public final class AwdlPower {
                     } else if (Intent.ACTION_SCREEN_ON.equals(action)
                             || Intent.ACTION_USER_PRESENT.equals(action)) {
                         onScreenChange(app, true, action);
+                    } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+                        int btState = intent.getIntExtra(
+                                BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                        BleWakeScanner.onBluetoothStateChanged(app, btState);
+                        if (btState == BluetoothAdapter.STATE_ON && ReceiveService.running()) {
+                            Listener.of(app).retryAnnouncing();
+                        }
                     }
                 }
             };
@@ -162,6 +175,9 @@ public final class AwdlPower {
         }
         screenOn = on;
         Log.i(TAG, "power| screen " + (on ? "ON" : "OFF") + " (" + source + ")");
+        if (on && ReceiveService.listening(app)) {
+            BleWakeScanner.boost(app);
+        }
         ReceiveService.onScreenStateChanged(app, on);
         evaluate(app, on);
     }
@@ -268,7 +284,31 @@ public final class AwdlPower {
             return;
         }
         Context app = context.getApplicationContext();
+        BleWakeScanner.boost(app);
         extendBleWindow(app, MANUAL_WARM_WINDOW_MS);
+        evaluate(app);
+    }
+
+    /** 活跃传输结束时收敛剩余 BLE 唤醒窗口至 15 秒，允许连续传输同时避免传完后白醒 45 秒。 */
+    public static void onTransferEnded(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        long cap = android.os.SystemClock.elapsedRealtime() + POST_TRANSFER_COOLDOWN_MS;
+        if (bleWakeUntil > cap || bleWakeUntil < android.os.SystemClock.elapsedRealtime()) {
+            bleWakeUntil = cap;
+            Runnable old = pendingBleExpire;
+            if (old != null) {
+                MAIN.removeCallbacks(old);
+            }
+            Runnable expire = () -> {
+                pendingBleExpire = null;
+                evaluate(app);
+            };
+            pendingBleExpire = expire;
+            MAIN.postDelayed(expire, POST_TRANSFER_COOLDOWN_MS + 250L);
+        }
         evaluate(app);
     }
 
@@ -309,7 +349,10 @@ public final class AwdlPower {
         boolean busy = SendSession.busy() || Listener.busy();
         boolean receiveOn = ReceiveService.listening(app);
         boolean hotspotOn = HotspotState.active(app);
-        boolean wantBleScan = screenOn && receiveOn && !hotspotOn && BleWakeScanner.enabled(app);
+        boolean sendOpen = SendSession.active();
+        // 活跃传输或发送面板打开期间暂停 BLE 硬件扫描，减少蓝牙射频竞争与耗电；结束后自动恢复。
+        boolean wantBleScan = screenOn && receiveOn && !hotspotOn && !busy && !sendOpen
+                && BleWakeScanner.enabled(app);
         boolean bleScanActive = BleWakeScanner.sync(app, wantBleScan);
 
         if (busy) {
@@ -318,7 +361,6 @@ public final class AwdlPower {
         if (hotspotOn) {
             return false;
         }
-        boolean sendOpen = SendSession.active();
         if (sendOpen) {
             return true;
         }
@@ -349,6 +391,9 @@ public final class AwdlPower {
         if (pendingSleep != null) {
             return;
         }
+        long delayMs = (screenOn && ReceiveService.listening(app) && BleWakeScanner.active())
+                ? BLE_IDLE_SLEEP_DELAY_MS
+                : SLEEP_DELAY_MS;
         Runnable task = () -> {
             pendingSleep = null;
             if (needAwake(app) || sleeping || !driverReadyThisBoot(app)) {
@@ -357,7 +402,7 @@ public final class AwdlPower {
             WORKER.execute(() -> doSleep(app));
         };
         pendingSleep = task;
-        MAIN.postDelayed(task, SLEEP_DELAY_MS);
+        MAIN.postDelayed(task, delayMs);
     }
 
     private static void doSleep(Context app) {
@@ -413,6 +458,10 @@ public final class AwdlPower {
         }
         waking = true;
         Log.i(TAG, "power| waking AWDL link...");
+        // 与 awdl-stack.sh wake 并行提前拉起 BLE 广播，让附近 Apple 设备的分享面板更早锁定本机。
+        if (ReceiveService.running()) {
+            Listener.of(app).retryAnnouncing();
+        }
         DriverSetup.Result result = DriverSetup.wake(app);
         waking = false;
         if (result.code() == 0) {

@@ -324,8 +324,9 @@ public final class DriverSetup {
         List<String> lines = new ArrayList<>();
         Process process;
         try {
-            process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
+            process = new ProcessBuilder(Su.suBinary(), "-c", command).redirectErrorStream(true).start();
         } catch (IOException noSu) {
+            Su.resetSuCache();
             return new Result(-1, lines, StackState.read(context.getFilesDir()),
                     "没有 root：找不到 su（" + noSu.getMessage() + "）");
         }

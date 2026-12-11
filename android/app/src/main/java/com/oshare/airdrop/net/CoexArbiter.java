@@ -289,6 +289,13 @@ public final class CoexArbiter {
         PENDING.remove(reqId);
     }
 
+    /** 在后台共存线程异步执行探测，避免主线程广播回调同步跑 su 造成卡顿。 */
+    public static void runAsync(Runnable task) {
+        if (task != null) {
+            IO.execute(task);
+        }
+    }
+
     private static void refreshRadioFreqsIfStale(Context context) {
         long now = SystemClock.uptimeMillis();
         if (lastProbeAt != 0L && (now - lastProbeAt) < PROBE_CACHE_MS) {
@@ -297,36 +304,28 @@ public final class CoexArbiter {
         int apFreq = 0;
         int staFreq = 0;
         boolean ok = false;
-        try {
-            Process p = new ProcessBuilder("su", "-c", "iw dev")
-                    .redirectErrorStream(true)
-                    .start();
+        Su.Result res = Su.sh("iw dev", 1_500);
+        if (res.started && !res.timedOut) {
             String currentType = "";
-            try (BufferedReader br = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    String trimmed = line.trim();
-                    if (trimmed.startsWith("Interface ")) {
-                        ok = true;
-                        currentType = "";
-                    } else if (trimmed.startsWith("type ")) {
-                        currentType = trimmed.substring(5).trim();
-                    } else if (trimmed.startsWith("channel ")) {
-                        Matcher m = FREQ_PATTERN.matcher(trimmed);
-                        if (m.find()) {
-                            int freq = Integer.parseInt(m.group(1));
-                            if ("AP".equals(currentType) && apFreq == 0) {
-                                apFreq = freq;
-                            } else if ("managed".equals(currentType) && staFreq == 0) {
-                                staFreq = freq;
-                            }
+            for (String line : res.output.split("\n")) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("Interface ")) {
+                    ok = true;
+                    currentType = "";
+                } else if (trimmed.startsWith("type ")) {
+                    currentType = trimmed.substring(5).trim();
+                } else if (trimmed.startsWith("channel ")) {
+                    Matcher m = FREQ_PATTERN.matcher(trimmed);
+                    if (m.find()) {
+                        int freq = Integer.parseInt(m.group(1));
+                        if ("AP".equals(currentType) && apFreq == 0) {
+                            apFreq = freq;
+                        } else if ("managed".equals(currentType) && staFreq == 0) {
+                            staFreq = freq;
                         }
                     }
                 }
             }
-            p.waitFor(1500, TimeUnit.MILLISECONDS);
-        } catch (Throwable ignored) {
         }
         lastProbeOk = ok;
         cachedApFreq = apFreq;

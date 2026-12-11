@@ -33,7 +33,57 @@ public final class Su {
     /** 读完进程退出后残留输出的最长等待：管道里剩的通常是几十字节。 */
     private static final long DRAIN_GRACE_MS = 500;
 
+    /** 常见临时 root / KSU / APatch / Magisk 的 su 绝对路径兜底（仅当 PATH 中找不到 su 时启用）。 */
+    private static final String[] SU_FALLBACK_PATHS = {
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/debug_ramdisk/su",
+            "/data/adb/ksu/bin/su",
+            "/data/adb/ap/bin/su",
+            "/vendor/bin/su",
+    };
+
+    private static volatile String cachedSuBin;
+
     private Su() {
+    }
+
+    /**
+     * 解析当前环境可用的 {@code su} 路径：默认返回 {@code "su"}（走系统 PATH），
+     * 仅在找不到时探测常见临时 root 路径并缓存，兼容非标准 PATH 的临时 root 环境。
+     */
+    public static String suBinary() {
+        String cached = cachedSuBin;
+        if (cached != null) {
+            return cached;
+        }
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv != null) {
+            for (String dir : pathEnv.split(":")) {
+                if (dir.isEmpty()) {
+                    continue;
+                }
+                java.io.File candidate = new java.io.File(dir, "su");
+                if (candidate.exists()) {
+                    cachedSuBin = "su";
+                    return "su";
+                }
+            }
+        }
+        for (String fallback : SU_FALLBACK_PATHS) {
+            java.io.File candidate = new java.io.File(fallback);
+            if (candidate.exists()) {
+                cachedSuBin = fallback;
+                return fallback;
+            }
+        }
+        return "su";
+    }
+
+    /** 清除缓存的 su 路径（如临时 root 重新挂载或重测授权时）。 */
+    public static void resetSuCache() {
+        cachedSuBin = null;
     }
 
     /** 一次执行的结果。 */
@@ -76,12 +126,12 @@ public final class Su {
 
     /** {@code su -c command}，stdout 与 stderr 合流。 */
     public static Result sh(String command, long timeoutMs) {
-        return exec(timeoutMs, true, "su", "-c", command);
+        return exec(timeoutMs, true, suBinary(), "-c", command);
     }
 
     /** {@code su -c command}，只收 stdout（stderr 照读照丢，免得管道写满卡住对方）。 */
     public static Result shStdout(String command, long timeoutMs) {
-        return exec(timeoutMs, false, "su", "-c", command);
+        return exec(timeoutMs, false, suBinary(), "-c", command);
     }
 
     /**

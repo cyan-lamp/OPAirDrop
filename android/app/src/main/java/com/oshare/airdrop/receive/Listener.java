@@ -1056,7 +1056,7 @@ public final class Listener {
                         boolean accepted = attempt.decide(summary);
                         if (accepted) {
                             radioTransferEntered[0] = true;
-                            RadioSession.enterTransfer(context);
+                            RadioSession.enterTransfer(context, offerBytes(summary));
                         }
                         return accepted;
                     },
@@ -1067,6 +1067,11 @@ public final class Listener {
             // {@code attempt.delivered} 要往同一张卡上写「接收完成」，一条还在飞的进度落在
             // 它后面，屏幕上就是一张停在 97%、再也不会动的卡。{@code close} 会等投递线程退出。
             meter.close();
+            // 射频数据流已结束，在 Publish 搬运/实况封装前即提前释放传输期独占，早 1-3 秒恢复 Wi-Fi。
+            if (radioTransferEntered[0]) {
+                radioTransferEntered[0] = false;
+                RadioSession.leaveTransfer(context);
+            }
             // A discovery probe and an empty share both come back empty; neither is worth a
             // line on the page, and leaving the previous transfer up is the truthful state
             // of "nothing new arrived".
@@ -1166,6 +1171,7 @@ public final class Listener {
             attempt.failed(because);
         } finally {
             if (radioTransferEntered[0]) {
+                radioTransferEntered[0] = false;
                 RadioSession.leaveTransfer(context);
             }
             // 这一次接待结束了，把卡交出去，下一条邀请才能问出口。用 isHeldByCurrentThread
@@ -1193,6 +1199,25 @@ public final class Listener {
             // 这里原来还有一句 {@code meter.abandon()}，去撤一条普通通知上的进度条。那条
             // 通知连同它一起没了（2026-11-19）：进度只画在流体云那张卡上，一处一句。
             attempt.abandon();
+            if (attempt.answered()) {
+                AwdlPower.onTransferEnded(context);
+            }
+        }
+    }
+
+    /** 从 /Ask 摘要（"名字\t件数\t字节数\t..."）解析总字节数；解析失败返回 0（按未知大小处理）。 */
+    private static long offerBytes(String summary) {
+        if (summary == null || summary.isEmpty()) {
+            return 0L;
+        }
+        String[] parts = summary.split("\t", 4);
+        if (parts.length < 3) {
+            return 0L;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(parts[2].trim()));
+        } catch (NumberFormatException ignored) {
+            return 0L;
         }
     }
 

@@ -96,6 +96,7 @@ public final class RootInfo {
 
     /** su 是否真的授权了：跑一句 id -u，拿到 uid 0 才算。 */
     private static boolean suGranted() {
+        Su.resetSuCache();
         Su.Result result = Su.sh("id -u", 5_000);
         return result.ok() && "0".equals(result.firstLine());
     }
