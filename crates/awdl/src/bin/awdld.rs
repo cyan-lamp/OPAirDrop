@@ -1134,7 +1134,7 @@ mod device {
                 if ok {
                     self.wide = true;
                     self.quiet_ticks = 0;
-                    let _ = std::fs::write(Self::ADDBA_PARAM, "all:5");
+                    let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
                 }
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");

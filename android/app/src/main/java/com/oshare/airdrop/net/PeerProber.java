@@ -151,6 +151,11 @@ final class PeerProber {
                 }
                 return;
             }
+            if (why != null && host.isBusy()) {
+                peer.reknockAt = 0;
+                peer.knocking = false;
+                return;
+            }
             if (why == null) {
                 int priorFails = peer.knocks;
                 long elapsed = now - started;
@@ -366,13 +371,18 @@ final class PeerProber {
         if (!host.running) {
             return;
         }
+        boolean busyRefused = false;
         if (why != null) {
             if (onAwdl && PortProbe.ourFault(why)) {
                 AwdlPower.repairLink(host.context);
             }
-            Peers.trace("recall: " + name + "@" + address + ":" + port + " did not answer in "
-                    + took + " ms (" + why + ") — leaving it to mDNS");
-            return;
+            if (host.isBusy() && PortProbe.refused(why)) {
+                busyRefused = true;
+            } else {
+                Peers.trace("recall: " + name + "@" + address + ":" + port + " did not answer in "
+                        + took + " ms (" + why + ") — leaving it to mDNS");
+                return;
+            }
         }
         synchronized (host.peers) {
             Peers.Peer peer = host.peers.get(name);
@@ -396,10 +406,17 @@ final class PeerProber {
             peer.readyAt = now;
             peer.seenAt = now;
             peer.heardFrom = now;
-            peer.portAt = now;
-            Peers.trace("recall: " + name + "@" + address + ":" + port + " answered in " + took
-                    + " ms — showing it after " + (now - host.startedAt)
-                    + " ms of browsing, before mDNS says anything");
+            if (busyRefused) {
+                peer.linkAt = now;
+                Peers.trace("recall: " + name + "@" + address + ":" + port
+                        + " refused port during active transfer (" + took
+                        + " ms) — showing while busy");
+            } else {
+                peer.portAt = now;
+                Peers.trace("recall: " + name + "@" + address + ":" + port + " answered in " + took
+                        + " ms — showing it after " + (now - host.startedAt)
+                        + " ms of browsing, before mDNS says anything");
+            }
         }
         host.feed.publish(host.snapshot(), null);
     }

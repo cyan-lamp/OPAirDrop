@@ -883,7 +883,7 @@ load_stack() {
         passthru_awdl_retry_budget_ms=500
         passthru_awdl_ba_window=256 passthru_awdl_addba=1 passthru_awdl_ack_policy=0
         passthru_awdl_ba_amsdu=$BA_AMSDU
-        passthru_awdl_ackfilter=1 passthru_awdl_tid=5 passthru_awdl_host_seq=1
+        passthru_awdl_ackfilter=1 passthru_awdl_tid=0 passthru_awdl_host_seq=1
         passthru_awdl_dp_tx=${AWDL_DP_TX:-2}
         passthru_tx_encap=${PASSTHRU_TX_ENCAP:-1}
         passthru_awdl_fw_addba=${PASSTHRU_AWDL_FW_ADDBA:-1}
@@ -1089,7 +1089,7 @@ wait_sta() {
 # written means the driver clamped it, which is the one thing worth knowing.
 TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=${AWDL_COLLECT_US:-0} phy=$AWDL_PHY mcs=$AWDL_MCS
     rate_mbps=54 nss=2 capacity=512 lowmark=256 attempts=3 retry=0 retry_max=8
-    retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=5 host_seq=1
+    retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=0 host_seq=1
     dp_tx=${AWDL_DP_TX:-2} target_assoc=1 ba_amsdu=$BA_AMSDU rx_order_ms=0"
 
 passthru_dir() { echo /sys/module/qca_cld3_peach_v2/parameters; }

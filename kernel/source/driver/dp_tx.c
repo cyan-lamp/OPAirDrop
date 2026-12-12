@@ -8900,20 +8900,28 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 			if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
 				if (ts->ppdu_id != opairshare_dp_u_last_ppdu_id ||
 				    !opairshare_dp_u_cur_ppdu_mpdus) {
-					if (opairshare_dp_u_cur_ppdu_mpdus == 1 &&
-					    ts->peer_id == opairshare_dp_u_unaggr_peer &&
-					    ts->tid == opairshare_dp_u_unaggr_tid) {
-						opairshare_dp_u_unaggr_streak++;
-						if (opairshare_dp_u_unaggr_streak >= 64) {
-							kick_ba = true;
-							kick_peer = ts->peer_id;
-							kick_tid = ts->tid;
-							opairshare_dp_u_unaggr_streak = 0;
+					uint32_t tx_len = nbuf ? dp_tx_get_pkt_len(tx_desc) : 0;
+
+					/* Only count bulk data frames (>=1024B) toward
+					 * unaggregated BA-reneg streaks; sparse TCP ACKs
+					 * during RX are naturally 1-MPDU and must not
+					 * trigger periodic DELBA+ADDBA every 10s. */
+					if (tx_len >= 1024) {
+						if (opairshare_dp_u_cur_ppdu_mpdus == 1 &&
+						    ts->peer_id == opairshare_dp_u_unaggr_peer &&
+						    ts->tid == opairshare_dp_u_unaggr_tid) {
+							opairshare_dp_u_unaggr_streak++;
+							if (opairshare_dp_u_unaggr_streak >= 64) {
+								kick_ba = true;
+								kick_peer = ts->peer_id;
+								kick_tid = ts->tid;
+								opairshare_dp_u_unaggr_streak = 0;
+							}
+						} else {
+							opairshare_dp_u_unaggr_peer = ts->peer_id;
+							opairshare_dp_u_unaggr_tid = ts->tid;
+							opairshare_dp_u_unaggr_streak = 1;
 						}
-					} else {
-						opairshare_dp_u_unaggr_peer = ts->peer_id;
-						opairshare_dp_u_unaggr_tid = ts->tid;
-						opairshare_dp_u_unaggr_streak = 1;
 					}
 					opairshare_dp_u_last_ppdu_id = ts->ppdu_id;
 					opairshare_dp_u_cur_ppdu_mpdus = 1;
