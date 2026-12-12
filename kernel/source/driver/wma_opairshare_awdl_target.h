@@ -110,7 +110,8 @@ void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
 {
     const u8 *ta;
     u32 off;
-    bool found = false, he_cap = false;
+    bool found = false, he_cap = false, changed = false;
+    u16 dflags = 0, ext_flags = 0;
     unsigned long flags, now;
     unsigned int i, oldest = 0;
 
@@ -133,12 +134,25 @@ void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
             break;
         if (kind == 12) { /* TLV_DATA_PATH_STATE */
             found = true;
-            if (tlen >= 15) {
+            if (tlen >= 2) {
                 const u8 *body = frame + off + 3;
-                u16 ext_flags = (u16)body[13] | ((u16)body[14] << 8);
-                he_cap = !!(ext_flags & 0x0100);
-            } else {
-                he_cap = false;
+                u32 pos = 2;
+
+                dflags = (u16)body[0] | ((u16)body[1] << 8);
+                if (dflags & 0x0100) /* country code (3B) */
+                    pos += 3;
+                if (dflags & 0x0200) /* social channel map (2B) */
+                    pos += 2;
+                if (dflags & 0x0001) /* infra bssid (6B) + infra channel (2B) */
+                    pos += 8;
+                if (dflags & 0x0400) /* awdl addr (6B) */
+                    pos += 6;
+                if (dflags & 0x0002) /* infra addr / peer flags (6B) */
+                    pos += 6;
+                if ((dflags & 0x0800) && pos + 2 <= tlen) {
+                    ext_flags = (u16)body[pos] | ((u16)body[pos + 1] << 8);
+                    he_cap = !!(ext_flags & 0x0100);
+                }
             }
             break;
         }
@@ -152,9 +166,13 @@ void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
     for (i = 0; i < OPAIRSHARE_HE_CAP_SLOTS; i++) {
         if (opairshare_he_cap_cache[i].valid &&
             ether_addr_equal(opairshare_he_cap_cache[i].mac, ta)) {
+            changed = (opairshare_he_cap_cache[i].he_capable != he_cap);
             opairshare_he_cap_cache[i].he_capable = he_cap;
             opairshare_he_cap_cache[i].stamp = now;
             spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+            if (changed)
+                pr_info("OPAIRSHAREHECAP: mac=%pM flags=0x%04x ext=0x%04x he=%u\n",
+                        ta, dflags, ext_flags, he_cap);
             return;
         }
         if (!opairshare_he_cap_cache[i].valid) {
@@ -170,6 +188,8 @@ void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
     opairshare_he_cap_cache[oldest].he_capable = he_cap;
     opairshare_he_cap_cache[oldest].stamp = now;
     spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+    pr_info("OPAIRSHAREHECAP: mac=%pM flags=0x%04x ext=0x%04x he=%u\n",
+            ta, dflags, ext_flags, he_cap);
 }
 
 static int opairshare_awdl_peer_he_cap(const u8 *mac)

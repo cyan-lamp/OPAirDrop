@@ -1282,14 +1282,17 @@ bool opairshare_pas_raw_admit(struct dp_soc *soc, qdf_nbuf_t nbuf)
 		return false;
 	}
 	/* Fresh RX buffers have skb->len == 0 until the normal loop sets
-	 * pktlen. Bound single-buffer frames against linear capacity; for
-	 * scattered RAW A-MSDU chains (chfrag_cont=1, stitched by
-	 * dp_rx_sg_create into a single skb), QDF_NBUF_CB_RX_PKT_LEN carries
-	 * the full MPDU length (up to 11454 B + header) or 0 on the head.
+	 * pktlen. Bound single-buffer frames against actual skb linear room
+	 * using the real L3 pad from the RX TLV (never a worst-case "- 7"
+	 * margin on wlan_cfg_rx_buffer_size, which falsely dropped valid
+	 * 1541 B RAW frames on a 1664 B RX buffer and triggered TCP SACK
+	 * sawtooth drops). For scattered RAW A-MSDU chains (chfrag_cont=1,
+	 * stitched by dp_rx_sg_create into a single skb),
+	 * QDF_NBUF_CB_RX_PKT_LEN carries the full MPDU length (up to
+	 * 11454 B + header) or 0 on the head.
 	 */
-	capacity = min_t(unsigned int, qdf_nbuf_len(nbuf) + qdf_nbuf_tailroom(nbuf),
-			wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx));
-	if (capacity < soc->rx_pkt_tlv_size + 7) {
+	capacity = qdf_nbuf_len(nbuf) + qdf_nbuf_tailroom(nbuf);
+	if (capacity < soc->rx_pkt_tlv_size) {
 		atomic64_inc(&opairshare_native_raw_incomplete);
 		return false;
 	}
@@ -1300,13 +1303,23 @@ bool opairshare_pas_raw_admit(struct dp_soc *soc, qdf_nbuf_t nbuf)
 			atomic64_inc(&opairshare_native_raw_incomplete);
 			return false;
 		}
-	} else if (QDF_NBUF_CB_RX_PKT_LEN(nbuf) > capacity - soc->rx_pkt_tlv_size - 7) {
-		pr_info_ratelimited("OPAIRSHARERAWDROP: why=lin_len start=%u end=%u len=%u cap=%u\n",
-				    qdf_nbuf_is_rx_chfrag_start(nbuf),
-				    qdf_nbuf_is_rx_chfrag_end(nbuf),
-				    QDF_NBUF_CB_RX_PKT_LEN(nbuf), capacity);
-		atomic64_inc(&opairshare_native_raw_incomplete);
-		return false;
+	} else {
+		unsigned int l3_pad =
+			hal_rx_msdu_end_l3_hdr_padding_get(soc->hal_soc,
+							   qdf_nbuf_data(nbuf));
+		unsigned int need = QDF_NBUF_CB_RX_PKT_LEN(nbuf) + l3_pad +
+				    soc->rx_pkt_tlv_size;
+
+		if (need > capacity) {
+			pr_info_ratelimited("OPAIRSHARERAWDROP: why=lin_len start=%u end=%u len=%u l3=%u tlv=%u cap=%u\n",
+					    qdf_nbuf_is_rx_chfrag_start(nbuf),
+					    qdf_nbuf_is_rx_chfrag_end(nbuf),
+					    QDF_NBUF_CB_RX_PKT_LEN(nbuf),
+					    l3_pad, soc->rx_pkt_tlv_size,
+					    capacity);
+			atomic64_inc(&opairshare_native_raw_incomplete);
+			return false;
+		}
 	}
 	vdev = dp_vdev_get_ref_by_id(soc, QDF_NBUF_CB_RX_VDEV_ID(nbuf), DP_MOD_ID_RX);
 	if (!vdev) {

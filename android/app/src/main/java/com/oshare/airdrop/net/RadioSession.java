@@ -129,6 +129,17 @@ public final class RadioSession {
     private static final String PREFS = "radio_coex";
     private static final String KEY_TRANSFER_EXCLUSIVE_5G = "transfer_exclusive_5g";
     private static final Pattern IW_FREQ_PATTERN = Pattern.compile("\\((\\d{4})\\s*MHz\\)");
+    private static final Pattern IW_WIDTH_PATTERN = Pattern.compile("width:\\s*(\\d+)\\s*MHz");
+
+    private static final class StaRadio {
+        final int mhz;
+        final int widthMhz;
+
+        StaRadio(int mhz, int widthMhz) {
+            this.mhz = mhz;
+            this.widthMhz = widthMhz;
+        }
+    }
 
     /** 活跃传输引用计数（发送 + 接收合计）。 */
     private static final AtomicInteger ACTIVE_TRANSFERS = new AtomicInteger(0);
@@ -174,7 +185,19 @@ public final class RadioSession {
 
     /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS）。2.4 GHz 与 5745 MHz 返回 false。 */
     static boolean isConflicting5gMhz(int mhz) {
-        return mhz >= 5000 && mhz != 5745;
+        return isConflicting5g(mhz, 80);
+    }
+
+    /**
+     * 判断当前 STA 5 GHz 关联是否与 80 MHz ch 149 AWDL 冲突：
+     * 非 149 信道（异频 MCC / DFS），或同在 149 信道但 STA 频宽窄于 80 MHz（如 20/40 MHz），
+     * 后者会迫使固件在 20/40 MHz 与 80 MHz 间切换导致空口单帧丢包与 TCP 锯齿掉速。
+     */
+    static boolean isConflicting5g(int mhz, int widthMhz) {
+        if (mhz < 5000) {
+            return false;
+        }
+        return mhz != 5745 || (widthMhz > 0 && widthMhz < 80);
     }
 
     /** 当前是否存在活跃的发送或接收传输会话。 */
@@ -243,27 +266,35 @@ public final class RadioSession {
         if (isDown()) {
             return;
         }
-        int mhz = readLiveStaMhz(app);
-        if (!isConflicting5gMhz(mhz)) {
-            Log.i("OPAirDrop", "射频共存：当前 STA=" + mhz + " MHz，无需断开（2.4G DBS / 5G 149 SCC / 未连接）");
+        StaRadio sta = readLiveStaRadio(app);
+        if (!isConflicting5g(sta.mhz, sta.widthMhz)) {
+            Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
+                    + " MHz，无需断开（2.4G DBS / 5G 149 80MHz SCC / 未连接）");
             return;
         }
         pausedForTransfer = true;
-        action("传输期独占：检测到冲突 5G AP（" + mhz + " MHz），临时断开 Wi-Fi 提速");
+        String desc = sta.widthMhz > 0 ? (sta.mhz + " MHz / " + sta.widthMhz + " MHz") : (sta.mhz + " MHz");
+        action("传输期独占：检测到冲突 5G AP（" + desc + "），临时断开 Wi-Fi 提速");
         startWatchdog();
     }
 
-    /** 优先实时读取 iw dev wlan0 info 的当前关联频率，拿不到时回退磁盘回执。 */
-    private static int readLiveStaMhz(Context app) {
+    /** 优先实时读取 iw dev wlan0 info 的当前关联频率与频宽，拿不到时回退磁盘回执。 */
+    private static StaRadio readLiveStaRadio(Context app) {
         // 旧写法先读到 EOF 再 waitFor(2000)：su 卡住时读那一步无限阻塞，而这条线程是
         // opairdrop-radio 唯一的工作线程（纪律 1），会把整条 STA 共存控制链一起挂死。
         Su.Result result = Su.shStdout("iw dev " + STA_IF + " info", 2_000);
         for (String line : result.output.split("\n")) {
             if (line.contains("channel")) {
-                Matcher m = IW_FREQ_PATTERN.matcher(line);
-                if (m.find()) {
+                Matcher fm = IW_FREQ_PATTERN.matcher(line);
+                if (fm.find()) {
                     try {
-                        return Integer.parseInt(m.group(1));
+                        int mhz = Integer.parseInt(fm.group(1));
+                        int width = 0;
+                        Matcher wm = IW_WIDTH_PATTERN.matcher(line);
+                        if (wm.find()) {
+                            width = Integer.parseInt(wm.group(1));
+                        }
+                        return new StaRadio(mhz, width);
                     } catch (NumberFormatException ignored) {
                         break;
                     }
@@ -275,9 +306,9 @@ public final class RadioSession {
                     + " timedOut=" + result.timedOut + " exit=" + result.exit + "），回退回执");
         }
         try {
-            return RadioShare.read(app.getFilesDir()).staMhz();
+            return new StaRadio(RadioShare.read(app.getFilesDir()).staMhz(), 0);
         } catch (Throwable ignored) {
-            return 0;
+            return new StaRadio(0, 0);
         }
     }
 
