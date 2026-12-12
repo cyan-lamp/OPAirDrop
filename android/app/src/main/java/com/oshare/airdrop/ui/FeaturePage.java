@@ -433,15 +433,15 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "异频 5G 传输期独占射频",
-                "非 149 信道 5G 传大文件时按需断网提速",
+                "冲突 5G 传输期独占射频",
+                "异频或窄带宽 5G 传大文件时按需断网提速",
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 RadioSession.transferExclusive5gEnabled(host),
-                "全程保持 Wi-Fi 不断开，异频 5G 走共存模式",
-                "非 149 信道 5G / DFS 传输 ≥10 MB 文件期间临时断网提速，传完自动回连（小文件与 2.4G / 149 信道不受影响）",
+                "全程保持 Wi-Fi 不断开，冲突 5G 走共存模式",
+                "异频 5G / DFS 或 149 信道窄带宽（20/40 MHz）传输 ≥10 MB 文件期间临时断网提速，传完自动回连（小文件与 2.4G / 149 信道 80 MHz 不受影响）",
                 opt -> {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {

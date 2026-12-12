@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-09（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone / PC AX201 实机验证）。
+更新日期：2026-12-12（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone 15 Pro / iPhone 13 / iPhone XS Max / PC AX201 实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -30,7 +30,7 @@
 - **已解锁 WCN7851 硬件原生自适应速率（`passthru_awdl_auto_rate=Y` / `WMI_FIXED_RATE_NONE=0xff`）**：此前通过 `wonder-ven rate` 锁死固定 MCS9 会关闭固件速率控制，在同频干扰环境下撞满 20 次重传导致收发双卡；驱动放开 `0xff` 后，固件基于 `WMI_PEER_ASSOC` 能力表按帧毫秒级在 VHT80 2SS MCS5–MCS9 间自主调节，同时禁用 ColorOS 17 默认 `tcp_mtu_probing=1`（防止 RTO 触发 PLPMTUD 将 MSS 压至 48 B）。
 - **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate`（叠加 `awdld` 二层 DMS 组播转单播确保 `ff02::fb` mDNS 帧获硬件 ACK 稳定送达 iPhone 发现槽），传输开始后由 `awdld` 内置 RateController（原 `ratewatch` 脚本循环）切至 80 MHz 2SS + `auto_rate`。
 - **多设备并发锚点对齐**：`awdld` 在检测到与某一对端持续收发单播数据时，自动将时隙调度锚点切换至该对端，避免多台 Apple 设备同时在线时锚点错位引发高重传。
-- **未来 HE80 / EHT80 TX 升级前提**：必须先解析对端 AWDL presence 帧中的能力 TLV，仅对确认支持 HE/EHT 的对端动态启用更高档位，绝不能写死覆盖 Wi-Fi 5 对端。
+- **HE80 TX 升级已落地（2026-12-12）**：驱动 `opairshare_awdl_sniff_peer_he()` 按 AWDL TLV 12 `flags` 位图动态偏移嗅探对端 `ext_flags` bit 8 并按 MAC 缓存，`passthru_awdl_tx_he=3` 默认为 Wi-Fi 6+ 机型启用满血 HE80（实测 54.1–56.9 MB/s、峰值 67.8–81 MB/s），对 11ac 老机型自动回退 VHT80（实测配合 `TID 0` 达 36.3–45 MB/s）。
 
 ## 四、硬件 A-MPDU TX（冲击 40+ MB/s）的瓶颈与攻关路线
 
@@ -57,7 +57,7 @@
 1. **2.4 GHz DBS 双向不可见根治（`6d58f80`）**：此前进入 2.4G DBS 时 `wlan0` 占 `mac=0`、`wondertap0` 占 `mac=1`，但 `wlan_policy_mgr_core.c` 与 `wlan_hdd_opairshare_aux_rx.h` 传给 `opairshare_coexist_sync_lmac()` 的 `target_lmac = 0xff` 回退到了 monitor 自身的 `old_lmac=0`，导致 `opairsharerx0` 错绑在 2.4 GHz 环上收不到 5745 MHz 帧（`rx=0p / other=0`）。新增 `policy_mgr_opairshare_pas_mac()` 后，实机确认 `OPAIRSHARECOEXLMAC` 将 `opairsharerx0` 准确迁至 `lmac=1`，2.4G DBS 双向发现与高速传输恢复正常。
 2. **5 GHz ch 44（`5220 MHz`）实验证伪**：放开驱动 4 处 `5745` 限制后，`wonder0` 在 `5220 MHz 80 MHz (center1: 5210)` 下可正常拉起且正常发包（`OPAIRSHAREBRIDGECOMP: status=0`），但实机抓包确认两点：①高通固件对 `PM_PASSTHRU_MODE` + 5G STA 不会自动拆成双 5G SBS（`wlan0=5745` 与 `pas=5220` 仍共落 `mac=0`）；②国内/常规环境 iPhone 的 16 个 AWDL 槽位全程为 `15×149 + 1×6`，不含 `44`，停留在 ch 44 期间收不到对端帧、互不可见。
 3. **2.4 GHz ch 6（`2437 MHz`）实验证伪**：以 `WIDE=0`（HT20）+ `2437 MHz` 拉起 `wonder0` 后，WCN7851 商用 `amss20.bin` 固件在 2.4 GHz PASSTHRU/RAW + 辅助 monitor 路径下直接触发固件崩溃与整机重启，确认 2.4 GHz 不可用于 `wondertap0`。
-4. **最终共存策略**：2.4 GHz AP 走真 DBS（满速），5 GHz ch 149 走 SCC 同频，5 GHz 异频（非 149）与 DFS 信道采用**应用层传输期按需独占方案**（发现期保持 Wi-Fi 不断开；功能页提供可选开关，开启后在收发传输阶段若检测到 `wlan0` 位于非 149 的 5 GHz 信道则临时断开 `wlan0` 独占 5 GHz 射频，传完自动恢复重连）。
+4. **最终共存策略**：2.4 GHz AP 走真 DBS（满速），5 GHz ch 149 80 MHz 走 SCC 同频，5 GHz 异频（非 149）/ DFS 信道以及 **ch 149 窄带宽（20/40 MHz）AP** 采用**应用层传输期按需独占方案**（发现期保持 Wi-Fi 不断开；功能页「无线共存 → 冲突 5G 传输期独占射频」开启后，在 ≥10 MiB 大文件收发期间临时断开冲突 5G AP 独占 5 GHz 射频，传完自动恢复重连）。
 
 ### 2. 后续路线图
 1. **5 GHz 异频 / DFS 传输期按需独占开关**：在功能页提供开关并与 `RadioSession` + 收发传输生命周期联动，覆盖任意大小文件的收发传输。

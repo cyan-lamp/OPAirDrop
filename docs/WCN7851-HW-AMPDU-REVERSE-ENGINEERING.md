@@ -85,7 +85,10 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 | `passthru_awdl_collect_us` | `0` | 零攒包延迟，立即提交给硬件 TQM 队列聚合 |
 | `passthru_awdl_ackfilter` | `1` | 过滤 `awdld --burst 4` 产生的冗余 TCP ACK，消除 RX 回程拥塞 |
 | `passthru_awdl_fw_addba` | `1` | 建好 TDLS Peer 后由固件发起硬件 TX ADDBA 协商 |
-| `passthru_awdl_target_assoc` | `1` | 下发完整 `WMI_PEER_ASSOC_CMDID`（VHT80 2SS + A-MPDU 能力） |
+| `passthru_awdl_target_assoc` | `1` | 下发完整 `WMI_PEER_ASSOC_CMDID`（按对端 TLV 12 动态启用 HE80 或 VHT80 2SS + A-MPDU 能力，最多 16 并发对端） |
+| `passthru_awdl_tx_he` | `3` | 默认启用满血 `11AX_HE80`（16 µs PE + `1x LTF 0.8µs GI` + `32BITBA=1` + `fake_bss` 对齐）；11ac 老机型由驱动按 TLV 12 自动回退 VHT80 |
+| `passthru_awdl_tid` | `0` | 统一使用 `TID 0`（BE）发送并触发 ADDBA，解决 11ac 老机型（如 iPhone XS Max）忽略 `TID 5` TX BA 的问题 |
+| `passthru_awdl_ba_auto_reneg` | `Y` | 仅对 `>= 1024 B` 数据载荷帧统计连续未聚合 PPDU，连续 ≥64 帧无聚合时自动执行 `DELBA + ADDBA` 自愈（10 s 冷却） |
 | `passthru_awdl_auto_rate` | `Y` | 启用 WCN7851 硬件原生 Smart RC 速率自适应 |
 | `passthru_sta_coexist` | `5`（原基准为 `3`） | 全频段自动 STA 共存：2.4 GHz 真双频 DBS、5 GHz 160 MHz 已实测可共存；6 GHz 与 Wi-Fi 7 MLO 驱动路径已合入，**未实测** |
 
@@ -125,3 +128,11 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 - **帧头差异与内核竞态**：iPhone 发送 **QoS Data（`FC=0x0088`，26 字节头）**，而 PC `nekodrop` 发送 **Non-QoS Data（`FC=0x0008`，24 字节头）**。在 `__netif_receive_skb_core()` 中，`ptype_all` 先向 `awdld` 的 `AF_PACKET` 套接字投递一份**共享底层线性缓冲区**的 `skb_clone()`；紧接着 `wonder_rx_handler()` 仅调用了 `skb_share_check()`（未解克隆线性缓冲区）就把 `skb` 交给了 `ieee80211_rx_ni()`。mac80211 的 `ieee80211_data_to_8023_exthdr()` 对 24 字节 Non-QoS 头在 `o + 10..o + 16` 原地写入 14 字节 802.3 头中的目的 MAC（本机 MAC），正好把共享缓冲区里 `Address 2 (SA)` 覆写成本机 MAC，`awdld` 随后 `recv()` 时因 `src == self.mac` 全部当作 `rx_echo` 丢弃（`tcpdump` 因 `TPACKET_V3` 同步拷贝未受影响）。
 - **修复与实机验证**：在 `kernel/source/wonder/mac80211.c` 对 `skb_cloned(skb) && ieee80211_is_data()` 调用 `skb_unclone(skb, GFP_ATOMIC)`（置于 `wonder_fill_rx_status(radhdr, rx_status)` 之后，避免 `radhdr` 悬垂）。热替换 `wonder.ko.gz` 后，OnePlus 13 立即发现 PC `nekodrop`（`DESKTOP-0OSMHUV`），`awdld` `rx` 跃升至 `43,194` 帧（`echo` 仅 `3` 帧），实测向 PC 发送 **939.1 MB** 文件一次完成，峰值速率 **41.8 MB/s**。
 
+
+## 六、2026-12-12 后续演进：满血 Wi-Fi 6 HE80 默认启用、TID 0 兼容与收发掉速根治
+
+在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 完成四项关键演进（现役 `qca_cld3_peach_v2.ko` `c7a09f61…`）：
+1. **满血 Wi-Fi 6 HE80 默认启用（`passthru_awdl_tx_he=3`）**：补齐 `16 µs` PE padding（`DEFPE=4` / `peer_ppet=0x38e38`）、`1x LTF + 0.8µs GI`、`32BITBA=1` 与 `fake_bss` 对齐，并配合 `tools/awdl-stack.sh` 固化 `wmem_max=16 MiB` / `tcp_wmem="524288 2097152 16777216"` / `awdltun0 txqueuelen 1000`。实测一加 13 → iPhone 15 Pro 稳定 **55.5–56.9 MB/s**（峰值 **67.8–81 MB/s**，最大聚合 **112 MPDU/PPDU**，硬件丢包 `0.0186%`），→ iPhone 13 稳定 **54.1 MB/s**。
+2. **按对端 MAC 动态偏移嗅探 TLV 12**：`opairshare_awdl_sniff_peer_he()` 按 Apple 47 B TLV 12 `flags` 位图动态推进偏移读取 `ext_flags` bit 8（真机 `OPAIRSHAREHECAP`：`11ax` `0x117d` → `he=1`，`11ac` iPhone XS Max `0x107d` → `he=0`），Wi-Fi 6+ 机型启用 HE80、11ac 老机型自动回退 VHT80。
+3. **TX 默认切至 `TID 0`（BE）**：实测 iPhone XS Max 忽略 `TID 5` 上的 TX BA（21.8 万帧 `aggr_ppdus=0`、仅 ~1 MB/s），切至 `TID 0` 后 3 秒内即聚出 **38.6 MPDU/PPDU**（峰值 57，≈ 45 MB/s）。`tools/awdl-stack.sh` 与 `awdld` 均已统一至 `TID 0`。
+4. **RX 满载帧与 BA 自愈修复**：`dp_rx.c` 改为读取真实 `l3_pad` 根治 1541 B 满载帧 `OPAIRSHARERAWDROP: why=lin_len` 误丢；`dp_tx.c` 的 `opairshare_dp_u_unaggr_streak` 仅对 `tx_len >= 1024` 载荷帧累加，避免接收期回传 ~100 B 稀疏 TCP ACK 每 10 秒误触发 `OPAIRSHAREBARENEG`（`DELBA + ADDBA`）。实测 iPhone XS Max → 一加 13 接收稳定 **53.3–61.8 MB/s**（峰值 **65.0 MB/s**，`OPAIRSHARERAWDROP=0`）。
