@@ -1,5 +1,12 @@
 # OPAirDrop 更新日志
 
+## 1.0.4（2026-12-12）
+
+- **系统级冲突仲裁弹窗材质 1:1 对齐 ColorOS 17 原生系统弹窗（`CoexDialogHook`、`PanelGlass`）**：
+  - **卡片实时模糊与超椭圆裁剪**：新增 `PanelGlass.applySystemDialogMaterial(boolean light)`，直接复用反编译自 ColorOS 17 `COUIAlertDialogBuilder`（并经实机 SurfaceFlinger 校验）的原生 `OplusBlurParam` 配方（`blurType=2`、`blendMode=3`、`radius=50dp`、`smoothCornerType=1 / weight=3.0`；浅色 `blend=#509F9F9F` / `mix=#DC909090`，深色 `blend=#B2292929` / `mix=#8C777777`），卡片圆角 `34dp` 配合 `OplusOutline.setSmoothRoundRect` 超椭圆裁剪、窗口暗角浅 `0.20f` / 深 `0.40f`，上层内容保持全透明无额外叠色。
+  - **卡片边界高光与字体配色**：`SystemDialogEdgeDrawable` 在 Android 13+ 直接运行 COUI 17 `COUIAlertDialogRootLayout` 同款 AGSL `ShadowEdge`（`NEW_G2` + `EDGE_STYLE_2` + `SHADOW_STYLE_0` + `DialogShadowEdgeParams`）实时绘制边界高光与内阴影；标题与正文文字色对齐 `couiColorLabelPrimary`（`#E6000000` / `#E6FFFFFF`）与 `couiColorLabelSecondary`（`#8A000000` / `#8AFFFFFF`）。
+  - **底部全胶囊双按钮**：高度 `44dp`、全胶囊圆角，调用系统原生 `OplusMaterialUtil.setEdgeParams / setShadowParams`（`TYPE_CONTENT_CAPSULE_2`）呈现与系统弹窗一致的胶囊边光与内阴影；左「取消」沿用系统 `SECONDARY` 配色（浅 `#CCFFFFFF` / 深 `#33FFFFFF`，文字 `#E6000000` / `#E6FFFFFF`），右侧确认按钮沿用同款原生胶囊材质并改为柔和淡天空蓝（浅 `#E064BCFF` / 深 `#D958B4FA`，白字）。
+
 ## 1.0.3（2026-12-12）
 
 - **接收端剩余存储空间预检（对齐一加互传口径）**：在 `crates/ffi/src/serve.rs` 的 `Store::upload()` 拿到对端总大小（`TotalBytes` / `/Ask` 全量大小 / `Content-Length`）后、落盘写首字节前通过 `statvfs` 检查目标分区可用空间（`available < total`），空间不足时立即中止 `/Upload` 并由 `Explains.readable()` 弹出「隔空投送失败」流体云卡（附原因「本机存储空间不足，无法接收」）。

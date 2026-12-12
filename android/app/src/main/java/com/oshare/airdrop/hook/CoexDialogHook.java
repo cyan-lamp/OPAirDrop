@@ -1,7 +1,6 @@
 package com.oshare.airdrop.hook;
 
 import com.oshare.airdrop.ui.PanelGlass;
-import com.oshare.airdrop.ui.Scheme;
 
 import android.app.Application;
 import android.app.Dialog;
@@ -9,7 +8,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.BlendMode;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -19,13 +20,13 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -71,10 +72,13 @@ public final class CoexDialogHook {
 
     private static final int TYPE_SYSTEM_ERROR = 2010;
     private static final int TYPE_SYSTEM_DIALOG = 2008;
-    private static final int SHEET_RADIUS_DP = 26;
-    /** 对齐 SendPanel（81dp）的高半径实时高斯模糊，呈现 iOS 弹窗级奶油磨砂质感 */
-    private static final int SHEET_BLUR_DP = 84;
-    private static final int BUTTON_RADIUS_DP = 16;
+    /** 对齐 ColorOS 17 系统弹窗（coui_round_corner_xxxl_radius_normal_16_1 = 34dp，超椭圆权重 3.0） */
+    private static final int SHEET_RADIUS_DP = 34;
+    /** 对齐 ColorOS 17 系统弹窗实时高斯模糊半径（coui_dialog_blur_radius = 200px @ 640dpi = 50dp） */
+    private static final int SHEET_BLUR_DP = 50;
+    /** 对齐 ColorOS 17 系统弹窗按钮高度与全胶囊圆角（coui_alert_dialog_button_height = 44dp） */
+    private static final int BUTTON_HEIGHT_DP = 44;
+    private static final float SMOOTH_CORNER_WEIGHT = 3.0f;
 
     private static volatile boolean receiverRegistered;
     private static volatile Dialog activeDialog;
@@ -193,11 +197,10 @@ public final class CoexDialogHook {
 
         boolean light = (sysCtx.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES;
-        Scheme S = Scheme.of(light);
         float density = sysCtx.getResources().getDisplayMetrics().density;
         int radiusPx = dp(density, SHEET_RADIUS_DP);
         int sheetW = Math.min(
-                (int) (sysCtx.getResources().getDisplayMetrics().widthPixels * 0.86f),
+                (int) (sysCtx.getResources().getDisplayMetrics().widthPixels * 0.88f),
                 dp(density, 360));
 
         final boolean[] responded = {false};
@@ -213,8 +216,8 @@ public final class CoexDialogHook {
         shadowWrap.setClipToPadding(false);
         shadowWrap.setPadding(shadowPad, shadowPad, shadowPad, shadowPad);
 
-        // 外层玻璃卡片容器（PanelGlass 挂载前先用半透明兜底；挂载后替换为 ColorOS 实时高斯模糊）
-        int fallbackColor = light ? 0xCCF6F7FA : 0xCC1C1D22;
+        // 外层玻璃卡片容器（PanelGlass 挂载前先用半透明兜底；挂载后替换为 ColorOS 17 系统弹窗原生实时模糊）
+        int fallbackColor = light ? 0xE6F2F3F7 : 0xE6262628;
         FrameLayout card = new FrameLayout(sysCtx);
         GradientDrawable fallbackBg = new GradientDrawable();
         fallbackBg.setCornerRadius(radiusPx);
@@ -229,19 +232,20 @@ public final class CoexDialogHook {
         card.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+                setSmoothOutline(outline, view.getWidth(), view.getHeight(), radiusPx);
             }
         });
-        card.setForeground(new GlassEdgeDrawable(radiusPx, density, light));
+        card.setForeground(new SystemDialogEdgeDrawable(radiusPx, density, light));
 
         LinearLayout content = new LinearLayout(sysCtx);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(density, 22), dp(density, 22), dp(density, 22), dp(density, 20));
-        // 内容层保持透明，避免盖死底层高斯模糊；挂载 PanelGlass 后仅叠极轻一层柔雾提对比度
+        content.setPadding(dp(density, 22), dp(density, 24), dp(density, 22), dp(density, 20));
+        // 对齐 ColorOS 17 coui_dialog_list_background_color_above_blur = @android:color/transparent
         content.setBackground(null);
 
-        int titleColor = light ? 0xFF141518 : 0xFFF6F7FA;
-        int bodyColor = light ? 0xFF3A3C44 : 0xFFD8DAE2;
+        // 对齐 ColorOS 17 COUIAlertDialog 字体色：标题 couiColorLabelPrimary (#E6000000/#E6FFFFFF)，正文 couiColorLabelSecondary (#8A000000/#8AFFFFFF)
+        int titleColor = light ? 0xE6000000 : 0xE6FFFFFF;
+        int bodyColor = light ? 0x8A000000 : 0x8AFFFFFF;
 
         TextView titleView = new TextView(sysCtx);
         titleView.setText(title);
@@ -263,18 +267,21 @@ public final class CoexDialogHook {
         msgLp.topMargin = dp(density, 10);
         content.addView(msgView, msgLp);
 
-        // 底部左右双按钮（参照应用浮窗按钮样式）
+        // 底部左右双全胶囊按钮（材质与圆角对齐 ColorOS 17 COUIButton）
         LinearLayout btnRow = new LinearLayout(sysCtx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowLp.topMargin = dp(density, 20);
+        rowLp.topMargin = dp(density, 22);
 
-        int cancelFill = light ? 0xE6E5E7EE : 0xD6343640;
-        int cancelText = light ? 0xFF1A1B20 : 0xFFF2F3F7;
-        TextView cancelBtn = buildPillButton(sysCtx, density, negativeText,
-                cancelFill, cancelText, S.ripple);
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, dp(density, 46), 1f);
+        // 左侧「取消」按钮：完全采用系统弹窗 SECONDARY 按钮材质与颜色（浅色 #CCFFFFFF / 深色 #33FFFFFF）
+        int cancelFill = light ? 0xCCFFFFFF : 0x33FFFFFF;
+        int cancelText = light ? 0xE6000000 : 0xE6FFFFFF;
+        int cancelRipple = light ? 0x14000000 : 0x22FFFFFF;
+        TextView cancelBtn = buildCapsuleButton(sysCtx, density, light, negativeText,
+                cancelFill, cancelText, cancelRipple);
+        int btnH = dp(density, BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, btnH, 1f);
         leftLp.rightMargin = dp(density, 6);
         cancelBtn.setOnClickListener(v -> {
             if (!responded[0]) {
@@ -285,10 +292,11 @@ public final class CoexDialogHook {
         });
         btnRow.addView(cancelBtn, leftLp);
 
-        TextView okBtn = buildPillButton(sysCtx, density, positiveText,
-                (S.accent & 0x00FFFFFF) | 0xF2000000,
-                Color.WHITE, 0x33FFFFFF);
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, dp(density, 46), 1f);
+        // 右侧主操作按钮：同款系统胶囊材质与圆角，改为柔和淡天空蓝
+        int okFill = light ? 0xE064BCFF : 0xD958B4FA;
+        TextView okBtn = buildCapsuleButton(sysCtx, density, light, positiveText,
+                okFill, Color.WHITE, 0x2EFFFFFF);
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, btnH, 1f);
         rightLp.leftMargin = dp(density, 6);
         okBtn.setOnClickListener(v -> {
             if (!responded[0]) {
@@ -315,8 +323,8 @@ public final class CoexDialogHook {
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             WindowManager.LayoutParams lp = window.getAttributes();
             if (lp != null) {
-                // 浅色保持低暗角（0.24f）避免把背景高斯模糊压灰发闷，对齐 iOS 弹窗通透感
-                lp.dimAmount = light ? 0.24f : 0.42f;
+                // 对齐实机 SurfaceFlinger 采得的 ColorOS 17 系统跳转弹窗暗角（浅色 0.20f）
+                lp.dimAmount = light ? 0.20f : 0.40f;
                 // TYPE_SYSTEM_ERROR (2010) 层级高于通知中心与控制中心下拉面板
                 lp.type = TYPE_SYSTEM_ERROR;
                 window.setAttributes(lp);
@@ -348,7 +356,7 @@ public final class CoexDialogHook {
         }
 
         activeDialog = dialog;
-        // 挂载与浮窗一致的实时毛玻璃材质（必须在 show/attach 之后取 ViewRootImpl）
+        // 挂载与 ColorOS 17 系统弹窗完全一致的实时模糊材质（必须在 show/attach 之后取 ViewRootImpl）
         card.post(() -> attachGlass(card, content, density, radiusPx, light));
         Log.i(TAG, "coex-dialog| 系统级毛玻璃居中弹窗已展示 req=" + reqId + " conflict=" + conflictType);
     }
@@ -361,23 +369,26 @@ public final class CoexDialogHook {
                 Log.i(TAG, "coex-dialog| PanelGlass 不可用，保持半透明兜底");
                 return;
             }
-            boolean material = glass.applyMaterial(light, false);
+            boolean material = glass.applySystemDialogMaterial(light);
             boolean round = glass.corners(radiusPx, radiusPx);
             int blurPx = dp(density, SHEET_BLUR_DP);
             boolean blur = glass.radius(blurPx);
             card.setBackground(glass.drawable());
-            card.setForeground(new GlassEdgeDrawable(radiusPx, density, light));
-            // 原生 OplusBlurParam 已含混色与实时高斯模糊：只叠极轻柔雾（约 18%~20%）保字色清晰，绝不盖死背景光晕
-            GradientDrawable frostTint = new GradientDrawable();
-            frostTint.setCornerRadius(radiusPx);
-            frostTint.setColor(material
-                    ? (light ? 0x33F8F9FC : 0x2E181A20)
-                    : (light ? 0x7AF6F7FA : 0x7A1C1D22));
-            content.setBackground(frostTint);
+            card.setForeground(new SystemDialogEdgeDrawable(radiusPx, density, light));
+            // ColorOS 17 原生 OplusBlurParam 已含完整 blend/mix 材质，上层内容保持全透明；
+            // 仅在 material 反射失败的旧 ROM 上补半透明兜底。
+            if (material) {
+                content.setBackground(null);
+            } else {
+                GradientDrawable fallbackTint = new GradientDrawable();
+                fallbackTint.setCornerRadius(radiusPx);
+                fallbackTint.setColor(light ? 0x7AF6F7FA : 0x7A1C1D22);
+                content.setBackground(fallbackTint);
+            }
             card.invalidateOutline();
             card.invalidate();
             Log.i(TAG, "coex-dialog| glass=" + glass.source()
-                    + " material=" + material
+                    + " sysDialogMaterial=" + material
                     + " blurPx=" + blurPx + (blur ? "" : "(rejected)")
                     + " round=" + round);
         } catch (Throwable t) {
@@ -385,22 +396,372 @@ public final class CoexDialogHook {
         }
     }
 
-    /**
-     * 仅绘制上下两条超细渐隐圆角高光描边，左右两侧无高光。
-     */
-    private static final class GlassEdgeDrawable extends Drawable {
-        private final float radius;
-        private final float strokeW;
-        private final boolean light;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
+    /** 使用 ColorOS 原生 {@code OplusOutline.setSmoothRoundRect} 裁剪超椭圆，不可用时回退标准圆角。 */
+    private static void setSmoothOutline(Outline outline, int w, int h, float radiusPx) {
+        try {
+            Class<?> cls = Class.forName("com.oplus.graphics.OplusOutline");
+            Object oplusOutline = cls.getConstructor(Outline.class).newInstance(outline);
+            cls.getMethod("setSmoothRoundRect",
+                            int.class, int.class, int.class, int.class, float.class, float.class)
+                    .invoke(oplusOutline, 0, 0, w, h, radiusPx, SMOOTH_CORNER_WEIGHT);
+            return;
+        } catch (Throwable ignored) {
+        }
+        outline.setRoundRect(0, 0, w, h, radiusPx);
+    }
 
-        GlassEdgeDrawable(int radiusPx, float density, boolean light) {
+    /**
+     * 对齐 ColorOS 17 {@code COUIAlertDialogRootLayout} 的弹窗边界高光与内阴影：
+     * Android 13+ 直接运行反编译提取的 COUI AGSL {@code ShadowEdge}（{@code NEW_G2} 超椭圆 +
+     * {@code EDGE_STYLE_2} + {@code SHADOW_STYLE_0} + {@code DialogShadowEdgeParams}），
+     * 低版本优雅回退到 Canvas 细高光描边。
+     */
+    private static final class SystemDialogEdgeDrawable extends Drawable {
+        private static final String AGSL_NEW_G2_SHADOW_EDGE =
+                "uniform float u_commonArray[12];\n"
+                        + "uniform float u_shadow;\n"
+                        + "uniform float u_shadowArray[16];\n"
+                        + "uniform float u_edge;\n"
+                        + "uniform float u_edgeArray[16];\n"
+                        + "const float EPS = 1e-6;\n"
+                        + "const float EFFECT_PARAM_THRESHOLD = 0.001;\n"
+                        + "const float DEFAULT_TRANSITION_PIXELS = 4.0;\n"
+                        + "const float kAbs = 1.0;\n"
+                        + "const float kMax = 26.6;\n"
+                        + "const float junctionXBand = 70.0;\n"
+                        + "const float junctionYBand = 60.0;\n"
+                        + "struct CommonDataRect {\n"
+                        + "    vec2 halfResolution;\n"
+                        + "    vec2 pos;\n"
+                        + "    vec2 halfSize;\n"
+                        + "    float coner;\n"
+                        + "    float weight;\n"
+                        + "    float preCalcMinC;\n"
+                        + "};\n"
+                        + "float getQuadrantValue(vec2 pos, vec4 values) {\n"
+                        + "    vec2 s = step(vec2(0.0), pos);\n"
+                        + "    float valueTop = mix(values.x, values.y, s.x);\n"
+                        + "    float valueBot = mix(values.w, values.z, s.x);\n"
+                        + "    return mix(valueTop, valueBot, s.y);\n"
+                        + "}\n"
+                        + "float noise(vec2 p) {\n"
+                        + "    return fract(sin(dot(p.yx, vec2(79.1214, 78.233))) * 43760.5453);\n"
+                        + "}\n"
+                        + "float softLight(float A, float B) {\n"
+                        + "    float l = B - (1.0 - 2.0 * A) * B * (1.0 - B);\n"
+                        + "    float h = B + (2.0 * A - 1.0) * (sqrt(B) - B);\n"
+                        + "    return mix(l, h, step(0.5, A));\n"
+                        + "}\n"
+                        + "float smoothAbs(float x, float k) { return sqrt(x * x + k * k); }\n"
+                        + "float smoothMaxSqrt(float a, float b, float k) {\n"
+                        + "    float d = a - b;\n"
+                        + "    return 0.5 * (a + b + sqrt(d * d + k * k));\n"
+                        + "}\n"
+                        + "float sdCapsule(vec2 pLocal, vec2 halfSize, inout float zoneCap, inout float transitionPixels) {\n"
+                        + "    bool isVertical = halfSize.x < halfSize.y;\n"
+                        + "    vec2 hs = isVertical ? halfSize.yx : halfSize;\n"
+                        + "    vec2 pl = isVertical ? pLocal.yx : pLocal;\n"
+                        + "    vec2 q = vec2(smoothAbs(pl.x, kAbs), smoothAbs(pl.y, kAbs));\n"
+                        + "    float r = hs.y;\n"
+                        + "    float a = max(hs.x - r, 0.0);\n"
+                        + "    zoneCap = abs(pl.x) - a;\n"
+                        + "    float scale = r * 0.0125;\n"
+                        + "    float kMaxEff = kMax * scale;\n"
+                        + "    float xBandEff = junctionXBand * scale;\n"
+                        + "    float yBandEff = junctionYBand * scale;\n"
+                        + "    transitionPixels = max(DEFAULT_TRANSITION_PIXELS, xBandEff);\n"
+                        + "    float s = q.x - a;\n"
+                        + "    float xHard = max(s, 0.0);\n"
+                        + "    float xSoft = (kMaxEff > 0.0) ? smoothMaxSqrt(s, 0.0, kMaxEff) : xHard;\n"
+                        + "    float wx = 1.0 - smoothstep(0.0, max(xBandEff, 1e-3), abs(s));\n"
+                        + "    float wy = smoothstep(r - max(yBandEff, 1e-3), r, q.y);\n"
+                        + "    float x = mix(xHard, xSoft, clamp(wx * wy, 0.0, 1.0));\n"
+                        + "    return length(vec2(x, q.y)) - r;\n"
+                        + "}\n"
+                        + "float powFast(float x, float n) { return exp2(log2(max(x, 1e-8)) * n); }\n"
+                        + "float lpNorm(vec2 v, float n) {\n"
+                        + "    v = abs(v);\n"
+                        + "    float m = max(v.x, v.y);\n"
+                        + "    if (m < 1e-8) return 0.0;\n"
+                        + "    vec2 u = v / m;\n"
+                        + "    float s = powFast(u.x, n) + powFast(u.y, n);\n"
+                        + "    return m * exp2(log2(max(s, EPS)) / n);\n"
+                        + "}\n"
+                        + "float lpNorm4(vec2 v) {\n"
+                        + "    v = abs(v);\n"
+                        + "    vec2 v2 = v * v;\n"
+                        + "    vec2 v4 = v2 * v2;\n"
+                        + "    return sqrt(sqrt(max(v4.x + v4.y, 0.0)));\n"
+                        + "}\n"
+                        + "float sdRoundRect(vec2 p, vec2 halfSize, float r, float n, inout vec2 q) {\n"
+                        + "    q = abs(p) - halfSize + vec2(r);\n"
+                        + "    float nClamped = max(n, 2.0);\n"
+                        + "    float dCorner = (abs(nClamped - 4.0) < 1e-3) ? lpNorm4(max(q, 0.0)) : lpNorm(max(q, 0.0), nClamped);\n"
+                        + "    if (q.x > 0.0 && q.y > 0.0) return dCorner - r;\n"
+                        + "    return max(q.x, q.y) - r;\n"
+                        + "}\n"
+                        + "float smoothSDF_D(vec2 p, vec2 b, float corner, float weight, inout float aaFactor) {\n"
+                        + "    float rectSdf = 0.0;\n"
+                        + "    float d_corner_zone = 0.0;\n"
+                        + "    vec2 q_rect = vec2(0.0, 0.0);\n"
+                        + "    float transitionPixels = DEFAULT_TRANSITION_PIXELS;\n"
+                        + "    if (weight < 2.0) {\n"
+                        + "        float zoneCap = 0.0;\n"
+                        + "        if (weight > 1.005) {\n"
+                        + "            float t = smoothstep(2.0, 1.0, weight);\n"
+                        + "            float d_G2 = sdRoundRect(p, b, corner, 2.0, q_rect);\n"
+                        + "            float zone_G2 = min(q_rect.x, q_rect.y);\n"
+                        + "            float d_Capsule = sdCapsule(p, b, zoneCap, transitionPixels);\n"
+                        + "            rectSdf = mix(d_G2, d_Capsule, t);\n"
+                        + "            d_corner_zone = mix(zone_G2, zoneCap, t);\n"
+                        + "        } else {\n"
+                        + "            rectSdf = sdCapsule(p, b, zoneCap, transitionPixels);\n"
+                        + "            d_corner_zone = zoneCap;\n"
+                        + "        }\n"
+                        + "    } else {\n"
+                        + "        rectSdf = sdRoundRect(p, b, corner, weight, q_rect);\n"
+                        + "        d_corner_zone = min(q_rect.x, q_rect.y);\n"
+                        + "    }\n"
+                        + "    aaFactor = smoothstep(-transitionPixels - 2.0, -transitionPixels * 0.2, d_corner_zone);\n"
+                        + "    return rectSdf;\n"
+                        + "}\n"
+                        + "vec4 blendShadowColor(CommonDataRect rectData, vec4 color, float d, vec2 fragCoord) {\n"
+                        + "    vec3 uFadeColor = vec3(u_shadowArray[0], u_shadowArray[1], u_shadowArray[2]);\n"
+                        + "    vec3 uFadeAlpha = vec3(u_shadowArray[3], u_shadowArray[4], u_shadowArray[5]);\n"
+                        + "    float uFadeIn = u_shadowArray[6];\n"
+                        + "    vec2 uFadeOffset = vec2(u_shadowArray[7], u_shadowArray[8]);\n"
+                        + "    vec2 uFadeScale = vec2(u_shadowArray[9], u_shadowArray[10]);\n"
+                        + "    float uFadeInPara1 = u_shadowArray[11];\n"
+                        + "    float uFadeInPara2 = u_shadowArray[12];\n"
+                        + "    float uFadeOut = u_shadowArray[13];\n"
+                        + "    float uFadeOutPara1 = u_shadowArray[14];\n"
+                        + "    float uFadeOutPara2 = u_shadowArray[15];\n"
+                        + "    vec2 fadeConer;\n"
+                        + "    fadeConer.y = min(rectData.preCalcMinC, max(uFadeOut * 1.2, rectData.coner));\n"
+                        + "    float fadeAlpha = 0.0;\n"
+                        + "    if (any(greaterThan(uFadeAlpha.xy, vec2(EFFECT_PARAM_THRESHOLD)))) {\n"
+                        + "        vec2 pos_new = rectData.pos - uFadeOffset;\n"
+                        + "        fadeConer.x = getQuadrantValue(pos_new, vec4(u_commonArray[6], u_commonArray[7], u_commonArray[8], u_commonArray[9]));\n"
+                        + "        float fadeLine = uFadeIn * -1.0;\n"
+                        + "        vec2 halfSizeFade = rectData.halfSize * uFadeScale;\n"
+                        + "        fadeConer.x = min(min(halfSizeFade.x, halfSizeFade.y), max(uFadeIn * 1.2, fadeConer.x));\n"
+                        + "        if (rectData.weight < 2.0 || any(greaterThan(abs(pos_new), halfSizeFade - vec2(fadeConer.x)))) {\n"
+                        + "            float aaF = 1.0;\n"
+                        + "            float fadeSdf = smoothSDF_D(pos_new, halfSizeFade, fadeConer.x, rectData.weight, aaF);\n"
+                        + "            float alpha = smoothstep(fadeLine, 0.0, fadeSdf);\n"
+                        + "            if (uFadeInPara2 > EFFECT_PARAM_THRESHOLD) {\n"
+                        + "                alpha = pow(alpha, uFadeInPara1) * uFadeInPara2 + (1.0 - uFadeInPara2) * alpha;\n"
+                        + "            }\n"
+                        + "            fadeAlpha = alpha * (uFadeAlpha.x - uFadeAlpha.y) + uFadeAlpha.y;\n"
+                        + "        } else {\n"
+                        + "            fadeAlpha = uFadeAlpha.y;\n"
+                        + "        }\n"
+                        + "    }\n"
+                        + "    if (uFadeAlpha.z > EFFECT_PARAM_THRESHOLD) {\n"
+                        + "        float fadeLine = uFadeOut * -1.0;\n"
+                        + "        if (rectData.weight < 2.0 || any(greaterThan(abs(rectData.pos), rectData.halfSize - vec2(fadeConer.y)))) {\n"
+                        + "            float fadeSdf = d;\n"
+                        + "            if (abs(fadeConer.y - rectData.coner) >= EFFECT_PARAM_THRESHOLD) {\n"
+                        + "                float aaF = 1.0;\n"
+                        + "                fadeSdf = smoothSDF_D(rectData.pos, rectData.halfSize, fadeConer.y, rectData.weight, aaF);\n"
+                        + "            }\n"
+                        + "            float alpha = smoothstep(fadeLine, 0.0, fadeSdf);\n"
+                        + "            if (uFadeOutPara2 > EFFECT_PARAM_THRESHOLD) {\n"
+                        + "                alpha = pow(alpha, uFadeOutPara1) * uFadeOutPara2 + (1.0 - uFadeOutPara2) * alpha;\n"
+                        + "            }\n"
+                        + "            fadeAlpha = mix(fadeAlpha, 1.0, alpha * uFadeAlpha.z);\n"
+                        + "        }\n"
+                        + "    }\n"
+                        + "    vec2 uv_pos = fragCoord.xy * 0.013;\n"
+                        + "    float n = clamp((noise(uv_pos) - 0.5) * 0.01 + 0.5, 0.0, 1.0);\n"
+                        + "    fadeAlpha = clamp(softLight(n, fadeAlpha), 0.0, 1.0);\n"
+                        + "    vec4 fadeColor = vec4(uFadeColor * fadeAlpha, fadeAlpha);\n"
+                        + "    vec4 reColor;\n"
+                        + "    reColor.rgb = color.rgb * (1.0 - fadeColor.a) + fadeColor.rgb;\n"
+                        + "    reColor.a = color.a * (1.0 - fadeColor.a) + fadeColor.a;\n"
+                        + "    return reColor;\n"
+                        + "}\n"
+                        + "float getDis(vec2 pos, vec2 halfsize) {\n"
+                        + "    vec2 rect = abs(pos - halfsize);\n"
+                        + "    return rect.x + rect.y;\n"
+                        + "}\n"
+                        + "vec4 blendEdge(CommonDataRect rectData, vec4 color, float d) {\n"
+                        + "    vec3 uRectLineColor = vec3(u_edgeArray[0], u_edgeArray[1], u_edgeArray[2]);\n"
+                        + "    vec2 rectLineNear = vec2(u_edgeArray[3], u_edgeArray[4]);\n"
+                        + "    vec2 rectLineFar = vec2(u_edgeArray[5], u_edgeArray[6]);\n"
+                        + "    vec2 uRectLineAlpha = vec2(u_edgeArray[7], u_edgeArray[8]);\n"
+                        + "    vec4 rectLineFade = vec4(u_edgeArray[9], u_edgeArray[10], u_edgeArray[11], u_edgeArray[12]);\n"
+                        + "    float uAngle = u_edgeArray[13];\n"
+                        + "    float uRectLinePara1 = u_edgeArray[14];\n"
+                        + "    float uRectLinePara2 = u_edgeArray[15];\n"
+                        + "    if (d < -max(rectLineNear.y, rectLineFar.y)) return color;\n"
+                        + "    float distanceAll = (rectData.halfSize.x + rectData.halfSize.y) * 2.0;\n"
+                        + "    vec2 halfSize = rectData.halfSize;\n"
+                        + "    float ratio = mod(uAngle + rectData.halfSize.x / distanceAll * 0.5 + 0.5, 1.0);\n"
+                        + "    vec2 dir_pos = normalize(rectData.pos);\n"
+                        + "    vec2 dirAbs_pos = abs(dir_pos);\n"
+                        + "    vec2 pos_n = min(vec2(dirAbs_pos.xy * halfSize.yx / max(vec2(EFFECT_PARAM_THRESHOLD), dirAbs_pos.yx)), halfSize) * sign(dir_pos);\n"
+                        + "    vec2 halfSize_sym = vec2(-halfSize.y, halfSize.x);\n"
+                        + "    float flag = mix(-1.0, 1.0, step(ratio, 0.5)) * dot(halfSize_sym, pos_n);\n"
+                        + "    float dis_point = distanceAll * min(ratio, 1.0 - ratio) * 2.0;\n"
+                        + "    float dis_pos = getDis(pos_n, halfSize);\n"
+                        + "    float distance_near = mix(dis_point + dis_pos, abs(dis_point - dis_pos), step(0.0, flag));\n"
+                        + "    distance_near = min(2.0 * distanceAll - distance_near, distance_near);\n"
+                        + "    float lineNearAlpha = uRectLineAlpha.x * smoothstep(rectLineFade.y * distanceAll, rectLineFade.x * distanceAll, distance_near);\n"
+                        + "    float lineFarAlpha = uRectLineAlpha.y * smoothstep(rectLineFade.w * distanceAll, rectLineFade.z * distanceAll, distanceAll - distance_near);\n"
+                        + "    float lineNearSdf = smoothstep(-rectLineNear.y, -rectLineNear.x, d);\n"
+                        + "    float lineFarSdf = smoothstep(-rectLineFar.y, -rectLineFar.x, d);\n"
+                        + "    if (uRectLinePara2 > EFFECT_PARAM_THRESHOLD) {\n"
+                        + "        lineNearSdf = pow(lineNearSdf, uRectLinePara1) * uRectLinePara2 + (1.0 - uRectLinePara2) * lineNearSdf;\n"
+                        + "        lineFarSdf = pow(lineFarSdf, uRectLinePara1) * uRectLinePara2 + (1.0 - uRectLinePara2) * lineFarSdf;\n"
+                        + "    }\n"
+                        + "    float lineAlpha = clamp(lineNearAlpha * lineNearSdf + lineFarAlpha * lineFarSdf, 0.0, 1.0);\n"
+                        + "    vec4 rectLineColor = vec4(uRectLineColor * lineAlpha, lineAlpha);\n"
+                        + "    vec4 reColor;\n"
+                        + "    reColor.rgb = color.rgb * (1.0 - rectLineColor.a) + rectLineColor.rgb;\n"
+                        + "    reColor.a = color.a * (1.0 - rectLineColor.a) + rectLineColor.a;\n"
+                        + "    return reColor;\n"
+                        + "}\n"
+                        + "vec4 main(vec2 fragCoord) {\n"
+                        + "    CommonDataRect rectData;\n"
+                        + "    rectData.halfResolution = vec2(u_commonArray[0], u_commonArray[1]) * 0.5;\n"
+                        + "    rectData.pos = vec2(fragCoord.x, u_commonArray[1] - fragCoord.y) - vec2(u_commonArray[2], u_commonArray[3]) - rectData.halfResolution;\n"
+                        + "    rectData.halfSize = vec2(u_commonArray[4], u_commonArray[5]) * 0.5;\n"
+                        + "    vec2 s = step(vec2(0.0), rectData.pos);\n"
+                        + "    float rTop = mix(u_commonArray[6], u_commonArray[7], s.x);\n"
+                        + "    float rBot = mix(u_commonArray[9], u_commonArray[8], s.x);\n"
+                        + "    rectData.coner = mix(rTop, rBot, s.y);\n"
+                        + "    rectData.weight = u_commonArray[10];\n"
+                        + "    rectData.preCalcMinC = min(rectData.halfSize.x, rectData.halfSize.y);\n"
+                        + "    float aaFactor = 1.0;\n"
+                        + "    float d = smoothSDF_D(rectData.pos, rectData.halfSize, rectData.coner, rectData.weight, aaFactor);\n"
+                        + "    float aa = mix(EPS, 1.0, aaFactor);\n"
+                        + "    float shape = 1.0 - smoothstep(-aa, aa, d);\n"
+                        + "    if (shape < EFFECT_PARAM_THRESHOLD) return vec4(0.0);\n"
+                        + "    vec4 color = vec4(0.0);\n"
+                        + "    if (u_shadow > 0.5) color = blendShadowColor(rectData, color, d, fragCoord);\n"
+                        + "    if (u_edge > 0.5) color = blendEdge(rectData, color, d);\n"
+                        + "    return color * shape;\n"
+                        + "}\n";
+
+        private final float radius;
+        private final float density;
+        private final boolean light;
+        private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF fallbackRect = new RectF();
+        private final float[] commonArr = new float[12];
+        private final float[] shadowArr = new float[16];
+        private final float[] edgeArr = new float[16];
+        private RuntimeShader runtimeShader;
+        private int lastW;
+        private int lastH;
+
+        SystemDialogEdgeDrawable(int radiusPx, float density, boolean light) {
             this.radius = radiusPx;
-            this.strokeW = Math.max(1f, 0.65f * density);
+            this.density = density;
             this.light = light;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(strokeW);
+            fallbackPaint.setStyle(Paint.Style.STROKE);
+            fallbackPaint.setStrokeWidth(Math.max(1f, density));
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    runtimeShader = new RuntimeShader(AGSL_NEW_G2_SHADOW_EDGE);
+                    shaderPaint.setBlendMode(BlendMode.SRC_OVER);
+                } catch (Throwable t) {
+                    Log.w(TAG, "coex-dialog| AGSL ShadowEdge 编译失败，回退 Canvas 描边：" + t);
+                    runtimeShader = null;
+                }
+            }
+        }
+
+        private void updateUniforms(int w, int h) {
+            commonArr[0] = w;
+            commonArr[1] = h;
+            commonArr[2] = 0f;
+            commonArr[3] = 0f;
+            commonArr[4] = w;
+            commonArr[5] = h;
+            commonArr[6] = radius;
+            commonArr[7] = radius;
+            commonArr[8] = radius;
+            commonArr[9] = radius;
+            commonArr[10] = SMOOTH_CORNER_WEIGHT;
+            commonArr[11] = 1.0f;
+
+            float scale = Math.max(1.0f, density) * 0.34f;
+            float wNorm = Math.max(1.0f, w) / scale;
+            float hNorm = Math.max(1.0f, h) / scale;
+
+            // SHADOW_STYLE_0 + DialogShadowEdgeParams (fadeAlphaX: light=0.4f, dark=0.03f)
+            float fadeAlphaX = light ? 0.4f : 0.03f;
+            shadowArr[0] = 1.0f;
+            shadowArr[1] = 1.0f;
+            shadowArr[2] = 1.0f;
+            shadowArr[3] = fadeAlphaX;
+            shadowArr[4] = 0.0f;
+            shadowArr[5] = 0.0f;
+            shadowArr[6] = 120.0f * scale;
+            shadowArr[7] = 0.0f;
+            shadowArr[8] = 20.0f * scale;
+            shadowArr[9] = (400.0f * 0.3f) / wNorm + 1.0f;
+            shadowArr[10] = (100.0f * 0.15f) / hNorm + 1.0f;
+            shadowArr[11] = 4.0f;
+            shadowArr[12] = 0.9f;
+            shadowArr[13] = 20.0f * scale;
+            shadowArr[14] = 4.0f;
+            shadowArr[15] = 0.7f;
+
+            // EDGE_STYLE_2 + DialogShadowEdgeParams (light: 4dp/0.6f, dark: 2dp/0.3f)
+            float lineWidthPx = (light ? 4.0f : 2.0f) * density;
+            float lineAlpha = light ? 0.6f : 0.3f;
+            float f16 = lineWidthPx / 10.0f;
+            edgeArr[0] = 1.0f;
+            edgeArr[1] = 1.0f;
+            edgeArr[2] = 1.0f;
+            edgeArr[3] = Math.max(2.0f * f16, 2.0f);
+            edgeArr[4] = Math.max(8.0f * f16, 2.0f) + edgeArr[3];
+            edgeArr[5] = Math.max(2.0f * f16, 2.0f);
+            edgeArr[6] = Math.max(2.0f * f16, 2.0f) + edgeArr[5];
+            edgeArr[7] = 0.7f * lineAlpha;
+            edgeArr[8] = 0.6f * lineAlpha;
+            computeFade(0.18f, 0.35f, 600.0f, 200.0f, wNorm, hNorm, edgeArr, 9, 10);
+            computeFade(0.25f, 0.25f, 600.0f, 200.0f, wNorm, hNorm, edgeArr, 11, 12);
+            edgeArr[10] += edgeArr[9];
+            edgeArr[12] += edgeArr[11];
+            edgeArr[13] = 0.0f;
+            edgeArr[14] = 4.0f;
+            edgeArr[15] = 0.8f;
+
+            if (Build.VERSION.SDK_INT >= 33 && runtimeShader != null) {
+                runtimeShader.setFloatUniform("u_commonArray", commonArr);
+                runtimeShader.setFloatUniform("u_shadow", 1.0f);
+                runtimeShader.setFloatUniform("u_shadowArray", shadowArr);
+                runtimeShader.setFloatUniform("u_edge", 1.0f);
+                runtimeShader.setFloatUniform("u_edgeArray", edgeArr);
+            }
+        }
+
+        private static void computeFade(float a0, float a1, float refW, float refH,
+                                        float wNorm, float hNorm, float[] out, int idx0, int idx1) {
+            float refPerim = (refH + refW) * 2.0f;
+            float curPerim = (hNorm + wNorm) * 2.0f;
+            float sum = a0 + a1;
+            float scaled = sum * refPerim;
+            if (scaled > refW) {
+                float p1 = a1 * refPerim;
+                out[idx0] = ((wNorm + (scaled - refW)) - p1) / curPerim;
+                out[idx1] = p1 / curPerim;
+                return;
+            }
+            float rem = refW - scaled;
+            if (sum <= 0.0f) {
+                out[idx0] = a0;
+                out[idx1] = a1;
+            } else {
+                float span = (wNorm - rem) / curPerim;
+                out[idx0] = (a0 * span) / sum;
+                out[idx1] = (span * a1) / sum;
+            }
         }
 
         @Override
@@ -411,43 +772,48 @@ public final class CoexDialogHook {
             if (w <= 0 || h <= 0) {
                 return;
             }
+            if (Build.VERSION.SDK_INT >= 33 && runtimeShader != null && canvas.isHardwareAccelerated()) {
+                if (w != lastW || h != lastH) {
+                    lastW = w;
+                    lastH = h;
+                    updateUniforms(w, h);
+                }
+                shaderPaint.setShader(runtimeShader);
+                canvas.drawPaint(shaderPaint);
+                return;
+            }
+            float strokeW = fallbackPaint.getStrokeWidth();
             float half = strokeW * 0.5f;
-            rect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+            fallbackRect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
             float r = Math.max(0f, radius - half);
-            float clipH = Math.min(h * 0.45f, radius + strokeW);
-
-            // 顶部细高光：中间亮，向左右圆角平滑淡化至透明（左右竖边无高光）
-            int topPeak = light ? 0x7AFFFFFF : 0x3DFFFFFF;
-            paint.setShader(new LinearGradient(
-                    b.left, 0f, b.right, 0f,
-                    new int[]{0x00FFFFFF, topPeak, topPeak, 0x00FFFFFF},
-                    new float[]{0.02f, 0.18f, 0.82f, 0.98f},
+            int topPeak = light ? 0x80FFFFFF : 0x3DFFFFFF;
+            fallbackPaint.setShader(new LinearGradient(
+                    0f, b.top, 0f, b.bottom,
+                    new int[]{topPeak, light ? 0x38FFFFFF : 0x1AFFFFFF, topPeak},
+                    new float[]{0f, 0.5f, 1f},
                     Shader.TileMode.CLAMP));
-            canvas.save();
-            canvas.clipRect(b.left, b.top, b.right, b.top + clipH);
-            canvas.drawRoundRect(rect, r, r, paint);
-            canvas.restore();
-
-            // 底部极细微高光：同样向左右圆角渐隐
-            int botPeak = light ? 0x3DFFFFFF : 0x20FFFFFF;
-            paint.setShader(new LinearGradient(
-                    b.left, 0f, b.right, 0f,
-                    new int[]{0x00FFFFFF, botPeak, botPeak, 0x00FFFFFF},
-                    new float[]{0.04f, 0.22f, 0.78f, 0.96f},
-                    Shader.TileMode.CLAMP));
-            canvas.save();
-            canvas.clipRect(b.left, b.bottom - clipH, b.right, b.bottom);
-            canvas.drawRoundRect(rect, r, r, paint);
-            canvas.restore();
+            canvas.drawRoundRect(fallbackRect, r, r, fallbackPaint);
         }
 
-        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter cf) { paint.setColorFilter(cf); }
+        @Override public void setAlpha(int alpha) {
+            shaderPaint.setAlpha(alpha);
+            fallbackPaint.setAlpha(alpha);
+        }
+
+        @Override public void setColorFilter(ColorFilter cf) {
+            shaderPaint.setColorFilter(cf);
+            fallbackPaint.setColorFilter(cf);
+        }
+
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
-    private static TextView buildPillButton(Context ctx, float density, String label,
-                                            int fillColor, int textColor, int rippleColor) {
+    /**
+     * 构造 ColorOS 17 系统弹窗同款全胶囊按钮：
+     * 全胶囊圆角 + 原生 {@code OplusMaterialUtil.setEdgeParams / setShadowParams} 边光与内阴影。
+     */
+    private static TextView buildCapsuleButton(Context ctx, float density, boolean light, String label,
+                                               int fillColor, int textColor, int rippleColor) {
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextColor(textColor);
@@ -456,11 +822,41 @@ public final class CoexDialogHook {
         tv.setGravity(Gravity.CENTER);
         tv.setClickable(true);
         tv.setFocusable(true);
+        int pillRadius = dp(density, BUTTON_HEIGHT_DP / 2);
         GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(density, BUTTON_RADIUS_DP));
+        shape.setCornerRadius(pillRadius);
         shape.setColor(fillColor);
         tv.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), shape, null));
+        tv.setClipToOutline(true);
+        tv.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                float r = view.getHeight() * 0.5f;
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r > 0f ? r : pillRadius);
+            }
+        });
+        applyNativeCapsuleMaterial(tv, density, light);
         return tv;
+    }
+
+    /**
+     * 套用反编译自 {@code COUIMaterialStrokeEffect.TYPE_CONTENT_CAPSULE_2} 的 ColorOS 17 原生按钮材质：
+     * {@code strokeType=1, edgeWidth=2.8dp, edgeAlpha=0.5f, edgeAngle=0.0f, shadowFadeIn=0.1f(浅)/0.05f(深), shadowFadeOut=1.0f, shadowFadeScale=1.0f}。
+     */
+    private static void applyNativeCapsuleMaterial(View view, float density, boolean light) {
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
+            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
+            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(1, 2.8f * density, 0.5f, 0.0f);
+            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(1, 1.0f, light ? 0.1f : 0.05f, 1.0f);
+            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, view, edge);
+            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, view, shadow);
+        } catch (Throwable t) {
+            Log.i(TAG, "coex-dialog| OplusMaterialUtil 胶囊边光不可用，保持纯圆角按钮：" + t);
+        }
     }
 
     private static int dp(float density, int v) {

@@ -163,6 +163,48 @@ public final class PanelGlass {
         }
     }
 
+    /**
+     * 套用与 ColorOS 17 系统弹窗（{@code COUIAlertDialogBuilder}）完全一致的原生
+     * {@code OplusBlurParam} 材质配方（反编译 {@code SecurityPermission.apk} 并经实机
+     * SurfaceFlinger 校验）：
+     * <ul>
+     *   <li>{@code blurType = 2}、{@code blendMode = 3}、{@code smoothCornerType = 1}、{@code smoothCornerWeight = 3.0f}</li>
+     *   <li>浅色：{@code blend = #509F9F9F}、{@code mix = #DC909090}</li>
+     *   <li>深色：{@code blend = #B2292929}、{@code mix = #8C777777}</li>
+     * </ul>
+     */
+    public boolean applySystemDialogMaterial(boolean light) {
+        if (setBlurParams == null) {
+            materialApplied = false;
+            return false;
+        }
+        try {
+            Class<?> paramClass = Class.forName("com.oplus.graphics.OplusBlurParam");
+            Object param = paramClass.getConstructor().newInstance();
+            paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
+            float[] blendColor = argbToFloats(light ? 0x509F9F9F : 0xB2292929);
+            float[] mixColor = argbToFloats(light ? 0xDC909090 : 0x8C777777);
+            paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
+                    .invoke(param, 3, blendColor, mixColor);
+            paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, 1);
+            paramClass.getMethod("setSmoothCornerWeight", float.class).invoke(param, 3.0f);
+            materialApplied = invoke(setBlurParams, param);
+            return materialApplied;
+        } catch (Throwable unsupported) {
+            materialApplied = false;
+            return false;
+        }
+    }
+
+    private static float[] argbToFloats(int argb) {
+        return new float[]{
+                ((argb >>> 16) & 0xFF) / 255.0f,
+                ((argb >>> 8) & 0xFF) / 255.0f,
+                (argb & 0xFF) / 255.0f,
+                ((argb >>> 24) & 0xFF) / 255.0f
+        };
+    }
+
     /** 模糊半径，屏幕像素。@return 这个 ROM 认不认这条参数 */
     public boolean radius(int px) {
         return invoke(setBlurRadius, px);
