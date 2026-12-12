@@ -433,15 +433,15 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "冲突 5G 传输期独占射频",
-                "异频或窄带宽 5G 传大文件时按需断网提速",
+                "异频 5G Wi-Fi 传输期独占",
+                "传大文件时临时断开冲突 Wi-Fi 提速",
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 RadioSession.transferExclusive5gEnabled(host),
-                "全程保持 Wi-Fi 不断开，冲突 5G 走共存模式",
-                "异频 5G / DFS 或 149 信道窄带宽（20/40 MHz）传输 ≥10 MB 文件期间临时断网提速，传完自动回连（小文件与 2.4G / 149 信道 80 MHz 不受影响）",
+                "全程保持 Wi-Fi 不断开，连接异频 5G Wi-Fi 时走共存模式",
+                "连接非 149 信道 5G Wi-Fi（含 DFS）传输 ≥50 MB 大文件时，临时断开 Wi-Fi 提速，传完自动重连 Wi-Fi（小于 50 MB 的文件，以及 2.4G / 6G / 149 信道 Wi-Fi 不受影响）",
                 opt -> {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {

@@ -57,7 +57,7 @@
 1. **2.4 GHz DBS 双向不可见根治（`6d58f80`）**：此前进入 2.4G DBS 时 `wlan0` 占 `mac=0`、`wondertap0` 占 `mac=1`，但 `wlan_policy_mgr_core.c` 与 `wlan_hdd_opairshare_aux_rx.h` 传给 `opairshare_coexist_sync_lmac()` 的 `target_lmac = 0xff` 回退到了 monitor 自身的 `old_lmac=0`，导致 `opairsharerx0` 错绑在 2.4 GHz 环上收不到 5745 MHz 帧（`rx=0p / other=0`）。新增 `policy_mgr_opairshare_pas_mac()` 后，实机确认 `OPAIRSHARECOEXLMAC` 将 `opairsharerx0` 准确迁至 `lmac=1`，2.4G DBS 双向发现与高速传输恢复正常。
 2. **5 GHz ch 44（`5220 MHz`）实验证伪**：放开驱动 4 处 `5745` 限制后，`wonder0` 在 `5220 MHz 80 MHz (center1: 5210)` 下可正常拉起且正常发包（`OPAIRSHAREBRIDGECOMP: status=0`），但实机抓包确认两点：①高通固件对 `PM_PASSTHRU_MODE` + 5G STA 不会自动拆成双 5G SBS（`wlan0=5745` 与 `pas=5220` 仍共落 `mac=0`）；②国内/常规环境 iPhone 的 16 个 AWDL 槽位全程为 `15×149 + 1×6`，不含 `44`，停留在 ch 44 期间收不到对端帧、互不可见。
 3. **2.4 GHz ch 6（`2437 MHz`）实验证伪**：以 `WIDE=0`（HT20）+ `2437 MHz` 拉起 `wonder0` 后，WCN7851 商用 `amss20.bin` 固件在 2.4 GHz PASSTHRU/RAW + 辅助 monitor 路径下直接触发固件崩溃与整机重启，确认 2.4 GHz 不可用于 `wondertap0`。
-4. **最终共存策略**：2.4 GHz AP 走真 DBS（满速），5 GHz ch 149 80 MHz 走 SCC 同频，5 GHz 异频（非 149）/ DFS 信道以及 **ch 149 窄带宽（20/40 MHz）AP** 采用**应用层传输期按需独占方案**（发现期保持 Wi-Fi 不断开；功能页「无线共存 → 冲突 5G 传输期独占射频」开启后，在 ≥10 MiB 大文件收发期间临时断开冲突 5G AP 独占 5 GHz 射频，传完自动恢复重连）。
+4. **最终共存策略**：2.4 GHz AP 走真 DBS（满速），6 GHz AP 驱动走 SBS 放行，5 GHz ch 149（不限带宽）走 SCC 同频不断网；仅 5 GHz 异频（非 149）/ DFS 信道采用**应用层传输期按需独占方案**（发现期保持 Wi-Fi 不断开；功能页「无线共存 → 异频 5G Wi-Fi 传输期独占」开启后，在 ≥50 MB 大文件收发期间临时断开异频 5G Wi-Fi 独占射频，传完自动重连）。
 
 ### 2. 后续路线图
 1. **5 GHz 异频 / DFS 传输期按需独占开关**：在功能页提供开关并与 `RadioSession` + 收发传输生命周期联动，覆盖任意大小文件的收发传输。

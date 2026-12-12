@@ -120,8 +120,8 @@ public final class RadioSession {
 
     /** 独占看门狗的节拍。 */
     private static final long WATCHDOG_TICK = 5000;
-    /** 异频 5G 传输期独占的最小文件体积门限（10 MiB）：小文件直接走 MCC 共存瞬间传完，避免断网重连打断前台联网。 */
-    public static final long TRANSFER_EXCLUSIVE_MIN_BYTES = 10L * 1024L * 1024L;
+    /** 异频 5G Wi-Fi 传输期独占的最小文件体积门限（50 MiB）：小文件直接走 MCC 共存瞬间传完，避免断网重连打断前台联网。 */
+    public static final long TRANSFER_EXCLUSIVE_MIN_BYTES = 50L * 1024L * 1024L;
 
     /** wlan0 的名字。ColorOS 的 STA 接口固定是它（共享模式也在这上面关联）。 */
     private static final String STA_IF = "wlan0";
@@ -183,21 +183,18 @@ public final class RadioSession {
         }
     }
 
-    /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS）。2.4 GHz 与 5745 MHz 返回 false。 */
+    /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS；2.4 GHz、6 GHz 与 5745 MHz 返回 false）。 */
     static boolean isConflicting5gMhz(int mhz) {
-        return isConflicting5g(mhz, 80);
+        return isConflicting5g(mhz, 0);
     }
 
     /**
-     * 判断当前 STA 5 GHz 关联是否与 80 MHz ch 149 AWDL 冲突：
-     * 非 149 信道（异频 MCC / DFS），或同在 149 信道但 STA 频宽窄于 80 MHz（如 20/40 MHz），
-     * 后者会迫使固件在 20/40 MHz 与 80 MHz 间切换导致空口单帧丢包与 TCP 锯齿掉速。
+     * 判断当前 STA 关联是否与 5 GHz ch 149 AWDL 存在异频冲突：
+     * 仅针对 5 GHz 非 149 信道（含 DFS，{@code 5000 <= mhz < 5955 && mhz != 5745}）；
+     * 不限带宽，2.4 GHz（DBS）、6 GHz（SBS）与 149 信道（SCC）均放行不断网。
      */
     static boolean isConflicting5g(int mhz, int widthMhz) {
-        if (mhz < 5000) {
-            return false;
-        }
-        return mhz != 5745 || (widthMhz > 0 && widthMhz < 80);
+        return mhz >= 5000 && mhz < 5955 && mhz != 5745;
     }
 
     /** 当前是否存在活跃的发送或接收传输会话。 */
@@ -269,12 +266,12 @@ public final class RadioSession {
         StaRadio sta = readLiveStaRadio(app);
         if (!isConflicting5g(sta.mhz, sta.widthMhz)) {
             Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
-                    + " MHz，无需断开（2.4G DBS / 5G 149 80MHz SCC / 未连接）");
+                    + " MHz，无需断开（2.4G / 6G / 5G 149 信道 / 未连接）");
             return;
         }
         pausedForTransfer = true;
         String desc = sta.widthMhz > 0 ? (sta.mhz + " MHz / " + sta.widthMhz + " MHz") : (sta.mhz + " MHz");
-        action("传输期独占：检测到冲突 5G AP（" + desc + "），临时断开 Wi-Fi 提速");
+        action("传输期独占：检测到异频 5G Wi-Fi（" + desc + "），临时断开 Wi-Fi 提速");
         startWatchdog();
     }
 
