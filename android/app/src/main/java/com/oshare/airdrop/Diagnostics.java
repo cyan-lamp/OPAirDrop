@@ -65,9 +65,6 @@ public final class Diagnostics {
 
     /** 查看日志时的最大读取字节数（保留最新 256 KiB，防止超大文件撑爆界面）。 */
     private static final int VIEW_MAX_BYTES = 256 * 1024;
-    /** 单个日志文件体积上限（2 MiB）：超出时保留最新 1 MiB，避免单日日志无限膨胀。 */
-    private static final long MAX_LOG_FILE_BYTES = 2L * 1024 * 1024;
-    private static final int TRIM_KEEP_BYTES = 1024 * 1024;
 
     private static final int FLUSH_LINES = 48;
     private static final long FLUSH_DELAY_MS = 1000;
@@ -171,7 +168,6 @@ public final class Diagnostics {
             pruneOldLogs();
         }
         File target = new File(logDir(context), "airdrop-" + day + ".log");
-        trimIfOversized(target);
         StringBuilder text = new StringBuilder();
         for (String line : batch) {
             text.append(line);
@@ -180,25 +176,6 @@ public final class Diagnostics {
             out.write(text.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException failed) {
             android.util.Log.w("OPAirDrop", "diagnostics not written: " + failed);
-        }
-    }
-
-    private static void trimIfOversized(File target) {
-        if (!target.exists() || target.length() <= MAX_LOG_FILE_BYTES) {
-            return;
-        }
-        byte[] tail = readTail(target, TRIM_KEEP_BYTES);
-        int start = 0;
-        for (int i = 0; i < tail.length; i++) {
-            if (tail[i] == '\n') {
-                start = i + 1;
-                break;
-            }
-        }
-        try (FileOutputStream out = new FileOutputStream(target, false)) {
-            out.write(tail, start, tail.length - start);
-        } catch (IOException | RuntimeException ignored) {
-            // 截断失败不影响后续正常追加。
         }
     }
 
