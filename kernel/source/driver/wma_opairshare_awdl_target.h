@@ -59,10 +59,14 @@ static bool passthru_awdl_fw_addba;
 module_param(passthru_awdl_fw_addba, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_fw_addba,
 	"Opt-in firmware-initiated TX ADDBA (TID 0, win 64) after remote NDI peer assoc");
-static unsigned int passthru_awdl_tx_ampdu_size = 64;
+static unsigned int passthru_awdl_tx_ampdu_size = 256;
 module_param(passthru_awdl_tx_ampdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_ampdu_size,
-	"VDEV custom TX A-MPDU aggregation size (1..64, default 64)");
+	"VDEV custom TX A-MPDU aggregation size (1..256, default 256; legacy VHT80 peers stay at 64)");
+static unsigned int passthru_awdl_tx_amsdu_size = 4;
+module_param(passthru_awdl_tx_amsdu_size, uint, 0644);
+MODULE_PARM_DESC(passthru_awdl_tx_amsdu_size,
+	"VDEV custom hardware TQM TX A-MSDU subframe count (0=off, 1..8, default 4)");
 unsigned int passthru_awdl_tx_he = 3;
 module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
@@ -499,8 +503,8 @@ static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
 	u32 tx_size = READ_ONCE(passthru_awdl_tx_ampdu_size);
 	QDF_STATUS status;
 
-	if (!tx_size || tx_size > 64)
-		tx_size = 64;
+	if (!tx_size || tx_size > 256)
+		tx_size = 256;
 	buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
 	if (!buf)
 		return;
@@ -522,6 +526,50 @@ static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
 		wmi_buf_free(buf);
 	pr_info("OPAIRSHARETXAGGR: vdev=%u ampdu_size=%u status=%u\n",
 		id, tx_size, status);
+
+	{
+		u32 amsdu_size = READ_ONCE(passthru_awdl_tx_amsdu_size);
+
+		if (amsdu_size > 8)
+			amsdu_size = 8;
+		if (amsdu_size > 0) {
+			buf = wmi_buf_alloc(wma->wmi_handle, sizeof(*cmd));
+			if (!buf)
+				return;
+			cmd = (wmi_vdev_set_custom_aggr_size_cmd_fixed_param *)wmi_buf_data(buf);
+			qdf_mem_zero(cmd, sizeof(*cmd));
+			WMITLV_SET_HDR(&cmd->tlv_header,
+				WMITLV_TAG_STRUC_wmi_vdev_set_custom_aggr_size_cmd_fixed_param,
+				WMITLV_GET_STRUCT_TLVLEN(
+					wmi_vdev_set_custom_aggr_size_cmd_fixed_param));
+			cmd->vdev_id = id;
+			cmd->tx_aggr_size = amsdu_size;
+			WMI_VDEV_CUSTOM_AGGR_TYPE_SET(cmd->enable_bitmap,
+						      WMI_VDEV_CUSTOM_AGGR_TYPE_AMSDU);
+			WMI_VDEV_CUSTOM_RX_AGGR_SZ_DIS_SET(cmd->enable_bitmap, 1);
+			status = wmi_unified_cmd_send(wma->wmi_handle, buf, sizeof(*cmd),
+						      WMI_VDEV_SET_CUSTOM_AGGR_SIZE_CMDID);
+			if (QDF_IS_STATUS_ERROR(status))
+				wmi_buf_free(buf);
+			pr_info("OPAIRSHARETXAMSDU: vdev=%u amsdu_size=%u status=%u\n",
+				id, amsdu_size, status);
+		}
+	}
+}
+
+static u32 opairshare_target_tx_ba_window(bool he_active)
+{
+	u32 win;
+
+	/* Legacy VHT80 (802.11ac) peers strictly cap BA window at 64. */
+	if (!he_active)
+		return 64;
+	win = READ_ONCE(passthru_awdl_tx_ampdu_size);
+	if (win < 64)
+		return 64;
+	if (win > 256)
+		return 256;
+	return win;
 }
 
 static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
@@ -648,18 +696,19 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 
 	if (READ_ONCE(passthru_awdl_fw_addba) && QDF_IS_STATUS_SUCCESS(status)) {
 		static const uint8_t addba_tids[] = { 0, 5, 6 };
+		u32 ba_win = opairshare_target_tx_ba_window(t->he_active);
 		size_t ti;
 
 		for (ti = 0; ti < ARRAY_SIZE(addba_tids); ti++) {
 			struct addba_send_params addba = {
 				.vdev_id = id,
 				.tidno = addba_tids[ti],
-				.buffersize = 64,
+				.buffersize = ba_win,
 			};
 			QDF_STATUS ba_st = wmi_unified_addba_send_cmd_send(
 				wma->wmi_handle, t->mac, &addba);
-			pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM tid=%u status=%u\n",
-				id, t->mac, addba_tids[ti], ba_st);
+			pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM tid=%u buf=%u he=%u status=%u\n",
+				id, t->mac, addba_tids[ti], ba_win, t->he_active, ba_st);
 		}
 	}
 }
@@ -846,6 +895,7 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 	u8 id = 0;
 	u8 macs[OPAIRSHARE_TARGET_SLOTS][ETH_ALEN];
 	u8 slots[OPAIRSHARE_TARGET_SLOTS];
+	bool he_flags[OPAIRSHARE_TARGET_SLOTS];
 	unsigned int count = 0, i;
 	tp_wma_handle wma;
 	QDF_STATUS st = QDF_STATUS_SUCCESS;
@@ -880,6 +930,7 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 			    !opairshare_targets[s].deleting) {
 				ether_addr_copy(macs[count], opairshare_targets[s].mac);
 				slots[count] = s;
+				he_flags[count] = opairshare_targets[s].he_active;
 				count++;
 			}
 		}
@@ -888,6 +939,7 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 	if (!count)
 		return -ENOENT;
 	for (i = 0; i < count; i++) {
+		u32 ba_win = opairshare_target_tx_ba_window(he_flags[i]);
 		struct delba_send_params delba = {
 			.vdev_id = id,
 			.tidno = tid,
@@ -897,7 +949,7 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 		struct addba_send_params addba = {
 			.vdev_id = id,
 			.tidno = tid,
-			.buffersize = 64,
+			.buffersize = ba_win,
 		};
 		QDF_STATUS del_st = wmi_unified_delba_send_cmd_send(
 			wma->wmi_handle, macs[i], &delba);
@@ -905,8 +957,8 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 			id, slots[i], macs[i], tid, del_st);
 		msleep(10);
 		st = wmi_unified_addba_send_cmd_send(wma->wmi_handle, macs[i], &addba);
-		pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=%u buf=64 status=%u\n",
-			id, slots[i], macs[i], tid, st);
+		pr_info("OPAIRSHAREFWADDBA: vdev=%u slot=%u mac=%pM tid=%u buf=%u he=%u status=%u\n",
+			id, slots[i], macs[i], tid, ba_win, he_flags[i], st);
 	}
 	return QDF_IS_STATUS_ERROR(st) ? -EIO : 0;
 }
@@ -1100,6 +1152,7 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 	u8 id, tid, mac[ETH_ALEN];
 	unsigned int slot;
 	bool active = false;
+	bool he_active = false;
 	tp_wma_handle wma;
 
 	(void)work;
@@ -1111,6 +1164,8 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 		tid = opairshare_ba_reneg_tid;
 		slot = opairshare_ba_reneg_slot;
 		ether_addr_copy(mac, opairshare_ba_reneg_mac);
+		if (slot < OPAIRSHARE_TARGET_SLOTS)
+			he_active = opairshare_targets[slot].he_active;
 		active = true;
 	}
 	opairshare_ba_reneg_pending = false;
@@ -1128,10 +1183,11 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 			.initiator = 1,
 			.reasoncode = 37,
 		};
+		u32 ba_win = opairshare_target_tx_ba_window(he_active);
 		struct addba_send_params addba = {
 			.vdev_id = id,
 			.tidno = tid,
-			.buffersize = 64,
+			.buffersize = ba_win,
 		};
 		QDF_STATUS del_st = wmi_unified_delba_send_cmd_send(
 			wma->wmi_handle, mac, &delba);
@@ -1141,8 +1197,8 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 		add_st = wmi_unified_addba_send_cmd_send(
 			wma->wmi_handle, mac, &addba);
 		atomic64_inc(&opairshare_ba_auto_reneg_count);
-		pr_info("OPAIRSHAREBARENEG: vdev=%u slot=%u mac=%pM tid=%u delba=%u addba=%u\n",
-			id, slot, mac, tid, del_st, add_st);
+		pr_info("OPAIRSHAREBARENEG: vdev=%u slot=%u mac=%pM tid=%u buf=%u he=%u delba=%u addba=%u\n",
+			id, slot, mac, tid, ba_win, he_active, del_st, add_st);
 	}
 }
 static DECLARE_WORK(opairshare_ba_reneg_work, opairshare_ba_reneg_work_fn);

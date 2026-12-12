@@ -878,7 +878,7 @@ load_stack() {
         passthru_awdl_amsdu=2 passthru_awdl_amsdu_max=$AMSDU_MAX passthru_awdl_amsdu_bytes=$AMSDU_BYTES
         passthru_awdl_collect_us=${AWDL_COLLECT_US:-0}
         passthru_awdl_phy=$AWDL_PHY passthru_awdl_mcs=$AWDL_MCS passthru_awdl_rate_mbps=54 passthru_awdl_nss=2
-        passthru_awdl_capacity=512 passthru_awdl_lowmark=256 passthru_awdl_backpressure=1
+        passthru_awdl_capacity=2048 passthru_awdl_lowmark=1024 passthru_awdl_backpressure=1
         passthru_awdl_attempts=3 passthru_awdl_retry=0 passthru_awdl_retry_max=8
         passthru_awdl_retry_budget_ms=500
         passthru_awdl_ba_window=256 passthru_awdl_addba=1 passthru_awdl_ack_policy=0
@@ -1088,7 +1088,7 @@ wait_sta() {
 # and everything else is writable. A value that reads back different from what was
 # written means the driver clamped it, which is the one thing worth knowing.
 TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=${AWDL_COLLECT_US:-0} phy=$AWDL_PHY mcs=$AWDL_MCS
-    rate_mbps=54 nss=2 capacity=512 lowmark=256 attempts=3 retry=0 retry_max=8
+    rate_mbps=54 nss=2 capacity=2048 lowmark=1024 attempts=3 retry=0 retry_max=8
     retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=0 host_seq=1
     dp_tx=${AWDL_DP_TX:-2} target_assoc=1 ba_amsdu=$BA_AMSDU rx_order_ms=0"
 
@@ -1222,6 +1222,10 @@ tune_tcp() {
             fi
             if [ "$cc" = cubic ]; then
                 printf '0' > /sys/module/tcp_cubic/parameters/hystart 2>/dev/null || true
+                [ -e "$STATE/cubic-beta-before" ] || cat /sys/module/tcp_cubic/parameters/beta > "$STATE/cubic-beta-before" 2>/dev/null || true
+                # Soften multiplicative decrease from 0.70 (717) -> 0.85 (870) so an isolated
+                # AWDL slot-boundary RF drop doesn't slash HE80 cwnd by 30%.
+                printf '870' > /sys/module/tcp_cubic/parameters/beta 2>/dev/null || true
                 printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
                 printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
                 # AWDL is a 1-hop link-local tunnel (fixed MTU 1458). ColorOS 17 defaults
@@ -1249,12 +1253,12 @@ tune_tcp() {
             # tunnel that never went away already has a root qdisc. Both are the
             # same command. Raise fq flow_limit from 100p -> 1000p so cubic's
             # 350-430+ segment cwnd is never dropped inside the TUN qdisc.
-            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 1000 2>/dev/null \
+            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
                 || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
             have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
             ;;
     esac
-    ip link set dev "$dev" txqueuelen 1000 2>/dev/null || true
+    ip link set dev "$dev" txqueuelen 2500 2>/dev/null || true
     say "TCP_TUNING cc=$cc qdisc=$(printf '%s' "$have" | cut -d' ' -f2) dev=$dev"
 }
 
@@ -1266,6 +1270,11 @@ tune_tcp() {
 # needs no equivalent -- it lives on the tunnel, and the tunnel goes with the
 # daemon.
 restore_cc() {
+    if [ -e "$STATE/cubic-beta-before" ]; then
+        beta_was=$(cat "$STATE/cubic-beta-before" 2>/dev/null)
+        [ -n "$beta_was" ] && printf '%s' "$beta_was" > /sys/module/tcp_cubic/parameters/beta 2>/dev/null || true
+        rm -f "$STATE/cubic-beta-before"
+    fi
     if [ -e "$STATE/wmem-before" ]; then
         wmem_was=$(cat "$STATE/wmem-before" 2>/dev/null)
         [ -n "$wmem_was" ] && printf '%s' "$wmem_was" > /proc/sys/net/core/wmem_max 2>/dev/null || true

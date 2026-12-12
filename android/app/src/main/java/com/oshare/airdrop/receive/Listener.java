@@ -1060,10 +1060,21 @@ public final class Listener {
                         // 前一条传输异常结束时这一条会永远等下去——真机现象是「界面停在正在接收、
                         // 但 ss 里 conn 为空、rx 一个字节不涨」。超时后如实回 503 让对端失败，
                         // 界面也就不会挂着一张永远不会动的卡。
-                        boolean accepted = attempt.decide(summary);
-                        if (accepted) {
+                        long bytes = offerBytes(summary);
+                        if (bytes >= RadioSession.TRANSFER_EXCLUSIVE_MIN_BYTES) {
+                            // 收到 ≥50 MiB 大文件邀请即预断冲突 5G Wi-Fi（异频或窄频宽 <80 MHz），
+                            // 确保对端在收到 200 OK 开始 /Upload 前 vdev 2 已销毁、射频已重同步；
+                            // 若用户拒绝或超时，下面立即 leaveTransfer 自动恢复 Wi-Fi。
                             radioTransferEntered[0] = true;
-                            RadioSession.enterTransfer(context, offerBytes(summary));
+                            RadioSession.enterTransfer(context, bytes);
+                        }
+                        boolean accepted = attempt.decide(summary);
+                        if (!accepted && radioTransferEntered[0]) {
+                            radioTransferEntered[0] = false;
+                            RadioSession.leaveTransfer(context);
+                        } else if (accepted && !radioTransferEntered[0]) {
+                            radioTransferEntered[0] = true;
+                            RadioSession.enterTransfer(context, bytes);
                         }
                         return accepted;
                     },

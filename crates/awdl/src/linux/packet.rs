@@ -116,15 +116,16 @@ impl RawSocket {
                 )
             };
         }
-        // Mirror the 4 MiB floor on the TX side: Linux's default ~224 KiB wmem holds only
-        // ~80 queued 1512-byte skbs, so a sustained 7+ MB/s TCP burst overflows the AF_PACKET
-        // socket with ENOBUFS/EAGAIN and triggers a 32-packet drop burst that halves cwnd.
+        // Mirror the buffer floor on the TX side (8 MiB): matches the 2048-frame awdld queue
+        // and 4 MiB TCP SO_SNDBUF (8 MiB kernel sk_sndbuf) at 75+ MB/s HE80 bursts without
+        // overflowing the AF_PACKET socket with ENOBUFS/EAGAIN.
+        let tx_buffer: libc::c_int = 8 * 1024 * 1024;
         let forced_tx = unsafe {
             libc::setsockopt(
                 fd.as_raw_fd(),
                 libc::SOL_SOCKET,
                 libc::SO_SNDBUFFORCE,
-                &buffer as *const libc::c_int as *const libc::c_void,
+                &tx_buffer as *const libc::c_int as *const libc::c_void,
                 std::mem::size_of::<libc::c_int>() as libc::socklen_t,
             )
         };
@@ -134,7 +135,7 @@ impl RawSocket {
                     fd.as_raw_fd(),
                     libc::SOL_SOCKET,
                     libc::SO_SNDBUF,
-                    &buffer as *const libc::c_int as *const libc::c_void,
+                    &tx_buffer as *const libc::c_int as *const libc::c_void,
                     std::mem::size_of::<libc::c_int>() as libc::socklen_t,
                 )
             };
@@ -208,5 +209,31 @@ impl Radio for RawSocket {
             ));
         }
         Ok(())
+    }
+
+    fn send_batch(&mut self, frames: &[Vec<u8>]) -> io::Result<usize> {
+        if frames.is_empty() {
+            return Ok(0);
+        }
+        if frames.len() == 1 {
+            self.send(&frames[0])?;
+            return Ok(1);
+        }
+        const MAX_BATCH: usize = 128;
+        let count = frames.len().min(MAX_BATCH);
+        let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+        let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+        for i in 0..count {
+            iovs[i].iov_base = frames[i].as_ptr() as *mut c_void;
+            iovs[i].iov_len = frames[i].len();
+            msgs[i].msg_hdr.msg_iov = &mut iovs[i] as *mut libc::iovec;
+            msgs[i].msg_hdr.msg_iovlen = 1;
+        }
+        // SAFETY: `fd` is live; `msgs` and `iovs` point into `frames` for the duration of the call.
+        let n = unsafe { libc::sendmmsg(self.fd.as_raw_fd(), msgs.as_mut_ptr(), count as _, 0) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(n as usize)
     }
 }

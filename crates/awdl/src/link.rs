@@ -62,6 +62,25 @@ pub trait Radio {
     /// Hand one frame to the driver. A frame that is refused is not an error worth
     /// stopping for: the next presence frame will be along in 110 time units.
     fn send(&mut self, frame: &[u8]) -> io::Result<()>;
+
+    /// Hand a batch of frames to the driver in as few syscalls as possible.
+    /// Returns how many frames from the front of `frames` were accepted before
+    /// stopping; returns `Err` only when zero frames were accepted.
+    fn send_batch(&mut self, frames: &[Vec<u8>]) -> io::Result<usize> {
+        let mut sent = 0;
+        for frame in frames {
+            match self.send(frame) {
+                Ok(()) => sent += 1,
+                Err(err) => {
+                    if sent > 0 {
+                        return Ok(sent);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(sent)
+    }
 }
 
 /// The tunnel, as this layer needs it: bare IPv6 packets in and out.
@@ -251,6 +270,16 @@ impl Stats {
 /// so the refusal is bounded rather than permanent.
 const ANCHOR_REJECT_LIMIT: u8 = 8;
 
+/// Sub-slot phase jump threshold (in TU) rejected as transient RX-queue delay once anchored.
+///
+/// Under 40+ MB/s TX load, a PSF/MIF frame can sit in the socket buffer for 15–25 ms before
+/// `awdld` reads it, reporting `err = 17..24 TU` (`< SLOT_TU / 2`). Adopting that single
+/// delayed reading shifts `base_us` by ~20 ms and causes the next slot-7->8 boundary to spill
+/// into channel 6. Rejecting up to `ANCHOR_JITTER_LIMIT` consecutive outliers keeps the clock
+/// locked while still converging within ~330 ms on a genuine phase step.
+const ANCHOR_JITTER_TU: u32 = 6;
+const ANCHOR_JITTER_LIMIT: u8 = 3;
+
 /// How long the node whose clock is kept may stay silent before the anchor is released.
 ///
 /// A live peer sends a presence frame every [`PSF_INTERVAL_TU`](crate::schedule::PSF_INTERVAL_TU)
@@ -345,7 +374,7 @@ const OFF_CHAN_LAST_TU: u8 = 48;
 /// is a stream of acknowledgements instead: about 280 a second, against one window every
 /// slot (65.5 ms) — sixteen windows a second, so sixteen frames each is 245 and short of
 /// what arrives. Thirty-two leaves the room the acknowledgements need.
-const WINDOW_FRAMES: usize = 256;
+const WINDOW_FRAMES: usize = 512;
 
 /// How many availability windows of one slot a small packet is repeated into.
 ///
@@ -385,7 +414,7 @@ const BURST_LIMIT: u8 = SLOT_TU / AW_PERIOD_TU;
 /// Bounded because the far side of this queue is a TCP stream that will retransmit
 /// anything lost: a deeper queue buys delay, not throughput, and on a link that stalls for
 /// a slot at a time it buys a stall's worth of stale data.
-const QUEUE_LIMIT: usize = 512;
+const QUEUE_LIMIT: usize = 4096;
 
 /// The edges of the queue-wait histogram, in microseconds.
 ///
@@ -1176,7 +1205,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // answer, and it was placed inside a window when it was scheduled.
             return head.due_us - now_us;
         }
-        if self.window_open(now_us, head.group) {
+        let bulk_data = !head.group && head.pure_ack.is_none() && head.packet.len() > BURST_MAX;
+        if self.window_open_for(now_us, head.group, bulk_data) {
             return 0;
         }
         let has_map = self.schedule.has_peer_map();
@@ -1289,20 +1319,126 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // Bounded by the queue length: a queue in which nothing is due has no head worth
         // looking for, and walking it forever would be a spinner.
         let mut passed = 0usize;
+        const SEND_BATCH_MAX: usize = 128;
         while frames < WINDOW_FRAMES {
-            let (due_us, group, copies, remaining, queued_us) = match self.queue.front() {
-                Some(head) => (
-                    head.due_us,
-                    head.group,
-                    head.copies,
-                    head.remaining,
-                    head.queued_us,
-                ),
-                None => break,
-            };
-            if !self.window_open(at, group) {
+            let (due_us, group, pure_ack, pkt_len_peek, copies, remaining, queued_us) =
+                match self.queue.front() {
+                    Some(head) => (
+                        head.due_us,
+                        head.group,
+                        head.pure_ack,
+                        head.packet.len(),
+                        head.copies,
+                        head.remaining,
+                        head.queued_us,
+                    ),
+                    None => break,
+                };
+            let bulk_data = !group && pure_ack.is_none() && pkt_len_peek > BURST_MAX;
+            if !self.window_open_for(at, group, bulk_data) {
                 break;
             }
+            if due_us > at {
+                if passed >= self.queue.len() {
+                    break;
+                }
+                self.queue.rotate_left(1);
+                passed += 1;
+                continue;
+            }
+
+            // Batch consecutive single-copy due frames (bulk TCP data & pure ACKs) into one
+            // `sendmmsg` call so steady-state TX doesn't pay 40k+ syscalls/s.
+            if copies == 1 && remaining == 1 && !self.tx_addba_enabled {
+                let cap = (WINDOW_FRAMES - frames).min(SEND_BATCH_MAX);
+                let mut batch_frames: Vec<Vec<u8>> = Vec::with_capacity(cap.min(self.queue.len()));
+                let mut batch_meta: Vec<(Mac, usize, u64, bool, u64)> =
+                    Vec::with_capacity(cap.min(self.queue.len()));
+                let mut sim_at = at;
+                let mut sim_seq = self.seq;
+                let mut sim_awdl = self.awdl_seq;
+
+                for head in self.queue.iter().take(cap) {
+                    if head.copies != 1 || head.remaining != 1 || head.due_us > sim_at {
+                        break;
+                    }
+                    let h_bulk =
+                        !head.group && head.pure_ack.is_none() && head.packet.len() > BURST_MAX;
+                    if !self.window_open_for(sim_at, head.group, h_bulk) {
+                        break;
+                    }
+                    let h_live = !self.schedule.owns_now(sim_at);
+                    let frame = frame::data_frame(
+                        self.node.addr,
+                        head.dst,
+                        sim_seq,
+                        sim_awdl,
+                        &head.packet,
+                        self.rate_mbps,
+                    );
+                    let frame_len = frame.len();
+                    batch_frames.push(frame);
+                    batch_meta.push((head.dst, head.packet.len(), head.queued_us, h_live, sim_at));
+                    sim_seq = sim_seq.wrapping_add(1);
+                    sim_awdl = sim_awdl.wrapping_add(1);
+                    sim_at += if self.node.he80 {
+                        (frame_len as u64 * 8) / 1100 + 2
+                    } else {
+                        Self::air_time_us(self.rate_mbps, frame_len)
+                    };
+                }
+
+                if !batch_frames.is_empty() {
+                    let want = batch_frames.len();
+                    match self.radio.send_batch(&batch_frames) {
+                        Ok(sent) => {
+                            for (i, &(dst, pkt_len, q_us, h_live, send_at)) in
+                                batch_meta.iter().take(sent).enumerate()
+                            {
+                                let _ = self.queue.pop_front();
+                                if !dst.is_group() {
+                                    self.note_data_peer(dst, pkt_len, send_at);
+                                }
+                                self.seq = self.seq.wrapping_add(1);
+                                self.awdl_seq = self.awdl_seq.wrapping_add(1);
+                                frames += 1;
+                                passed = 0;
+                                self.stats.tx_packets += 1;
+                                self.stats.tx_bytes += pkt_len as u64;
+                                if h_live {
+                                    self.stats.tx_live += 1;
+                                }
+                                if q_us != 0 {
+                                    self.stats.record_wait(send_at.saturating_sub(q_us));
+                                }
+                                self.stats.tx_frames += 1;
+                                let flen = batch_frames[i].len();
+                                at = send_at
+                                    + if self.node.he80 {
+                                        (flen as u64 * 8) / 1100 + 2
+                                    } else {
+                                        Self::air_time_us(self.rate_mbps, flen)
+                                    };
+                            }
+                            if sent < want {
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            break;
+                        }
+                        Err(_) => {
+                            self.stats.tx_errors += 1;
+                            self.seq = self.seq.wrapping_add(1);
+                            self.awdl_seq = self.awdl_seq.wrapping_add(1);
+                            self.queue.pop_front();
+                            continue;
+                        }
+                    }
+                }
+            }
+
             // Which of the two conditions opened it, asked once here and spent below.
             //
             // The counter is advanced only for a packet that actually leaves, and only on
@@ -1313,14 +1449,6 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // copies after the first. On a transfer that was 144 759 against 3 865
             // packets, a number 37 times the traffic it described.
             let live = !self.schedule.owns_now(at);
-            if due_us > at {
-                if passed >= self.queue.len() {
-                    break;
-                }
-                self.queue.rotate_left(1);
-                passed += 1;
-                continue;
-            }
             // Read out of the head before taking it mutably: `window_open` and the frame
             // builder both want a borrow of `self`, and the queue entry cannot hold one
             // across them.
@@ -1371,7 +1499,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     self.stats.tx_frames += 1;
                     let start = at;
                     at += if self.node.he80 {
-                        (frame.len() as u64 * 8) / 400 + 20
+                        (frame.len() as u64 * 8) / 1100 + 2
                     } else {
                         Self::air_time_us(self.rate_mbps, frame.len())
                     };
@@ -1432,7 +1560,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// peer is still closing out the previous slot, and one that starts after
     /// [`WINDOW_LAST_TU`] runs past the boundary. Neither is about which channel anybody is
     /// on.
+    #[cfg(test)]
     fn window_open(&self, now_us: u64, group: bool) -> bool {
+        self.window_open_for(now_us, group, false)
+    }
+
+    fn window_open_for(&self, now_us: u64, group: bool, bulk_data: bool) -> bool {
         let pos = self.slot_position_tu(now_us);
         if self.schedule.owns_now(now_us) {
             // Unicast traffic only needs a start guard when the peer may have just switched
@@ -1473,6 +1606,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 && self.schedule.slot_index(self.last_data_us) == self.schedule.slot_index(now_us);
         }
         if !self.live_override || !self.peer_live(now_us) {
+            return false;
+        }
+        // When the peer already gives us >= 8/16 slots on our channel (e.g. 15/16 on ch 149,
+        // only slot 8 on ch 6), never blast bulk TCP data into a known off-channel slot via
+        // live_override; reserve unowned-slot live_override for pure ACKs / small control
+        // frames or sparse maps (< 8 owned slots).
+        if bulk_data && self.schedule.peer_owned_slots() >= 8 {
             return false;
         }
         if group {
@@ -1803,8 +1943,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // caps the reading at half a slot and makes the refusal below unreachable.
         let err = self.schedule.error_tu(now_us, next_tu, aw_counter);
         self.phase_err_tu = err;
-        let whole_slot = err.unsigned_abs() >= u32::from(SLOT_TU / 2);
+        let abs_err = err.unsigned_abs();
+        let whole_slot = abs_err >= u32::from(SLOT_TU / 2);
         if whole_slot && self.anchor_rejects < ANCHOR_REJECT_LIMIT {
+            self.anchor_rejects += 1;
+            return;
+        }
+        let sub_slot_jitter =
+            !adopted && self.stats.anchored > 0 && !whole_slot && abs_err >= ANCHOR_JITTER_TU;
+        if sub_slot_jitter && self.anchor_rejects < ANCHOR_JITTER_LIMIT {
             self.anchor_rejects += 1;
             return;
         }

@@ -60,12 +60,12 @@ public final class SendPipeline {
      * 那个现场说明队列里堆着的字节最终会变成屏幕上骗人的进度，而不是更快的传输。
      */
     /**
-     * 1 MiB（内核翻倍至 2 MiB）：原 64 KiB（内核翻倍 128 KiB 且锁定 SOCK_SNDBUF_LOCK）
-     * 在硬件 DP TX + 8 子帧 A-MSDU + VHT80 MCS9 链路下会把在途字节死锁在 ~100 KiB
-     * （实测 sndbuf_limited=26.6%、吞吐硬顶 6.7 MB/s，而链路 delivery_rate 已达 105 Mbps）。
-     * 提到 1 MiB 后既能喂饱 10–30 MB/s 的宽管道，在高速下排空延迟也仅 ~50–100 ms。
+     * 4 MiB（内核翻倍至 8 MiB）：HE80 256-BA 稳态 55–70 MB/s 在 20 ms AWDL 时隙 RTT 下，
+     * 1 MiB（内核 2 MiB 且锁定 SOCK_SNDBUF_LOCK）会把 Send-Q 顶满在 2.1 MB 并触发
+     * app_limited，限制吞吐在 ~56 MB/s。提到 4 MiB（内核 8 MiB，远低于 wmem_max 16 MiB）
+     * 后可喂饱 65–75 MB/s 管道，高速下排空延迟也仅 ~60 ms。
      */
-    public static final int SEND_BUFFER = 1024 * 1024;
+    public static final int SEND_BUFFER = 4 * 1024 * 1024;
 
     /**
      * 实际用的发送缓冲，允许设置表覆盖（`transfer.send_buffer_kb`）。

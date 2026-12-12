@@ -64,13 +64,14 @@ public final class NotificationGuideDialog {
                 onOpenSettings.run();
             }
         });
-        GlassDialog.styleGhostWhite(chrome, S, later, 16);
-        GlassDialog.stylePrimary(chrome, S, open, 16);
+        GlassDialog.styleDialogSecondary(chrome, S, later);
+        GlassDialog.styleDialogPrimary(chrome, S, open);
 
-        LinearLayout.LayoutParams laterLp = chrome.mm(0, chrome.dp(46), 1f);
-        laterLp.rightMargin = chrome.dp(10);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams laterLp = chrome.mm(0, btnH, 1f);
+        laterLp.rightMargin = chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP);
         actions.addView(later, laterLp);
-        actions.addView(open, chrome.mm(0, chrome.dp(46), 1f));
+        actions.addView(open, chrome.mm(0, btnH, 1f));
         content.addView(actions, chrome.margins(18, 0));
 
         Dialog dialog = GlassDialog.create(host, chrome, content, allOn, 0.86f,

@@ -445,7 +445,7 @@ mod device {
     /// to exhaustion, so a busy direction cannot starve the presence timer.
     /// 2026-11-26：64 → 256。每帧 1398 字节，64 帧只有 89 KiB，一轮唤醒搬不完内核里
     /// 已经排好的数据就回去 poll 一次；接收侧实测 340 帧/秒，多出来的往返全落在吞吐上。
-    const DRAIN: usize = 256;
+    const DRAIN: usize = 512;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 
@@ -652,6 +652,11 @@ mod device {
             ))
         }
 
+        let mut rx_wd_last_total: u64 = 0;
+        let mut rx_wd_last_rx_us: u64 = 0;
+        let mut rx_wd_last_kick_us: u64 = 0;
+        let mut rx_wd_had_peer = false;
+
         loop {
             let active_link = link.as_mut().expect("active link");
             // Both timers, and the wakeup is whichever comes first. A link that only
@@ -811,6 +816,39 @@ mod device {
             }
 
             let now = now_us();
+            // RX-blackout watchdog: when wlan0 switches 5G -> 2.4G DBS mid-transfer,
+            // WCN7851's 5 GHz MAC can go completely deaf (~5s post-connect) until
+            // re-tuned. Detect 3s of total L2 RX silence while a peer was recently
+            // active and kick the driver's DBS/monitor resync before TCP times out.
+            {
+                let wd_stats = active_link.stats();
+                let wd_rx_total = wd_stats.rx_packets.saturating_add(wd_stats.rx_other);
+                if active_link.peer().is_some() {
+                    rx_wd_had_peer = true;
+                }
+                if wd_rx_total > rx_wd_last_total {
+                    rx_wd_last_total = wd_rx_total;
+                    rx_wd_last_rx_us = now;
+                } else if rx_wd_had_peer && rx_wd_last_rx_us > 0 {
+                    let silent_us = now.saturating_sub(rx_wd_last_rx_us);
+                    if silent_us >= 3_000_000
+                        && silent_us <= 60_000_000
+                        && now.saturating_sub(rx_wd_last_kick_us) >= 8_000_000
+                    {
+                        rx_wd_last_kick_us = now;
+                        let res = std::fs::write(
+                            "/sys/module/qca_cld3_peach_v2/parameters/opairshare_aux_resync",
+                            b"1\n",
+                        );
+                        println!(
+                            "RX_WATCHDOG silent_ms={} resync={}",
+                            silent_us / 1000,
+                            if res.is_ok() { "ok" } else { "err" }
+                        );
+                        let _ = io::stdout().flush();
+                    }
+                }
+            }
             if now.saturating_sub(last_status) >= STATUS_EVERY_US {
                 last_status = now;
                 let stats = active_link.stats();
@@ -1330,7 +1368,10 @@ mod device {
         // segment inside the largest frame the driver accepts — and a sender that overshoots
         // it loses the segment silently and waits out a retransmission timeout.
         let mtu = TUN_MTU.to_string();
-        exec("ip", &["link", "set", name, "up", "mtu", &mtu])?;
+        exec(
+            "ip",
+            &["link", "set", name, "up", "mtu", &mtu, "txqueuelen", "2500"],
+        )?;
         // DAD holds the address tentative for a second, and a listener that starts in that
         // second finds no address to bind.
         let dad = format!("/proc/sys/net/ipv6/conf/{name}/accept_dad");

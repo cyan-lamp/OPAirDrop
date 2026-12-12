@@ -1,6 +1,6 @@
 # OPAirDrop 全场景无线共存架构与实施计划（OnePlus 13 / WCN7851）
 
-更新日期：2026-12-12  
+更新日期：2026-12-13  
 目标平台：OnePlus 13（`PJZ110`，SM8750 / `sun`，高通 WCN7851 / `peach_v2`，Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）  
 定位：面向 **Wi-Fi 6 / Wi-Fi 7（MLO）、STA+SAP、蜂窝+SAP、双通道网络加速（WLAN+蜂窝）、双 WLAN 加速、5G 自动/NSA/SA 蜂窝数据** 等全量日常网络形态的驱动层 + 协议栈 + 应用层综合共存方案。
 
@@ -50,7 +50,7 @@
 | 场景 ID | 场景描述 | 物理/固件并发模式 | 当前状态 | 目标共存方案 | 预期速率与体验 |
 | --- | --- | --- | --- | --- | --- |
 | **B1** | 连接 2.4 GHz Wi-Fi（20/40 MHz）+ AWDL | **真 DBS**（`mac0`=2.4G STA，`mac1`=5G ch149 AWDL） | ✅ 已验证（双网零干扰，高速稳态） | 保持现状；确保 `opairshare_coexist_sync_lmac` 与 `opairsharerx0` 跟随 `pas_mac` | 满速并发，Wi-Fi 不断 |
-| **B2** | 连接 5 GHz ch 149 Wi-Fi（20/40/80 MHz）+ AWDL | **SCC 同频**（共用 `mac0` 与 5745 MHz，无切信道开销） | ✅ 已验证（不限带宽均直接同频共存，连 Wi-Fi 与关 Wi-Fi 发送速度一致） | 149 信道不限带宽全部放行不断网；仅非 149 异频 5G / DFS 在 ≥50 MB 大文件传输期按需独占 | 高速共存，Wi-Fi 不断 |
+| **B2** | 连接 5 GHz ch 149 Wi-Fi（20/40/80 MHz）+ AWDL | **SCC 同频**（80 MHz 可直接共存；窄频 20/40 MHz 会拉窄同频带宽导致接收掉速） | ✅ 已实机验证（20 MHz ch 149 接收稳态 **68.1–71.6 MB/s, TCPOFOQueue delta=0**） | 80 MHz 149 信道直接同频不断网；窄频（`<80 MHz`）及非 149 / DFS 5G 在 ≥50 MB 大文件 `POST /Ask` 即提前断开并触发 `opairshare_aux_resync` 重同步 AUX 信道，传完 200 ms 自动重连（默认开启） | 满速共存，传完秒回连 |
 | **B3** | 连接 5 GHz 非 149 非 DFS（ch 36–48 / 153–165，20/40/80 MHz）+ AWDL | 低 5G（ch 36–48）优先尝试 **SBS 双 MAC**；高 5G（ch 153–165）走 **5G MCC** | ✅ 已验证 5220 MHz 20MHz 可共存 | **Phase 2**：<br>1. `wlan_policy_mgr_action.c` 对 ch 36–48 + ch149 尝试触发 `PM_SBS`（若 FW 广告支持 `PASSTHRU` SBS 则直接零损耗双 MAC）；<br>2. 若 FW 仍落同 MAC MCC，发现期正常共存，高速传输期提供可选“按需独占/MCC 稳态”策略 | 发现正常；SBS 若通则满速，MCC 则中高速共存 |
 | **B4** | 连接 5 GHz **ch 36–48 160 MHz**（跨 UNII-2A DFS ch 52–64）+ AWDL | 160 MHz 覆盖 5170–5330 MHz，被内核判 `is_dfs_ch = true`，且需 160 MHz 硬件模式 | ✅ 休眠态已修复通过；活跃态已有用户实测可共存 | **Phase 0 + Phase 2**：<br>1. **Phase 0（休眠零干扰）**：彻底修复 `cmd_sleep()`，休眠时拆除 `opairsharerx0` 并释放 `PM_PASSTHRU_MODE`/`QDF_MONITOR_MODE` 全部状态，确保休眠态 160 MHz 100% 原生秒连；<br>2. **Phase 2（活跃共存）**：允许主信道为非 DFS 的 160 MHz AP 在 AWDL 活跃时通过 SBS 或动态降宽至 80 MHz（UNII-1 非 DFS）建链，绝不直接拒绝连接 | 休眠态原生 160 MHz 满血；活跃态不断网/可建链 |
 | **B5** | 连接 5 GHz 纯 DFS 信道（ch 52–144，20/40/80/160 MHz）+ AWDL | 含雷达检测限制，高通策略禁止单 MAC DFS MCC | 🟡 驱动已放开（待 DFS AP 实测） | **Phase 0 + Phase 2**：休眠态 100% 原生放行；活跃态若位于低 DFS（ch 52–64）且硬件支持 SBS 则走 SBS，否则在扫描/连接阶段放行并在高速传输期采用按需独占或提示 | 休眠态无影响；活跃态可连 Wi-Fi |

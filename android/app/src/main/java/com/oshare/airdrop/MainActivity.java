@@ -2,6 +2,7 @@ package com.oshare.airdrop;
 
 import com.oshare.airdrop.ui.Chrome;
 import com.oshare.airdrop.ui.FeaturePage;
+import com.oshare.airdrop.ui.GlassDialog;
 import com.oshare.airdrop.ui.HomePage;
 import com.oshare.airdrop.ui.IconView;
 import com.oshare.airdrop.receive.Listener;
@@ -686,12 +687,13 @@ public final class MainActivity extends Activity {
         topBar.setLayoutParams(top);
 
         FrameLayout.LayoutParams nav = (FrameLayout.LayoutParams) navBar.getLayoutParams();
-        nav.bottomMargin = insetBottom + dp(22);
+        // 对齐 ColorOS 17 应用商店悬浮导航栏（72dp 容器居中 56dp 胶囊 + navigationBars 底部留白 = insetBottom + 8dp）
+        nav.bottomMargin = insetBottom + dp(8);
         navBar.setLayoutParams(nav);
 
         FrameLayout.LayoutParams notice =
                 (FrameLayout.LayoutParams) noticeWrap.getLayoutParams();
-        notice.bottomMargin = insetBottom + dp(96);
+        notice.bottomMargin = insetBottom + dp(82);
         noticeWrap.setLayoutParams(notice);
 
         syncFrostVeil();
@@ -823,13 +825,14 @@ public final class MainActivity extends Activity {
         shape.setCornerRadius(dp(28));
         shape.setColor(S.navTint);
         navBar.setBackground(shape);
-        // 四周边界阴影：由圆角轮廓投出的 elevation 阴影。clipToOutline 必须关——被裁剪的
-        // 轮廓不再投影，而模糊层自己会裁。
+        // 四周边界阴影与 ColorOS 17 应用商店原生悬浮导航栏边界材质（TYPE_FRAMEWORK_CAPSULE_3）：
+        // clipToOutline 必须关——被裁剪的轮廓不再投影，而模糊层自己会裁。
         navBar.setClipToOutline(false);
         navBar.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(28));
+                float r = view.getHeight() > 0 ? view.getHeight() * 0.5f : dp(28);
+                GlassDialog.setSmoothCapsuleOutline(outline, view.getWidth(), view.getHeight(), r);
             }
         });
         navBar.setElevation(dp(12));
@@ -850,12 +853,16 @@ public final class MainActivity extends Activity {
         navBlur.setGlowParticles(true);
         // 深色下只要跟着手指的那团光，不要卫星火花和白热引燃
         navBlur.setGlowPlain(!lightMode);
-        // 上下两边都亮、中间暗的双边描边：读起来是上下都有光照着
-        navBlur.setRim(true, dp(1.4f),
-                lightMode ? 0xB3FFFFFF : 0x73FFFFFF,
-                lightMode ? 0x33FFFFFF : 0x1AFFFFFF);
-        navBlur.setRimDual(true);
+        // 边界由上方 navEdgeOverlay 原生 OplusMaterialUtil（应用商店同款 TYPE_FRAMEWORK_CAPSULE_3）绘制，不再叠加手动描边。
+        navBlur.setRim(false, 0, 0, 0);
         navBar.addView(navBlur, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        View navEdgeOverlay = new View(this);
+        navEdgeOverlay.setClickable(false);
+        navEdgeOverlay.setFocusable(false);
+        GlassDialog.applyNavBarMaterial(navEdgeOverlay, lightMode);
+        navBar.addView(navEdgeOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         tabsRow = chrome.row();
@@ -881,10 +888,9 @@ public final class MainActivity extends Activity {
             tabsRow.addView(tab);
         }
 
-        // 整条胶囊是一个触面，按左/中/右分成三格。轻点（没有滑动）= 切到那一格，带吸附
-        // 动画。滑动用**相对映射**：手指走过一个胶囊宽 = 走过三页，锚点是按下那一刻的小数页
-        // 位置，所以从当前所在的位置接着拖，不会在按下瞬间跳页。
-        final float[] downX = {0f}, downY = {0f}, startPos = {0f}, pos = {0f};
+        // 整条胶囊是一个触面：轻点直接切换对应页；左右滑动时高亮光晕与图标高亮跟手滑动且不切页，
+        // 跨格时轻震并预览高亮图标文字，松手后再切到高亮区域所在页。
+        final float[] downX = {0f}, downY = {0f};
         final boolean[] moved = {false};
         final int[] hover = {-1};
         tabsRow.setOnTouchListener((view, ev) -> {
@@ -897,10 +903,6 @@ public final class MainActivity extends Activity {
                     moved[0] = false;
                     hover[0] = Math.min(TABS.length - 1, Math.max(0,
                             (int) (x / Math.max(1f, view.getWidth()) * TABS.length)));
-                    startPos[0] = pager.pageWidth > 0
-                            ? pager.getScrollX() / (float) pager.pageWidth
-                            : currentTab;
-                    pos[0] = startPos[0];
                     navBar.animate().cancel();
                     cancelNavMorph();
                     group.getChildAt(hover[0]).animate().scaleX(0.94f).scaleY(0.94f)
@@ -908,22 +910,23 @@ public final class MainActivity extends Activity {
                     navBlur.showGlow(x);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
-                    if (!moved[0] && (Math.abs(x - downX[0]) > view.getWidth() * 0.06f
+                    if (!moved[0] && (Math.abs(x - downX[0]) > dp(6)
                             || Math.abs(y - downY[0]) > dp(14))) {
                         moved[0] = true;
                     }
                     if (moved[0]) {
-                        pos[0] = Math.max(0f, Math.min(TABS.length - 1f,
-                                startPos[0] + (x - downX[0]) * TABS.length
-                                        / Math.max(1f, view.getWidth())));
-                        pager.scrubTo(pos[0]);
-                        int near = Math.max(0, Math.min(TABS.length - 1, Math.round(pos[0])));
+                        int near = Math.min(TABS.length - 1, Math.max(0,
+                                (int) (x / Math.max(1f, view.getWidth()) * TABS.length)));
                         if (near != hover[0]) {
                             if (hover[0] >= 0) {
                                 group.getChildAt(hover[0]).animate()
                                         .scaleX(1f).scaleY(1f).setDuration(120).start();
                             }
                             hover[0] = near;
+                            updateTabVisuals(near);
+                            if (!view.performHapticFeedback(302)) {
+                                view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                            }
                         }
                         group.getChildAt(near).animate().scaleX(0.94f).scaleY(0.94f)
                                 .setDuration(120).start();
@@ -941,20 +944,12 @@ public final class MainActivity extends Activity {
                     navBlur.hideGlow();
                     if (!moved[0]) {
                         tapVibrate();
-                        if (hover[0] != currentTab) {
-                            selectTab(hover[0], true);
-                        }
+                    }
+                    int target = hover[0];
+                    if (target >= 0 && target != currentTab) {
+                        selectTab(target, true);
                     } else {
-                        // 落在最近的一格；正好一半时朝手指来向偏一点
-                        float dir = x - downX[0];
-                        float lean = dir < 0 ? -0.05f : dir > 0 ? 0.05f : 0f;
-                        int target = Math.max(0, Math.min(TABS.length - 1,
-                                Math.round(pos[0] + lean)));
-                        if (target != currentTab) {
-                            selectTab(target, true);
-                        } else {
-                            pager.scrollToPage(currentTab, true);
-                        }
+                        updateTabs();
                     }
                     hover[0] = -1;
                     return true;
@@ -965,6 +960,7 @@ public final class MainActivity extends Activity {
                                 .scaleX(1f).scaleY(1f).setDuration(140).start();
                     }
                     navBlur.hideGlow();
+                    updateTabs();
                     hover[0] = -1;
                     return true;
                 default:
@@ -979,7 +975,7 @@ public final class MainActivity extends Activity {
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         lp.leftMargin = dp(34);
         lp.rightMargin = dp(34);
-        lp.bottomMargin = dp(22);
+        lp.bottomMargin = dp(8);
         navBar.setLayoutParams(lp);
         return navBar;
     }
@@ -1289,14 +1285,18 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void updateTabs() {
+    private void updateTabVisuals(int activeTab) {
         for (int i = 0; i < TABS.length; i++) {
-            boolean selected = i == currentTab;
+            boolean selected = i == activeTab;
             tabIcons[i].setColor(selected ? S.accent : S.textDim);
             tabLabels[i].setTextColor(selected ? S.accent : S.textDim);
             tabIcons[i].animate().scaleX(selected ? 1.12f : 1f)
                     .scaleY(selected ? 1.12f : 1f).setDuration(180).start();
         }
+    }
+
+    private void updateTabs() {
+        updateTabVisuals(currentTab);
     }
 
     /**

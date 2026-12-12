@@ -150,6 +150,8 @@ public final class Chrome {
     /** 页面正文：左右 18dp，顶部留一点，底部留给浮动底栏。真正的让位在 applyInsets 里改。 */
     public LinearLayout pageBody() {
         LinearLayout body = column();
+        body.setClipChildren(false);
+        body.setClipToPadding(false);
         body.setPadding(dp(18), dp(4), dp(18), dp(28));
         return body;
     }

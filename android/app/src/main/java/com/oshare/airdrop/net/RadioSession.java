@@ -148,14 +148,14 @@ public final class RadioSession {
 
     private RadioSession() {}
 
-    /** 功能页开关：连在非 149 信道 5 GHz（含 DFS）Wi-Fi 时，是否在收发传输期间临时断开 Wi-Fi 独占射频。 */
+    /** 功能页开关：连在冲突 5 GHz（非 149 信道含 DFS，或 149 信道窄频宽 <80 MHz）Wi-Fi 时，是否在 ≥50 MiB 传输期间临时断开 Wi-Fi 提速（默认打开）。 */
     public static boolean transferExclusive5gEnabled(Context context) {
         if (context == null) {
-            return false;
+            return true;
         }
         SharedPreferences prefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return prefs.getBoolean(KEY_TRANSFER_EXCLUSIVE_5G, false);
+        return prefs.getBoolean(KEY_TRANSFER_EXCLUSIVE_5G, true);
     }
 
     public static void setTransferExclusive5g(Context context, boolean enabled) {
@@ -168,13 +168,13 @@ public final class RadioSession {
                 .edit()
                 .putBoolean(KEY_TRANSFER_EXCLUSIVE_5G, enabled)
                 .apply();
-        Log.i("OPAirDrop", "射频共存：异频 5G 传输期独占=" + enabled);
+        Log.i("OPAirDrop", "射频共存：冲突 5G Wi-Fi 传输期避让=" + enabled);
         if (!enabled) {
             submit(() -> {
                 if (pausedForTransfer) {
                     stopWatchdog();
                     pausedForTransfer = false;
-                    action("已关闭传输期独占：恢复 Wi-Fi 连接");
+                    action("已关闭冲突 5G 传输期避让：恢复 Wi-Fi 连接");
                     bringUp();
                 }
             });
@@ -183,18 +183,22 @@ public final class RadioSession {
         }
     }
 
-    /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS；2.4 GHz、6 GHz 与 5745 MHz 返回 false）。 */
+    /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS；2.4 GHz、6 GHz 与 5745 MHz 80 MHz 返回 false）。 */
     static boolean isConflicting5gMhz(int mhz) {
-        return isConflicting5g(mhz, 0);
+        return isConflicting5g(mhz, 80);
     }
 
     /**
-     * 判断当前 STA 关联是否与 5 GHz ch 149 AWDL 存在异频冲突：
-     * 仅针对 5 GHz 非 149 信道（含 DFS，{@code 5000 <= mhz < 5955 && mhz != 5745}）；
-     * 不限带宽，2.4 GHz（DBS）、6 GHz（SBS）与 149 信道（SCC）均放行不断网。
+     * 判断当前 STA 关联是否与 80 MHz ch 149 AWDL 存在 5 GHz 冲突：
+     * 非 149 信道（异频 MCC / DFS），或同在 149 信道但 STA 频宽窄于 80 MHz（如 20/40 MHz，
+     * 会把 80 MHz 接收速率从 ~80 MB/s 拖到 ~15 MB/s）；
+     * 2.4 GHz（DBS）、6 GHz（SBS）与 149 信道 80 MHz（SCC）均放行不断网。
      */
     static boolean isConflicting5g(int mhz, int widthMhz) {
-        return mhz >= 5000 && mhz < 5955 && mhz != 5745;
+        if (mhz < 5000 || mhz >= 5955) {
+            return false;
+        }
+        return mhz != 5745 || (widthMhz > 0 && widthMhz < 80);
     }
 
     /** 当前是否存在活跃的发送或接收传输会话。 */
@@ -210,8 +214,8 @@ public final class RadioSession {
     /**
      * 收发传输开始时调用，必须与 {@link #leaveTransfer} 成对调用。
      *
-     * <p>当 {@code totalBytes > 0 && totalBytes < TRANSFER_EXCLUSIVE_MIN_BYTES}（10 MiB）时，
-     * 直接走驱动层 MCC 共存不临时断网，避免小图/文档触发 2–4 秒 Wi-Fi 重连开销。
+     * <p>当 {@code totalBytes > 0 && totalBytes < TRANSFER_EXCLUSIVE_MIN_BYTES}（50 MiB）时，
+     * 直接走驱动层共存不临时断网，避免小图/文档触发 2–4 秒 Wi-Fi 重连开销。
      */
     public static void enterTransfer(Context context, long totalBytes) {
         if (context == null) {
@@ -225,7 +229,7 @@ public final class RadioSession {
             return;
         }
         if (totalBytes > 0 && totalBytes < TRANSFER_EXCLUSIVE_MIN_BYTES) {
-            Log.i("OPAirDrop", "射频共存：小文件（" + totalBytes + " B < 10 MiB）保持 Wi-Fi 共存不断开");
+            Log.i("OPAirDrop", "射频共存：小文件（" + totalBytes + " B < 50 MiB）保持 Wi-Fi 共存不断开");
             return;
         }
         submit(() -> {
@@ -266,12 +270,12 @@ public final class RadioSession {
         StaRadio sta = readLiveStaRadio(app);
         if (!isConflicting5g(sta.mhz, sta.widthMhz)) {
             Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
-                    + " MHz，无需断开（2.4G / 6G / 5G 149 信道 / 未连接）");
+                    + " MHz，无需断开（2.4G / 6G / 5G 149 80MHz / 未连接）");
             return;
         }
         pausedForTransfer = true;
         String desc = sta.widthMhz > 0 ? (sta.mhz + " MHz / " + sta.widthMhz + " MHz") : (sta.mhz + " MHz");
-        action("传输期独占：检测到异频 5G Wi-Fi（" + desc + "），临时断开 Wi-Fi 提速");
+        action("大文件避让：检测到冲突 5G Wi-Fi（" + desc + "），临时断开 Wi-Fi 提速");
         startWatchdog();
     }
 
@@ -475,6 +479,9 @@ public final class RadioSession {
     private static void bringDown() {
         if (setLink(false)) {
             action("热点已断开（Wi-Fi 保持开启，wlan0 DOWN）");
+            // 等 vdev 2 彻底销毁后触发驱动重同步 RX 环 / DBS lmac。
+            Su.sh("sleep 0.25; printf '1' > /sys/module/qca_cld3_peach_v2/parameters/opairshare_aux_resync 2>/dev/null || true",
+                    3_000);
         } else {
             action("断开热点未生效（wlan0 仍 UP）");
         }

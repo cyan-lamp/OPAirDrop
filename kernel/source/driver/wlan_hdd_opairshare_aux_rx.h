@@ -248,6 +248,29 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 	rtnl_unlock();
 }
 
+static int opairshare_aux_resync_set(const char *text, const struct kernel_param *kp)
+{
+	unsigned int val;
+	int ret = kstrtouint(text, 0, &val);
+	(void)kp;
+	if (ret)
+		return ret;
+	if (!val)
+		return 0;
+	if (!READ_ONCE(opairshare_aux_flags_owned) ||
+	    !READ_ONCE(opairshare_aux_forward_enabled))
+		return -ENODEV;
+	pr_info("OPAIRSHAREAUXDBS: manual/watchdog resync requested\n");
+	mod_delayed_work(system_wq, &opairshare_aux_dbs_work, 0);
+	return 0;
+}
+static const struct kernel_param_ops opairshare_aux_resync_ops = {
+	.set = opairshare_aux_resync_set,
+};
+module_param_cb(opairshare_aux_resync, &opairshare_aux_resync_ops, NULL, 0644);
+MODULE_PARM_DESC(opairshare_aux_resync,
+	"Write 1 to immediately retune auxiliary monitor vdev and re-sync DBS lmac/RX ring");
+
 static int opairshare_aux_count_get(char *buf, const struct kernel_param *kp)
 {
 	return scnprintf(buf, 32, "%lld\n",

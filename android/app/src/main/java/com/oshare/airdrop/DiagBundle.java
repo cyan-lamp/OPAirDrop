@@ -356,7 +356,7 @@ public final class DiagBundle {
                 + "echo ''; echo '" + MARKER_HANS + "'; "
                 + "tail -c 131072 /data/local/tmp/opairdrop-hans.log 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_NETFIX + "'; "
-                + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null";
+                + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null; true";
 
         Su.Result r = Su.sh(cmd, 5_000);
         if (!r.ok()) {

@@ -238,6 +238,14 @@ impl Schedule {
         self.peer.believed.as_ref()
     }
 
+    /// How many of the sixteen believed peer slots sit on this node's channel (0 if unknown).
+    pub fn peer_owned_slots(&self) -> usize {
+        match self.peer.believed {
+            Some(map) => map.iter().filter(|&&ch| ch == self.channel).count(),
+            None => 0,
+        }
+    }
+
     /// Drop everything believed about the peer, so the next presence frame starts over.
     ///
     /// A belief outlives the device it describes, and that is the whole reason this exists.

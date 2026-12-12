@@ -296,15 +296,16 @@ public final class AppUpdater {
                 ref[0].dismiss();
             }
         });
-        GlassDialog.styleGhostWhite(chrome, S, later, 16);
+        GlassDialog.styleDialogSecondary(chrome, S, later);
 
         TextView updateBtn = chrome.mainButton("立即更新", null);
-        GlassDialog.stylePrimary(chrome, S, updateBtn, 16);
+        GlassDialog.styleDialogPrimary(chrome, S, updateBtn);
 
-        LinearLayout.LayoutParams laterLp = chrome.mm(0, chrome.dp(46), 1f);
-        laterLp.rightMargin = chrome.dp(10);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams laterLp = chrome.mm(0, btnH, 1f);
+        laterLp.rightMargin = chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP);
         actions.addView(later, laterLp);
-        actions.addView(updateBtn, chrome.mm(0, chrome.dp(46), 1f));
+        actions.addView(updateBtn, chrome.mm(0, btnH, 1f));
         content.addView(actions, chrome.margins(18, 0));
 
         final long[] lastProgress = {0L, release.apkSize};
@@ -317,10 +318,10 @@ public final class AppUpdater {
             }
             say(host, chrome, "已转入后台下载，可在通知栏查看进度");
         });
-        GlassDialog.styleGhostWhite(chrome, S, bgBtn, 16);
+        GlassDialog.styleDialogSecondary(chrome, S, bgBtn);
         bgBtn.setVisibility(View.GONE);
         LinearLayout.LayoutParams bgLp = chrome.mm(
-                ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(46), 0f);
+                ViewGroup.LayoutParams.MATCH_PARENT, btnH, 0f);
         bgLp.topMargin = chrome.dp(16);
         content.addView(bgBtn, bgLp);
 
@@ -655,7 +656,7 @@ public final class AppUpdater {
                 ref[0].dismiss();
             }
         });
-        GlassDialog.styleGhostWhite(chrome, S, cancel, 16);
+        GlassDialog.styleDialogSecondary(chrome, S, cancel);
 
         TextView grant = chrome.mainButton("前往授权", v -> {
             if (ref[0] != null) {
@@ -669,12 +670,13 @@ public final class AppUpdater {
                 chrome.say("无法打开安装权限设置页，请手动在系统设置中开启");
             }
         });
-        GlassDialog.stylePrimary(chrome, S, grant, 16);
+        GlassDialog.styleDialogPrimary(chrome, S, grant);
 
-        LinearLayout.LayoutParams leftLp = chrome.mm(0, chrome.dp(46), 1f);
-        leftLp.rightMargin = chrome.dp(10);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams leftLp = chrome.mm(0, btnH, 1f);
+        leftLp.rightMargin = chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP);
         actions.addView(cancel, leftLp);
-        actions.addView(grant, chrome.mm(0, chrome.dp(46), 1f));
+        actions.addView(grant, chrome.mm(0, btnH, 1f));
         content.addView(actions, chrome.margins(18, 0));
 
         Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.86f,

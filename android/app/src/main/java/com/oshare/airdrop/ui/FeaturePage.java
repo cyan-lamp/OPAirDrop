@@ -257,23 +257,22 @@ public final class FeaturePage {
 
         // 卸载在左、安装在右，同一行各占一半：卸载是「回到原厂」的退路，装是常规动作。
         // 未安装或装/卸进行中时禁用卸载按钮，防止误点或并发操作内核模块。
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         LinearLayout actions = chrome.row();
+        actions.setClipChildren(false);
+        actions.setClipToPadding(false);
         uninstallButton = chrome.ghostButton(uninstallBusy ? "正在卸…" : "卸载", view -> startUninstall());
         driverButton = chrome.mainButton(
                 driverBusy ? "正在装…" : updateAvail ? "更新驱动" : buttonLabel(state),
                 view -> startDriver());
-        // mainButton 默认 padding 20/13、字 15sp，比 ghostButton 的 16/11、字 14sp 大一圈，
-        // 两个并排时蓝底比灰底高一截。改成和卸载一致的内边距与字号，蓝底灰底一般大。
-        driverButton.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
-        driverButton.setTextSize(14);
-        GlassDialog.styleGhost(chrome, S, uninstallButton, 999);
-        GlassDialog.stylePrimary(chrome, S, driverButton, 999);
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        GlassDialog.styleCardSecondary(chrome, S, uninstallButton);
+        GlassDialog.styleCardPrimary(chrome, S, driverButton);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, btnH, 1f);
         actions.addView(uninstallButton, half);
-        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        halfRight.setMargins(chrome.dp(8), 0, 0, 0);
+        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, btnH, 1f);
+        halfRight.setMargins(chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP), 0, 0, 0);
         actions.addView(driverButton, halfRight);
         card.addView(actions, chrome.mm(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -433,15 +432,16 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "异频 5G Wi-Fi 传输期独占",
-                "传大文件时临时断开冲突 Wi-Fi 提速",
+                "传大文件时临时断开冲突 5G Wi-Fi",
+                "避免异频或窄频宽 5G Wi-Fi 拖慢速度，传完自动恢复",
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 RadioSession.transferExclusive5gEnabled(host),
-                "全程保持 Wi-Fi 不断开，连接异频 5G Wi-Fi 时走共存模式",
-                "连接非 149 信道 5G Wi-Fi（含 DFS）传输 ≥50 MB 大文件时，临时断开 Wi-Fi 提速，传完自动重连 Wi-Fi（小于 50 MB 的文件，以及 2.4G / 6G / 149 信道 Wi-Fi 不受影响）",
+                true,
+                "全程保持 Wi-Fi 不断开，连接异频或 149 信道窄频宽（<80 MHz）5G Wi-Fi 时走共存模式（速度可能明显下降）",
+                "连接非 149 信道 5G Wi-Fi（含 DFS）或 149 信道窄频宽（<80 MHz）Wi-Fi 传输 ≥50 MB 大文件时，临时断开 Wi-Fi 跑满速，传完自动重连（<50 MB 小文件及 2.4G / 6G / 149 信道 80 MHz Wi-Fi 不受影响）",
                 opt -> {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {
@@ -606,7 +606,7 @@ public final class FeaturePage {
         shadowHost.setScaleX(0.90f);
         shadowHost.setScaleY(0.90f);
 
-        LinearLayout list = chrome.column();
+        GlassDialog.OptionPopupList list = GlassDialog.newOptionList(host, S, shadowHost, false);
         list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
 
         GradientDrawable rowHighlight = new GradientDrawable();
@@ -622,6 +622,7 @@ public final class FeaturePage {
                 return;
             }
             dismissing[0] = true;
+            list.stopMotion();
             shadowHost.animate()
                     .alpha(0f)
                     .scaleX(0.90f)
@@ -682,12 +683,10 @@ public final class FeaturePage {
             check.setPadding(chrome.dp(10), 0, 0, 0);
             item.addView(check);
 
-            item.setOnClickListener(v -> {
+            list.addOption(item, () -> {
                 onSelect.accept(opt);
                 closePopup.run();
             });
-            chrome.pressable(item);
-            list.addView(item);
         }
 
         GlassDialog.installBlur(host, card, S, radius);
@@ -723,21 +722,25 @@ public final class FeaturePage {
             public void onViewDetachedFromWindow(View v) {}
         });
 
-        popup.setContentView(shadowHost, new ViewGroup.LayoutParams(
-                popupW + shadowPadX * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int dragPadX = chrome.dp(20);
+        int dragPadY = chrome.dp(18);
+        FrameLayout dragHost = GlassDialog.wrapPopupForDrag(host, shadowHost, dragPadX, dragPadY, closePopup);
+        popup.setContentView(dragHost, new ViewGroup.LayoutParams(
+                popupW + (shadowPadX + dragPadX) * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Window window = popup.getWindow();
         if (window != null) {
             window.setWindowAnimations(0);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.gravity = Gravity.TOP | Gravity.START;
-            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX);
+            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
-                    : loc[1]) - shadowPadY;
-            lp.width = popupW + shadowPadX * 2;
+                    : loc[1]) - shadowPadY - dragPadY;
+            lp.width = popupW + (shadowPadX + dragPadX) * 2;
             lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
             window.setAttributes(lp);
         }
@@ -1083,13 +1086,14 @@ public final class FeaturePage {
             }
             saveSetting(key, field.getText().toString(), onSaved);
         });
-        GlassDialog.styleGhostWhite(chrome, S, cancel, 16);
-        GlassDialog.stylePrimary(chrome, S, save, 16);
+        GlassDialog.styleDialogSecondary(chrome, S, cancel);
+        GlassDialog.styleDialogPrimary(chrome, S, save);
 
-        LinearLayout.LayoutParams cancelLp = chrome.mm(0, chrome.dp(46), 1f);
-        cancelLp.rightMargin = chrome.dp(10);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams cancelLp = chrome.mm(0, btnH, 1f);
+        cancelLp.rightMargin = chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP);
         actions.addView(cancel, cancelLp);
-        actions.addView(save, chrome.mm(0, chrome.dp(46), 1f));
+        actions.addView(save, chrome.mm(0, btnH, 1f));
         content.addView(actions, chrome.margins(18, 0));
 
         Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.86f,

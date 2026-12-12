@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-12（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone 15 Pro / iPhone 13 / iPhone XS Max / PC AX201 实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-13（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone 15 Pro / iPhone 13 / iPhone XS Max / PC AX201 实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -96,3 +96,11 @@
 - **TX（一加 13 → iPhone，20 文件 / 线上 991 MB）**：2.4G Wi-Fi DBS **20.8 s 均速 47.6 MB/s**（5s 持续 **49.5 MB/s**）；关 Wi-Fi **21.4 s 均速 46.4 MB/s**（5s 持续 **50.9 MB/s**）。
 - **底层硬件计数**：5 轮传输增量 `+1,443,310` 帧、**99.0% 硬件 ACK 率**、`max_mpdu=139`、`opairshare_wmi_action_fwd=85,340`。
 - 完整逆向与架构存档见 [WCN7851 原厂固件硬件 A-MPDU 逆向全记录](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)。
+
+## 八、2026-12-13 HE80 256 帧 BA 冲刺与窄频 5G Wi-Fi 接收降速根治
+
+1. **HE80 TX 256 帧 BA + 零拷贝批量 DP TX 冲刺（稳态 L3 ~70 MB/s / TCP goodput 66.3 MB/s）**：
+   - 驱动侧 HE80 对端启用 `passthru_awdl_tx_ampdu_size=256`、`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量原地零拷贝直投（11ac 老机型按 `he_active=false` 严格维持 VHT80 + 64 帧 BA 兼容）；`crates/awdl` 调优 HE80 虚拟 airtime 与批量上限（`WINDOW_FRAMES=512`、`SEND_BATCH_MAX=128`、`SO_SNDBUFFORCE=8 MiB`，保留安全护栏 `OFF_CHAN_START_TU=6` / `OFF_CHAN_LAST_TU=48`），`tools/awdl-stack.sh` 配合 `tcp_cubic beta=870`。
+   - **5s A/B 实测（`TID 0` vs `TID 5`）**：`TID 0` L3 `69.77 MB/s` / TCP `66.26 MB/s`（平均 `131.8 MPDU/PPDU`，`367.8 PPDUs/s`，`drop=+0`、`retrans=+0`）；`TID 5` L3 `69.92 MB/s` / TCP `66.17 MB/s`（平均 `56.9 MPDU/PPDU`，`856 PPDUs/s`，峰值 `delivery_rate 88.2 MB/s`）。两者触及 `HAL_TX_ENCAP_TYPE_NWIFI` 每 MPDU 仅 1 MSDU 的同等物理天花板，但 `TID 5` 发包频次翻倍，故保持默认 `TID 0`。
+2. **窄频 5G Wi-Fi（20 MHz / ch 149）接收降速根治**：
+   - `RadioSession` 恢复窄频 5G（`widthMhz > 0 && widthMhz < 80`）冲突检测并默认开启大文件临时断网，`Listener` 在 `POST /Ask`（`bytes >= 50 MiB`）提前断网并在 `bringDown()` 后经驱动新参数 `opairshare_aux_resync` 强制重同步 AUX 信道。实机 8.7 GiB 接收稳态 **68.1–71.6 MB/s**（`TCPOFOQueue delta=0`，关 Wi-Fi 基准 **74.7–78.0 MB/s**），传完 200 ms 自动回连。

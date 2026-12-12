@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -20,6 +21,7 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -32,7 +34,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -72,13 +76,14 @@ public final class CoexDialogHook {
 
     private static final int TYPE_SYSTEM_ERROR = 2010;
     private static final int TYPE_SYSTEM_DIALOG = 2008;
-    /** 对齐 ColorOS 17 系统弹窗（coui_round_corner_xxxl_radius_normal_16_1 = 34dp，超椭圆权重 3.0） */
-    private static final int SHEET_RADIUS_DP = 34;
-    /** 对齐 ColorOS 17 系统弹窗实时高斯模糊半径（coui_dialog_blur_radius = 200px @ 640dpi = 50dp） */
+    /** 对齐实机 ColorOS 17 文件管理浮窗（SurfaceFlinger cornerRadii=180px @ 640dpi = 45dp，超椭圆权重 3.0） */
+    private static final int SHEET_RADIUS_DP = 45;
+    /** 对齐 ColorOS 17 系统弹窗实时高斯模糊半径（SurfaceFlinger radius=200u @ 640dpi = 50dp） */
     private static final int SHEET_BLUR_DP = 50;
     /** 对齐 ColorOS 17 系统弹窗按钮高度与全胶囊圆角（coui_alert_dialog_button_height = 44dp） */
     private static final int BUTTON_HEIGHT_DP = 44;
     private static final float SMOOTH_CORNER_WEIGHT = 3.0f;
+    private static final float CAPSULE_CORNER_WEIGHT = 1.0f;
 
     private static volatile boolean receiverRegistered;
     private static volatile Dialog activeDialog;
@@ -199,9 +204,8 @@ public final class CoexDialogHook {
                 & Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES;
         float density = sysCtx.getResources().getDisplayMetrics().density;
         int radiusPx = dp(density, SHEET_RADIUS_DP);
-        int sheetW = Math.min(
-                (int) (sysCtx.getResources().getDisplayMetrics().widthPixels * 0.88f),
-                dp(density, 360));
+        int displayW = sysCtx.getResources().getDisplayMetrics().widthPixels;
+        int sheetW = Math.min(Math.max(displayW - dp(density, 32), dp(density, 280)), dp(density, 360));
 
         final boolean[] responded = {false};
         Dialog dialog = new Dialog(sysCtx, android.R.style.Theme_Translucent_NoTitleBar);
@@ -232,20 +236,24 @@ public final class CoexDialogHook {
         card.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                setSmoothOutline(outline, view.getWidth(), view.getHeight(), radiusPx);
+                setSmoothOutline(outline, view.getWidth(), view.getHeight(), radiusPx, SMOOTH_CORNER_WEIGHT);
             }
         });
         card.setForeground(new SystemDialogEdgeDrawable(radiusPx, density, light));
 
         LinearLayout content = new LinearLayout(sysCtx);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(density, 22), dp(density, 24), dp(density, 22), dp(density, 20));
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        // 左右与底边距对齐 ColorOS 17 文件管理浮窗 COUIButtonBarLayout（16dp）；标题与正文另加 6dp 水平留白
+        content.setPadding(dp(density, 16), dp(density, 24), dp(density, 16), dp(density, 16));
         // 对齐 ColorOS 17 coui_dialog_list_background_color_above_blur = @android:color/transparent
         content.setBackground(null);
 
-        // 对齐 ColorOS 17 COUIAlertDialog 字体色：标题 couiColorLabelPrimary (#E6000000/#E6FFFFFF)，正文 couiColorLabelSecondary (#8A000000/#8AFFFFFF)
+        // 保留现状：标题 couiColorLabelPrimary (#E6000000/#E6FFFFFF)，正文 couiColorLabelSecondary (#8A000000/#8AFFFFFF)
         int titleColor = light ? 0xE6000000 : 0xE6FFFFFF;
         int bodyColor = light ? 0x8A000000 : 0x8AFFFFFF;
+        int textPadH = dp(density, 6);
 
         TextView titleView = new TextView(sysCtx);
         titleView.setText(title);
@@ -253,6 +261,7 @@ public final class CoexDialogHook {
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
         titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titleView.setGravity(Gravity.CENTER_HORIZONTAL);
+        titleView.setPadding(textPadH, 0, textPadH, 0);
         content.addView(titleView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -262,27 +271,29 @@ public final class CoexDialogHook {
         msgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         msgView.setLineSpacing(dp(density, 3), 1.0f);
         msgView.setGravity(Gravity.CENTER_HORIZONTAL);
+        msgView.setPadding(textPadH, 0, textPadH, 0);
         LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         msgLp.topMargin = dp(density, 10);
         content.addView(msgView, msgLp);
 
-        // 底部左右双全胶囊按钮（材质与圆角对齐 ColorOS 17 COUIButton）
+        // 底部左右双全胶囊按钮（对齐 ColorOS 17 文件管理浮窗 COUIButtonBarLayout：44dp 高、8dp 间距、全胶囊平滑圆角+材质+拖动形变弹簧动效）
         LinearLayout btnRow = new LinearLayout(sysCtx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setClipChildren(false);
+        btnRow.setClipToPadding(false);
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowLp.topMargin = dp(density, 22);
+        rowLp.topMargin = dp(density, 20);
 
-        // 左侧「取消」按钮：完全采用系统弹窗 SECONDARY 按钮材质与颜色（浅色 #CCFFFFFF / 深色 #33FFFFFF）
-        int cancelFill = light ? 0xCCFFFFFF : 0x33FFFFFF;
+        // 左侧「取消」按钮：COUIButton SECONDARY（TYPE_CONTENT_SECONDARY_BUTTON 模糊 + TYPE_CONTENT_CAPSULE_2 边光内阴影 + coui_color_label_primary 文字）
         int cancelText = light ? 0xE6000000 : 0xE6FFFFFF;
         int cancelRipple = light ? 0x14000000 : 0x22FFFFFF;
-        TextView cancelBtn = buildCapsuleButton(sysCtx, density, light, negativeText,
-                cancelFill, cancelText, cancelRipple);
+        TextView cancelBtn = buildCapsuleButton(sysCtx, density, light, false, negativeText,
+                cancelText, cancelRipple);
         int btnH = dp(density, BUTTON_HEIGHT_DP);
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, btnH, 1f);
-        leftLp.rightMargin = dp(density, 6);
+        leftLp.rightMargin = dp(density, 4);
         cancelBtn.setOnClickListener(v -> {
             if (!responded[0]) {
                 responded[0] = true;
@@ -292,12 +303,11 @@ public final class CoexDialogHook {
         });
         btnRow.addView(cancelBtn, leftLp);
 
-        // 右侧主操作按钮：同款系统胶囊材质与圆角，改为柔和淡天空蓝
-        int okFill = light ? 0xE064BCFF : 0xD958B4FA;
-        TextView okBtn = buildCapsuleButton(sysCtx, density, light, positiveText,
-                okFill, Color.WHITE, 0x2EFFFFFF);
+        // 右侧主操作按钮：COUIButton PRIMARY（TYPE_CONTENT_PRIMARY_BUTTON 主题蓝模糊 #E50080FF/#E61A8CFF + TYPE_CONTENT_CAPSULE_1 边光内阴影 + 白色文字）
+        TextView okBtn = buildCapsuleButton(sysCtx, density, light, true, positiveText,
+                Color.WHITE, 0x2EFFFFFF);
         LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, btnH, 1f);
-        rightLp.leftMargin = dp(density, 6);
+        rightLp.leftMargin = dp(density, 4);
         okBtn.setOnClickListener(v -> {
             if (!responded[0]) {
                 responded[0] = true;
@@ -397,13 +407,13 @@ public final class CoexDialogHook {
     }
 
     /** 使用 ColorOS 原生 {@code OplusOutline.setSmoothRoundRect} 裁剪超椭圆，不可用时回退标准圆角。 */
-    private static void setSmoothOutline(Outline outline, int w, int h, float radiusPx) {
+    private static void setSmoothOutline(Outline outline, int w, int h, float radiusPx, float weight) {
         try {
             Class<?> cls = Class.forName("com.oplus.graphics.OplusOutline");
             Object oplusOutline = cls.getConstructor(Outline.class).newInstance(outline);
             cls.getMethod("setSmoothRoundRect",
                             int.class, int.class, int.class, int.class, float.class, float.class)
-                    .invoke(oplusOutline, 0, 0, w, h, radiusPx, SMOOTH_CORNER_WEIGHT);
+                    .invoke(oplusOutline, 0, 0, w, h, radiusPx, weight);
             return;
         } catch (Throwable ignored) {
         }
@@ -809,11 +819,20 @@ public final class CoexDialogHook {
     }
 
     /**
-     * 构造 ColorOS 17 系统弹窗同款全胶囊按钮：
-     * 全胶囊圆角 + 原生 {@code OplusMaterialUtil.setEdgeParams / setShadowParams} 边光与内阴影。
+     * 构造 ColorOS 17 文件管理浮窗同款全胶囊 {@code COUIButton}：
+     * <ul>
+     *   <li>全胶囊超椭圆轮廓（{@code OplusOutline.setSmoothRoundRect(..., r, 1.0f)}）+ {@code OplusMaterialCornerParams(r, 1.0f)}</li>
+     *   <li>{@code OplusViewBackgroundRenderEffect} 实时背景模糊：
+     *       SECONDARY（左）{@code blur=25, #CCFFFFFF/#33FFFFFF SRC_OVER}；
+     *       PRIMARY（右）{@code blur=10, #E50080FF/#E61A8CFF SRC_OVER + #00FFFFFF/#19FFFFFF OVERLAY}</li>
+     *   <li>{@code OplusMaterialUtil.setEdgeParams / setShadowParams}：
+     *       SECONDARY={@code TYPE_CONTENT_CAPSULE_2}，PRIMARY={@code TYPE_CONTENT_CAPSULE_1}</li>
+     *   <li>{@link ButtonTouchMotion}：复刻 {@code COUITouchMotionAnimator} 按压缩放 + 橡皮筋拖动位移动效 + 面积守恒拉伸形变回弹</li>
+     * </ul>
      */
-    private static TextView buildCapsuleButton(Context ctx, float density, boolean light, String label,
-                                               int fillColor, int textColor, int rippleColor) {
+    private static TextView buildCapsuleButton(Context ctx, float density, boolean light,
+                                               boolean primary, String label,
+                                               int textColor, int rippleColor) {
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextColor(textColor);
@@ -823,39 +842,328 @@ public final class CoexDialogHook {
         tv.setClickable(true);
         tv.setFocusable(true);
         int pillRadius = dp(density, BUTTON_HEIGHT_DP / 2);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(pillRadius);
-        shape.setColor(fillColor);
-        tv.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), shape, null));
+
+        boolean bgBlurApplied = applyNativeButtonBackdropBlur(tv, light, primary);
+        GradientDrawable maskOrFill = new GradientDrawable();
+        maskOrFill.setCornerRadius(pillRadius);
+        if (bgBlurApplied) {
+            // 原生背景 RenderEffect 已完成模糊 + 混合染色；背景仅保留水波纹遮罩，避免不透明覆盖糊底
+            maskOrFill.setColor(Color.WHITE);
+            tv.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, maskOrFill));
+        } else {
+            int fallbackFill = primary
+                    ? (light ? 0xE50080FF : 0xE61A8CFF)
+                    : (light ? 0xCCFFFFFF : 0x33FFFFFF);
+            maskOrFill.setColor(fallbackFill);
+            tv.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), maskOrFill, null));
+        }
+
         tv.setClipToOutline(true);
         tv.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
                 float r = view.getHeight() * 0.5f;
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r > 0f ? r : pillRadius);
+                setSmoothOutline(outline, view.getWidth(), view.getHeight(),
+                        r > 0f ? r : pillRadius, CAPSULE_CORNER_WEIGHT);
             }
         });
-        applyNativeCapsuleMaterial(tv, density, light);
+        applyNativeCapsuleMaterial(tv, density, light, primary, pillRadius);
+        tv.addOnLayoutChangeListener((v, left, top, right, bottom, ol, ot, or, ob) -> {
+            int h = bottom - top;
+            if (h > 0 && h != (ob - ot)) {
+                applyNativeCornerParams(v, h * 0.5f);
+            }
+        });
+        ButtonTouchMotion.attach(tv, density);
         return tv;
     }
 
     /**
-     * 套用反编译自 {@code COUIMaterialStrokeEffect.TYPE_CONTENT_CAPSULE_2} 的 ColorOS 17 原生按钮材质：
-     * {@code strokeType=1, edgeWidth=2.8dp, edgeAlpha=0.5f, edgeAngle=0.0f, shadowFadeIn=0.1f(浅)/0.05f(深), shadowFadeOut=1.0f, shadowFadeScale=1.0f}。
+     * 复刻 {@code COUIMaterialBlurEffect.TYPE_CONTENT_SECONDARY_BUTTON} 与
+     * {@code COUIMaterialThemeBlurEffect.TYPE_CONTENT_PRIMARY_BUTTON} 的背景实时模糊。
      */
-    private static void applyNativeCapsuleMaterial(View view, float density, boolean light) {
+    private static boolean applyNativeButtonBackdropBlur(View view, boolean light, boolean primary) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return false;
+        }
+        try {
+            float blurRadius = primary ? 10.0f : 25.0f;
+            int layer1Color;
+            int layer2Color;
+            BlendMode layer2Mode;
+            if (primary) {
+                layer1Color = light ? 0xE50080FF : 0xE61A8CFF;
+                layer2Color = light ? 0x00FFFFFF : 0x19FFFFFF;
+                layer2Mode = BlendMode.OVERLAY;
+            } else {
+                layer1Color = light ? 0xCCFFFFFF : 0x33FFFFFF;
+                layer2Color = 0x00FFFFFF;
+                layer2Mode = BlendMode.SRC_OVER;
+            }
+            RenderEffect blur = RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.MIRROR);
+            RenderEffect c1 = RenderEffect.createColorFilterEffect(
+                    new BlendModeColorFilter(layer1Color, BlendMode.SRC_OVER), blur);
+            RenderEffect c2 = RenderEffect.createColorFilterEffect(
+                    new BlendModeColorFilter(layer2Color, layer2Mode), c1);
+            Class<?> cls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
+            cls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
+                    .invoke(null, c2, view);
+            return true;
+        } catch (Throwable t) {
+            Log.i(TAG, "coex-dialog| OplusViewBackgroundRenderEffect 不可用，按钮回退纯色填充：" + t);
+            return false;
+        }
+    }
+
+    private static void applyNativeCornerParams(View view, float radiusPx) {
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            Class<?> cornerCls = Class.forName("com.oplus.view.material.OplusMaterialCornerParams");
+            Object corner = cornerCls.getConstructor(float.class, float.class)
+                    .newInstance(radiusPx, CAPSULE_CORNER_WEIGHT);
+            utilCls.getMethod("setCornerParams", View.class, cornerCls).invoke(null, view, corner);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 套用反编译自 ColorOS 17 {@code COUIMaterialStrokeEffect} 的原生按钮边光、内阴影与圆角材质：
+     * <ul>
+     *   <li>PRIMARY（右，{@code TYPE_CONTENT_CAPSULE_1}）：{@code edgeWidth=2.8dp, edgeAlpha=0.30(浅)/0.26(深),
+     *       shadowFadeIn=0.10(浅)/0.08(深), shadowFadeOut=1.0, shadowFadeScale=1.0(浅)/0.8(深)}</li>
+     *   <li>SECONDARY（左，{@code TYPE_CONTENT_CAPSULE_2}）：{@code edgeWidth=2.8dp, edgeAlpha=0.50,
+     *       shadowFadeIn=0.10(浅)/0.05(深), shadowFadeOut=1.0, shadowFadeScale=1.0}</li>
+     * </ul>
+     */
+    private static void applyNativeCapsuleMaterial(View view, float density, boolean light,
+                                                   boolean primary, float radiusPx) {
         try {
             Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
             Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
             Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
+            float edgeAlpha = primary ? (light ? 0.30f : 0.26f) : 0.50f;
+            float shadowFadeIn = primary ? (light ? 0.10f : 0.08f) : (light ? 0.10f : 0.05f);
+            float shadowScale = primary ? (light ? 1.0f : 0.8f) : 1.0f;
             Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(1, 2.8f * density, 0.5f, 0.0f);
+                    .newInstance(1, 2.8f * density, edgeAlpha, 0.0f);
             Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(1, 1.0f, light ? 0.1f : 0.05f, 1.0f);
+                    .newInstance(1, 1.0f, shadowFadeIn, shadowScale);
             utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, view, edge);
             utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, view, shadow);
+            applyNativeCornerParams(view, radiusPx);
         } catch (Throwable t) {
             Log.i(TAG, "coex-dialog| OplusMaterialUtil 胶囊边光不可用，保持纯圆角按钮：" + t);
+        }
+    }
+
+    /**
+     * 复刻 ColorOS 17 {@code COUITouchMotionAnimator}（Olivelink 按钮触控/拖动弹簧物理）：
+     * <ul>
+     *   <li>按压缩放（{@code COUIPressAnimatorUnit} candy 模式）：按下缩至 0.94（response=0.30, bounce=0.0），松手回弹（response=0.50, bounce=0.50）</li>
+     *   <li>橡皮筋跟手位移（{@code COUIRubberAnimatorUnit}）：{@code k2.p.a(delta, 0.05, 28dp)}，拖动弹簧 (0.15, 0.15)，松手回弹 (0.42, 0.65)</li>
+     *   <li>面积守恒拉伸形变（{@code COUIDeformAnimatorUnit}）：{@code deformDist=150dp, factor=0.55, maxScale=1.06}，沿拖动轴拉伸、垂直轴收缩 {@code 1/s}，松手弹簧复位</li>
+     * </ul>
+     */
+    private static final class ButtonTouchMotion implements View.OnTouchListener,
+            Choreographer.FrameCallback, View.OnAttachStateChangeListener {
+        private static final float PRESS_TARGET_SCALE = 0.94f;
+        private static final float PRESS_DOWN_RESPONSE = 0.30f;
+        private static final float PRESS_DOWN_BOUNCE = 0.0f;
+        private static final float PRESS_UP_RESPONSE = 0.50f;
+        private static final float PRESS_UP_BOUNCE = 0.50f;
+
+        private static final float RUBBER_MAX_DP = 28.0f;
+        private static final float RUBBER_FACTOR = 0.05f;
+        private static final float DEFORM_MAX_DP = 150.0f;
+        private static final float DEFORM_FACTOR = 0.55f;
+        private static final float DEFORM_MAX_SCALE = 1.06f;
+
+        private static final float DRAG_RESPONSE = 0.15f;
+        private static final float DRAG_BOUNCE = 0.15f;
+        private static final float RELEASE_RESPONSE = 0.42f;
+        private static final float RELEASE_BOUNCE = 0.65f;
+
+        private final View target;
+        private final float rubberMaxPx;
+        private final float deformMaxPx;
+
+        private final Spring1D pressScale = new Spring1D(1.0f, PRESS_DOWN_RESPONSE, PRESS_DOWN_BOUNCE);
+        private final Spring1D transX = new Spring1D(0.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final Spring1D transY = new Spring1D(0.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final Spring1D deformX = new Spring1D(1.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final Spring1D deformY = new Spring1D(1.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+
+        private float downRawX;
+        private float downRawY;
+        private boolean tracking;
+        private boolean running;
+        private long lastFrameNs;
+
+        static void attach(View view, float density) {
+            ButtonTouchMotion motion = new ButtonTouchMotion(view, density);
+            view.setOnTouchListener(motion);
+            view.addOnAttachStateChangeListener(motion);
+        }
+
+        private ButtonTouchMotion(View target, float density) {
+            this.target = target;
+            this.rubberMaxPx = RUBBER_MAX_DP * density;
+            this.deformMaxPx = DEFORM_MAX_DP * density;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent ev) {
+            if (!v.isEnabled()) {
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                tracking = true;
+                pressScale.setParams(PRESS_DOWN_RESPONSE, PRESS_DOWN_BOUNCE);
+                pressScale.target = PRESS_TARGET_SCALE;
+                transX.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                transY.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                deformX.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                deformY.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                startLoop();
+            } else if (action == MotionEvent.ACTION_MOVE && tracking) {
+                float dx = ev.getRawX() - downRawX;
+                float dy = ev.getRawY() - downRawY;
+                transX.target = rubberBand(dx, RUBBER_FACTOR, rubberMaxPx);
+                transY.target = rubberBand(dy, RUBBER_FACTOR, rubberMaxPx);
+                updateDeformTargets(dx, dy);
+                startLoop();
+            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && tracking) {
+                tracking = false;
+                pressScale.setParams(PRESS_UP_RESPONSE, PRESS_UP_BOUNCE);
+                pressScale.target = 1.0f;
+                transX.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                transY.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                transX.target = 0.0f;
+                transY.target = 0.0f;
+                deformX.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                deformY.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                deformX.target = 1.0f;
+                deformY.target = 1.0f;
+                startLoop();
+            }
+            // 返回 false，保留原生点击与 Ripple 水波纹事件链
+            return false;
+        }
+
+        private static float rubberBand(float delta, float factor, float maxDist) {
+            if (maxDist <= 0f || delta == 0f) {
+                return 0f;
+            }
+            float abs = Math.abs(delta);
+            return (1.0f - (1.0f / (((factor * abs) / maxDist) + 1.0f))) * maxDist * Math.signum(delta);
+        }
+
+        private void updateDeformTargets(float dx, float dy) {
+            float ax = Math.abs(dx);
+            float ay = Math.abs(dy);
+            float sum = ax + ay;
+            if (sum <= 0.5f || deformMaxPx <= 0f) {
+                deformX.target = 1.0f;
+                deformY.target = 1.0f;
+                return;
+            }
+            float sxAlong = 1.0f + (Math.abs(rubberBand(ax, DEFORM_FACTOR, deformMaxPx)) / deformMaxPx)
+                    * (DEFORM_MAX_SCALE - 1.0f);
+            float syAlong = 1.0f + (Math.abs(rubberBand(ay, DEFORM_FACTOR, deformMaxPx)) / deformMaxPx)
+                    * (DEFORM_MAX_SCALE - 1.0f);
+            float wx = ax / sum;
+            float wy = ay / sum;
+            double logX = wx * Math.log(sxAlong) + wy * Math.log(1.0 / syAlong);
+            double logY = wx * Math.log(1.0 / sxAlong) + wy * Math.log(syAlong);
+            deformX.target = (float) Math.exp(logX);
+            deformY.target = (float) Math.exp(logY);
+        }
+
+        private void startLoop() {
+            if (!running) {
+                running = true;
+                lastFrameNs = 0L;
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!running) {
+                return;
+            }
+            float dt = lastFrameNs == 0L ? (1.0f / 60.0f) : (frameTimeNanos - lastFrameNs) * 1e-9f;
+            lastFrameNs = frameTimeNanos;
+            if (dt > 0.05f) {
+                dt = 0.05f;
+            }
+            boolean active = false;
+            active |= pressScale.step(dt, 0.0005f);
+            active |= transX.step(dt, 0.05f);
+            active |= transY.step(dt, 0.05f);
+            active |= deformX.step(dt, 0.0005f);
+            active |= deformY.step(dt, 0.0005f);
+
+            target.setTranslationX(transX.value);
+            target.setTranslationY(transY.value);
+            target.setScaleX(pressScale.value * deformX.value);
+            target.setScaleY(pressScale.value * deformY.value);
+
+            if (active || tracking) {
+                Choreographer.getInstance().postFrameCallback(this);
+            } else {
+                running = false;
+            }
+        }
+
+        @Override public void onViewAttachedToWindow(View v) {}
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            running = false;
+            tracking = false;
+            Choreographer.getInstance().removeFrameCallback(this);
+        }
+
+        private static final class Spring1D {
+            float value;
+            float target;
+            float velocity;
+            private float omega;
+            private float damping;
+
+            Spring1D(float initial, float response, float bounce) {
+                this.value = initial;
+                this.target = initial;
+                setParams(response, bounce);
+            }
+
+            void setParams(float response, float bounce) {
+                float r = Math.max(0.05f, response);
+                this.omega = (float) (2.0 * Math.PI / r);
+                this.damping = Math.max(0.15f, 1.0f - bounce);
+            }
+
+            boolean step(float dt, float eps) {
+                // 两步半隐式欧拉子步进，高刚度下数值稳定
+                int sub = 2;
+                float h = dt / sub;
+                for (int i = 0; i < sub; i++) {
+                    float disp = value - target;
+                    float acc = -(omega * omega) * disp - (2.0f * damping * omega) * velocity;
+                    velocity += acc * h;
+                    value += velocity * h;
+                }
+                if (Math.abs(value - target) < eps && Math.abs(velocity) < eps * 10.0f) {
+                    value = target;
+                    velocity = 0.0f;
+                    return false;
+                }
+                return true;
+            }
         }
     }
 

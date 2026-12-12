@@ -60,11 +60,9 @@ pub const TRACE_HEAD_CAP: usize = 300;
 
 /// Payload bytes per chunked frame on the way out.
 ///
-/// 16 KiB because that is what the Java sender chose: the two implementations then put
-/// their frame boundaries in the same places, so one capture can be read as evidence
-/// about either. It is also small enough that a sender stalled on `100 Continue` has a
-/// bounded amount of the archive queued in the kernel, not a megabyte of it.
-pub const UPLOAD_CHUNK: usize = 16 * 1024;
+/// 64 KiB matches `dvzip::CHUNK` and JNI `READ_CHUNK`, cutting JNI `WriteCallback`
+/// crossings and TLS record overhead by 4x at 60+ MB/s while staying bounded.
+pub const UPLOAD_CHUNK: usize = 64 * 1024;
 
 /// Everything that can go wrong reading a request head or body.
 ///
@@ -1104,11 +1102,12 @@ mod tests {
         let head = request.head_bytes(body.len() as u64);
         assert_eq!(&bytes[..head.len()], head.as_slice());
         let framed = &bytes[head.len()..];
-        assert!(framed.starts_with(b"4000\r\n"));
+        let chunk_hdr = format!("{UPLOAD_CHUNK:x}\r\n");
+        assert!(framed.starts_with(chunk_hdr.as_bytes()));
         assert_eq!(
             framed,
             [
-                b"4000\r\n".as_slice(),
+                chunk_hdr.as_bytes(),
                 &body[..UPLOAD_CHUNK],
                 b"\r\n5\r\n",
                 &body[UPLOAD_CHUNK..],

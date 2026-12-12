@@ -1,11 +1,17 @@
 # OPAirDrop 更新日志
 
-## 1.0.4（2026-12-12）
+## 1.0.4（2026-12-13）
 
-- **系统级冲突仲裁弹窗材质 1:1 对齐 ColorOS 17 原生系统弹窗（`CoexDialogHook`、`PanelGlass`）**：
-  - **卡片实时模糊与超椭圆裁剪**：新增 `PanelGlass.applySystemDialogMaterial(boolean light)`，直接复用反编译自 ColorOS 17 `COUIAlertDialogBuilder`（并经实机 SurfaceFlinger 校验）的原生 `OplusBlurParam` 配方（`blurType=2`、`blendMode=3`、`radius=50dp`、`smoothCornerType=1 / weight=3.0`；浅色 `blend=#509F9F9F` / `mix=#DC909090`，深色 `blend=#B2292929` / `mix=#8C777777`），卡片圆角 `34dp` 配合 `OplusOutline.setSmoothRoundRect` 超椭圆裁剪、窗口暗角浅 `0.20f` / 深 `0.40f`，上层内容保持全透明无额外叠色。
-  - **卡片边界高光与字体配色**：`SystemDialogEdgeDrawable` 在 Android 13+ 直接运行 COUI 17 `COUIAlertDialogRootLayout` 同款 AGSL `ShadowEdge`（`NEW_G2` + `EDGE_STYLE_2` + `SHADOW_STYLE_0` + `DialogShadowEdgeParams`）实时绘制边界高光与内阴影；标题与正文文字色对齐 `couiColorLabelPrimary`（`#E6000000` / `#E6FFFFFF`）与 `couiColorLabelSecondary`（`#8A000000` / `#8AFFFFFF`）。
-  - **底部全胶囊双按钮**：高度 `44dp`、全胶囊圆角，调用系统原生 `OplusMaterialUtil.setEdgeParams / setShadowParams`（`TYPE_CONTENT_CAPSULE_2`）呈现与系统弹窗一致的胶囊边光与内阴影；左「取消」沿用系统 `SECONDARY` 配色（浅 `#CCFFFFFF` / 深 `#33FFFFFF`，文字 `#E6000000` / `#E6FFFFFF`），右侧确认按钮沿用同款原生胶囊材质并改为柔和淡天空蓝（浅 `#E064BCFF` / 深 `#D958B4FA`，白字）。
+- **HE80 256 帧 TX BA / 零拷贝批量 DP TX 与窄频 5G Wi-Fi（20 MHz ch 149）接收降速根治（`qca_cld3_peach_v2.ko.gz`、`awdld`、`awdl-stack.sh`、`RadioSession`、`Listener`、`FeaturePage`）**：
+  - **HE80 TX 稳态冲刺至 ~70 MB/s L3 / 66.3 MB/s TCP**：驱动侧 HE80 对端启用 `passthru_awdl_tx_ampdu_size=256`、`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量原地零拷贝直投 `dp_tx_send_passthru`（11ac 老机型按 `he_active=false` 严格保持 VHT80 + 64 帧 BA 兼容）；`crates/awdl` 调优 HE80 虚拟 airtime、批量发送上限（`WINDOW_FRAMES=512`、`SEND_BATCH_MAX=128`、`SO_SNDBUFFORCE=8 MiB`）与 `awdl-stack.sh` `tcp_cubic beta=870`（退出自动还原）。实机稳态 **L3 69.8 MB/s / 纯 TCP goodput 66.3 MB/s**（平均 131.8 MPDU/PPDU，`DP_TX drop=0`、`TCP retrans=0`）；A/B 实测确认 `TID 5` 触及同等物理天花板但 PPDU 频次翻倍，故保持默认 `TID 0`。
+  - **窄频 5G Wi-Fi 接收降速根治**：`RadioSession` 恢复窄频 5G（`widthMhz > 0 && widthMhz < 80`）冲突检测并默认开启「传大文件时临时断开冲突 5G Wi-Fi」；`Listener` 在收到 `POST /Ask`（`bytes >= 50 MiB`）即提前断开冲突 Wi-Fi（拒绝/超时自动恢复），`RadioSession.bringDown()` 断开后经新增驱动参数 `opairshare_aux_resync` 强制重同步 AUX 信道。实机连接 20 MHz ch 149 AP 接收 8.7 GiB 稳态达 **68.1–71.6 MB/s**（`TCPOFOQueue delta=0`），传完 200 ms 自动重连。
+- **修复冷启动「root 权限」偶发一直显示「检测中」（`RootInfo`）**：将 `AtomicBoolean probing` 改为锁保护等待队列，并发调用 `RootInfo.probe()` 时后续 UI 回调统一入队并在探测完成后回到主线程唤醒，杜绝回调被静默丢弃。
+- **系统级仲裁弹窗、全应用浮窗/卡片/导航栏完整复刻 ColorOS 17 原生材质与动效（`CoexDialogHook`、`GlassDialog`、`MainActivity`、`AboutActivity`、`HomePage`、`FeaturePage`、`SettingsPage`、`AppUpdater`、`NotificationGuideDialog`）**：
+  - **仲裁弹窗与全应用浮窗/卡片按钮统一**：仲裁弹窗卡片圆角对齐实机文件管理浮窗 `45dp` 超椭圆（`OplusBlurParam` + `SystemDialogEdgeDrawable`），左右按钮完整复刻 ColorOS 17 `COUIButton` 全胶囊轮廓、实时背景模糊（`OplusViewBackgroundRenderEffect`）、原生 `OplusMaterialUtil` 边光/内阴影（`TYPE_CONTENT_CAPSULE_1/2`，同步修正深色主按钮 `OplusMaterialShadowParams` 构造参数顺序）以及 `COUITouchMotionAnimator` 按压缩放 + 橡皮筋跟手位移 + 面积守恒拉伸形变弹簧动效，并推广至全部 6 个应用内 `GlassDialog` 浮窗及「内核驱动」「运行日志」卡片按钮（浅色模式下卡片次级按钮与运行日志浮窗按钮底色加灰为 `#E6E6E9EF`；按钮按下时请求父滚动容器不拦截以防拖动变滑页）。
+  - **关于页与开源许可页返回按钮**：补齐四周均匀 `0.85dp` 高光描边、对称 `10dp` 柔化外阴影、原生边光材质与按压/拖动形变弹簧动效。
+  - **选项浮窗交互复刻 ColorOS 17 设置下拉**：反编译复刻 `COUIPopupTouchMotionAnimator` + `COUIMaskEffectDrawable`，为首页/功能页/设置页全部选项浮窗补齐跟手拖动橡胶位移与微形变、选项胶囊背景与弹簧跟手移动动画及跨项微震动（`performHapticFeedback(302)`）。
+  - **底部导航栏复刻应用商店原生描边与底距**：移除选中胶囊背景，保留左右拖动跟手高亮（滑动中不切页、松手后切页、跨项微震动）；底距对齐应用商店实机 `insetBottom + 8dp`（`24dp`）；在 `navBlur` 之上与 `tabsRow` 之下新增透明覆盖层 `navEdgeOverlay`，绑定 `OplusViewBackgroundRenderEffect` 激活应用商店同款 `TYPE_FRAMEWORK_CAPSULE_3` 原生边光与内阴影。
+  - **设置页「运行日志」卡片合并**：剔除原未脱敏「导出日志」，将一键导出脱敏诊断包移至原位并重命名为「导出日志」，卡片标题与副标题同步精简为「运行日志」。
 
 ## 1.0.3（2026-12-12）
 

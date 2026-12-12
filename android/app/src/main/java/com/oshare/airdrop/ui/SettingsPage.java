@@ -240,7 +240,7 @@ public final class SettingsPage {
         shadowHost.setScaleX(0.90f);
         shadowHost.setScaleY(0.90f);
 
-        LinearLayout list = chrome.column();
+        GlassDialog.OptionPopupList list = GlassDialog.newOptionList(host, S, shadowHost, true);
         list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
 
         // 保持「日志级别」整行按压高亮不消失，直到浮窗关闭动画结束时一并淡出。
@@ -258,6 +258,7 @@ public final class SettingsPage {
                 return;
             }
             dismissing[0] = true;
+            list.stopMotion();
             shadowHost.animate()
                     .alpha(0f)
                     .scaleX(0.90f)
@@ -307,12 +308,10 @@ public final class SettingsPage {
             TextView check = chrome.text(selected ? "✓" : "", 15.5f, true, titleColor);
             item.addView(check);
 
-            item.setOnClickListener(v -> {
+            list.addOption(item, () -> {
                 applyLogLevel(opt);
                 closePopup.run();
             });
-            chrome.pressable(item);
-            list.addView(item);
         }
 
         GlassDialog.installBlur(host, card, S, radius);
@@ -346,22 +345,26 @@ public final class SettingsPage {
             public void onViewDetachedFromWindow(View v) {}
         });
 
-        popup.setContentView(shadowHost, new ViewGroup.LayoutParams(
-                popupW + shadowPadX * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int dragPadX = chrome.dp(20);
+        int dragPadY = chrome.dp(18);
+        FrameLayout dragHost = GlassDialog.wrapPopupForDrag(host, shadowHost, dragPadX, dragPadY, closePopup);
+        popup.setContentView(dragHost, new ViewGroup.LayoutParams(
+                popupW + (shadowPadX + dragPadX) * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Window window = popup.getWindow();
         if (window != null) {
             window.setWindowAnimations(0);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.gravity = Gravity.TOP | Gravity.START;
-            // 右对齐贴着「日志级别」右侧选项区展开（扣除外层阴影留白，卡片位置不变）。
-            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX);
+            // 右对齐贴着「日志级别」右侧选项区展开（扣除外层阴影与拖动留白，卡片位置不变）。
+            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
-                    : loc[1]) - shadowPadY;
-            lp.width = popupW + shadowPadX * 2;
+                    : loc[1]) - shadowPadY - dragPadY;
+            lp.width = popupW + (shadowPadX + dragPadX) * 2;
             lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
             window.setAttributes(lp);
         }
@@ -461,35 +464,29 @@ public final class SettingsPage {
 
     private View logFileCard() {
         LinearLayout card = chrome.card();
-        card.addView(chrome.text("日志与诊断包", 16, true, S.text));
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        card.addView(chrome.text("运行日志", 16, true, S.text));
 
-        TextView sub = chrome.caption("默认存在应用私有目录（保留 7 天）；支持压缩导出全部运行日志，或一键生成含守护与内核信息的脱敏诊断包。");
+        TextView sub = chrome.caption("默认存在应用私有目录（保留 7 天）；导出时自动脱敏个人标识，并打包运行日志、守护与内核信息。");
         sub.setPadding(0, chrome.dp(4), 0, chrome.dp(14));
         card.addView(sub);
 
         LinearLayout actions = chrome.row();
+        actions.setClipChildren(false);
+        actions.setClipToPadding(false);
         TextView viewBtn = chrome.ghostButton("查看日志", v -> showLogViewer());
-        TextView exportBtn = chrome.ghostButton("导出日志", v -> exportLogs());
-        GlassDialog.styleGhost(chrome, S, viewBtn, 999);
-        GlassDialog.styleGhost(chrome, S, exportBtn, 999);
+        TextView exportBtn = chrome.mainButton("导出日志", v -> exportDiagnosticBundle());
+        GlassDialog.styleCardSecondary(chrome, S, viewBtn);
+        GlassDialog.styleCardPrimary(chrome, S, exportBtn);
 
-        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        right.setMargins(chrome.dp(8), 0, 0, 0);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, btnH, 1f);
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, btnH, 1f);
+        right.setMargins(chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP), 0, 0, 0);
         actions.addView(viewBtn, left);
         actions.addView(exportBtn, right);
         card.addView(actions);
-
-        TextView bundleBtn = chrome.mainButton("一键导出脱敏诊断包", v -> exportDiagnosticBundle());
-        bundleBtn.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
-        bundleBtn.setTextSize(14);
-        GlassDialog.stylePrimary(chrome, S, bundleBtn, 999);
-        LinearLayout.LayoutParams bundleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bundleLp.topMargin = chrome.dp(8);
-        card.addView(bundleBtn, bundleLp);
         return card;
     }
 
@@ -572,16 +569,13 @@ public final class SettingsPage {
             }
             shareExportZip(result, diagnosticBundle ? "分享脱敏诊断包" : "分享运行日志");
         });
-        shareBtn.setPadding(chrome.dp(16), chrome.dp(11), chrome.dp(16), chrome.dp(11));
-        shareBtn.setTextSize(14);
-        GlassDialog.styleGhost(chrome, S, closeBtn, 999);
-        GlassDialog.stylePrimary(chrome, S, shareBtn, 999);
+        GlassDialog.styleDialogSecondary(chrome, S, closeBtn);
+        GlassDialog.styleDialogPrimary(chrome, S, shareBtn);
 
-        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        right.setMargins(chrome.dp(8), 0, 0, 0);
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, btnH, 1f);
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, btnH, 1f);
+        right.setMargins(chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP), 0, 0, 0);
         btns.addView(closeBtn, left);
         btns.addView(shareBtn, right);
         content.addView(btns, btnsLp);
@@ -609,32 +603,6 @@ public final class SettingsPage {
         }
     }
 
-    private void exportLogs() {
-        if (exporting) {
-            return;
-        }
-        exporting = true;
-        chrome.say("正在压缩导出运行日志…");
-        com.oshare.airdrop.AppExecutors.io().execute(() -> {
-            try {
-                DiagBundle.BundleResult result = Diagnostics.exportLogsZip(host);
-                host.runOnUiThread(() -> {
-                    exporting = false;
-                    if (result.logCount <= 0) {
-                        chrome.say("暂无可导出的运行日志");
-                    } else {
-                        showExportReadyDialog(result, false);
-                    }
-                });
-            } catch (IOException | RuntimeException failed) {
-                host.runOnUiThread(() -> {
-                    exporting = false;
-                    chrome.say("日志导出失败：" + failed.getMessage());
-                });
-            }
-        });
-    }
-
     private void showLogViewer() {
         if (host.isFinishing() || host.isDestroyed()) {
             return;
@@ -654,12 +622,7 @@ public final class SettingsPage {
         TextView copyBtn = chrome.text("复制诊断", 13.5f, true, titleColor);
         copyBtn.setGravity(Gravity.CENTER);
         copyBtn.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
-        GradientDrawable copyBg = new GradientDrawable();
-        copyBg.setCornerRadius(chrome.dp(999));
-        copyBg.setColor(S.light ? 0xE6FFFFFF : 0xE65A5A5A);
-        copyBtn.setBackground(copyBg);
-        copyBtn.setTextColor(titleColor);
-        copyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        GlassDialog.styleDialogSecondaryGray(chrome, S, copyBtn);
         copyBtn.setOnClickListener(v -> {
             copyBtn.setEnabled(false);
             copyBtn.setText("采集中…");
@@ -684,7 +647,6 @@ public final class SettingsPage {
                 });
             });
         });
-        chrome.pressable(copyBtn);
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         copyLp.rightMargin = chrome.dp(8);
@@ -693,19 +655,12 @@ public final class SettingsPage {
         TextView close = chrome.text("关闭", 13.5f, true, titleColor);
         close.setGravity(Gravity.CENTER);
         close.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
-        // 运行日志右上角关闭按钮：全圆角胶囊，浅色 10% 透明 #FFFFFF、深色 10% 透明 #5A5A5A
-        GradientDrawable closeBg = new GradientDrawable();
-        closeBg.setCornerRadius(chrome.dp(999));
-        closeBg.setColor(S.light ? 0xE6FFFFFF : 0xE65A5A5A);
-        close.setBackground(closeBg);
-        close.setTextColor(titleColor);
-        close.setTypeface(Typeface.DEFAULT_BOLD);
+        GlassDialog.styleDialogSecondaryGray(chrome, S, close);
         close.setOnClickListener(v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
         });
-        chrome.pressable(close);
         header.addView(close);
         content.addView(header);
 

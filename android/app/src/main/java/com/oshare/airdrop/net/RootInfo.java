@@ -6,7 +6,11 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 「这台机器给没给 root、是谁给的」——首页那一行的数据来源。
@@ -61,7 +65,9 @@ public final class RootInfo {
     }
 
     private static volatile Snapshot cached = Snapshot.pending();
-    private static final AtomicBoolean probing = new AtomicBoolean(false);
+    private static final Object PROBE_LOCK = new Object();
+    private static boolean probing = false;
+    private static final List<Runnable> waiters = new ArrayList<>();
 
     private RootInfo() {}
 
@@ -71,25 +77,59 @@ public final class RootInfo {
     }
 
     /**
-     * 起一次后台探测。并发调用只会真正跑一次（{@link #probing} 把关）。
+     * 起一次后台探测。并发调用只会真正跑一次（{@link #probing} 把关），
+     * 但后来者传入的 {@code done} 回调不会再被丢弃，而是挂到同一轮探测结束后一起在主线程触发，
+     * 避免冷启动时 {@code DriverSetup} 抢先发起 {@code done == null} 的探测或页面重建导致
+     * 「root 权限」行永久停留在「检测中」。
      *
      * @param done 探测结束后在主线程回调，调用方据此重画那一行；可为 null
      */
     public static void probe(Context context, Runnable done) {
-        if (!probing.compareAndSet(false, true)) {
-            return;
+        final Context appCtx = context != null && context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : context;
+        synchronized (PROBE_LOCK) {
+            if (done != null) {
+                waiters.add(done);
+            }
+            if (probing) {
+                return;
+            }
+            probing = true;
         }
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
+            List<Runnable> callbacks;
             try {
-                boolean granted = suGranted();
-                String[] manager = findManager(context);
+                boolean granted = false;
+                String[] manager = {"", ""};
+                try {
+                    granted = suGranted();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    if (appCtx != null) {
+                        manager = findManager(appCtx);
+                    }
+                } catch (Throwable ignored) {
+                }
                 cached = new Snapshot(true, granted, manager[0], manager[1]);
             } finally {
-                probing.set(false);
+                synchronized (PROBE_LOCK) {
+                    probing = false;
+                    callbacks = new ArrayList<>(waiters);
+                    waiters.clear();
+                }
             }
-            if (done != null) {
-                android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-                main.post(done);
+            if (!callbacks.isEmpty()) {
+                Handler main = new Handler(Looper.getMainLooper());
+                main.post(() -> {
+                    for (Runnable cb : callbacks) {
+                        try {
+                            cb.run();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
             }
         });
     }

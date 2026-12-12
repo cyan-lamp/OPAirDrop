@@ -355,11 +355,17 @@ public final class HomePage {
         rowHighlight.setAlpha(255);
         anchor.setForeground(rowHighlight);
 
+        boolean currentlyOn = isReceiveOn();
+
+        GlassDialog.OptionPopupList list = GlassDialog.newOptionList(host, S, shadowHost, false);
+        list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
+
         Runnable closePopup = () -> {
             if (dismissing[0]) {
                 return;
             }
             dismissing[0] = true;
+            list.stopMotion();
             shadowHost.animate()
                     .alpha(0f)
                     .scaleX(0.90f)
@@ -379,11 +385,6 @@ public final class HomePage {
                     .start();
         };
         closeRef[0] = closePopup;
-
-        boolean currentlyOn = isReceiveOn();
-
-        LinearLayout list = chrome.column();
-        list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
 
         boolean[] values = {true, false};
         String[] labels = {"所有人（10分钟）", "接收关闭"};
@@ -420,12 +421,10 @@ public final class HomePage {
             check.setPadding(chrome.dp(10), 0, 0, 0);
             item.addView(check);
 
-            item.setOnClickListener(v -> {
+            list.addOption(item, () -> {
                 applyReceiveMode(opt);
                 closePopup.run();
             });
-            chrome.pressable(item);
-            list.addView(item);
         }
 
         GlassDialog.installBlur(host, card, S, radius);
@@ -461,21 +460,25 @@ public final class HomePage {
             public void onViewDetachedFromWindow(View v) {}
         });
 
-        popup.setContentView(shadowHost, new ViewGroup.LayoutParams(
-                popupW + shadowPadX * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int dragPadX = chrome.dp(20);
+        int dragPadY = chrome.dp(18);
+        FrameLayout dragHost = GlassDialog.wrapPopupForDrag(host, shadowHost, dragPadX, dragPadY, closePopup);
+        popup.setContentView(dragHost, new ViewGroup.LayoutParams(
+                popupW + (shadowPadX + dragPadX) * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Window window = popup.getWindow();
         if (window != null) {
             window.setWindowAnimations(0);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.gravity = Gravity.TOP | Gravity.START;
-            lp.x = Math.max(chrome.dp(4), loc[0] + anchorW - popupW - shadowPadX);
+            lp.x = Math.max(chrome.dp(4), loc[0] + anchorW - popupW - shadowPadX) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorH - estHeight)
-                    : loc[1]) - shadowPadY;
-            lp.width = popupW + shadowPadX * 2;
+                    : loc[1]) - shadowPadY - dragPadY;
+            lp.width = popupW + (shadowPadX + dragPadX) * 2;
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             window.setAttributes(lp);
         }

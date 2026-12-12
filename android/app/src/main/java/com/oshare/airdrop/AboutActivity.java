@@ -200,7 +200,7 @@ public final class AboutActivity extends Activity {
         };
 
         int padX = chrome.dp(10);
-        int padY = chrome.dp(6);
+        int padY = padX;
         float density = host.getResources().getDisplayMetrics().density;
 
         FrameLayout backWrap = new FrameLayout(host);
@@ -216,10 +216,11 @@ public final class AboutActivity extends Activity {
 
         FrameLayout backBtn = new FrameLayout(host);
         backBtn.setBackground(null);
-        backBtn.setForeground(com.oshare.airdrop.ui.GlassDialog.popupEdgeForeground(
+        backBtn.setForeground(com.oshare.airdrop.ui.GlassDialog.circleButtonEdgeForeground(
                 diameter / 2f, density, lightMode));
         backBtn.setOutlineProvider(circleOutline);
         backBtn.setClipToOutline(true);
+        com.oshare.airdrop.ui.GlassDialog.applyCircleButtonMaterial(backBtn, diameter / 2f, lightMode);
 
         RealtimeBlurView backBlur = new RealtimeBlurView(host);
         backBlur.setCaptureRoot(captureRoot);
@@ -242,8 +243,10 @@ public final class AboutActivity extends Activity {
         backBtn.addView(arrow, new FrameLayout.LayoutParams(arrowSize, arrowSize, Gravity.CENTER));
 
         backWrap.addView(backBtn, new FrameLayout.LayoutParams(diameter, diameter));
+        backWrap.setClickable(true);
+        backWrap.setFocusable(true);
         backWrap.setOnClickListener(view -> host.finish());
-        chrome.pressable(backWrap);
+        com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backWrap);
         row.addView(backWrap, new LinearLayout.LayoutParams(diameter, diameter));
 
         TextView title = chrome.text(titleText, 20, true, S.text);

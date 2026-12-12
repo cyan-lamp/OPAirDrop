@@ -4,6 +4,9 @@ import com.oshare.airdrop.Log;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.res.ColorStateList;
+import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -22,16 +25,26 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
+import android.view.Choreographer;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 统一的毛玻璃浮窗容器与配色工具。
@@ -162,6 +175,908 @@ public final class GlassDialog {
         button.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
+    /** 浮窗按钮标准高度（对齐 ColorOS 17 系统弹窗与仲裁弹窗 coui_alert_dialog_button_height = 44dp）。 */
+    public static final int DIALOG_BUTTON_HEIGHT_DP = 44;
+    /** 浮窗双按钮水平间距（对齐 ColorOS 17 COUIButtonBarLayout = 8dp）。 */
+    public static final int DIALOG_BUTTON_GAP_DP = 8;
+    private static final float CAPSULE_CORNER_WEIGHT = 1.0f;
+
+    /**
+     * 复刻仲裁弹窗（ColorOS 17 {@code COUIButton.SECONDARY}）左侧/次级全胶囊按钮的完整参数：
+     * 实时背景模糊（{@code blur=25, #CCFFFFFF/#33FFFFFF SRC_OVER}）、全胶囊超椭圆轮廓与
+     * {@code OplusMaterialCornerParams(r, 1.0f)}、{@code TYPE_CONTENT_CAPSULE_2} 边光内阴影、
+     * {@code #E6000000/#E6FFFFFF} 文字色，以及 {@code COUITouchMotionAnimator} 按压/拖动/形变弹簧动效。
+     */
+    public static void styleDialogSecondary(Chrome chrome, Scheme S, TextView button) {
+        applyDialogCapsuleButton(button, S.light, false, 0xCCFFFFFF, false);
+    }
+
+    /**
+     * 浅色运行日志浮窗专用次级全胶囊按钮：
+     * 浅色模式下背景加灰（{@code #E6E6E9EF}），深色模式保持 {@code #33FFFFFF}，
+     * 直接复用原生 {@code OplusMaterialUtil} 边光与内阴影，与所有悬浮窗按钮完全一致。
+     */
+    public static void styleDialogSecondaryGray(Chrome chrome, Scheme S, TextView button) {
+        applyDialogCapsuleButton(button, S.light, false, 0xE6E6E9EF, false);
+    }
+
+    /**
+     * 纯白卡片专用次级全胶囊按钮（如功能页「卸载」、设置页「查看日志」）：
+     * 浅色模式下背景加灰（{@code #E6E6E9EF}）以与纯白卡片拉开层次，深色模式保持 {@code #33FFFFFF}，
+     * 边界效果与悬浮窗「关闭」按钮（{@code TYPE_CONTENT_CAPSULE_2} 原生边光/内阴影）完全一致。
+     */
+    public static void styleCardSecondary(Chrome chrome, Scheme S, TextView button) {
+        applyDialogCapsuleButton(button, S.light, false, 0xE6E6E9EF, false);
+    }
+
+    /**
+     * 卡片主操作全胶囊按钮（如功能页「安装」、设置页「导出日志」）：
+     * 蓝底玻璃材质、平滑胶囊圆角、拖动形变动效与边界效果（{@code TYPE_CONTENT_CAPSULE_1} 原生边光/内阴影）
+     * 与悬浮窗「前往设置」按钮完全一致。
+     */
+    public static void styleCardPrimary(Chrome chrome, Scheme S, TextView button) {
+        applyDialogCapsuleButton(button, S.light, true, 0xCCFFFFFF, false);
+    }
+
+    /**
+     * 复刻仲裁弹窗（ColorOS 17 {@code COUIButton.PRIMARY}）右侧/主操作全胶囊按钮的完整参数：
+     * 实时背景模糊（{@code blur=10, #E50080FF/#E61A8CFF SRC_OVER + #00FFFFFF/#19FFFFFF OVERLAY}）、
+     * 全胶囊超椭圆轮廓与 {@code OplusMaterialCornerParams(r, 1.0f)}、{@code TYPE_CONTENT_CAPSULE_1} 边光内阴影、
+     * 白色文字 {@code #FFFFFFFF}，以及 {@code COUITouchMotionAnimator} 按压/拖动/形变弹簧动效。
+     */
+    public static void styleDialogPrimary(Chrome chrome, Scheme S, TextView button) {
+        applyDialogCapsuleButton(button, S.light, true, 0xCCFFFFFF, false);
+    }
+
+    /** 为任意按钮（如关于页/开源许可页圆形返回按钮）挂接同款 {@code COUITouchMotionAnimator} 按压+拖动+形变弹簧动效。 */
+    public static void attachTouchMotion(View view) {
+        float density = view.getResources().getDisplayMetrics().density;
+        ButtonTouchMotion.attach(view, density);
+    }
+
+    /** 为圆形玻璃按钮（如关于页/开源许可页返回键）补齐 ColorOS 17 原生边光/内阴影与全圆平滑圆角材质。 */
+    public static void applyCircleButtonMaterial(View view, float radiusPx, boolean light) {
+        float density = view.getResources().getDisplayMetrics().density;
+        applyNativeCapsuleMaterial(view, density, light, false, radiusPx);
+    }
+
+    private static void applyDialogCapsuleButton(TextView button, boolean light,
+                                                 boolean primary, int lightSecondaryFill,
+                                                 boolean scrollSafeEdge) {
+        float density = button.getResources().getDisplayMetrics().density;
+        float defaultRadius = (DIALOG_BUTTON_HEIGHT_DP * 0.5f) * density;
+        int textColor = primary ? Color.WHITE : (light ? 0xE6000000 : 0xE6FFFFFF);
+        int rippleColor = primary ? 0x2EFFFFFF : (light ? 0x14000000 : 0x22FFFFFF);
+
+        button.setTextColor(textColor);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        button.setClickable(true);
+        button.setFocusable(true);
+
+        boolean bgBlurApplied = applyNativeButtonBackdropBlur(button, light, primary, lightSecondaryFill);
+        GradientDrawable maskOrFill = new GradientDrawable();
+        maskOrFill.setCornerRadius(999f * density);
+        if (bgBlurApplied) {
+            maskOrFill.setColor(Color.WHITE);
+            button.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, maskOrFill));
+        } else {
+            int fallbackFill = primary
+                    ? (light ? 0xE50080FF : 0xE61A8CFF)
+                    : (light ? lightSecondaryFill : 0x33FFFFFF);
+            maskOrFill.setColor(fallbackFill);
+            button.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), maskOrFill, null));
+        }
+
+        button.setClipToOutline(true);
+        button.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                float r = view.getHeight() * 0.5f;
+                setSmoothCapsuleOutline(outline, view.getWidth(), view.getHeight(),
+                        r > 0f ? r : defaultRadius);
+            }
+        });
+        if (scrollSafeEdge) {
+            applyNativeCornerParams(button, defaultRadius);
+            button.setForeground(new CapsuleMaterialEdgeDrawable(density, light, primary));
+        } else {
+            applyNativeCapsuleMaterial(button, density, light, primary, defaultRadius);
+        }
+        button.addOnLayoutChangeListener((v, left, top, right, bottom, ol, ot, or, ob) -> {
+            int h = bottom - top;
+            if (h > 0 && h != (ob - ot)) {
+                applyNativeCornerParams(v, h * 0.5f);
+            }
+        });
+        ButtonTouchMotion.attach(button, density);
+    }
+
+    /**
+     * 滚动安全的单层胶囊按钮边光前景（对齐悬浮窗原生 {@code OplusMaterialUtil} 上下柔光强度）：
+     * 仅绘制单层柔和渐变描边（无叠加硬边线与深色细框），在 {@code ScrollView} 上滑时稳定不消失。
+     */
+    private static final class CapsuleMaterialEdgeDrawable extends Drawable {
+        private final boolean light;
+        private final boolean primary;
+        private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF edgeRect = new RectF();
+        private int lastH = -1;
+
+        CapsuleMaterialEdgeDrawable(float density, boolean light, boolean primary) {
+            this.light = light;
+            this.primary = primary;
+            edgePaint.setStyle(Paint.Style.STROKE);
+            edgePaint.setStrokeWidth(1.6f * density);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            int w = b.width();
+            int h = b.height();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            if (h != lastH) {
+                lastH = h;
+                int topEdge;
+                int botEdge;
+                if (primary) {
+                    topEdge = light ? 0x3AFFFFFF : 0x32FFFFFF;
+                    botEdge = light ? 0x2EFFFFFF : 0x28FFFFFF;
+                } else {
+                    topEdge = light ? 0x56FFFFFF : 0x38FFFFFF;
+                    botEdge = light ? 0x42FFFFFF : 0x2CFFFFFF;
+                }
+                float[] stops = new float[]{0f, 0.22f, 0.50f, 0.78f, 1f};
+                edgePaint.setShader(new LinearGradient(
+                        0f, 0f, 0f, h,
+                        new int[]{topEdge, 0x00FFFFFF, 0x00FFFFFF, 0x00FFFFFF, botEdge},
+                        stops, Shader.TileMode.CLAMP));
+            }
+            float r = h * 0.5f;
+            float inset = edgePaint.getStrokeWidth() * 0.5f;
+            edgeRect.set(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset);
+            canvas.drawRoundRect(edgeRect, Math.max(0f, r - inset), Math.max(0f, r - inset), edgePaint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            edgePaint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            edgePaint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /**
+     * 复刻 ColorOS 17 应用商店（{@code COUIBottomFloatingNavigationBar / BaseBottomFloatingMenuView}）
+     * 悬浮导航栏的原生边界材质参数（{@code TYPE_FRAMEWORK_CAPSULE_3} + 平滑全胶囊圆角）：
+     * - 浅色：{@code edgeWidth=2.5dp, edgeAlpha=0.25, shadowFadeIn=0.10, shadowFadeOut=1.0, shadowFadeScale=1.0}
+     * - 深色：{@code edgeWidth=2.5dp, edgeAlpha=0.80, shadowFadeIn=0.03, shadowFadeOut=1.0, shadowFadeScale=1.0}
+     *
+     * <p>ColorOS 17 HWUI 仅在视图挂载了 {@code OplusViewBackgroundRenderEffect} 且透明背景未被不透明子视图遮挡时
+     * 才会执行 {@code OplusMaterialUtil} 的原生边光与内阴影着色器；因此需挂载在 {@code navBlur} 之上、
+     * {@code tabsRow} 之下的独立透明覆盖层上，并绑定极小半径背景渲染效果以激活原生描边通道。
+     */
+    public static void applyNavBarMaterial(View navEdgeOverlay, boolean light) {
+        if (navEdgeOverlay == null) {
+            return;
+        }
+        float density = navEdgeOverlay.getResources().getDisplayMetrics().density;
+        float defaultRadius = 28.0f * density;
+        navEdgeOverlay.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        navEdgeOverlay.setClipToOutline(false);
+        navEdgeOverlay.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                float r = view.getHeight() > 0 ? view.getHeight() * 0.5f : defaultRadius;
+                setSmoothCapsuleOutline(outline, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                RenderEffect passthroughBlur = RenderEffect.createBlurEffect(
+                        0.5f, 0.5f, Shader.TileMode.MIRROR);
+                Class<?> bgCls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
+                bgCls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
+                        .invoke(null, passthroughBlur, navEdgeOverlay);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
+            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
+            float edgeAlpha = light ? 0.25f : 0.80f;
+            float shadowFadeIn = light ? 0.10f : 0.03f;
+            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(1, 2.5f * density, edgeAlpha, 0.0f);
+            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(1, 1.0f, shadowFadeIn, 1.0f);
+            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, navEdgeOverlay, edge);
+            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, navEdgeOverlay, shadow);
+            applyNativeCornerParams(navEdgeOverlay, defaultRadius);
+        } catch (Throwable ignored) {
+        }
+        navEdgeOverlay.addOnLayoutChangeListener((v, left, top, right, bottom, ol, ot, or, ob) -> {
+            int h = bottom - top;
+            if (h > 0 && h != (ob - ot)) {
+                applyNativeCornerParams(v, h * 0.5f);
+            }
+        });
+    }
+
+    public static void setSmoothCapsuleOutline(Outline outline, int w, int h, float radiusPx) {
+        try {
+            Class<?> cls = Class.forName("com.oplus.graphics.OplusOutline");
+            Object oplusOutline = cls.getConstructor(Outline.class).newInstance(outline);
+            cls.getMethod("setSmoothRoundRect",
+                            int.class, int.class, int.class, int.class, float.class, float.class)
+                    .invoke(oplusOutline, 0, 0, w, h, radiusPx, CAPSULE_CORNER_WEIGHT);
+            return;
+        } catch (Throwable ignored) {
+        }
+        outline.setRoundRect(0, 0, w, h, radiusPx);
+    }
+
+    private static boolean applyNativeButtonBackdropBlur(View view, boolean light,
+                                                         boolean primary, int lightSecondaryFill) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return false;
+        }
+        try {
+            float blurRadius = primary ? 10.0f : 25.0f;
+            int layer1Color;
+            int layer2Color;
+            BlendMode layer2Mode;
+            if (primary) {
+                layer1Color = light ? 0xE50080FF : 0xE61A8CFF;
+                layer2Color = light ? 0x00FFFFFF : 0x19FFFFFF;
+                layer2Mode = BlendMode.OVERLAY;
+            } else {
+                layer1Color = light ? lightSecondaryFill : 0x33FFFFFF;
+                layer2Color = 0x00FFFFFF;
+                layer2Mode = BlendMode.SRC_OVER;
+            }
+            RenderEffect blur = RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.MIRROR);
+            RenderEffect c1 = RenderEffect.createColorFilterEffect(
+                    new BlendModeColorFilter(layer1Color, BlendMode.SRC_OVER), blur);
+            RenderEffect c2 = RenderEffect.createColorFilterEffect(
+                    new BlendModeColorFilter(layer2Color, layer2Mode), c1);
+            Class<?> cls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
+            cls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
+                    .invoke(null, c2, view);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void applyNativeCornerParams(View view, float radiusPx) {
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            Class<?> cornerCls = Class.forName("com.oplus.view.material.OplusMaterialCornerParams");
+            Object corner = cornerCls.getConstructor(float.class, float.class)
+                    .newInstance(radiusPx, CAPSULE_CORNER_WEIGHT);
+            utilCls.getMethod("setCornerParams", View.class, cornerCls).invoke(null, view, corner);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyNativeCapsuleMaterial(View view, float density, boolean light,
+                                                   boolean primary, float radiusPx) {
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
+            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
+            float edgeAlpha = primary ? (light ? 0.30f : 0.26f) : 0.50f;
+            float shadowFadeIn = primary ? (light ? 0.10f : 0.08f) : (light ? 0.10f : 0.05f);
+            float shadowScale = primary ? (light ? 1.0f : 0.8f) : 1.0f;
+            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(1, 2.8f * density, edgeAlpha, 0.0f);
+            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(1, shadowScale, shadowFadeIn, 1.0f);
+            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, view, edge);
+            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, view, shadow);
+            applyNativeCornerParams(view, radiusPx);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void unclipViewTree(View root) {
+        if (!(root instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup vg = (ViewGroup) root;
+        vg.setClipChildren(false);
+        vg.setClipToPadding(false);
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View child = vg.getChildAt(i);
+            if (child instanceof android.widget.LinearLayout) {
+                unclipViewTree(child);
+            }
+        }
+    }
+
+    /** 复刻 ColorOS 17 {@code COUITouchMotionAnimator}（按压缩放 + 橡皮筋跟手位移 + 面积守恒拉伸形变回弹）。 */
+    private static final class ButtonTouchMotion implements View.OnTouchListener,
+            Choreographer.FrameCallback, View.OnAttachStateChangeListener {
+        private static final float PRESS_TARGET_SCALE = 0.94f;
+        private static final float PRESS_DOWN_RESPONSE = 0.30f;
+        private static final float PRESS_DOWN_BOUNCE = 0.0f;
+        private static final float PRESS_UP_RESPONSE = 0.50f;
+        private static final float PRESS_UP_BOUNCE = 0.50f;
+
+        private static final float RUBBER_MAX_DP = 28.0f;
+        private static final float RUBBER_FACTOR = 0.05f;
+        private static final float DEFORM_MAX_DP = 150.0f;
+        private static final float DEFORM_FACTOR = 0.55f;
+        private static final float DEFORM_MAX_SCALE = 1.06f;
+
+        private static final float DRAG_RESPONSE = 0.15f;
+        private static final float DRAG_BOUNCE = 0.15f;
+        private static final float RELEASE_RESPONSE = 0.42f;
+        private static final float RELEASE_BOUNCE = 0.65f;
+
+        private final View target;
+        private final float rubberMaxPx;
+        private final float deformMaxPx;
+
+        private final Spring1D pressScale = new Spring1D(1.0f, PRESS_DOWN_RESPONSE, PRESS_DOWN_BOUNCE);
+        private final Spring1D transX = new Spring1D(0.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final Spring1D transY = new Spring1D(0.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final Spring1D deformX = new Spring1D(1.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final Spring1D deformY = new Spring1D(1.0f, DRAG_RESPONSE, DRAG_BOUNCE);
+
+        private float downRawX;
+        private float downRawY;
+        private boolean tracking;
+        private boolean running;
+        private long lastFrameNs;
+
+        static void attach(View view, float density) {
+            ButtonTouchMotion motion = new ButtonTouchMotion(view, density);
+            view.setOnTouchListener(motion);
+            view.addOnAttachStateChangeListener(motion);
+        }
+
+        private ButtonTouchMotion(View target, float density) {
+            this.target = target;
+            this.rubberMaxPx = RUBBER_MAX_DP * density;
+            this.deformMaxPx = DEFORM_MAX_DP * density;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent ev) {
+            if (!v.isEnabled()) {
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                ViewParent parent = v.getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(true);
+                }
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                tracking = true;
+                pressScale.setParams(PRESS_DOWN_RESPONSE, PRESS_DOWN_BOUNCE);
+                pressScale.target = PRESS_TARGET_SCALE;
+                transX.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                transY.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                deformX.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                deformY.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                startLoop();
+            } else if (action == MotionEvent.ACTION_MOVE && tracking) {
+                float dx = ev.getRawX() - downRawX;
+                float dy = ev.getRawY() - downRawY;
+                transX.target = rubberBand(dx, RUBBER_FACTOR, rubberMaxPx);
+                transY.target = rubberBand(dy, RUBBER_FACTOR, rubberMaxPx);
+                updateDeformTargets(dx, dy);
+                startLoop();
+            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && tracking) {
+                tracking = false;
+                ViewParent parent = v.getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(false);
+                }
+                pressScale.setParams(PRESS_UP_RESPONSE, PRESS_UP_BOUNCE);
+                pressScale.target = 1.0f;
+                transX.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                transY.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                transX.target = 0.0f;
+                transY.target = 0.0f;
+                deformX.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                deformY.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                deformX.target = 1.0f;
+                deformY.target = 1.0f;
+                startLoop();
+            }
+            return false;
+        }
+
+        private static float rubberBand(float delta, float factor, float maxDist) {
+            if (maxDist <= 0f || delta == 0f) {
+                return 0f;
+            }
+            float abs = Math.abs(delta);
+            return (1.0f - (1.0f / (((factor * abs) / maxDist) + 1.0f))) * maxDist * Math.signum(delta);
+        }
+
+        private void updateDeformTargets(float dx, float dy) {
+            float ax = Math.abs(dx);
+            float ay = Math.abs(dy);
+            float sum = ax + ay;
+            if (sum <= 0.5f || deformMaxPx <= 0f) {
+                deformX.target = 1.0f;
+                deformY.target = 1.0f;
+                return;
+            }
+            float sxAlong = 1.0f + (Math.abs(rubberBand(ax, DEFORM_FACTOR, deformMaxPx)) / deformMaxPx)
+                    * (DEFORM_MAX_SCALE - 1.0f);
+            float syAlong = 1.0f + (Math.abs(rubberBand(ay, DEFORM_FACTOR, deformMaxPx)) / deformMaxPx)
+                    * (DEFORM_MAX_SCALE - 1.0f);
+            float wx = ax / sum;
+            float wy = ay / sum;
+            double logX = wx * Math.log(sxAlong) + wy * Math.log(1.0 / syAlong);
+            double logY = wx * Math.log(1.0 / sxAlong) + wy * Math.log(syAlong);
+            deformX.target = (float) Math.exp(logX);
+            deformY.target = (float) Math.exp(logY);
+        }
+
+        private void startLoop() {
+            if (!running) {
+                running = true;
+                lastFrameNs = 0L;
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!running) {
+                return;
+            }
+            float dt = lastFrameNs == 0L ? (1.0f / 60.0f) : (frameTimeNanos - lastFrameNs) * 1e-9f;
+            lastFrameNs = frameTimeNanos;
+            if (dt > 0.05f) {
+                dt = 0.05f;
+            }
+            boolean active = false;
+            active |= pressScale.step(dt, 0.0005f);
+            active |= transX.step(dt, 0.05f);
+            active |= transY.step(dt, 0.05f);
+            active |= deformX.step(dt, 0.0005f);
+            active |= deformY.step(dt, 0.0005f);
+
+            target.setTranslationX(transX.value);
+            target.setTranslationY(transY.value);
+            target.setScaleX(pressScale.value * deformX.value);
+            target.setScaleY(pressScale.value * deformY.value);
+
+            if (active || tracking) {
+                Choreographer.getInstance().postFrameCallback(this);
+            } else {
+                running = false;
+            }
+        }
+
+        @Override public void onViewAttachedToWindow(View v) {}
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            running = false;
+            tracking = false;
+            Choreographer.getInstance().removeFrameCallback(this);
+        }
+
+        static final class Spring1D {
+            float value;
+            float target;
+            float velocity;
+            private float omega;
+            private float damping;
+
+            Spring1D(float initial, float response, float bounce) {
+                this.value = initial;
+                this.target = initial;
+                setParams(response, bounce);
+            }
+
+            void setParams(float response, float bounce) {
+                float r = Math.max(0.05f, response);
+                this.omega = (float) (2.0 * Math.PI / r);
+                this.damping = Math.max(0.15f, 1.0f - bounce);
+            }
+
+            boolean step(float dt, float eps) {
+                int sub = 2;
+                float h = dt / sub;
+                for (int i = 0; i < sub; i++) {
+                    float disp = value - target;
+                    float acc = -(omega * omega) * disp - (2.0f * damping * omega) * velocity;
+                    velocity += acc * h;
+                    value += velocity * h;
+                }
+                if (Math.abs(value - target) < eps && Math.abs(velocity) < eps * 10.0f) {
+                    value = target;
+                    velocity = 0.0f;
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+
+    /**
+     * 外层透明防裁切容器：为选项浮窗的拖动回弹与微形变预留安全边界，
+     * 同时把落在透明留白上的点击转发为关闭浮窗。
+     */
+    public static FrameLayout wrapPopupForDrag(
+            Activity host, View shadowHost, int padX, int padY, Runnable onOutsideTap) {
+        FrameLayout dragHost = new FrameLayout(host);
+        dragHost.setClipChildren(false);
+        dragHost.setClipToPadding(false);
+        dragHost.setPadding(padX, padY, padX, padY);
+        dragHost.addView(shadowHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dragHost.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                float x = ev.getX();
+                float y = ev.getY();
+                boolean inside = x >= shadowHost.getLeft() && x <= shadowHost.getRight()
+                        && y >= shadowHost.getTop() && y <= shadowHost.getBottom();
+                if (!inside && onOutsideTap != null) {
+                    onOutsideTap.run();
+                    return true;
+                }
+            }
+            return false;
+        });
+        return dragHost;
+    }
+
+    /** 创建复刻 ColorOS 17 系统设置选项浮窗动效（拖动微形变 + 胶囊跟手滑动 + 跨项微震动）的列表容器。 */
+    public static OptionPopupList newOptionList(
+            Activity host, Scheme S, View dragTarget, boolean singleLineItems) {
+        return new OptionPopupList(host, S, dragTarget, singleLineItems);
+    }
+
+    /**
+     * 复刻 ColorOS 17 系统设置选项浮窗（COUITouchRecyclerView + COUIMaskEffectDrawable +
+     * COUIPopupTouchMotionAnimator）的交互容器：
+     * - 浮窗拖动阻尼与面积守恒微形变（setPressScaleEnable(false), AnimationParamsType.MAX）
+     * - 选项胶囊高亮背景（浅色 #14000000 / 深色 #26FFFFFF，左右 8dp 缩进，单行全胶囊/多行 28dp 圆角）
+     * - 胶囊跟手平滑追踪弹簧（response=0.15, bounce=0）与淡入淡出弹簧（response=0.30, bounce=0）
+     * - 滑动切换不同选项时触发系统微震动（performHapticFeedback(302)，回退 CLOCK_TICK）
+     */
+    public static final class OptionPopupList extends LinearLayout
+            implements Choreographer.FrameCallback {
+        private static final int HAPTIC_POPUP_SLIDE = 302;
+        private static final float MASK_MOVE_RESPONSE = 0.15f;
+        private static final float MASK_MOVE_BOUNCE = 0.0f;
+        private static final float MASK_ALPHA_RESPONSE = 0.30f;
+        private static final float MASK_ALPHA_BOUNCE = 0.0f;
+
+        private static final float DRAG_RESPONSE = 0.16f;
+        private static final float DRAG_BOUNCE = 0.12f;
+        private static final float RELEASE_RESPONSE = 0.44f;
+        private static final float RELEASE_BOUNCE = 0.58f;
+        private static final float RUBBER_MAX_DP = 18.0f;
+        private static final float RUBBER_FACTOR = 0.04f;
+        private static final float DEFORM_MAX_DP = 180.0f;
+        private static final float DEFORM_FACTOR = 0.45f;
+        private static final float DEFORM_MAX_SCALE = 1.035f;
+
+        private final View dragTarget;
+        private final boolean singleLineItems;
+        private final float density;
+        private final float maskMarginH;
+        private final float maskInsetV;
+        private final float multiLineRadiusPx;
+        private final float rubberMaxPx;
+        private final float deformMaxPx;
+
+        private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF maskRect = new RectF();
+        private final int maskBaseAlpha;
+
+        private final List<View> optionViews = new ArrayList<>();
+        private final List<Runnable> optionActions = new ArrayList<>();
+
+        private final ButtonTouchMotion.Spring1D maskTop =
+                new ButtonTouchMotion.Spring1D(0f, MASK_MOVE_RESPONSE, MASK_MOVE_BOUNCE);
+        private final ButtonTouchMotion.Spring1D maskBottom =
+                new ButtonTouchMotion.Spring1D(0f, MASK_MOVE_RESPONSE, MASK_MOVE_BOUNCE);
+        private final ButtonTouchMotion.Spring1D maskRadius =
+                new ButtonTouchMotion.Spring1D(0f, MASK_MOVE_RESPONSE, MASK_MOVE_BOUNCE);
+        private final ButtonTouchMotion.Spring1D maskAlpha =
+                new ButtonTouchMotion.Spring1D(0f, MASK_ALPHA_RESPONSE, MASK_ALPHA_BOUNCE);
+
+        private final ButtonTouchMotion.Spring1D transX =
+                new ButtonTouchMotion.Spring1D(0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final ButtonTouchMotion.Spring1D transY =
+                new ButtonTouchMotion.Spring1D(0f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final ButtonTouchMotion.Spring1D deformX =
+                new ButtonTouchMotion.Spring1D(1f, DRAG_RESPONSE, DRAG_BOUNCE);
+        private final ButtonTouchMotion.Spring1D deformY =
+                new ButtonTouchMotion.Spring1D(1f, DRAG_RESPONSE, DRAG_BOUNCE);
+
+        private boolean tracking;
+        private boolean running;
+        private boolean maskPositioned;
+        private boolean pivotCaptured;
+        private float savedPivotX;
+        private float savedPivotY;
+        private long lastFrameNs;
+        private float downRawX;
+        private float downRawY;
+        private int hoveredIndex = -1;
+
+        OptionPopupList(Activity host, Scheme S, View dragTarget, boolean singleLineItems) {
+            super(host);
+            setOrientation(VERTICAL);
+            setWillNotDraw(false);
+            this.dragTarget = dragTarget;
+            this.singleLineItems = singleLineItems;
+            this.density = host.getResources().getDisplayMetrics().density;
+            this.maskMarginH = 8.0f * density;
+            this.maskInsetV = 1.5f * density;
+            this.multiLineRadiusPx = 28.0f * density;
+            this.rubberMaxPx = RUBBER_MAX_DP * density;
+            this.deformMaxPx = DEFORM_MAX_DP * density;
+            int hoverColor = S.light ? 0x14000000 : 0x26FFFFFF;
+            this.maskBaseAlpha = Color.alpha(hoverColor);
+            this.maskPaint.setStyle(Paint.Style.FILL);
+            this.maskPaint.setColor(hoverColor & 0x00FFFFFF);
+        }
+
+        public void addOption(View itemView, Runnable onSelect) {
+            optionViews.add(itemView);
+            optionActions.add(onSelect);
+            addView(itemView);
+        }
+
+        public void stopMotion() {
+            running = false;
+            tracking = false;
+            Choreographer.getInstance().removeFrameCallback(this);
+            if (dragTarget != null && pivotCaptured) {
+                dragTarget.setPivotX(savedPivotX);
+                dragTarget.setPivotY(savedPivotY);
+            }
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            return true;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                tracking = true;
+                if (dragTarget != null && dragTarget.getWidth() > 0 && dragTarget.getHeight() > 0) {
+                    if (!pivotCaptured) {
+                        savedPivotX = dragTarget.getPivotX();
+                        savedPivotY = dragTarget.getPivotY();
+                        pivotCaptured = true;
+                    }
+                    dragTarget.setPivotX(dragTarget.getWidth() * 0.5f);
+                    dragTarget.setPivotY(dragTarget.getHeight() * 0.5f);
+                }
+                transX.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                transY.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                deformX.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+                deformY.setParams(DRAG_RESPONSE, DRAG_BOUNCE);
+
+                int idx = findOptionAt(ev.getX(), ev.getY());
+                hoveredIndex = idx;
+                if (idx >= 0) {
+                    applyMaskTarget(idx, maskAlpha.value < 0.02f || !maskPositioned);
+                    maskAlpha.target = 1f;
+                } else {
+                    maskAlpha.target = 0f;
+                }
+                startLoop();
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE && tracking) {
+                float dx = ev.getRawX() - downRawX;
+                float dy = ev.getRawY() - downRawY;
+                transX.target = rubberBand(dx, RUBBER_FACTOR, rubberMaxPx);
+                transY.target = rubberBand(dy, RUBBER_FACTOR, rubberMaxPx);
+                updateDeformTargets(dx, dy);
+
+                int idx = findOptionAt(ev.getX(), ev.getY());
+                if (idx != hoveredIndex) {
+                    if (idx >= 0 && hoveredIndex >= 0) {
+                        fireSlideHaptic();
+                    }
+                    hoveredIndex = idx;
+                    if (idx >= 0) {
+                        applyMaskTarget(idx, maskAlpha.value < 0.02f || !maskPositioned);
+                        maskAlpha.target = 1f;
+                    } else {
+                        maskAlpha.target = 0f;
+                    }
+                }
+                startLoop();
+                return true;
+            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && tracking) {
+                tracking = false;
+                int finalIdx = (action == MotionEvent.ACTION_UP)
+                        ? findOptionAt(ev.getX(), ev.getY())
+                        : -1;
+                hoveredIndex = -1;
+                if (finalIdx >= 0 && finalIdx < optionActions.size()) {
+                    Runnable act = optionActions.get(finalIdx);
+                    stopMotion();
+                    if (act != null) {
+                        act.run();
+                    }
+                    return true;
+                }
+                maskAlpha.target = 0f;
+                transX.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                transY.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                transX.target = 0f;
+                transY.target = 0f;
+                deformX.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                deformY.setParams(RELEASE_RESPONSE, RELEASE_BOUNCE);
+                deformX.target = 1f;
+                deformY.target = 1f;
+                startLoop();
+                return true;
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        private int findOptionAt(float x, float y) {
+            if (x < 0f || x > getWidth() || y < 0f || y > getHeight()) {
+                return -1;
+            }
+            for (int i = 0; i < optionViews.size(); i++) {
+                View child = optionViews.get(i);
+                if (y >= child.getTop() && y <= child.getBottom()) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private void applyMaskTarget(int index, boolean snap) {
+            View child = optionViews.get(index);
+            float t = child.getTop() + maskInsetV;
+            float b = child.getBottom() - maskInsetV;
+            if (b <= t) {
+                t = child.getTop();
+                b = child.getBottom();
+            }
+            float halfH = (b - t) * 0.5f;
+            float r = singleLineItems ? halfH : Math.min(multiLineRadiusPx, halfH);
+            maskTop.target = t;
+            maskBottom.target = b;
+            maskRadius.target = r;
+            if (snap) {
+                maskTop.value = t;
+                maskTop.velocity = 0f;
+                maskBottom.value = b;
+                maskBottom.velocity = 0f;
+                maskRadius.value = r;
+                maskRadius.velocity = 0f;
+            }
+            maskPositioned = true;
+        }
+
+        private void fireSlideHaptic() {
+            if (!performHapticFeedback(HAPTIC_POPUP_SLIDE)) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+        }
+
+        private static float rubberBand(float delta, float factor, float maxDist) {
+            if (maxDist <= 0f || delta == 0f) {
+                return 0f;
+            }
+            float abs = Math.abs(delta);
+            return (1.0f - (1.0f / (((factor * abs) / maxDist) + 1.0f))) * maxDist * Math.signum(delta);
+        }
+
+        private void updateDeformTargets(float dx, float dy) {
+            float ax = Math.abs(dx);
+            float ay = Math.abs(dy);
+            float sum = ax + ay;
+            if (sum <= 0.5f || deformMaxPx <= 0f) {
+                deformX.target = 1.0f;
+                deformY.target = 1.0f;
+                return;
+            }
+            float sxAlong = 1.0f + (Math.abs(rubberBand(ax, DEFORM_FACTOR, deformMaxPx)) / deformMaxPx)
+                    * (DEFORM_MAX_SCALE - 1.0f);
+            float syAlong = 1.0f + (Math.abs(rubberBand(ay, DEFORM_FACTOR, deformMaxPx)) / deformMaxPx)
+                    * (DEFORM_MAX_SCALE - 1.0f);
+            float wx = ax / sum;
+            float wy = ay / sum;
+            double logX = wx * Math.log(sxAlong) + wy * Math.log(1.0 / syAlong);
+            double logY = wx * Math.log(1.0 / sxAlong) + wy * Math.log(syAlong);
+            deformX.target = (float) Math.exp(logX);
+            deformY.target = (float) Math.exp(logY);
+        }
+
+        private void startLoop() {
+            if (!running) {
+                running = true;
+                lastFrameNs = 0L;
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!running) {
+                return;
+            }
+            float dt = lastFrameNs == 0L ? (1.0f / 60.0f) : (frameTimeNanos - lastFrameNs) * 1e-9f;
+            lastFrameNs = frameTimeNanos;
+            if (dt > 0.05f) {
+                dt = 0.05f;
+            }
+            boolean active = false;
+            active |= maskTop.step(dt, 0.25f);
+            active |= maskBottom.step(dt, 0.25f);
+            active |= maskRadius.step(dt, 0.25f);
+            active |= maskAlpha.step(dt, 0.004f);
+            active |= transX.step(dt, 0.05f);
+            active |= transY.step(dt, 0.05f);
+            active |= deformX.step(dt, 0.0005f);
+            active |= deformY.step(dt, 0.0005f);
+
+            if (dragTarget != null) {
+                dragTarget.setTranslationX(transX.value);
+                dragTarget.setTranslationY(transY.value);
+                dragTarget.setScaleX(deformX.value);
+                dragTarget.setScaleY(deformY.value);
+            }
+            invalidate();
+
+            if (active || tracking) {
+                Choreographer.getInstance().postFrameCallback(this);
+            } else {
+                running = false;
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (maskPositioned && maskAlpha.value > 0.005f && getWidth() > maskMarginH * 2f) {
+                float a = Math.max(0f, Math.min(1f, maskAlpha.value));
+                maskPaint.setAlpha(Math.round(maskBaseAlpha * a));
+                maskRect.set(maskMarginH, maskTop.value, getWidth() - maskMarginH, maskBottom.value);
+                float r = Math.max(0f, Math.min(maskRadius.value, maskRect.height() * 0.5f));
+                canvas.drawRoundRect(maskRect, r, r, maskPaint);
+            }
+            super.onDraw(canvas);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopMotion();
+            super.onDetachedFromWindow();
+        }
+    }
+
     /** 绑定触发行的按压高亮：浮窗打开期间保持整行高亮，随浮窗关闭动画同步淡出。 */
     public static void bindRowHighlight(Dialog dialog, View rowView, Chrome chrome, Scheme S, float[] cornerDp) {
         if (dialog == null || rowView == null) {
@@ -284,6 +1199,7 @@ public final class GlassDialog {
                 ? ViewGroup.LayoutParams.WRAP_CONTENT
                 : ViewGroup.LayoutParams.MATCH_PARENT;
         content.setBackground(null);
+        unclipViewTree(content);
         card.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, contentH));
 
@@ -358,7 +1274,12 @@ public final class GlassDialog {
 
     /** 浮窗统一前景边：上下 0.85dp 细腻高光 + 左右轻微暗边立体过渡，适配浅色/深色。 */
     public static Drawable popupEdgeForeground(float radiusPx, float density, boolean light) {
-        return new PopupEdgeDrawable(radiusPx, density, light);
+        return new PopupEdgeDrawable(radiusPx, density, light, false);
+    }
+
+    /** 圆形玻璃返回按钮前景边：四周 360° 均匀 0.85dp 细腻高光描边（左右与上下一致），适配浅色/深色。 */
+    public static Drawable circleButtonEdgeForeground(float radiusPx, float density, boolean light) {
+        return new PopupEdgeDrawable(radiusPx, density, light, true);
     }
 
     /** 浮窗统一单层细淡柔边外阴影视图，无重影且适配浅色/深色。 */
@@ -678,18 +1599,20 @@ public final class GlassDialog {
         }
     }
 
-    /** 所有浮窗统一前景边：上下 0.85dp 细腻高光 + 左右轻微暗边立体过渡，适配浅色/深色。 */
+    /** 浮窗/圆形按钮前景边：默认上下 0.85dp 高光 + 左右轻微暗边；{@code fullRingHighlight=true} 时四周（含左右）均匀高光描边。 */
     private static final class PopupEdgeDrawable extends Drawable {
         private final float radiusPx;
         private final float density;
         private final boolean light;
+        private final boolean fullRingHighlight;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
-        PopupEdgeDrawable(float radiusPx, float density, boolean light) {
+        PopupEdgeDrawable(float radiusPx, float density, boolean light, boolean fullRingHighlight) {
             this.radiusPx = radiusPx;
             this.density = density;
             this.light = light;
+            this.fullRingHighlight = fullRingHighlight;
             paint.setStyle(Paint.Style.STROKE);
         }
 
@@ -708,6 +1631,18 @@ public final class GlassDialog {
 
             int hiTop = light ? 0xD9FFFFFF : 0x73FFFFFF;
             int hiBot = light ? 0xB8FFFFFF : 0x52FFFFFF;
+            if (fullRingHighlight) {
+                int hiMid = light ? 0xCCFFFFFF : 0x66FFFFFF;
+                paint.setShader(new LinearGradient(
+                        0f, 0f, 0f, h,
+                        new int[]{hiTop, hiMid, hiBot},
+                        new float[]{0f, 0.5f, 1f},
+                        Shader.TileMode.CLAMP));
+                canvas.drawRoundRect(rect, r, r, paint);
+                paint.setShader(null);
+                return;
+            }
+
             paint.setShader(new LinearGradient(
                     0f, 0f, 0f, h,
                     new int[]{hiTop, 0x00FFFFFF, 0x00FFFFFF, hiBot},

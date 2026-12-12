@@ -1309,129 +1309,211 @@ static u64 opairshare_collect_delay_locked(struct opairshare_bridge_item *lead)
 
 static void opairshare_bridge_worker(struct work_struct *work)
 {
-	struct opairshare_bridge_item *item;
+	struct opairshare_bridge_item *item, *btmp;
 	struct wlan_objmgr_peer *peer;
 	struct wmi_mgmt_params mgmt;
 	tp_wma_handle wma;
+	void *dp_soc;
 	qdf_nbuf_t buf;
 	uint8_t *data;
 	unsigned long flags;
 	unsigned int len;
 	uint8_t id;
 	QDF_STATUS status;
-	bool accepting, pack_bulk, retry_tracked = false;
+	bool accepting, pack_bulk, retry_tracked = false, bh_off = false;
 	u64 collect_delay;
 	struct opairshare_bridge_item *fol[OPAIRSHARE_AGG_HARD_MAX];
 	unsigned int nfol = 0;
+	LIST_HEAD(batch);
 
 	/* No RTNL or osif transaction lock: stop drains us while holding them. */
 	for (;;) {
+		unsigned int batch_n = 0;
+		bool batch_ok = (READ_ONCE(passthru_awdl_collect_us) == 0 &&
+				 READ_ONCE(passthru_awdl_dp_tx) == 2 &&
+				 READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi);
+
 		spin_lock_irqsave(&opairshare_bridge_lock, flags);
 		if (list_empty(&opairshare_bridge_queue)) {
 			spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+			if (bh_off) {
+				local_bh_enable();
+				bh_off = false;
+			}
 			return;
 		}
-		item = list_first_entry(&opairshare_bridge_queue, struct opairshare_bridge_item, list);
-        collect_delay = opairshare_collect_delay_locked(item);
-        if (collect_delay) {
-            atomic64_inc(&opairshare_collect_deferrals);
-            hrtimer_start(&opairshare_collect_timer, ns_to_ktime(collect_delay), HRTIMER_MODE_REL);
-            spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
-            return;
-        }
-        pack_bulk = item->agg.eligible && item->agg.msdu_len >= 1000;
-		list_del(&item->list);
-		opairshare_metric_dequeue(item);
-		retry_tracked = false;
 		accepting = opairshare_bridge_accepting;
-		if (item->trace_id) item->trace_dequeued = ktime_get_ns();
-		spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
-		wma = cds_get_context(QDF_MODULE_ID_WMA);
-		id = wlan_vdev_get_id(item->vdev);
-		if (!accepting || !wma || id >= wma->max_bssid ||
-		    wma->interfaces[id].vdev != item->vdev ||
-		    !opairshare_pas_fwtype_ok(wma->interfaces[id].type) ||
-		    cds_is_driver_recovering() ||
-		    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
-			goto drop;
-		/* stage54: in mode 2 the head frame carries the frames already queued
-		 * behind it (same peer/TID) as further A-MSDU subframes.
-		 */
-		nfol = 0;
-		if (READ_ONCE(passthru_awdl_amsdu) == 2 && item->agg.eligible &&
-			!item->trace_id && !READ_ONCE(passthru_awdl_retry) &&
-			!(READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
-			  READ_ONCE(passthru_awdl_dp_tx)))
-			nfol = opairshare_agg_gather(item, fol);
-		len = item->skb->len - item->radiotap_len;
-		if (nfol) {
-			len = opairshare_agg_total(item, fol, nfol);
-			if (!len)
-				goto drop;
-		} else if (READ_ONCE(passthru_awdl_dp_tx) == 2 &&
-			   READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
-			   len >= 26) {
-			/* Fast path for steady-state NATIVE_WIFI DP TX: avoid
-			 * allocating a ~10KB cds_packet + copying twice.
-			 */
-			uint8_t hdr26[26];
-
-			if (!skb_copy_bits(item->skb, item->radiotap_len, hdr26, sizeof(hdr26)) &&
-			    hdr26[0] == 0x88 && hdr26[1] == 0 && !(hdr26[4] & 1)) {
-				opairshare_target_learn(wma, item, id, hdr26 + 4);
-				if (opairshare_target_ensure(wma, item->vdev, id, hdr26 + 4))
-					goto drop;
-				if (opairshare_awdl_target_dp_ready(id, hdr26 + 4)) {
-					extern qdf_nbuf_t dp_tx_send_passthru(
-						struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-						qdf_nbuf_t nbuf);
-					static const uint8_t min_rt[8] = {0, 0, 8, 0, 0, 0, 0, 0};
-					void *dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
-					qdf_nbuf_t dp_skb = dp_soc ?
-						qdf_nbuf_alloc(NULL, len + 8, 64, 4, false) : NULL;
-					uint8_t *dst;
-
-					if (!dp_skb)
-						goto drop;
-					dst = qdf_nbuf_put_tail(dp_skb, len + 8);
-					if (!dst) {
-						qdf_nbuf_free(dp_skb);
-						goto drop;
-					}
-					memcpy(dst, min_rt, 8);
-					if (skb_copy_bits(item->skb, item->radiotap_len, dst + 8, len)) {
-						qdf_nbuf_free(dp_skb);
-						goto drop;
-					}
-					if (item->sequence_valid)
-						opairshare_awdl_sequence_apply(dst + 8, item->sequence_control);
-					if (READ_ONCE(passthru_awdl_tid) >= 0) {
-						int t = READ_ONCE(passthru_awdl_tid);
-
-						if (t == 100)
-							t = atomic_inc_return(&opairshare_awdl_tid_rr) & 7;
-						dst[8 + 24] = (dst[8 + 24] & 0xf0) | (t & 0xf);
-					}
-					if (READ_ONCE(passthru_awdl_ack_policy))
-						dst[8 + 24] = (dst[8 + 24] & 0x9f) |
-							((READ_ONCE(passthru_awdl_ack_policy) & 0x3) << 5);
-					local_bh_disable();
-					dp_skb = dp_tx_send_passthru(dp_soc, id, dp_skb);
+		if (batch_ok) {
+			while (!list_empty(&opairshare_bridge_queue) && batch_n < 64) {
+				item = list_first_entry(&opairshare_bridge_queue,
+							struct opairshare_bridge_item, list);
+				list_move_tail(&item->list, &batch);
+				opairshare_metric_dequeue(item);
+				if (item->trace_id)
+					item->trace_dequeued = ktime_get_ns();
+				batch_n++;
+			}
+		} else {
+			item = list_first_entry(&opairshare_bridge_queue,
+						struct opairshare_bridge_item, list);
+			collect_delay = opairshare_collect_delay_locked(item);
+			if (collect_delay) {
+				atomic64_inc(&opairshare_collect_deferrals);
+				hrtimer_start(&opairshare_collect_timer,
+					      ns_to_ktime(collect_delay), HRTIMER_MODE_REL);
+				spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+				if (bh_off) {
 					local_bh_enable();
-					if (dp_skb) {
-						qdf_nbuf_free(dp_skb);
-						goto drop;
+					bh_off = false;
+				}
+				return;
+			}
+			list_move_tail(&item->list, &batch);
+			opairshare_metric_dequeue(item);
+			if (item->trace_id)
+				item->trace_dequeued = ktime_get_ns();
+		}
+		spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+
+		wma = cds_get_context(QDF_MODULE_ID_WMA);
+		dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
+
+		list_for_each_entry_safe(item, btmp, &batch, list) {
+			list_del(&item->list);
+			pack_bulk = item->agg.eligible && item->agg.msdu_len >= 1000;
+			retry_tracked = false;
+			id = wlan_vdev_get_id(item->vdev);
+			if (!accepting || !wma || id >= wma->max_bssid ||
+			    wma->interfaces[id].vdev != item->vdev ||
+			    !opairshare_pas_fwtype_ok(wma->interfaces[id].type) ||
+			    cds_is_driver_recovering() ||
+			    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
+				goto drop;
+			/* stage54: in mode 2 the head frame carries the frames already queued
+			 * behind it (same peer/TID) as further A-MSDU subframes.
+			 */
+			nfol = 0;
+			if (READ_ONCE(passthru_awdl_amsdu) == 2 && item->agg.eligible &&
+				!item->trace_id && !READ_ONCE(passthru_awdl_retry) &&
+				!(READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
+				  READ_ONCE(passthru_awdl_dp_tx)))
+				nfol = opairshare_agg_gather(item, fol);
+			len = item->skb->len - item->radiotap_len;
+			if (nfol) {
+				len = opairshare_agg_total(item, fol, nfol);
+				if (!len)
+					goto drop;
+			} else if (READ_ONCE(passthru_awdl_dp_tx) == 2 &&
+				   READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
+				   len >= 26) {
+				/* Fast path for steady-state NATIVE_WIFI DP TX: reuse item->skb
+				 * in-place (zero alloc, zero memcpy) whenever linear & unshared.
+				 */
+				uint8_t hdr26[26];
+
+				if (!skb_copy_bits(item->skb, item->radiotap_len, hdr26, sizeof(hdr26)) &&
+				    hdr26[0] == 0x88 && hdr26[1] == 0 && !(hdr26[4] & 1)) {
+					if (unlikely(!opairshare_awdl_target_dp_ready(id, hdr26 + 4))) {
+						if (bh_off) {
+							local_bh_enable();
+							bh_off = false;
+						}
+						opairshare_target_learn(wma, item, id, hdr26 + 4);
+						if (opairshare_target_ensure(wma, item->vdev, id, hdr26 + 4))
+							goto drop;
 					}
-					if (pack_bulk)
-						atomic64_inc(&opairshare_bulk_packs[1]);
-					consume_skb(item->skb);
-					wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
-					kfree(item);
-					opairshare_bridge_done();
-					continue;
+					if (opairshare_awdl_target_dp_ready(id, hdr26 + 4)) {
+						extern qdf_nbuf_t dp_tx_send_passthru(
+							struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+							qdf_nbuf_t nbuf);
+						struct sk_buff *skb = item->skb;
+						qdf_nbuf_t dp_skb;
+
+						if (!dp_soc)
+							goto drop;
+						if (likely(!skb_is_nonlinear(skb) && !skb_shared(skb) &&
+							   !skb_cloned(skb) && item->radiotap_len >= 8 &&
+							   skb->len >= item->radiotap_len + 26)) {
+							uint8_t *mac = skb->data + item->radiotap_len;
+
+							if (item->sequence_valid)
+								opairshare_awdl_sequence_apply(mac, item->sequence_control);
+							if (READ_ONCE(passthru_awdl_tid) >= 0) {
+								int t = READ_ONCE(passthru_awdl_tid);
+
+								if (t == 100)
+									t = atomic_inc_return(&opairshare_awdl_tid_rr) & 7;
+								mac[24] = (mac[24] & 0xf0) | (t & 0xf);
+							}
+							if (READ_ONCE(passthru_awdl_ack_policy))
+								mac[24] = (mac[24] & 0x9f) |
+									((READ_ONCE(passthru_awdl_ack_policy) & 0x3) << 5);
+							skb_orphan(skb);
+							memset(skb->cb, 0, sizeof(skb->cb));
+							item->skb = NULL;
+							if (!bh_off) {
+								local_bh_disable();
+								bh_off = true;
+							}
+							dp_skb = dp_tx_send_passthru(dp_soc, id, skb);
+							if (dp_skb) {
+								item->skb = dp_skb;
+								goto drop;
+							}
+						} else {
+							static const uint8_t min_rt[8] = {0, 0, 8, 0, 0, 0, 0, 0};
+							uint8_t *dst;
+
+							dp_skb = qdf_nbuf_alloc(NULL, len + 8, 64, 4, false);
+							if (!dp_skb)
+								goto drop;
+							dst = qdf_nbuf_put_tail(dp_skb, len + 8);
+							if (!dst) {
+								qdf_nbuf_free(dp_skb);
+								goto drop;
+							}
+							memcpy(dst, min_rt, 8);
+							if (skb_copy_bits(skb, item->radiotap_len, dst + 8, len)) {
+								qdf_nbuf_free(dp_skb);
+								goto drop;
+							}
+							if (item->sequence_valid)
+								opairshare_awdl_sequence_apply(dst + 8, item->sequence_control);
+							if (READ_ONCE(passthru_awdl_tid) >= 0) {
+								int t = READ_ONCE(passthru_awdl_tid);
+
+								if (t == 100)
+									t = atomic_inc_return(&opairshare_awdl_tid_rr) & 7;
+								dst[8 + 24] = (dst[8 + 24] & 0xf0) | (t & 0xf);
+							}
+							if (READ_ONCE(passthru_awdl_ack_policy))
+								dst[8 + 24] = (dst[8 + 24] & 0x9f) |
+									((READ_ONCE(passthru_awdl_ack_policy) & 0x3) << 5);
+							if (!bh_off) {
+								local_bh_disable();
+								bh_off = true;
+							}
+							dp_skb = dp_tx_send_passthru(dp_soc, id, dp_skb);
+							if (dp_skb) {
+								qdf_nbuf_free(dp_skb);
+								goto drop;
+							}
+							consume_skb(skb);
+							item->skb = NULL;
+						}
+						if (pack_bulk)
+							atomic64_inc(&opairshare_bulk_packs[1]);
+						wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
+						kfree(item);
+						opairshare_bridge_done();
+						continue;
+					}
 				}
 			}
-		}
+			if (bh_off) {
+				local_bh_enable();
+				bh_off = false;
+			}
 		status = cds_packet_alloc(len + OPAIRSHARE_AMSDU_OVERHEAD(OPAIRSHARE_AMSDU_MAX_SUBFRAMES),
 			(void **)&data, (void **)&buf);
 		if (QDF_IS_STATUS_ERROR(status))
@@ -1701,15 +1783,25 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		}
 		continue;
 drop:
-		opairshare_agg_settle(fol, nfol, false);
-		nfol = 0;
-		opairshare_metric_drop(item);
-		opairshare_trace_pre_drop(item);
-		atomic64_inc(&opairshare_bridge_dropped);
-		dev_kfree_skb_any(item->skb);
-		wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
-		kfree(item);
-		opairshare_bridge_done();
+			if (bh_off) {
+				local_bh_enable();
+				bh_off = false;
+			}
+			opairshare_agg_settle(fol, nfol, false);
+			nfol = 0;
+			opairshare_metric_drop(item);
+			opairshare_trace_pre_drop(item);
+			atomic64_inc(&opairshare_bridge_dropped);
+			if (item->skb)
+				dev_kfree_skb_any(item->skb);
+			wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
+			kfree(item);
+			opairshare_bridge_done();
+		}
+		if (bh_off) {
+			local_bh_enable();
+			bh_off = false;
+		}
 	}
 }
 
@@ -1882,7 +1974,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 	    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
 		return -EOPNOTSUPP;
 	mutex_lock(&opairshare_bridge_lifecycle);
-	wq = alloc_ordered_workqueue("opairshare_pas_mgmt", WQ_MEM_RECLAIM);
+	wq = alloc_ordered_workqueue("opairshare_pas_mgmt", WQ_MEM_RECLAIM | WQ_HIGHPRI);
 	if (!wq) {
 		mutex_unlock(&opairshare_bridge_lifecycle);
 		return -ENOMEM;
