@@ -60,4 +60,14 @@ public class HotspotStateTest {
         assertTrue(HotspotState.hasActiveWifiTether(Collections.singletonList("ap_br_wlan2")));
         assertTrue(HotspotState.hasActiveWifiTether(Arrays.asList("rndis0", "wlan0")));
     }
+
+    @Test
+    public void airdrop_active_only_reflects_real_business_activity() {
+        assertFalse(HotspotState.isAirdropActive(false, false, false, false, false));
+        assertTrue(HotspotState.isAirdropActive(true, false, false, false, false));
+        assertTrue(HotspotState.isAirdropActive(false, true, false, false, false));
+        assertTrue(HotspotState.isAirdropActive(false, false, true, false, false));
+        assertTrue(HotspotState.isAirdropActive(false, false, false, true, false));
+        assertTrue(HotspotState.isAirdropActive(false, false, false, false, true));
+    }
 }

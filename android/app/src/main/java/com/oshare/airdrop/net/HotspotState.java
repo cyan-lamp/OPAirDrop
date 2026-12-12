@@ -174,11 +174,7 @@ public final class HotspotState {
                                     reachedEnabledSinceEnabling = true;
                                     lastEnablingAt = 0L;
                                     broadcastActive = Boolean.TRUE;
-                                    boolean airdropActive = ReceiveService.running()
-                                            || ReceiveService.manual(app)
-                                            || Listener.busy()
-                                            || SendSession.busy()
-                                            || !AwdlPower.sleeping();
+                                    boolean airdropActive = isAirdropActive(app);
                                     if (conflict && airdropActive && !CoexArbiter.isSuppressingYieldDialog()) {
                                         Log.i(TAG, "hotspot| 检测到 5G/6G 冲突热点已开启(state=13)且隔空投送活跃 -> 触发反向系统弹窗");
                                         CoexArbiter.requestYieldForActiveHotspot(app);
@@ -204,12 +200,7 @@ public final class HotspotState {
                             broadcastActive = Boolean.FALSE;
                             update(app, false, "broadcast state=" + state);
                             if (failedStart && !CoexArbiter.isSuppressingYieldDialog()) {
-                                boolean airdropActive = ReceiveService.running()
-                                        || ReceiveService.manual(app)
-                                        || Listener.busy()
-                                        || SendSession.busy()
-                                        || !AwdlPower.sleeping();
-                                if (airdropActive) {
+                                if (isAirdropActive(app)) {
                                     Log.i(TAG, "hotspot| 检测到热点开启失败(state=" + state
                                             + ")且隔空投送活跃 -> 触发反向系统弹窗");
                                     CoexArbiter.requestYieldForHotspot(app);
@@ -249,6 +240,27 @@ public final class HotspotState {
             installed = true;
             Log.i(TAG, "hotspot| installed active=" + active);
         }
+    }
+
+    /**
+     * 隔空投送是否处于真实业务活跃态（决定热点开启冲突时是否弹出反向系统仲裁窗）。
+     *
+     * <p>故意不把 {@code !AwdlPower.sleeping()} 纳入判据：当接收已关、发送面板已关且无活跃传输时，
+     * 即便底层仍处在 500 ms 休眠防抖/收尾途中，也不应弹仲裁窗打扰用户，直接走 {@link #update}
+     * 静默触发 {@link AwdlPower#evaluate} 即可。
+     */
+    private static boolean isAirdropActive(Context app) {
+        return isAirdropActive(
+                ReceiveService.running(),
+                ReceiveService.manual(app),
+                Listener.busy(),
+                SendSession.busy(),
+                SendSession.active());
+    }
+
+    static boolean isAirdropActive(boolean receiveRunning, boolean receiveManual,
+            boolean listenerBusy, boolean sendBusy, boolean sendActive) {
+        return receiveRunning || receiveManual || listenerBusy || sendBusy || sendActive;
     }
 
     /** 读取最近一次状态（无 Context 场景用）。 */

@@ -83,7 +83,7 @@ public final class AwdlPower {
     });
 
     /** 电源状态机：用单一受锁枚举替代多布尔标志，消除主线程与 worker 线程之间的状态竞争。 */
-    private enum State {
+    enum State {
         AWAKE,
         SLEEPING_OUT,
         SLEEPING,
@@ -180,7 +180,18 @@ public final class AwdlPower {
                 app.registerReceiver(receiver, filter);
             }
             installed = true;
-            Log.i(TAG, "power| installed screenOn=" + screenOn);
+            boolean linkUp = StackKeeper.link();
+            boolean driverReady = driverReadyThisBoot(app);
+            State initial = Policy.initialState(linkUp, driverReady);
+            synchronized (STATE_LOCK) {
+                state = initial;
+            }
+            Log.i(TAG, "power| installed screenOn=" + screenOn
+                    + " link=" + linkUp + " driverReady=" + driverReady + " state=" + initial);
+            if (initial == State.AWAKE && driverReady) {
+                // 进程冷启时若底层隧道仍在线，等 App.onCreate 完成 ReceiveService.follow 后再统一裁决是否应休眠。
+                MAIN.post(() -> evaluate(app));
+            }
         }
     }
 
@@ -551,6 +562,16 @@ public final class AwdlPower {
                 return true;
             }
             return backoff > 0L && nowElapsedMs >= retryAtMs;
+        }
+
+        /**
+         * 进程冷启时根据真实隧道与驱动状态确定电源初始态：
+         * 驱动已装但 {@code awdltun0} 不在，说明上一进程已将 AWDL 置入休眠态，初始化为 {@link State#SLEEPING}
+         * 以避免内存态卡在 {@link State#AWAKE} 导致磁贴状态失真或热点误判；驱动未装时保持 {@link State#AWAKE}
+         * 使磁贴按「链路缺失」提示前往功能页建链。
+         */
+        static State initialState(boolean linkUp, boolean driverReadyThisBoot) {
+            return (!linkUp && driverReadyThisBoot) ? State.SLEEPING : State.AWAKE;
         }
 
         static boolean shouldKeepAwake(boolean busy, boolean hotspotActive, boolean sendActive,

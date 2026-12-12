@@ -55,6 +55,16 @@ public class AwdlPowerTest {
     }
 
     @Test
+    public void initialStateSyncsWithLinkAndDriverReadiness() {
+        // 驱动已装且隧道不在（进程冷启前已休眠）→ 直接对齐 SLEEPING，避免卡在 AWAKE。
+        assertEquals(AwdlPower.State.SLEEPING, AwdlPower.Policy.initialState(false, true));
+        // 隧道在线 → AWAKE（后续由 evaluate 决定是否休眠）。
+        assertEquals(AwdlPower.State.AWAKE, AwdlPower.Policy.initialState(true, true));
+        // 本次开机尚未装驱动 → 保持 AWAKE，使磁贴按链路缺失引导去功能页建链而非误显绿灯。
+        assertEquals(AwdlPower.State.AWAKE, AwdlPower.Policy.initialState(false, false));
+    }
+
+    @Test
     public void wakeAllowedRespectsRetryTimeAndPause() {
         assertTrue(AwdlPower.Policy.wakeAllowed(0, 1_000L, 0L));
         assertFalse(AwdlPower.Policy.wakeAllowed(1, 10_000L, 31_000L));
