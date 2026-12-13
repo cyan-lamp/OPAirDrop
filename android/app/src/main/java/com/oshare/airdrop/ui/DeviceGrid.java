@@ -98,6 +98,10 @@ public final class DeviceGrid {
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setPadding(dp(5), 0, dp(5), dp(14));
+        cell.setClipChildren(false);
+        cell.setClipToPadding(false);
+        cell.setClickable(true);
+        cell.setFocusable(true);
 
         SendViews.Nick nick = new SendViews.Nick(context, host.kind(peer), host.density(), host.accent());
         cell.addView(nick, new LinearLayout.LayoutParams(dp(nickDp), dp(nickDp)));
@@ -133,6 +137,7 @@ public final class DeviceGrid {
         }
 
         cell.setOnClickListener(view -> host.onCellClick(peer));
+        GlassDialog.attachTouchMotion(cell);
         return cell;
     }
 

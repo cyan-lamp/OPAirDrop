@@ -1018,6 +1018,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         stage.setOrientation(LinearLayout.VERTICAL);
         // 设备列表从左上角排起，所以这一层不能被居中；空态的雷达自己带居中。
         stage.setGravity(Gravity.TOP);
+        stage.setClipChildren(false);
+        stage.setClipToPadding(false);
         column.addView(stage, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -1066,7 +1068,6 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         arrow.setColorFilter(S.text);
         arrow.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
         back.addView(arrow, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        back.setOnClickListener(view -> panel.close());
         if (S.light) {
             // 浅色模式下在返回键底层挂一层跟随 BevelCircle 光效淡化的单层柔护阴影；
             // 外层槽位仍保持 44×44dp，不改变标题和分隔线的对齐位置。
@@ -1077,8 +1078,16 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             backSlot.addView(new SendViews.BevelHalo(this, density),
                     new FrameLayout.LayoutParams(haloSize, haloSize, Gravity.CENTER));
             backSlot.addView(back, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+            backSlot.setClickable(true);
+            backSlot.setFocusable(true);
+            backSlot.setOnClickListener(view -> panel.close());
+            com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backSlot);
             bar.addView(backSlot, new LinearLayout.LayoutParams(dp(44), dp(44)));
         } else {
+            back.setClickable(true);
+            back.setFocusable(true);
+            back.setOnClickListener(view -> panel.close());
+            com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(back);
             bar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
         }
 
@@ -1178,6 +1187,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setGravity(Gravity.START);
+        rows.setClipChildren(false);
+        rows.setClipToPadding(false);
         LinearLayout row = null;
         for (int i = 0; i < found.size(); i++) {
             if (i % columns == 0) {
@@ -1185,6 +1196,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 // 顶对齐：名字有的占一行有的占两行，居中会让同一行的头像高低错开。
                 row.setGravity(Gravity.TOP);
+                row.setClipChildren(false);
+                row.setClipToPadding(false);
                 rows.addView(row, new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             }
@@ -1196,6 +1209,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         ScrollView scroller = new ScrollView(this);
         scroller.setVerticalScrollBarEnabled(true);
         scroller.setScrollbarFadingEnabled(true);
+        scroller.setClipChildren(false);
         scroller.setClipToPadding(false);
         // 顶部留白 8dp：配合分隔线 bottomMargin 4dp 与头像 4dp 内缩，视觉间距由 8dp 增至 16dp（原距离的 2 倍）。
         scroller.setPadding(0, dp(8), 0, dp(8));

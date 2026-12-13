@@ -292,6 +292,8 @@ public final class SendPanel {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         content = new FrameLayout(context);
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         sheet.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
