@@ -76,6 +76,7 @@ module_param(passthru_awdl_ba_auto_reneg, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
 	"Auto-renegotiate TX BA (DELBA+ADDBA) when sustained unicast TX is unaggregated");
 static atomic64_t opairshare_target_full_count = ATOMIC64_INIT(0);
+static atomic64_t opairshare_target_evict_count = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_auto_reneg_count = ATOMIC64_INIT(0);
 static u8 opairshare_target_id = WLAN_INVALID_VDEV_ID;
 static bool opairshare_target_fault, opairshare_target_armed;
@@ -387,16 +388,27 @@ bool opairshare_awdl_diag_target_match(const u8 *mac)
     return match;
 }
 
+/* Minimum idle duration before a full-table peer slot may be LRU-evicted.
+ * Keeps active transfers and recently-used peers intact during nearby discovery. */
+#define OPAIRSHARE_TARGET_EVICT_IDLE_MS 30000
+
+static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id,
+				       struct opairshare_target_peer *t);
+
 /* Only called on the ordered bridge queue, from TCP TX or a directed ADDBA.
- * No eviction: live peers and their RX BA state survive nearby discovery. */
+ * When all slots are occupied, evict the least-recently-used idle peer
+ * (>= OPAIRSHARE_TARGET_EVICT_IDLE_MS) via clean FW peer teardown before reuse. */
 static void opairshare_target_reserve(tp_wma_handle wma, struct wlan_objmgr_vdev *vdev,
                                 u8 id, const u8 *receiver)
 {
     struct wlan_objmgr_peer *existing;
     struct opairshare_target_peer *t;
-    unsigned long flags;
+    unsigned long flags, now;
+    unsigned long oldest_jiffies = 0;
     unsigned int i;
-    u8 mac[ETH_ALEN];
+    int victim = -1;
+    bool victim_created = false;
+    u8 mac[ETH_ALEN], victim_mac[ETH_ALEN];
     if (!READ_ONCE(passthru_awdl_target_enable) || !READ_ONCE(opairshare_target_armed) ||
         READ_ONCE(opairshare_target_fault) || id != READ_ONCE(opairshare_target_id) ||
         !is_valid_ether_addr(receiver) ||
@@ -410,20 +422,71 @@ static void opairshare_target_reserve(tp_wma_handle wma, struct wlan_objmgr_vdev
         wlan_objmgr_peer_release_ref(existing, WLAN_MGMT_NB_ID);
         return;
     }
+    now = jiffies;
     spin_lock_irqsave(&opairshare_target_lock, flags);
     for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
         t = &opairshare_targets[i];
         if (t->used) continue;
         ether_addr_copy(t->mac, mac);
         t->used = true;
-        t->last_used_jiffies = jiffies;
+        t->last_used_jiffies = now;
         pr_info("OPAIRSHARETARGET: learned peer %pM vdev=%u slot=%u\n", mac, id, i);
-        break;
+        spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        return;
     }
-    if (i == OPAIRSHARE_TARGET_SLOTS) {
+    /* All slots full: pick the least-recently-used slot idle for >= 30s. */
+    for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
+        t = &opairshare_targets[i];
+        if (!t->used || t->deleting) continue;
+        if (!time_after(now, t->last_used_jiffies +
+                        msecs_to_jiffies(OPAIRSHARE_TARGET_EVICT_IDLE_MS)))
+            continue;
+        if (victim < 0 || time_before(t->last_used_jiffies, oldest_jiffies)) {
+            victim = (int)i;
+            oldest_jiffies = t->last_used_jiffies;
+        }
+    }
+    if (victim < 0) {
         atomic64_inc(&opairshare_target_full_count);
-        pr_info_ratelimited("OPAIRSHARETARGET: slots full (%u) dropping learn for %pM vdev=%u\n",
+        pr_info_ratelimited("OPAIRSHARETARGET: slots full (%u, all active <30s) dropping learn for %pM vdev=%u\n",
                             OPAIRSHARE_TARGET_SLOTS, mac, id);
+        spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        return;
+    }
+    t = &opairshare_targets[victim];
+    ether_addr_copy(victim_mac, t->mac);
+    victim_created = t->created;
+    if (!victim_created) {
+        memset(t, 0, sizeof(*t));
+        ether_addr_copy(t->mac, mac);
+        t->used = true;
+        t->last_used_jiffies = now;
+        atomic64_inc(&opairshare_target_evict_count);
+        pr_info("OPAIRSHARETARGET: evicted idle peer %pM (uncreated) -> learned %pM vdev=%u slot=%d\n",
+                victim_mac, mac, id, victim);
+        spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        return;
+    }
+    t->deleting = true;
+    spin_unlock_irqrestore(&opairshare_target_lock, flags);
+
+    /* Teardown evicted FW peer cleanly in process context outside spinlock. */
+    if (opairshare_target_stop_peer(wma, id, &opairshare_targets[victim])) {
+        pr_warn("OPAIRSHARETARGET: evict teardown failed for %pM vdev=%u slot=%d\n",
+                victim_mac, id, victim);
+        return;
+    }
+    spin_lock_irqsave(&opairshare_target_lock, flags);
+    if (opairshare_target_armed && !opairshare_target_fault &&
+        id == opairshare_target_id) {
+        t = &opairshare_targets[victim];
+        memset(t, 0, sizeof(*t));
+        ether_addr_copy(t->mac, mac);
+        t->used = true;
+        t->last_used_jiffies = jiffies;
+        atomic64_inc(&opairshare_target_evict_count);
+        pr_info("OPAIRSHARETARGET: evicted idle peer %pM -> learned %pM vdev=%u slot=%d\n",
+                victim_mac, mac, id, victim);
     }
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
 }

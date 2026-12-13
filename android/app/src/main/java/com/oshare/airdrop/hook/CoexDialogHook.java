@@ -79,8 +79,8 @@ public final class CoexDialogHook {
     private static final int TYPE_SYSTEM_DIALOG = 2008;
     /** 对齐实机 ColorOS 17 文件管理浮窗（SurfaceFlinger cornerRadii=180px @ 640dpi = 45dp，超椭圆权重 3.0） */
     private static final int SHEET_RADIUS_DP = 45;
-    /** 对齐 ColorOS 17 系统弹窗实时高斯模糊半径（SurfaceFlinger radius=200u @ 640dpi = 50dp） */
-    private static final int SHEET_BLUR_DP = 50;
+    /** 对齐应用内 GlassDialog 浮窗实时高斯模糊半径（36dp），保留清晰玻璃纹理 */
+    private static final int SHEET_BLUR_DP = 36;
     /** 对齐 ColorOS 17 系统弹窗按钮高度与全胶囊圆角（coui_alert_dialog_button_height = 44dp） */
     private static final int BUTTON_HEIGHT_DP = 44;
     private static final float SMOOTH_CORNER_WEIGHT = 3.0f;
@@ -383,13 +383,13 @@ public final class CoexDialogHook {
                 Log.i(TAG, "coex-dialog| PanelGlass 不可用，保持半透明兜底");
                 return;
             }
-            boolean material = glass.applySystemDialogMaterial(light);
+            boolean material = glass.applyMaterial(light, true);
             boolean round = glass.corners(radiusPx, radiusPx);
             int blurPx = dp(density, SHEET_BLUR_DP);
             boolean blur = glass.radius(blurPx);
             card.setBackground(glass.drawable());
             card.setForeground(new SystemDialogEdgeDrawable(radiusPx, density, light));
-            // ColorOS 17 原生 OplusBlurParam 已含完整 blend/mix 材质，上层内容保持全透明；
+            // ColorOS 17 原生 OplusBlurParam（blendMode=2 轻度叠色）已含完整通透玻璃材质，上层内容保持全透明；
             // 仅在 material 反射失败的旧 ROM 上补半透明兜底。
             if (material) {
                 content.setBackground(null);
@@ -402,7 +402,7 @@ public final class CoexDialogHook {
             card.invalidateOutline();
             card.invalidate();
             Log.i(TAG, "coex-dialog| glass=" + glass.source()
-                    + " sysDialogMaterial=" + material
+                    + " translucentMaterial=" + material
                     + " blurPx=" + blurPx + (blur ? "" : "(rejected)")
                     + " round=" + round);
         } catch (Throwable t) {

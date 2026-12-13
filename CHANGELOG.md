@@ -20,9 +20,13 @@
   - 选项浮窗采用 `COUIPopupTouchMotionAnimator` + `COUIMaskEffectDrawable`，补齐跟手拖动橡胶位移与微形变、选项胶囊弹簧追踪及跨项微震动（`performHapticFeedback(302)`）；
   - 发送面板顶部返回按钮（浅色连同 `BevelHalo` 柔护阴影一体）与设备列表各设备格接入 `GlassDialog.attachTouchMotion` 拖动形变弹簧动效并放开父容器裁剪；
   - 关于页与开源许可页返回按钮补齐四周均匀 `0.85dp` 高光描边、对称 `10dp` 柔化外阴影、原生边光材质与拖动形变动效。
-- **设置页「运行日志」卡片精简（`SettingsPage`）**：移除原未脱敏「导出日志」，将一键导出脱敏诊断包移至原位并重命名为「导出日志」，卡片标题与副标题同步精简为「运行日志」。
+- **设置页「运行日志」卡片精简与新增「群聊」入口（`SettingsPage`、`CoexDialogHook`）**：移除原未脱敏「导出日志」，将一键导出脱敏诊断包移至原位并重命名为「导出日志」，卡片标题与副标题同步精简为「运行日志」；新增「群聊」入口卡片（支持 5 语种，优先拉起 QQ / TIM 并回退系统浏览器）；系统级仲裁浮窗同步调整为 `36dp` 通透玻璃模糊材质。
 
 ### 诊断、兼容预检与可靠性
+- **非前台 `ReceiveService` 后台保活加固、手动装驱动自动休眠与内核 TDLS 槽位 LRU 淘汰（`KeepAlive`、`DriverSetup`、`wma_opairshare_awdl_target.h`、`qca_cld3_peach_v2.ko.gz`）**：
+  - `KeepAlive` 在 `system_server` 内新增 `ActiveServices.stopInBackgroundLocked(int)` 空闲停服务拦截与 `OomAdjuster.applyOomAdjLSP` 保护，当 `ReceiveService` 作为无常驻通知的普通启动服务在后台运行时将进程 OOM adj 上限抬升至 `PERCEPTIBLE_APP_ADJ (200)`（关闭接收时保持原状不干预），防止后台空闲停服与 LMK 误杀；
+  - `DriverSetup` 在手动安装驱动建链成功后补调 `AwdlPower.evaluate(context)`，对齐 `BootDriverJob` 行为，亮屏空闲状态下自动回落休眠；
+  - 内核 `wma_opairshare_awdl_target.h` 为 16 个 AWDL TDLS 对端槽位新增 30 秒空闲 LRU 淘汰机制，槽位写满时通过 `opairshare_target_stop_peer()` 干净释放最久未活跃（`>= 30s`）的对端槽位后再复用，避免多台 Apple 设备长会话频繁轮换 MAC 时退回无目标直发路径。
 - **修复冷启动「root 权限」偶发一直显示「检测中」（`RootInfo`）**：将 `AtomicBoolean probing` 改为锁保护等待队列，并发调用 `RootInfo.probe()` 时后续 UI 回调统一入队并在探测完成后回到主线程唤醒，杜绝回调被静默丢弃。
 - **诊断包补齐 `pstore` 上次崩溃日志与预检防误判（`DiagBundle`、`awdl-stack.sh`）**：导出脱敏诊断包时自动采集 `/sys/fs/pstore/*` 内核崩溃日志写入 `pstore.log` 并在 `snapshot.txt` 汇总；`awdl-stack.sh` 硬件预检改为仅按 `0x02*` 网络类 PCIe 端点识别 Wi-Fi 芯片，规避关闭 Wi-Fi 仅剩 PCIe 根桥（`0x06*`）时误报 `rc=22`，同时在 `rc=22` 日志中记录实际扫到的 PCI ID、已加载与原厂 `qca_cld3_*.ko` 模块名。
 - **驱动安装失败应用内 notice 精准中文提示（`StackState`、`FeaturePage`、`StackCheck`）**：`StackState.State` 新增 `notice()` 并优化 `preflight` 副标题，安装预检失败时应用内底部胶囊直接提示具体硬件或内核原因（如「暂不支持该设备处理器（骁龙 8 Gen 3）」「暂不支持高通 WCN7850 Wi-Fi 芯片」「暂不支持当前系统内核版本」「驱动文件缺失，请重新安装应用」等），同时修正卡片红色副标题中 `rc=22` 重复显示的问题。

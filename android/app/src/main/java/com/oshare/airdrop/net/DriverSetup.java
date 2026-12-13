@@ -268,6 +268,7 @@ public final class DriverSetup {
             answered = result.code() != STILL_RUNNING;
             if (result.code() == 0) {
                 AwdlPower.onBooted();
+                AwdlPower.evaluate(context);
             }
             if (answered) {
                 RootInfo.probe(context, null);

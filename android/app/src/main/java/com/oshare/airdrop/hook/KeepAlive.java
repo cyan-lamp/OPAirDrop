@@ -111,6 +111,24 @@ public final class KeepAlive {
     /** HANS 拦截计数（限频日志，避免刷屏）。 */
     private static volatile int hansBlocked;
 
+    /** ActiveServices 空闲停服务拦截计数。 */
+    private static volatile int idleServiceBlocked;
+
+    /** OomAdjuster 抬升 OOM adj 计数。 */
+    private static volatile int adjClamped;
+
+    /** ReceiveService 运行期间的 OOM adj 上限（与前台感知服务同级，防 LMKD 回收）。 */
+    private static final int PERCEPTIBLE_APP_ADJ = 200;
+
+    private static java.lang.reflect.Field priProcessNameField;
+    private static java.lang.reflect.Field priUidField;
+    private static Method priHasStartedServicesMethod;
+    private static Method priGetCurAdjMethod;
+    private static Method priSetCurAdjMethod;
+    private static Method priGetCurRawAdjMethod;
+    private static Method priSetCurRawAdjMethod;
+    private static java.lang.reflect.Field activeServicesAmField;
+
     private static Method hansPkgNameGetter;
     private static java.lang.reflect.Field hansPkgNameField;
     private static java.lang.reflect.Field hansPkgUidField;
@@ -257,6 +275,12 @@ public final class KeepAlive {
         // 会被浮窗分享忽略。这里在 system_server 的 FlexibleWindowUtils / OplusZoomWindowConfig
         // 入口对 com.oshare.airdrop/.SendActivity 返回 false，其它界面（含 MainActivity）不受影响。
         hookSendNoZoom(module, loader);
+
+        // 第六刀：ReceiveService 去掉常驻通知改走普通 startService/bindService 后，补齐非前台保活：
+        // 1) 拦截 ActiveServices.stopInBackgroundLocked(uid)，防止 AMS 以 "Stopping service due to app idle" 停掉 ReceiveService；
+        // 2) 拦截 OomAdjuster.applyOomAdjLSP，在 ReceiveService 运行期间将本进程 OOM adj 钳制在 PERCEPTIBLE_APP_ADJ (200)，防止后台内存紧张时被 LMKD 回收。
+        hookActiveServicesIdle(module, loader);
+        hookOomAdjuster(module, loader);
     }
 
     /**
@@ -980,5 +1004,164 @@ public final class KeepAlive {
         }
         return PKG.equals(pkg)
                 && (cpn.endsWith("/.SendActivity") || cpn.endsWith(".SendActivity"));
+    }
+
+    /**
+     * 拦截 {@code ActiveServices.stopInBackgroundLocked(int uid)}，防止 ColorOS / AMS
+     * 在后台空闲时以 {@code Stopping service due to app idle} 停掉非前台运行的 {@code ReceiveService}。
+     */
+    private static void hookActiveServicesIdle(XposedModule module, ClassLoader loader) {
+        final String ACTIVE_SERVICES = "com.android.server.am.ActiveServices";
+        try {
+            Class<?> cls = Class.forName(ACTIVE_SERVICES, false, loader);
+            try {
+                java.lang.reflect.Field amField = cls.getDeclaredField("mAm");
+                amField.setAccessible(true);
+                activeServicesAmField = amField;
+            } catch (Throwable ignored) {
+                // 回退到 ownUid 缓存
+            }
+            Method m = cls.getDeclaredMethod("stopInBackgroundLocked", int.class);
+            module.hook(m)
+                    .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                    .setId("opairdrop-keepalive-idle-service")
+                    .intercept(chain -> {
+                        try {
+                            if (enabled()) {
+                                Object arg0 = chain.getArg(0);
+                                if (arg0 instanceof Integer) {
+                                    int uid = (Integer) arg0;
+                                    int targetUid = resolveOwnUidFromActiveServices(chain.getThisObject());
+                                    if (targetUid > 0 && uid == targetUid) {
+                                        int n = ++idleServiceBlocked;
+                                        if (n <= 5 || n % 50 == 0) {
+                                            info("已拦 ActiveServices.stopInBackgroundLocked(uid="
+                                                    + uid + ")，避免 ReceiveService 空闲被停，第 " + n + " 次");
+                                        }
+                                        return null;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // 兜底放行原方法，绝不拖垮 system_server
+                        }
+                        return chain.proceed();
+                    });
+            info("非前台空闲停服务保护：已钩住 ActiveServices.stopInBackgroundLocked(int)");
+        } catch (Throwable t) {
+            info("非前台空闲停服务保护未挂上：" + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 懒解析 {@value #PKG} 的 uid，优先复用 {@link #ownUid}，未命中时从 ActiveServices.mAm.mContext 查一次。 */
+    private static int resolveOwnUidFromActiveServices(Object activeServices) {
+        int cached = ownUid;
+        if (cached > 0) {
+            return cached;
+        }
+        if (activeServices == null || activeServicesAmField == null) {
+            return -1;
+        }
+        try {
+            Object am = activeServicesAmField.get(activeServices);
+            if (am == null) {
+                return -1;
+            }
+            java.lang.reflect.Field ctxField = am.getClass().getDeclaredField("mContext");
+            ctxField.setAccessible(true);
+            Object ctxObj = ctxField.get(am);
+            if (ctxObj instanceof android.content.Context) {
+                int uid = ((android.content.Context) ctxObj).getPackageManager()
+                        .getPackageUid(PKG, 0);
+                if (uid > 0) {
+                    ownUid = uid;
+                    return uid;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 查不到就等 OomAdjuster / HANS 首次经过时自动填充
+        }
+        return -1;
+    }
+
+    /**
+     * 拦截 {@code com.android.server.am.psc.OomAdjuster.applyOomAdjLSP}（Android 17 / ColorOS 17），
+     * 在 {@code com.oshare.airdrop} 有已启动服务（{@code ReceiveService}）运行期间将 {@code curAdj}
+     * 钳制在不高于 {@link #PERCEPTIBLE_APP_ADJ}（200），与前台感知服务同级，防止后台内存紧张时被 LMKD 回收。
+     * 前台/可见态（adj &lt;= 200）及服务停止后均不做干预。
+     */
+    private static void hookOomAdjuster(XposedModule module, ClassLoader loader) {
+        final String OOM_ADJ = "com.android.server.am.psc.OomAdjuster";
+        final String PROC_REC = "com.android.server.am.psc.ProcessRecordInternal";
+        try {
+            Class<?> oomCls = Class.forName(OOM_ADJ, false, loader);
+            Class<?> procCls = Class.forName(PROC_REC, false, loader);
+
+            java.lang.reflect.Field procNameField = procCls.getDeclaredField("processName");
+            procNameField.setAccessible(true);
+            java.lang.reflect.Field uidField = procCls.getDeclaredField("uid");
+            uidField.setAccessible(true);
+            Method hasStarted = procCls.getDeclaredMethod("getHasStartedServices");
+            hasStarted.setAccessible(true);
+            Method getCurAdj = procCls.getDeclaredMethod("getCurAdj");
+            getCurAdj.setAccessible(true);
+            Method setCurAdj = procCls.getDeclaredMethod("setCurAdj", int.class);
+            setCurAdj.setAccessible(true);
+            Method getCurRawAdj = procCls.getDeclaredMethod("getCurRawAdj");
+            getCurRawAdj.setAccessible(true);
+            Method setCurRawAdj = procCls.getDeclaredMethod("setCurRawAdj", int.class);
+            setCurRawAdj.setAccessible(true);
+
+            priProcessNameField = procNameField;
+            priUidField = uidField;
+            priHasStartedServicesMethod = hasStarted;
+            priGetCurAdjMethod = getCurAdj;
+            priSetCurAdjMethod = setCurAdj;
+            priGetCurRawAdjMethod = getCurRawAdj;
+            priSetCurRawAdjMethod = setCurRawAdj;
+
+            Method applyMethod = oomCls.getDeclaredMethod("applyOomAdjLSP", procCls, boolean.class);
+            module.hook(applyMethod)
+                    .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                    .setId("opairdrop-keepalive-oom-adj")
+                    .intercept(chain -> {
+                        try {
+                            Object state = chain.getArg(0);
+                            if (state != null) {
+                                Object procName = priProcessNameField.get(state);
+                                if (PKG.equals(procName)) {
+                                    int uid = priUidField.getInt(state);
+                                    if (uid > 0 && ownUid != uid) {
+                                        ownUid = uid;
+                                    }
+                                    if (enabled()
+                                            && Boolean.TRUE.equals(priHasStartedServicesMethod.invoke(state))) {
+                                        int curAdj = (Integer) priGetCurAdjMethod.invoke(state);
+                                        if (curAdj > PERCEPTIBLE_APP_ADJ) {
+                                            priSetCurAdjMethod.invoke(state, PERCEPTIBLE_APP_ADJ);
+                                            int curRawAdj = (Integer) priGetCurRawAdjMethod.invoke(state);
+                                            if (curRawAdj > PERCEPTIBLE_APP_ADJ) {
+                                                priSetCurRawAdjMethod.invoke(state, PERCEPTIBLE_APP_ADJ);
+                                            }
+                                            int n = ++adjClamped;
+                                            if (n <= 5 || n % 100 == 0) {
+                                                info("已抬升 " + PKG + " OOM adj: " + curAdj
+                                                        + " -> " + PERCEPTIBLE_APP_ADJ + "，第 " + n + " 次");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // 兜底放行原方法，绝不拖垮 system_server
+                        }
+                        return chain.proceed();
+                    });
+            info("OOM adj 保护：已钩住 OomAdjuster.applyOomAdjLSP（上限 " + PERCEPTIBLE_APP_ADJ + "）");
+        } catch (Throwable t) {
+            info("OOM adj 保护未挂上：" + t.getClass().getSimpleName());
+        }
     }
 }

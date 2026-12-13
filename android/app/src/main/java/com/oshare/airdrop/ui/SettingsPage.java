@@ -9,6 +9,7 @@ import com.oshare.airdrop.SettingsScreen;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
@@ -18,6 +19,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -42,6 +44,9 @@ import java.util.List;
 public final class SettingsPage {
     private static final String LOG_KEY = "log.level";
     private static final String[] LOG_ORDER = {"debug", "info", "error", "off"};
+    private static final String GROUP_CHAT_URL = "https://qm.qq.com/q/QJle5kwmKy";
+    private static final String GROUP_CHAT_QQ_URI =
+            "mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin=1139413604";
 
     private final Activity host;
     private final Chrome chrome;
@@ -148,6 +153,9 @@ public final class SettingsPage {
         body.addView(chrome.sectionTitle(L10n.tr("诊断", "診斷", "Diagnostics", "診断", "진단")), chrome.margins(6, 0));
         body.addView(logLevelCard(), chrome.margins(0, 12));
         body.addView(logFileCard(), chrome.margins(0, 16));
+
+        body.addView(chrome.sectionTitle(L10n.tr("群聊", "群組", "Group Chat", "グループチャット", "그룹 채팅")), chrome.margins(4, 0));
+        body.addView(groupChatCard(), chrome.margins(0, 16));
 
         body.addView(chrome.sectionTitle(L10n.tr("关于", "關於", "About", "アプリ情報", "정보")), chrome.margins(4, 0));
         body.addView(aboutCard(), chrome.margins(0, 16));
@@ -915,6 +923,59 @@ public final class SettingsPage {
             float maxTravel = Math.max(1f, trackH - thumbH);
             float frac = Math.max(0f, Math.min(1f, (desiredTop - trackTop()) / maxTravel));
             scroller.scrollTo(0, Math.round(frac * range));
+        }
+    }
+
+    // ------------------------------------------------------------ 群聊
+
+    private View groupChatCard() {
+        LinearLayout card = chrome.rowCard();
+        LinearLayout row = chrome.featureRow(
+                IconView.NO_ICON,
+                L10n.tr("加入群聊", "加入群組", "Join Group Chat", "グループチャットに参加", "그룹 채팅 참여"),
+                L10n.tr(
+                        "欢迎进群测试反馈！",
+                        "歡迎進群測試回饋！",
+                        "Welcome to join for testing & feedback!",
+                        "テストとフィードバックのご参加をお待ちしています！",
+                        "테스트 및 피드백 참여를 환영합니다!"),
+                chrome.text("›", 20, true, S.textDim));
+        chrome.addRow(card, row, chrome.rowHeight());
+        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, this::openGroupChat);
+        return card;
+    }
+
+    /** 优先带 FLAG_ACTIVITY_NEW_TASK 直接唤起手机 QQ（独立任务栈并交由系统决定跳转确认弹窗）；未安装时回退其他客户端或浏览器短链。 */
+    private void openGroupChat() {
+        try {
+            Intent qqIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(GROUP_CHAT_QQ_URI))
+                    .setPackage("com.tencent.mobileqq")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            host.startActivity(qqIntent);
+            return;
+        } catch (ActivityNotFoundException ignored) {
+            // 未安装手机 QQ，尝试其他支持 mqqapi 的客户端（如 TIM）
+        }
+        try {
+            Intent otherIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(GROUP_CHAT_QQ_URI))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            host.startActivity(otherIntent);
+            return;
+        } catch (ActivityNotFoundException ignored) {
+            // 回退系统浏览器打开短链
+        }
+        try {
+            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(GROUP_CHAT_URL))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            host.startActivity(webIntent);
+        } catch (ActivityNotFoundException noApp) {
+            chrome.say(L10n.fmt(
+                    "没有能打开链接的应用：%s",
+                    "沒有可開啟連結的應用程式：%s",
+                    "No app found to open link: %s",
+                    "リンクを開けるアプリがありません：%s",
+                    "링크를 열 수 있는 앱이 없습니다: %s",
+                    GROUP_CHAT_URL));
         }
     }
 
