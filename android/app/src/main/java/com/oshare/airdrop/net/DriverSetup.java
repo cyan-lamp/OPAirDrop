@@ -316,6 +316,11 @@ public final class DriverSetup {
         return runRuntime("watch", context);
     }
 
+    /** Conservative 5G scan-blindness check & self-healing reload (no-op when 5G is healthy). */
+    public static Result heal5g(Context context) {
+        return runRuntime("heal-5g", context, "heal-5g");
+    }
+
     /** Lightweight suspend: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
     public static Result sleep(Context context) {
         Result fast = tryCtlPower(context, "sleep");

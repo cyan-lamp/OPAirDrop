@@ -92,6 +92,7 @@ MODULE_PARM_DESC(passthru_sta_rx_probe,
 extern int opairshare_coexist_rx_probe(void *handle, unsigned int action);
 extern int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 					bool force_rearm);
+extern int opairshare_coexist_reset_rxdma(void *handle);
 extern uint8_t policy_mgr_opairshare_pas_mac(struct wlan_objmgr_psoc *psoc);
 
 static int opairshare_aux_rx_probe(const char *phase, unsigned int action)
@@ -484,6 +485,7 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 		(long long)atomic64_read(&opairshare_aux_forwarded),
 		(long long)atomic64_read(&opairshare_aux_dropped));
 	ret = opairshare_aux_restore_flags(hdd_ctx);
+	opairshare_coexist_reset_rxdma(cds_get_context(QDF_MODULE_ID_SOC));
 drain_dbs:
 	/* Drain any in-flight DBS resync worker outside RTNL so it cannot
 	 * deadlock or trigger lockdep against rtnl_trylock() in the worker.

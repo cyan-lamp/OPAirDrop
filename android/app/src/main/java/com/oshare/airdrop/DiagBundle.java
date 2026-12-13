@@ -46,6 +46,7 @@ public final class DiagBundle {
     private static final String MARKER_GUARD = "===OPAIRDROP_GUARD_LOG_BEGIN===";
     private static final String MARKER_HANS = "===OPAIRDROP_HANS_LOG_BEGIN===";
     private static final String MARKER_NETFIX = "===OPAIRDROP_NETFIX_LOG_BEGIN===";
+    private static final String MARKER_BLIND5G = "===OPAIRDROP_BLIND5G_LOG_BEGIN===";
     private static final String MARKER_PSTORE = "===OPAIRDROP_PSTORE_BEGIN===";
 
     /** 单份待打包日志。 */
@@ -378,6 +379,8 @@ public final class DiagBundle {
                 + "tail -c 131072 /data/local/tmp/opairdrop-hans.log 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_NETFIX + "'; "
                 + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null; "
+                + "echo ''; echo '" + MARKER_BLIND5G + "'; "
+                + "tail -c 131072 /data/local/tmp/opairdrop-5g-blind.log 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_PSTORE + "'; "
                 + "for f in /sys/fs/pstore/*; do "
                 + "  [ -f \"$f\" ] && [ -r \"$f\" ] || continue; "
@@ -402,7 +405,8 @@ public final class DiagBundle {
         String awdldPart = sliceBetween(out, MARKER_AWDLD, MARKER_GUARD).trim();
         String guardPart = sliceBetween(out, MARKER_GUARD, MARKER_HANS).trim();
         String hansPart = sliceBetween(out, MARKER_HANS, MARKER_NETFIX).trim();
-        String netfixPart = sliceBetween(out, MARKER_NETFIX, MARKER_PSTORE).trim();
+        String netfixPart = sliceBetween(out, MARKER_NETFIX, MARKER_BLIND5G).trim();
+        String blind5gPart = sliceBetween(out, MARKER_BLIND5G, MARKER_PSTORE).trim();
         String pstorePart = sliceAfter(out, MARKER_PSTORE).trim();
 
         boolean hasDmesg = !dmesgPart.isEmpty();
@@ -413,6 +417,7 @@ public final class DiagBundle {
         if (!guardPart.isEmpty()) daemonLogs.put("guard.log", guardPart + "\n");
         if (!hansPart.isEmpty()) daemonLogs.put("hans.log", hansPart + "\n");
         if (!netfixPart.isEmpty()) daemonLogs.put("netfix.log", netfixPart + "\n");
+        if (!blind5gPart.isEmpty()) daemonLogs.put("5g-blind.log", blind5gPart + "\n");
 
         return new RootProbe(true, hasDmesg, snapPart, dmesgPart, daemonLogs,
                 pstorePart.isEmpty() ? "" : (pstorePart + "\n"));

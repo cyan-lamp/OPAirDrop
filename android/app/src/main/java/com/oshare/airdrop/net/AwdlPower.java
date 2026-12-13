@@ -15,9 +15,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.hardware.display.DisplayManager;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.Display;
 
 import java.util.concurrent.ExecutorService;
@@ -74,6 +77,9 @@ public final class AwdlPower {
     private static final long SCREEN_ON_WARM_WINDOW_MS = 8_000L;
     /** 关闭发送面板时给 BLE 硬件扫描 5 秒交接窗口，避免刚关面板就先睡掉 AWDL（导致对端 iPhone 掉线）再被对端 BLE 敲醒闪回。 */
     private static final long POST_SEND_HANDOFF_MS = 5_000L;
+    /** 休眠态亮屏/解锁且未连 5G 时，最多每 10 分钟做一次保守的 5G 失明检查（已连 5G 或关 Wi-Fi 零开销）。 */
+    private static final long HEAL_5G_CHECK_INTERVAL_MS = 10 * 60_000L;
+    private static volatile long lastHeal5gCheckMs;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
@@ -211,6 +217,9 @@ public final class AwdlPower {
             extendBleWindow(app, SCREEN_ON_WARM_WINDOW_MS);
         }
         evaluate(app, on);
+        if (on) {
+            maybeCheck5gHealth(app);
+        }
     }
 
     private static void onUserUnlocked(Context app) {
@@ -225,6 +234,48 @@ public final class AwdlPower {
             extendBleWindow(app, SCREEN_ON_WARM_WINDOW_MS);
             evaluate(app, true);
         }
+        maybeCheck5gHealth(app);
+    }
+
+    /**
+     * 仅在 AWDL 休眠中、Wi-Fi 已开启且当前未连接 5G/6G（断连或卡在 2.4G）时触发保守的 5G 扫描自检。
+     * 正常连着 5G Wi-Fi 或关闭 Wi-Fi 时直接在 Java 层返回，零 su 进程、零耗电。
+     */
+    private static void maybeCheck5gHealth(Context app) {
+        if (state != State.SLEEPING || DriverSetup.busy() || !driverReadyThisBoot(app)) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long prev = lastHeal5gCheckMs;
+        if (prev != 0 && now - prev < HEAL_5G_CHECK_INTERVAL_MS) {
+            return;
+        }
+        try {
+            WifiManager wm = app.getSystemService(WifiManager.class);
+            if (wm == null || !wm.isWifiEnabled()) {
+                return;
+            }
+            @SuppressWarnings("deprecation")
+            WifiInfo info = wm.getConnectionInfo();
+            if (info != null && info.getFrequency() >= 5000) {
+                return;
+            }
+        } catch (Throwable ignored) {
+            return;
+        }
+        lastHeal5gCheckMs = now;
+        WORKER.execute(() -> {
+            if (state != State.SLEEPING || DriverSetup.busy() || needAwake(app)) {
+                return;
+            }
+            DriverSetup.Result result = DriverSetup.heal5g(app);
+            if (result != null) {
+                String tail = tailOutput(result);
+                if (tail.contains("HEAL_5G_")) {
+                    Log.i(TAG, "power| 5g-heal:" + tail);
+                }
+            }
+        });
     }
 
     public static boolean sleeping() {

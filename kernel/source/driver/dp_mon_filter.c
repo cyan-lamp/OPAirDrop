@@ -1003,6 +1003,19 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 		opairshare_aux_native_ring_active());
 	return qdf_status_to_os_return(st_update);
 }
+
+int opairshare_coexist_reset_rxdma(void *handle)
+{
+	struct dp_soc *soc = handle;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	WRITE_ONCE(opairshare_mon_armed_lmac, 0xff);
+	if (!soc || !soc->arch_ops.dp_rxdma_ring_sel_cfg)
+		return 0;
+	status = soc->arch_ops.dp_rxdma_ring_sel_cfg(soc);
+	pr_info("OPAIRSHARECOEXRESET: rxdma_restore=%u\n", status);
+	return qdf_status_to_os_return(status);
+}
 #endif
 
 QDF_STATUS dp_tx_mon_filter_update(struct dp_pdev *pdev)

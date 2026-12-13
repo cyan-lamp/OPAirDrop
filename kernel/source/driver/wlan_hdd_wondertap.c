@@ -1062,6 +1062,12 @@ void wlan_hdd_wondertap_deinit(void *handle,
 	errno = __wlan_hdd_stop_wondertap_intf(hdd_ctx, wt_adapter);
 	if (errno) {
 		hdd_err("WonderTap stop failed %d; retaining adapter and sync", errno);
+		sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+		if (sta_adapter) {
+			hdd_adapter_for_each_active_link_info(sta_adapter,
+							      sta_link_info)
+				wlan_hdd_set_powersave(sta_link_info, true, 0);
+		}
 		osif_vdev_sync_trans_stop(vdev_sync);
 		return;
 	}

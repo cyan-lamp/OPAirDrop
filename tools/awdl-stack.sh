@@ -3039,6 +3039,98 @@ cmd_link() {
     link_up && tune_tcp
 }
 
+# Conservative 5G scan-blindness detector, forensic snapshot, and self-healing cold reload.
+# Runs only while the patched qca_cld3_peach_v2 driver is loaded, AWDL is sleeping
+# (wonder0/opairsharerx0 absent), Wi-Fi is enabled, and wlan0 is not already on 5G/6G.
+# Requires two consecutive scans (cached dump + fresh active scan) both showing
+# >=5 2.4G APs and 0 5G APs while 5G channels are enabled on the active wiphy,
+# and enforces a 2-hour cooldown to avoid repeated Wi-Fi resets in 2.4G-only environments.
+cmd_heal_5g() {
+    [ "$(id -u)" = 0 ] || die 'must run as root'
+    [ -e /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_coexist ] || return 0
+    [ ! -e "$PCI/$AWDL_IF" ] || return 0
+    [ ! -e "$PCI/opairsharerx0" ] || return 0
+    ip link show dev wlan0 2>/dev/null | grep -q 'UP' || return 0
+    settings get global wifi_on 2>/dev/null | grep -q '^[12]$' || return 0
+
+    _cur_freq=$(iw dev wlan0 link 2>/dev/null | awk '/freq:/{print int($2); exit}')
+    [ "${_cur_freq:-0}" -ge 5000 ] && return 0
+
+    _now=$(date +%s)
+    _ts_file=/data/local/tmp/opairdrop-5g-heal.ts
+    _last=$(cat "$_ts_file" 2>/dev/null || echo 0)
+    case "$_last" in
+        ''|*[!0-9]*) _last=0 ;;
+    esac
+    if [ "$((_now - _last))" -lt 7200 ]; then
+        return 0
+    fi
+
+    _phy=$(iw dev wlan0 info 2>/dev/null | awk '/wiphy/{print "phy"$2; exit}')
+    [ -n "$_phy" ] || return 0
+    _en5=$(iw phy "$_phy" info 2>/dev/null | awk '/MHz \[/{f=int($2); if(f>=5180 && f<=5825 && $0 !~ /disabled/) c++} END{print c+0}')
+    [ "${_en5:-0}" -ge 5 ] || return 0
+
+    # Pass 1: cached scan dump (zero radio cost).
+    set -- $(iw dev wlan0 scan dump 2>/dev/null | awk '/freq:/{f=int($2); if(f>0 && f<3000) c2++; else if(f>=5000 && f<6000) c5++} END{printf "%d %d\n", c2+0, c5+0}')
+    _c2_1=${1:-0}
+    _c5_1=${2:-0}
+    [ "$_c5_1" -eq 0 ] && [ "$_c2_1" -ge 5 ] || return 0
+
+    # Pass 2: fresh active scan to rule out stale cache.
+    set -- $(iw dev wlan0 scan 2>/dev/null | awk '/freq:/{f=int($2); if(f>0 && f<3000) c2++; else if(f>=5000 && f<6000) c5++} END{printf "%d %d\n", c2+0, c5+0}')
+    _c2_2=${1:-0}
+    _c5_2=${2:-0}
+    [ "$_c5_2" -eq 0 ] && [ "$_c2_2" -ge 5 ] || return 0
+
+    # Capture forensic snapshot BEFORE reloading driver/firmware.
+    _log=/data/local/tmp/opairdrop-5g-blind.log
+    [ -f "$_log" ] && mv -f "$_log" "${_log}.prev" 2>/dev/null || true
+    {
+        echo "=== OPAirDrop 5G Blindness Forensic Snapshot ==="
+        echo "time=$(date '+%Y-%m-%d %H:%M:%S %z') epoch=$_now"
+        echo "phy=$_phy en5=$_en5 cur_freq=${_cur_freq:-0} pass1=2g:${_c2_1}/5g:${_c5_1} pass2=2g:${_c2_2}/5g:${_c5_2}"
+        echo "--- iw reg get ---"
+        iw reg get 2>/dev/null || true
+        echo "--- iw dev ---"
+        iw dev 2>/dev/null || true
+        echo "--- iw dev wlan0 link ---"
+        iw dev wlan0 link 2>/dev/null || true
+        echo "--- qca_cld3_peach_v2 parameters ---"
+        for _p in /sys/module/qca_cld3_peach_v2/parameters/*passthru* /sys/module/qca_cld3_peach_v2/parameters/*opairshare*; do
+            [ -e "$_p" ] && printf "%s = %s\n" "$(basename "$_p")" "$(cat "$_p" 2>/dev/null | tr '\n' ' ')"
+        done
+        echo "--- dmesg (filtered tail 300) ---"
+        dmesg 2>/dev/null | grep -iE 'peach_v2|OPAIRSHARE|cnss|wlan|WMI|HTT|REGULATORY|p2p|roam|imps|wow|suspend|ch_avoid' | tail -n 300 || true
+    } > "$_log" 2>&1 || true
+
+    echo "$_now" > "$_ts_file" 2>/dev/null || true
+    say "HEAL_5G_BEGIN phy=$_phy en5=$_en5 freq=${_cur_freq:-0} pass1=${_c2_1}/${_c5_1} pass2=${_c2_2}/${_c5_2}"
+
+    stop_guard || true
+    stop_daemon || true
+    svc wifi disable
+    wifi_wait 0 || true
+    restore_drivers || say "HEAL_5G_RESTORE_WARN rc=$?"
+    svc wifi disable
+    wifi_wait 0 || true
+    if load_stack; then
+        resume_hal || true
+        mkdir -p "$STATE"
+        date +%s > "$STATE/stack-sleeping"
+        svc wifi enable
+        wifi_wait 1 || true
+        say "HEAL_5G_DONE patched_reloaded=1"
+    else
+        _rc=$?
+        say "HEAL_5G_LOAD_FAILED rc=$_rc; falling back to stock drivers"
+        restore_drivers || true
+        svc wifi enable
+        wifi_wait 1 || true
+        return "$_rc"
+    fi
+}
+
 # 会动驱动栈的入口都包在 `locked` 里（见文件开头「驱动栈互斥锁」）。换驱动的入口最多等
 # 30 秒，等的多半是一次唤醒或休眠；休眠/唤醒只等 3 秒，撞上的若是装/卸驱动，它跑完自然
 # 会把链路摆好，等下去没有意义。只读的 status，以及自己是循环的 guard/watch 不加锁。
@@ -3055,13 +3147,14 @@ case "${1:-status}" in
     wake-iface) locked 3 cmd_wake_iface ;;
     post-wake) cmd_post_wake ;;
     link) locked 3 cmd_link ;;
+    heal-5g) locked 30 cmd_heal_5g ;;
     share) cmd_share ;;
     exclusive) cmd_exclusive ;;
     status) cmd_status ;;
     guard) cmd_guard ;;
     watch) cmd_watch ;;
     *)
-        echo 'Usage: awdl-stack.sh start|boot|stop|sleep|wake|link|share|exclusive|status|guard|watch'
+        echo 'Usage: awdl-stack.sh start|boot|stop|sleep|wake|link|heal-5g|share|exclusive|status|guard|watch'
         exit 2
         ;;
 esac
