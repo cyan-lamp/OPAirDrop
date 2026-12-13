@@ -1,5 +1,7 @@
 package com.oshare.airdrop.receive;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.DecisionReceiver;
 import com.oshare.airdrop.ui.Explains;
 import com.oshare.airdrop.Log;
@@ -215,7 +217,7 @@ public final class Confirmation {
          * 一眼可辨；而原来那句要读到第三行才知道是几张照片还是一个文件。
          */
         public String title() {
-            return "隔空投送";
+            return L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop");
         }
 
         /**
@@ -228,11 +230,17 @@ public final class Confirmation {
          * <p>机型为空也要退化：iPhone 在某些状态下只报名字不报型号。
          */
         public String headline() {
-            String name = sender == null || sender.isBlank() ? "附近的设备" : sender;
+            String name = sender == null || sender.isBlank()
+                    ? L10n.tr("附近的设备", "附近的裝置", "Nearby device", "近くのデバイス", "근처 기기")
+                    : sender;
             if (model == null || model.isBlank()) {
-                return "「" + name + "」想要共享";
+                return L10n.fmt(
+                        "「%s」想要共享", "「%s」想要分享", "%s would like to share",
+                        "「%s」が共有を希望しています", "'%s'님이 공유하려고 합니다", name);
             }
-            return "「" + name + "」的「" + model + "」想要共享";
+            return L10n.fmt(
+                    "「%s」的「%s」想要共享", "「%s」的「%s」想要分享", "%s's %s would like to share",
+                    "「%s」の「%s」が共有を希望しています", "'%s'의 %s이(가) 공유하려고 합니다", name, model);
         }
 
         /**
@@ -257,12 +265,12 @@ public final class Confirmation {
             // 纯链接不是文件，按它的真名说。这个词原来长在 title() 里（「想给你发链接」），
             // 标题改成固定文案后挪到这里。
             if (linksOnly()) {
-                return links + " 个链接";
+                return L10n.fmt("%d 个链接", "%d 個連結", "%d link(s)", "%d 件のリンク", "링크 %d개", links);
             }
             List<Item> files = this.files;
             long count = declared > 0 ? declared : files.size();
             if (count <= 0) {
-                return "没有内容";
+                return L10n.tr("没有内容", "沒有內容", "No content", "内容がありません", "내용 없음");
             }
             // 名单不全就叫不出类型（老发送端不发名单）。这时只能按件数说。
             boolean typed = !files.isEmpty() && files.size() == count;
@@ -287,17 +295,17 @@ public final class Confirmation {
                     && videos == 0
                     && !files.isEmpty();
             if (allPhotos) {
-                return count + " 张照片" + measured();
+                return L10n.fmt("%d 张照片", "%d 張照片", "%d photo(s)", "%d 枚の写真", "사진 %d장", count) + measured();
             }
             if (allVideos) {
-                return count + " 个视频" + measured();
+                return L10n.fmt("%d 个视频", "%d 部影片", "%d video(s)", "%d 件の動画", "동영상 %d개", count) + measured();
             }
             if (loneOther) {
                 // 名字放在最后：前缀（「1 个文件 · 2.1 MiB」）每一项都是定长信息，读的人先扫它，
                 // 再看名字。反过来名字一长就把大小挤到看不见的地方。
-                return "1 个文件" + measured() + " · " + files.get(0).name;
+                return L10n.tr("1 个文件", "1 個檔案", "1 file", "1 件のファイル", "파일 1개") + measured() + " · " + files.get(0).name;
             }
-            return count + " 个文件" + measured();
+            return L10n.fmt("%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "파일 %d개", count) + measured();
         }
 
         /** 「 · 12.4 MiB」，只有每一份都报了大小才有。 */
@@ -315,8 +323,12 @@ public final class Confirmation {
          * @param received {@code true} 是接收侧（我们收到的），{@code false} 是发送侧
          */
         public String doneHeadline(boolean received) {
-            String name = sender == null || sender.isBlank() ? "附近的设备" : sender;
-            return received ? "已接收「" + name + "」共享的" : "已发送到「" + name + "」";
+            String name = sender == null || sender.isBlank()
+                    ? L10n.tr("附近的设备", "附近的裝置", "Nearby device", "近くのデバイス", "근처 기기")
+                    : sender;
+            return received
+                    ? L10n.fmt("已接收「%s」共享的", "已接收「%s」分享的", "Received from %s", "「%s」から受信しました", "'%s'(으)로부터 수신됨", name)
+                    : L10n.fmt("已发送到「%s」", "已傳送至「%s」", "Sent to %s", "「%s」に送信しました", "'%s'(으)로 전송됨", name);
         }
 
         /**
@@ -380,7 +392,9 @@ public final class Confirmation {
      */
     public static Offer parse(String summary, long timeoutMs) {
         String[] field = summary == null ? new String[0] : summary.split("\t", -1);
-        String sender = field.length > 0 && !field[0].isBlank() ? field[0] : "附近的设备";
+        String sender = field.length > 0 && !field[0].isBlank()
+                ? field[0]
+                : L10n.tr("附近的设备", "附近的裝置", "Nearby device", "近くのデバイス", "근처 기기");
         long declared = count(field, 1);
         long bytes = Math.max(count(field, 2), 0);
         long links = Math.max(count(field, 3), 0);
@@ -392,9 +406,9 @@ public final class Confirmation {
         }
         if (links > 0) {
             if (what.length() > 0) {
-                what.append("、");
+                what.append(L10n.tr("、", "、", ", ", "、", ", "));
             }
-            what.append(links).append(" 个链接");
+            what.append(L10n.fmt("%d 个链接", "%d 個連結", "%d link(s)", "%d 件のリンク", "링크 %d개", links));
         }
         // 「当作拒绝」和结果页那句「已放弃」是两句话说了两件事。人没看见这条邀请、或者看见了
         // 还没来得及伸手，都不等于他拒绝了——发送端拿到的是同一个 401，但屏幕上说什么由这里
@@ -470,7 +484,8 @@ public final class Confirmation {
     public static String tallyNames(List<String> names, long declared) {
         long total = declared < 0 ? names.size() : declared;
         if (names.isEmpty() || names.size() != total) {
-            return (declared < 0 ? "?" : Long.toString(declared)) + " 份文件";
+            String n = declared < 0 ? "?" : Long.toString(declared);
+            return L10n.fmt("%s 份文件", "%s 個檔案", "%s file(s)", "%s 件のファイル", "파일 %s개", n);
         }
         int photos = 0;
         int videos = 0;
@@ -482,12 +497,12 @@ public final class Confirmation {
             }
         }
         if (photos == total) {
-            return photos + " 张照片";
+            return L10n.fmt("%d 张照片", "%d 張照片", "%d photo(s)", "%d 枚の写真", "사진 %d장", photos);
         }
         if (videos == total) {
-            return videos + " 个视频";
+            return L10n.fmt("%d 个视频", "%d 部影片", "%d video(s)", "%d 件の動画", "동영상 %d개", videos);
         }
-        return total + " 份文件";
+        return L10n.fmt("%d 份文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "파일 %d개", total);
     }
 
     private static boolean isPhotoName(String name) {
@@ -549,7 +564,9 @@ public final class Confirmation {
             String[] pair = entry.split("\u001f", -1);
             // 名字为空说明对面发来一个没有 FileName 的条目。给一个能读的占位，而不是让
             // 卡片上出现一个空白行——那看起来像渲染坏了，而不是像对面没说。
-            String name = pair[0].isBlank() ? "文件" : pair[0];
+            String name = pair[0].isBlank()
+                    ? L10n.tr("文件", "檔案", "File", "ファイル", "파일")
+                    : pair[0];
             items.add(new Item(name, pair.length > 1 ? count(pair, 1) : -1));
         }
         return items;
@@ -657,7 +674,9 @@ public final class Confirmation {
         }
         if (manager.getNotificationChannel(CHANNEL) == null) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL, "接收确认", NotificationManager.IMPORTANCE_HIGH);
+                    CHANNEL,
+                    L10n.tr("接收确认", "接收確認", "Receive Confirmation", "受信確認", "수신 확인"),
+                    NotificationManager.IMPORTANCE_HIGH);
             // 高优先级是必要的：这一条过期就作废，人得当场看见。
             channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
@@ -677,9 +696,9 @@ public final class Confirmation {
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(
-                        null, "接受", action(context, session, true, notification)).build())
+                        null, L10n.tr("接受", "接受", "Accept", "受け入れる", "수락"), action(context, session, true, notification)).build())
                 .addAction(new Notification.Action.Builder(
-                        null, "拒绝", action(context, session, false, notification)).build());
+                        null, L10n.tr("拒绝", "拒絕", "Decline", "辞退", "거절"), action(context, session, false, notification)).build());
         manager.notify(notification, builder.build());
         Log.i(TAG, "confirm " + session + " posted as " + notification + ": "
                 + offer.title() + " / " + offer.body());

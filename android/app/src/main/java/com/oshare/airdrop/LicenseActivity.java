@@ -51,6 +51,7 @@ public final class LicenseActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        App.syncLocale(this);
 
         int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         boolean lightMode = mode != Configuration.UI_MODE_NIGHT_YES;
@@ -71,10 +72,13 @@ public final class LicenseActivity extends Activity {
         }
 
         LinearLayout body = chrome.pageBody();
-        body.addView(chrome.sectionTitle("GPL-2.0 许可证"), chrome.margins(8, 0));
+        body.addView(chrome.sectionTitle(L10n.tr(
+                "GPL-2.0 许可证", "GPL-2.0 授權條款", "GPL-2.0 License", "GPL-2.0 ライセンス", "GPL-2.0 라이선스")),
+                chrome.margins(8, 0));
         body.addView(proseCard(gplPart), chrome.margins(0, 16));
         if (!cratesPart.isEmpty()) {
-            body.addView(chrome.sectionTitle("第三方开源组件许可"));
+            body.addView(chrome.sectionTitle(L10n.tr(
+                    "第三方开源组件许可", "第三方開源元件授權", "Third-Party Open Source Licenses", "サードパーティオープンソースライセンス", "서드파티 오픈소스 라이선스")));
             body.addView(tableCard(cratesPart), chrome.margins(0, 16));
         }
 
@@ -90,7 +94,8 @@ public final class LicenseActivity extends Activity {
         root.addView(frostVeil, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
 
-        LinearLayout header = AboutActivity.buildGlassHeader(this, chrome, lightMode, scroll, "开源许可", diameter);
+        LinearLayout header = AboutActivity.buildGlassHeader(this, chrome, lightMode, scroll,
+                L10n.tr("开源许可", "開源授權", "Open Source Licenses", "オープンソースライセンス", "오픈소스 라이선스"), diameter);
         FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);

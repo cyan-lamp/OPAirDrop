@@ -30,6 +30,7 @@ public final class SettingsCheck {
     private static int checks = 0;
 
     public static void main(String[] args) throws Exception {
+        L10n.setOverride(L10n.Lang.ZH_CN);
         Path home = Files.createDirectories(Paths.get(args[0]));
         Path file = home.resolve("settings.conf");
 
@@ -44,6 +45,7 @@ public final class SettingsCheck {
         anEditIsUndoneByRevertAndReset(file, screen);
         bothSidesRefuseTheSameValues(file);
         anUnreadableFileStillHasAUsableTable(home);
+        L10n.clearOverride();
 
         // 失败必须以非零退出码说出来。这个类原来是唯一不这么做的：它数着 failures，
         // 却从来不看，于是 `check.sh` 照样 exit 0 打印 "ok, N checks"——一条真失败的

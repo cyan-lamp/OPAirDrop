@@ -1,5 +1,7 @@
 package com.oshare.airdrop.receive;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.ui.Explains;
 import com.oshare.airdrop.FluidModule;
 import com.oshare.airdrop.Log;
@@ -445,13 +447,15 @@ public final class LiveCard {
      */
     public static void progressReceiving(Context context, String title, String headline, String detail,
                                   int percent, PendingIntent cancel) {
-        progress(context, title, headline, detail, percent, "取消接收", cancel);
+        progress(context, title, headline, detail, percent,
+                L10n.tr("取消接收", "取消接收", "Cancel receiving", "受信をキャンセル", "수신 취소"), cancel);
     }
 
     /** 发送侧的进度卡：自动带上「取消发送」。 */
     public static void progressSending(Context context, String title, String headline, String detail,
                                 int percent, PendingIntent cancel) {
-        progress(context, title, headline, detail, percent, "取消发送", cancel);
+        progress(context, title, headline, detail, percent,
+                L10n.tr("取消发送", "取消傳送", "Cancel sending", "送信をキャンセル", "전송 취소"), cancel);
     }
 
 
@@ -499,7 +503,8 @@ public final class LiveCard {
 
     public static void finishWithActions(Context context, String title, String shortText,
                                   PendingIntent open) {
-        finishWithActions(context, sCardId, null, title, shortText, null, open, "打开文件");
+        finishWithActions(context, sCardId, null, title, shortText, null, open,
+                L10n.tr("打开文件", "開啟檔案", "Open file", "ファイルを開く", "파일 열기"));
     }
 
     /**
@@ -540,7 +545,8 @@ public final class LiveCard {
         // 平台按 BAL_BLOCK 拦掉，一点提示都没有：真机上点【打开文件】等于点了【完成】。
         // 这条在 `OpenLink` 的类注释里早就写明白了，只是这里没跟上。
         postInner(context, title, headline, detail, 100, true, true, open,
-                openLabel == null ? "打开文件" : openLabel, null, null, null);
+                openLabel == null ? L10n.tr("打开文件", "開啟檔案", "Open file", "ファイルを開く", "파일 열기") : openLabel,
+                null, null, null);
         if (autoCloseEnabled(context)) {
             scheduleAutoClose(context, sCardId);
         }
@@ -557,7 +563,8 @@ public final class LiveCard {
      */
     public static void finishWithLink(Context context, String title, String shortText, PendingIntent open) {
         // 同上：直接落界面（`OpenLink` 自己撤卡），不套广播。
-        post(context, title, shortText, 100, true, true, open, "打开链接", null);
+        post(context, title, shortText, 100, true, true, open,
+                L10n.tr("打开链接", "開啟連結", "Open link", "リンクを開く", "링크 열기"), null);
         if (autoCloseEnabled(context)) {
             scheduleAutoClose(context, sCardId);
         }
@@ -619,14 +626,17 @@ public final class LiveCard {
         // 与取消卡同一条理由：进度卡带着轨道，同 id 改内容会把那条 60% 的轨道留在屏上，
         // 而「失败」这两个字和一条走了大半的轨道摆在一起，读起来像「还在传」。
         manager.cancel(sCardId);
+        String failedTitle = L10n.tr("隔空投送失败", "AirDrop 失敗", "AirDrop failed", "AirDrop 失敗", "AirDrop 실패");
         Notification card = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("隔空投送失败")
-                .setContentText(reason == null || reason.isEmpty() ? "传输未能完成" : reason)
+                .setContentTitle(failedTitle)
+                .setContentText(reason == null || reason.isEmpty()
+                        ? L10n.tr("传输未能完成", "傳輸未能完成", "Transfer could not be completed", "転送を完了できませんでした", "전송을 완료하지 못했습니다")
+                        : reason)
                 // 提升成流体云的三件套，与取消卡/进度卡一致。少了
                 // `setShortCriticalText` 与 `setRequestPromotedOngoing(true)`，它会落成
                 // 一条普通通知——那正是用户三次强调不要出现的东西。
-                .setShortCriticalText("隔空投送失败")
+                .setShortCriticalText(failedTitle)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(true)
@@ -745,8 +755,8 @@ public final class LiveCard {
                 .setRequestPromotedOngoing(true)
                 // 先「拒绝」后「接收」：加进来的顺序就是左右顺序，而主导动作该在右边——
                 // 这是拿手机的那只手够得最舒服的一侧，也是「接受」与「取消」惯常的排布。
-                .addAction(new Notification.Action.Builder(null, "拒绝", refuse).build())
-                .addAction(new Notification.Action.Builder(null, "接受", accept).build());
+                .addAction(new Notification.Action.Builder(null, L10n.tr("拒绝", "拒絕", "Decline", "辞退", "거절"), refuse).build())
+                .addAction(new Notification.Action.Builder(null, L10n.tr("接受", "接受", "Accept", "受け入れる", "수락"), accept).build());
         Notification card = builder.build();
         immersive(card);
         manager.notify(id, card);
@@ -891,9 +901,10 @@ public final class LiveCard {
         if (manager0 != null) {
             manager0.cancel(current);
         }
+        String cancelledTitle = L10n.tr("隔空投送已取消", "AirDrop 已取消", "AirDrop cancelled", "AirDrop キャンセル", "AirDrop 취소됨");
         Notification card = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("隔空投送已取消")
+                .setContentTitle(cancelledTitle)
                 // 第二、三行与两颗按钮**都不挂**：这张卡只报一件事，多一个字都在抢那七个字
                 // 的位置。用户 2026-11-29 的三条要求（删除第二三行、去掉按钮）正是这个意思。
                 //
@@ -916,7 +927,7 @@ public final class LiveCard {
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setRequestPromotedOngoing(true)
-                .setShortCriticalText("隔空投送已取消")
+                .setShortCriticalText(cancelledTitle)
                 .build();
         // 不允许提升的机器上，`setRequestPromotedOngoing(true)` 什么都不做、`shortCriticalText`
         // 也不会被读——那条路自然退化成一条普通通知，不需要另写一份 builder。
@@ -1144,17 +1155,17 @@ public final class LiveCard {
         // 左边；【完成】是「这件事到此为止」，永远在最右。前两颗不会同时出现，所以最多两颗。
         if (open != null) {
             builder.addAction(new Notification.Action.Builder(null,
-                    openLabel == null ? "打开文件" : openLabel, open).build());
+                    openLabel == null ? L10n.tr("打开文件", "開啟檔案", "Open file", "ファイルを開く", "파일 열기") : openLabel, open).build());
         }
         if (retry != null) {
-            builder.addAction(new Notification.Action.Builder(null, "重试", retry).build());
+            builder.addAction(new Notification.Action.Builder(null, L10n.tr("重试", "重試", "Retry", "再試行", "재시도"), retry).build());
         }
         // 进行中那颗（【取消接收】/【取消发送】，名字由调用方给）。它和上面两颗不会同时出现：
         // 一颗说的是「这件事还没结束，要不要停」，上面两颗说的是「这件事已经结束了，接下来做
         // 什么」。同一张卡上同时问这两个问题，读的人只会以为这是一次已经失败的传输。
         if (stop != null) {
             builder.addAction(new Notification.Action.Builder(null,
-                    stopLabel == null ? "取消接收" : stopLabel, stop).build());
+                    stopLabel == null ? L10n.tr("取消接收", "取消接收", "Cancel receiving", "受信をキャンセル", "수신 취소") : stopLabel, stop).build());
         }
         // 终态必须有这颗收尾按钮——哪怕没有别的按钮。没有它，一张停在 3% 的失败卡就只能等系统
         // 回收，而人拿不到「我已经知道了」这个动作。
@@ -1165,7 +1176,9 @@ public final class LiveCard {
         // · 旁边是【打开文件】/【打开链接】、或者旁边空着时叫【完成】。那两处问的是
         //   「现在打开吗」，答一句「完了」才顺；而【取消】在那儿会让人以为要把收到的文件退回去。
         if (terminal) {
-            String label = retry != null ? "取消" : "完成";
+            String label = retry != null
+                    ? L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소")
+                    : L10n.tr("完成", "完成", "Done", "完了", "완료");
             builder.addAction(new Notification.Action.Builder(null, label, done(context)).build());
         }
         Notification card = builder.build();
@@ -1218,7 +1231,9 @@ public final class LiveCard {
             return;
         }
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL, "传输进度", NotificationManager.IMPORTANCE_HIGH);
+                CHANNEL,
+                L10n.tr("传输进度", "傳輸進度", "Transfer Progress", "転送の進行状況", "전송 진행 상태"),
+                NotificationManager.IMPORTANCE_HIGH);
         // 高重要性是为了抬头，不是为了让手机响：这四件事要人看见，不该吓人一跳。
         channel.setSound(null, null);
         channel.enableVibration(false);
@@ -1265,7 +1280,9 @@ public final class LiveCard {
             return;
         }
         NotificationChannel channel = new NotificationChannel(
-                ALERT_CHANNEL, "收到文件", NotificationManager.IMPORTANCE_HIGH);
+                ALERT_CHANNEL,
+                L10n.tr("收到文件", "收到檔案", "Incoming Files", "ファイル受信", "파일 수신"),
+                NotificationManager.IMPORTANCE_HIGH);
         channel.setSound(null, null);
         channel.enableVibration(false);
         channel.setShowBadge(false);

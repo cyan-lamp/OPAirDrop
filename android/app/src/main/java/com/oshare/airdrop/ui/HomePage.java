@@ -1,5 +1,6 @@
 package com.oshare.airdrop.ui;
 
+import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.hook.Lsp;
 import com.oshare.airdrop.MainActivity;
@@ -88,13 +89,13 @@ public final class HomePage {
 
         // 6dp：题头自己只有 8dp 下留白、没有上留白，直接贴着滚动容器的 4dp 顶边会顶到导航
         // 胶囊下沿上。不是 16——那是原来那张开场白卡片的间距，一张 48dp 高的卡片才需要那么多。
-        body.addView(chrome.sectionTitle("传输"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("传输", "傳輸", "Transfer", "転送", "전송")), chrome.margins(6, 0));
         body.addView(sendCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle("环境"));
+        body.addView(chrome.sectionTitle(L10n.tr("环境", "環境", "Environment", "環境", "환경")));
         body.addView(envCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle("设备信息"));
+        body.addView(chrome.sectionTitle(L10n.tr("设备信息", "裝置資訊", "Device Info", "デバイス情報", "기기 정보")));
         body.addView(devCard(), chrome.margins(0, 16));
 
         return chrome.scroller(body);
@@ -103,11 +104,16 @@ public final class HomePage {
     /** 覆盖升级后检测到内核仍运行旧版驱动时，在首页顶部给出轻量跳转提示，更新完成后自动消失。 */
     private View driverUpdateCard() {
         LinearLayout card = chrome.rowCard();
-        TextView pill = chrome.statusPill("去更新", S.accent);
+        TextView pill = chrome.statusPill(L10n.tr("去更新", "去更新", "Update", "更新", "업데이트"), S.accent);
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "检测到新版内核驱动",
-                "点击前往功能页一键更新（自动卸旧装新）",
+                L10n.tr("检测到新版内核驱动", "偵測到新版核心驅動", "New Kernel Driver Available", "新しいカーネルドライバを検出", "새 커널 드라이버 감지됨"),
+                L10n.tr(
+                        "点击前往功能页一键更新（自动卸旧装新）",
+                        "點選前往功能頁一鍵更新（自動卸舊裝新）",
+                        "Tap to open Features and update in one tap",
+                        "タップして機能タブでワンタップ更新",
+                        "기능 탭으로 이동해 원터치로 업데이트"),
                 pill);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> {
@@ -131,7 +137,9 @@ public final class HomePage {
     private View sendCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.SEND, "发送文件", "选文件，发给附近 Apple 设备",
+                IconView.SEND,
+                L10n.tr("发送文件", "傳送檔案", "Send Files", "ファイルを送信", "파일 보내기"),
+                L10n.tr("选文件，发给附近 Apple 设备", "選擇檔案，傳送至附近 Apple 裝置", "Pick files to share with nearby Apple devices", "ファイルを選んで近くの Apple デバイスへ送信", "파일을 선택해 근처 Apple 기기로 전송"),
                 chrome.text("›", 20, true, S.textDim));
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_TOP, () -> {
@@ -140,14 +148,18 @@ public final class HomePage {
                 host.startActivity(send);
             } catch (Throwable unavailable) {
                 // 起不来只可能是这一版的清单里没有它。说清楚，而不是什么都不发生。
-                chrome.say("发送页打不开：" + unavailable);
+                chrome.say(L10n.fmt(
+                        "发送页打不开：%s", "無法開啟傳送頁：%s", "Cannot open send screen: %s",
+                        "送信画面を開けません：%s", "전송 화면을 열 수 없습니다: %s", unavailable));
             }
         });
 
         card.addView(chrome.divider(), chrome.insetDivider());
         TextView[] receiveSubOut = new TextView[1];
         LinearLayout receiveRow = chrome.featureRow(
-                IconView.RECEIVE, "接收文件", receiveSubtitle(), buildReceiveTrailing(), receiveSubOut);
+                IconView.RECEIVE,
+                L10n.tr("接收文件", "接收檔案", "Receive Files", "ファイルを受信", "파일 받기"),
+                receiveSubtitle(), buildReceiveTrailing(), receiveSubOut);
         receiveSub = receiveSubOut[0];
         if (receiveSub != null) {
             receiveSub.setFontFeatureSettings("tnum");
@@ -205,23 +217,31 @@ public final class HomePage {
     }
 
     private String receiveStatusLabel() {
-        return isReceiveOn() ? "所有人" : "接收关闭";
+        return isReceiveOn()
+                ? L10n.tr("所有人", "所有人", "Everyone", "すべての人", "모든 사람")
+                : L10n.tr("接收关闭", "關閉接收", "Off", "オフ", "끔");
     }
 
     private String receiveSubtitle() {
         if (!isReceiveOn()) {
-            return "不可被 Apple 设备发现";
+            return L10n.tr("不可被 Apple 设备发现", "無法被 Apple 裝置發現", "Not discoverable by Apple devices", "Apple デバイスから検出されません", "Apple 기기에서 검색되지 않음");
         }
         long left = ReceiveService.remaining(host);
         if (left > 0L) {
             long totalSecs = (left + 999L) / 1000L;
-            return String.format(Locale.US, "%02d : %02d 后将关闭接收",
-                    totalSecs / 60L, totalSecs % 60L);
+            String mmss = String.format(Locale.US, "%02d : %02d", totalSecs / 60L, totalSecs % 60L);
+            return L10n.fmt(
+                    "%s 后将关闭接收",
+                    "%s 後將關閉接收",
+                    "Turning off in %s",
+                    "%s 後に受信をオフにします",
+                    "%s 후 수신 꺼짐",
+                    mmss);
         }
         if (left < 0L) {
-            return "传输完成后将关闭接收";
+            return L10n.tr("传输完成后将关闭接收", "傳輸完成後將關閉接收", "Will turn off after transfer finishes", "転送完了後に受信をオフにします", "전송 완료 후 수신 꺼짐");
         }
-        return "可被附近 Apple 设备发现";
+        return L10n.tr("可被附近 Apple 设备发现", "可被附近 Apple 裝置發現", "Discoverable by nearby Apple devices", "近くの Apple デバイスから検出可能", "근처 Apple 기기에서 검색 가능");
     }
 
     private void updateReceiveRow() {
@@ -264,7 +284,7 @@ public final class HomePage {
             ReceiveService.apply(host);
             updateReceiveRow();
             RECEIVE_TICKER.removeCallbacks(receiveTick);
-            chrome.say("接收文件已关闭");
+            chrome.say(L10n.tr("接收文件已关闭", "接收檔案已關閉", "Receiving turned off", "受信をオフにしました", "파일 수신이 꺼졌습니다"));
         }
     }
 
@@ -279,7 +299,20 @@ public final class HomePage {
         }
         updateReceiveRow();
         scheduleReceiveTick();
-        chrome.say(gap == null ? "接收文件已开启（10 分钟自动关闭）" : "接收已开启，但" + gap);
+        chrome.say(gap == null
+                ? L10n.tr(
+                        "接收文件已开启（10 分钟自动关闭）",
+                        "接收檔案已開啟（10 分鐘後自動關閉）",
+                        "Receiving on (turns off automatically in 10 min)",
+                        "受信をオンにしました（10分後に自動オフ）",
+                        "파일 수신이 켜졌습니다(10분 후 자동 종료)")
+                : L10n.fmt(
+                        "接收已开启，但%s",
+                        "接收已開啟，但%s",
+                        "Receiving is on, but %s",
+                        "受信はオンですが、%s",
+                        "수신이 켜졌으나 %s",
+                        gap));
     }
 
     /** 点击首页「接收文件」行弹出的毛玻璃悬浮选项窗：所有人（10分钟） / 接收关闭。 */
@@ -387,8 +420,14 @@ public final class HomePage {
         closeRef[0] = closePopup;
 
         boolean[] values = {true, false};
-        String[] labels = {"所有人（10分钟）", "接收关闭"};
-        String[] descs = {"可被附近 Apple 设备发现", "不可被 Apple 设备发现"};
+        String[] labels = {
+            L10n.tr("所有人（10分钟）", "所有人（10分鐘）", "Everyone for 10 Minutes", "すべての人（10分間）", "모든 사람(10분 동안)"),
+            L10n.tr("接收关闭", "關閉接收", "Receiving Off", "受信しない", "수신 끔")
+        };
+        String[] descs = {
+            L10n.tr("可被附近 Apple 设备发现", "可被附近 Apple 裝置發現", "Discoverable by nearby Apple devices", "近くの Apple デバイスから検出可能", "근처 Apple 기기에서 검색 가능"),
+            L10n.tr("不可被 Apple 设备发现", "無法被 Apple 裝置發現", "Not discoverable by Apple devices", "Apple デバイスから検出されません", "Apple 기기에서 검색되지 않음")
+        };
 
         for (int i = 0; i < values.length; i++) {
             if (i > 0) {
@@ -504,23 +543,37 @@ public final class HomePage {
         int visualPillColor;
         String visualSub;
         if (!notifAllowed) {
-            visualPillText = "未开启";
+            visualPillText = L10n.tr("未开启", "未開啟", "Off", "オフ", "꺼짐");
             visualPillColor = S.orange;
-            visualSub = "通知总权限未开启，点此前往开启";
+            visualSub = L10n.tr(
+                    "通知总权限未开启，点此前往开启",
+                    "通知總權限未開啟，點此前去開啟",
+                    "Notifications are disabled; tap to enable",
+                    "通知権限がオフです。タップして有効化",
+                    "알림 권한이 꺼져 있습니다. 탭하여 켜기");
         } else if (!visualReady) {
             String shortGap = Notices.shortVisualGap(host);
             String fullGap = Notices.visualGap(host);
-            visualPillText = shortGap == null ? "未开启" : shortGap;
+            visualPillText = shortGap == null ? L10n.tr("未开启", "未開啟", "Off", "オフ", "꺼짐") : shortGap;
             visualPillColor = S.orange;
-            visualSub = (fullGap == null ? "建议开启流体云与横幅通知" : fullGap) + "，点此开启";
+            visualSub = fullGap == null
+                    ? L10n.tr("建议开启流体云与横幅通知，点此开启", "建議開啟流體雲與橫幅通知，點此開啟", "Enable Live Alerts & banners; tap to configure", "Live Alerts とバナー通知をオンにしてください", "Live Alerts 및 배너 알림을 켜세요")
+                    : L10n.fmt("%s，点此开启", "%s，點此開啟", "%s; tap to enable", "%s（タップして有効化）", "%s, 탭하여 켜기", fullGap);
         } else {
-            visualPillText = "已开启";
+            visualPillText = L10n.tr("已开启", "已開啟", "On", "オン", "켜짐");
             visualPillColor = S.green;
-            visualSub = "流体云实时活动与横幅通知已开启";
+            visualSub = L10n.tr(
+                    "流体云实时活动与横幅通知已开启",
+                    "流體雲即時活動與橫幅通知已開啟",
+                    "Live Alerts and banner notifications enabled",
+                    "Live Alerts とバナー通知は有効です",
+                    "Live Alerts 및 배너 알림 켜짐");
         }
         TextView visualPill = chrome.statusPill(visualPillText, visualPillColor);
         LinearLayout visualRow = chrome.featureRow(
-                IconView.BELL, "通知与流体云", visualSub, visualPill);
+                IconView.BELL,
+                L10n.tr("通知与流体云", "通知與流體雲", "Notifications & Live Alerts", "通知と Live Alerts", "알림 및 Live Alerts"),
+                visualSub, visualPill);
         chrome.addRow(card, visualRow, chrome.rowHeight());
         chrome.setRowAction(visualRow, true, Scheme.CORNERS_TOP, () -> {
             if (host instanceof MainActivity) {
@@ -541,52 +594,50 @@ public final class HomePage {
         int pillColor;
         String subtitle;
         if (!root.checked) {
-            pill = "检测中";
+            pill = L10n.tr("检测中", "偵測中", "Checking", "確認中", "확인 중");
             pillColor = S.gray;
-            subtitle = "正在读取 root 授权状态";
+            subtitle = L10n.tr("正在读取 root 授权状态", "正在讀取 root 授權狀態", "Checking root access status", "root 権限の状態を確認中", "root 권한 상태 확인 중");
         } else if (root.granted) {
-            pill = "已获取";
+            pill = L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨");
             pillColor = S.green;
-            // 「 · 」和「LSPosed 框架」那一行的版本号同一格式。
             subtitle = root.manager.isEmpty()
-                    ? "已获得 root 授权"
+                    ? L10n.tr("已获得 root 授权", "已取得 root 授權", "Root access granted", "root 権限を取得済み", "root 권한을 얻었습니다")
                     : root.manager + (root.version.isEmpty() ? "" : " · " + root.version);
         } else {
-            pill = "未获取";
+            pill = L10n.tr("未获取", "未取得", "Denied", "未許可", "미허용");
             pillColor = S.red;
-            subtitle = "请在管理器授予 root 权限";
+            subtitle = L10n.tr("请在管理器授予 root 权限", "請在管理器授予 root 權限", "Grant root access in your root manager", "マネージャーで root 権限を許可してください", "관리자 앱에서 root 권한을 허용하세요");
         }
         TextView rootPill = chrome.statusPill(pill, pillColor);
         TextView[] rootSubOut = new TextView[1];
         LinearLayout rootRow = chrome.featureRow(
-                IconView.TERMINAL, "root 权限", subtitle, rootPill, rootSubOut);
+                IconView.TERMINAL,
+                L10n.tr("root 权限", "root 權限", "Root Access", "root 権限", "root 권한"),
+                subtitle, rootPill, rootSubOut);
         chrome.addRow(card, rootRow, chrome.rowHeight());
-        // 原地更新这一行的副标题与胶囊，不再整页重建（避免点击刷新时整页闪烁与残影）。
         Runnable applyRootInPlace = () -> {
             RootInfo.Snapshot latest = RootInfo.get();
             if (!latest.checked) {
-                chrome.setPill(rootPill, "检测中", S.gray);
+                chrome.setPill(rootPill, L10n.tr("检测中", "偵測中", "Checking", "確認中", "확인 중"), S.gray);
                 if (rootSubOut[0] != null) {
-                    rootSubOut[0].setText("正在读取 root 授权状态");
+                    rootSubOut[0].setText(L10n.tr("正在读取 root 授权状态", "正在讀取 root 授權狀態", "Checking root access status", "root 権限の状態を確認中", "root 권한 상태 확인 중"));
                 }
             } else if (latest.granted) {
-                chrome.setPill(rootPill, "已获取", S.green);
+                chrome.setPill(rootPill, L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨"), S.green);
                 if (rootSubOut[0] != null) {
                     rootSubOut[0].setText(latest.manager.isEmpty()
-                            ? "已获得 root 授权"
+                            ? L10n.tr("已获得 root 授权", "已取得 root 授權", "Root access granted", "root 権限を取得済み", "root 권한을 얻었습니다")
                             : latest.manager + (latest.version.isEmpty() ? "" : " · " + latest.version));
                 }
             } else {
-                chrome.setPill(rootPill, "未获取", S.red);
+                chrome.setPill(rootPill, L10n.tr("未获取", "未取得", "Denied", "未許可", "미허용"), S.red);
                 if (rootSubOut[0] != null) {
-                    rootSubOut[0].setText("请在管理器授予 root 权限");
+                    rootSubOut[0].setText(L10n.tr("请在管理器授予 root 权限", "請在管理器授予 root 權限", "Grant root access in your root manager", "マネージャーで root 権限を許可してください", "관리자 앱에서 root 권한을 허용하세요"));
                 }
             }
         };
-        // 可按压：点一下重新测一次授权（人刚在 KernelSU / Magisk 里点了授权，不必重启应用）。
-        // root 行现在排在 LSPosed 之后，是这张卡的最后一行：按压高亮的圆角跟着换到下面两角。
         chrome.setRowAction(rootRow, true, Scheme.CORNERS_BOTTOM, () -> {
-            chrome.say("正在重新检测 root 权限");
+            chrome.say(L10n.tr("正在重新检测 root 权限", "正在重新偵測 root 權限", "Re-checking root access", "root 権限を再確認しています", "root 권한을 다시 확인하는 중"));
             RootInfo.probe(host, applyRootInPlace);
         });
 
@@ -616,39 +667,38 @@ public final class HomePage {
         String subtitle;
         if (Lsp.framework()) {
             if (Lsp.scoped()) {
-                pill = "已生效";
+                pill = L10n.tr("已生效", "已生效", "Active", "有効", "활성");
                 pillColor = S.green;
                 subtitle = Lsp.versionLine();
             } else {
-                pill = "作用域未齐";
+                pill = L10n.tr("作用域未齐", "作用域未齊", "Scope Incomplete", "スコープ不足", "범위 미완료");
                 pillColor = S.orange;
-                subtitle = "点这里向 LSPosed 申请作用域";
+                subtitle = L10n.tr("点这里向 LSPosed 申请作用域", "點此向 LSPosed 申請作用域", "Tap to request LSPosed module scope", "タップして LSPosed にスコープを申請", "탭하여 LSPosed 범위 요청");
             }
         } else {
-            pill = "未连接";
+            pill = L10n.tr("未连接", "未連線", "Inactive", "未接続", "미연결");
             pillColor = S.gray;
-            subtitle = "未检测到 LSPosed 框架，或模块尚未启用";
+            subtitle = L10n.tr("未检测到 LSPosed 框架，或模块尚未启用", "未偵測到 LSPosed 框架，或模組尚未啟用", "LSPosed framework not detected or module disabled", "LSPosed 未検出、またはモジュールが無効です", "LSPosed 프레임워크가 감지되지 않았거나 모듈이 꺼져 있습니다");
         }
 
         TextView lspPill = chrome.statusPill(pill, pillColor);
         LinearLayout row = chrome.featureRow(
-                IconView.CARD, "LSPosed 框架", subtitle, lspPill);
-        // 三态都可点（2026-11-25 用户要求：已生效也要有涟漪）——未齐走申请，已生效重读
-        // 一次作用域并确认，未连接只是说一声。没有点击动作的行挂着涟漪才会让人误会，
-        // 反过来，有意义的行就该有反馈。
+                IconView.CARD,
+                L10n.tr("LSPosed 框架", "LSPosed 框架", "LSPosed Framework", "LSPosed フレームワーク", "LSPosed 프레임워크"),
+                subtitle, lspPill);
         chrome.setRowAction(row, true, top ? Scheme.CORNERS_TOP : null, () -> {
             if (Lsp.framework()) {
                 if (Lsp.scoped()) {
                     Lsp.refresh();
                     chrome.say(Lsp.scoped()
-                            ? "LSPosed 作用域齐全：" + Lsp.versionLine()
-                            : "作用域有变化，点这行重新申请");
+                            ? L10n.fmt("LSPosed 作用域齐全：%s", "LSPosed 作用域齊全：%s", "LSPosed scope ready: %s", "LSPosed スコープ適用済み：%s", "LSPosed 범위 정상: %s", Lsp.versionLine())
+                            : L10n.tr("作用域有变化，点这行重新申请", "作用域有變更，點此行重新申請", "Scope changed; tap again to request", "スコープが変更されました。再度タップしてください", "범위가 변경되었습니다. 다시 탭하여 요청하세요"));
                 } else {
                     Lsp.requestScope();
-                    chrome.say("已向 LSPosed 申请作用域，请在弹窗里确认");
+                    chrome.say(L10n.tr("已向 LSPosed 申请作用域，请在弹窗里确认", "已向 LSPosed 申請作用域，請在彈窗中確認", "Requested scope from LSPosed; please confirm in the dialog", "LSPosed にスコープを申請しました。ダイアログで確認してください", "LSPosed에 범위를 요청했습니다. 팝업에서 확인하세요"));
                 }
             } else {
-                chrome.say("未检测到 LSPosed 框架");
+                chrome.say(L10n.tr("未检测到 LSPosed 框架", "未偵測到 LSPosed 框架", "LSPosed framework not detected", "LSPosed フレームワークが見つかりません", "LSPosed 프레임워크가 감지되지 않았습니다"));
             }
         });
         return row;
@@ -674,7 +724,14 @@ public final class HomePage {
         fillKernel(kernel);
 
         TextView[] values = {model, build, kernel, coloros, android, patch};
-        String[] titles = {"设备型号", "版本号", "内核版本", "ColorOS 版本", "Android 版本", "安全补丁"};
+        String[] titles = {
+            L10n.tr("设备型号", "裝置型號", "Device Model", "デバイスモデル", "기기 모델"),
+            L10n.tr("版本号", "版本號", "Build Number", "ビルド番号", "빌드 번호"),
+            L10n.tr("内核版本", "核心版本", "Kernel Version", "カーネルバージョン", "커널 버전"),
+            L10n.tr("ColorOS 版本", "ColorOS 版本", "ColorOS Version", "ColorOS バージョン", "ColorOS 버전"),
+            L10n.tr("Android 版本", "Android 版本", "Android Version", "Android バージョン", "Android 버전"),
+            L10n.tr("安全补丁", "安全性修補程式", "Security Patch", "セキュリティパッチ", "보안 패치")
+        };
         int[] icons = {IconView.PHONE, IconView.CARD, IconView.KERNEL,
                 IconView.CHIP, IconView.ANDROID, IconView.PATCH};
 
@@ -701,13 +758,19 @@ public final class HomePage {
         try {
             abi = Native.abiVersion();
         } catch (Throwable failed) {
-            return "库没有加载：" + failed;
+            return L10n.fmt("库没有加载：%s", "程式庫未載入：%s", "Library not loaded: %s", "ライブラリ未読み込み：%s", "라이브러리 로드 실패: %s", failed);
         }
         if (abi != EXPECTED_ABI) {
-            return "库的 ABI 是 " + abi + "，本版需要 " + EXPECTED_ABI;
+            return L10n.fmt(
+                    "库的 ABI 是 %d，本版需要 %d",
+                    "程式庫 ABI 為 %d，本版需要 %d",
+                    "Library ABI is %d, expected %d",
+                    "ライブラリの ABI は %d ですが %d が必要です",
+                    "라이브러리 ABI가 %d입니다(필요: %d)",
+                    abi, EXPECTED_ABI);
         }
         if (HotspotState.active(host)) {
-            return "请先关闭热点以使用隔空投送";
+            return L10n.tr("请先关闭热点以使用隔空投送", "請先關閉熱點以使用 AirDrop", "Turn off Hotspot first to use AirDrop", "AirDrop を使うにはホットスポットをオフにしてください", "AirDrop을 사용하려면 먼저 핫스팟을 꺼 주세요");
         }
         if (!listener.last().isEmpty()) {
             return listener.last();
@@ -754,7 +817,7 @@ public final class HomePage {
         try {
             setInfo(view, android.system.Os.uname().release);
         } catch (Throwable unreadable) {
-            view.setText("未知");
+            view.setText(L10n.tr("未知", "未知", "Unknown", "不明", "알 수 없음"));
         }
     }
 

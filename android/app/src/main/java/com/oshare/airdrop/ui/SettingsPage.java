@@ -3,6 +3,7 @@ package com.oshare.airdrop.ui;
 import com.oshare.airdrop.AboutActivity;
 import com.oshare.airdrop.DiagBundle;
 import com.oshare.airdrop.Diagnostics;
+import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.SettingsScreen;
 
@@ -93,20 +94,20 @@ public final class SettingsPage {
 
     private View brokenPage(File file, Exception failed) {
         LinearLayout page = chrome.pageBody();
-        page.addView(chrome.sectionTitle("设置"));
+        page.addView(chrome.sectionTitle(L10n.tr("设置", "設定", "Settings", "設定", "설정")));
         LinearLayout card = chrome.card();
-        card.addView(chrome.text("设置读不出来", 16, true, S.text));
+        card.addView(chrome.text(L10n.tr("设置读不出来", "無法讀取設定", "Could not read settings", "設定を読み込めません", "설정을 읽을 수 없음"), 16, true, S.text));
         TextView why = chrome.text(String.valueOf(failed.getMessage()), 13, false, S.red);
         why.setPadding(0, chrome.dp(6), 0, chrome.dp(6));
         card.addView(why);
         card.addView(chrome.caption(file.getAbsolutePath()));
         page.addView(card, chrome.margins(0, 16));
 
-        TextView delete = chrome.mainButton("删除该文件并重试", view -> {
+        TextView delete = chrome.mainButton(L10n.tr("删除该文件并重试", "刪除該檔案並重試", "Delete file and retry", "ファイルを削除して再試行", "파일 삭제 후 재시도"), view -> {
             if (file.delete() || !file.exists()) {
                 host.recreate();
             } else {
-                chrome.say("删不掉：" + file.getAbsolutePath());
+                chrome.say(L10n.fmt("删不掉：%s", "無法刪除：%s", "Could not delete: %s", "削除できません：%s", "삭제 실패: %s", file.getAbsolutePath()));
             }
         });
         page.addView(delete, chrome.margins(0, 0));
@@ -119,10 +120,15 @@ public final class SettingsPage {
             return null;
         }
         LinearLayout card = chrome.card();
-        card.addView(chrome.text("旧的设置文件读不出来，已放到一边", 16, true, S.text));
+        card.addView(chrome.text(L10n.tr("旧的设置文件读不出来，已放到一边", "舊的設定檔無法讀取，已移至一旁", "Old settings file was unreadable and moved aside", "古い設定ファイルを読み込めないため退避しました", "이전 설정 파일을 읽을 수 없어 따로 보관했습니다"), 16, true, S.text));
         TextView why = chrome.text(
-                "现在显示的是默认值。接收和发送都用默认值工作；原来那份文件没有被删除，"
-                        + "它在下面这个路径下。", 13, false, S.textDim);
+                L10n.tr(
+                        "现在显示的是默认值。接收和发送都用默认值工作；原来那份文件没有被删除，它在下面这个路径下。",
+                        "現在顯示的是預設值。接收和傳送都使用預設值運作；原本的檔案未被刪除，位於下方路徑。",
+                        "Defaults are currently in use for sending and receiving. The original file was kept at the path below.",
+                        "現在はデフォルト値が適用されています。元のファイルは削除されず、以下のパスに保存されています。",
+                        "현재 기본값이 적용되어 있습니다. 원래 파일은 삭제되지 않고 아래 경로에 보관되어 있습니다."),
+                13, false, S.textDim);
         why.setPadding(0, chrome.dp(6), 0, chrome.dp(6));
         card.addView(why);
         card.addView(chrome.caption(aside.toString()));
@@ -139,11 +145,11 @@ public final class SettingsPage {
             body.addView(recovered);
         }
 
-        body.addView(chrome.sectionTitle("诊断"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("诊断", "診斷", "Diagnostics", "診断", "진단")), chrome.margins(6, 0));
         body.addView(logLevelCard(), chrome.margins(0, 12));
         body.addView(logFileCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle("关于"), chrome.margins(4, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("关于", "關於", "About", "アプリ情報", "정보")), chrome.margins(4, 0));
         body.addView(aboutCard(), chrome.margins(0, 16));
     }
 
@@ -166,7 +172,7 @@ public final class SettingsPage {
 
         TextView[] subOut = new TextView[1];
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "日志级别", describeLevel(current), trailing, subOut);
+                IconView.NO_ICON, L10n.tr("日志级别", "日誌層級", "Log level", "ログレベル", "로그 수준"), describeLevel(current), trailing, subOut);
         logLevelSubtitle = subOut[0];
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showLogLevelDropdown(card, row));
@@ -301,7 +307,9 @@ public final class SettingsPage {
             item.setGravity(Gravity.CENTER_VERTICAL);
             item.setPadding(chrome.dp(18), chrome.dp(12), chrome.dp(16), chrome.dp(12));
 
-            String label = "debug".equals(opt) ? "debug（默认）" : opt;
+            String label = "debug".equals(opt)
+                    ? L10n.tr("debug（默认）", "debug（預設）", "debug (default)", "debug（デフォルト）", "debug(기본값)")
+                    : opt;
             TextView tv = chrome.text(label, 15f, selected, titleColor);
             item.addView(tv, chrome.mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -395,9 +403,9 @@ public final class SettingsPage {
             if (logLevelSubtitle != null) {
                 logLevelSubtitle.setText(describeLevel(chosen));
             }
-            chrome.say("日志级别已切换为 " + chosen);
+            chrome.say(L10n.fmt("日志级别已切换为 %s", "日誌層級已切換為 %s", "Log level set to %s", "ログレベルを %s に変更しました", "로그 수준이 %s(으)로 변경됨", chosen));
         } catch (IOException failed) {
-            chrome.say("保存失败：" + failed.getMessage());
+            chrome.say(L10n.fmt("保存失败：%s", "儲存失敗：%s", "Save failed: %s", "保存に失敗しました：%s", "저장 실패: %s", failed.getMessage()));
         }
     }
 
@@ -414,10 +422,10 @@ public final class SettingsPage {
 
     private static String describeLevel(String value) {
         switch (value) {
-            case "off": return "关闭文件日志，不写盘";
-            case "error": return "仅记录错误";
-            case "info": return "记录常规流程与错误";
-            default: return "记录全部细节（默认）";
+            case "off": return L10n.tr("关闭文件日志，不写盘", "關閉檔案日誌，不寫入磁碟", "Disable file logging", "ファイルログを無効化（書き込まない）", "파일 로그 끄기(디스크에 기록 안 함)");
+            case "error": return L10n.tr("仅记录错误", "僅記錄錯誤", "Errors only", "エラーのみ記録", "오류만 기록");
+            case "info": return L10n.tr("记录常规流程与错误", "記錄一般流程與錯誤", "Standard events and errors", "通常の動作とエラーを記録", "일반 흐름 및 오류 기록");
+            default: return L10n.tr("记录全部细节（默认）", "記錄全部細節（預設）", "Record all details (default)", "すべての詳細を記録（デフォルト）", "모든 세부 정보 기록(기본값)");
         }
     }
 
@@ -466,17 +474,22 @@ public final class SettingsPage {
         LinearLayout card = chrome.card();
         card.setClipChildren(false);
         card.setClipToPadding(false);
-        card.addView(chrome.text("运行日志", 16, true, S.text));
+        card.addView(chrome.text(L10n.tr("运行日志", "執行日誌", "Runtime logs", "実行ログ", "실행 로그"), 16, true, S.text));
 
-        TextView sub = chrome.caption("默认存在应用私有目录（保留 7 天）；导出时自动脱敏个人标识，并打包运行日志、守护与内核信息。");
+        TextView sub = chrome.caption(L10n.tr(
+                "默认存在应用私有目录（保留 7 天）；导出时自动脱敏个人标识，并打包运行日志、守护与内核信息。",
+                "預設儲存於應用私有目錄（保留 7 天）；匯出時自動去識別化個人資訊，並打包執行日誌、守護與核心資訊。",
+                "Stored in app-private storage (7-day retention). Exports automatically redact personal identifiers and bundle app, daemon, and kernel logs.",
+                "アプリ専用ディレクトリに保存されます（7日間保持）。エクスポート時に個人識別情報を自動マスクし、実行・デーモン・カーネルログをまとめます。",
+                "앱 전용 폴더에 저장됩니다(7일 보관). 내보내기 시 개인 식별 정보를 자동 마스킹하며 실행·데몬·커널 로그를 함께 묶습니다."));
         sub.setPadding(0, chrome.dp(4), 0, chrome.dp(14));
         card.addView(sub);
 
         LinearLayout actions = chrome.row();
         actions.setClipChildren(false);
         actions.setClipToPadding(false);
-        TextView viewBtn = chrome.ghostButton("查看日志", v -> showLogViewer());
-        TextView exportBtn = chrome.mainButton("导出日志", v -> exportDiagnosticBundle());
+        TextView viewBtn = chrome.ghostButton(L10n.tr("查看日志", "檢視日誌", "View logs", "ログを見る", "로그 보기"), v -> showLogViewer());
+        TextView exportBtn = chrome.mainButton(L10n.tr("导出日志", "匯出日誌", "Export logs", "ログを出力", "로그 내보내기"), v -> exportDiagnosticBundle());
         GlassDialog.styleCardSecondary(chrome, S, viewBtn);
         GlassDialog.styleCardPrimary(chrome, S, exportBtn);
 
@@ -495,7 +508,7 @@ public final class SettingsPage {
             return;
         }
         exporting = true;
-        chrome.say("正在采集并打包脱敏诊断包…");
+        chrome.say(L10n.tr("正在采集并打包脱敏诊断包…", "正在擷取並打包去識別化診斷包…", "Collecting and packaging redacted diagnostics…", "マスク済み診断パッケージを作成中…", "마스킹된 진단 패키지를 수집·압축하는 중…"));
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
             try {
                 DiagBundle.BundleResult result = Diagnostics.exportDiagnosticBundle(host);
@@ -506,7 +519,7 @@ public final class SettingsPage {
             } catch (IOException | RuntimeException failed) {
                 host.runOnUiThread(() -> {
                     exporting = false;
-                    chrome.say("诊断包导出失败：" + failed.getMessage());
+                    chrome.say(L10n.fmt("诊断包导出失败：%s", "診斷包匯出失敗：%s", "Failed to export diagnostics: %s", "診断パッケージの出力に失敗しました：%s", "진단 패키지 내보내기 실패: %s", failed.getMessage()));
                 });
             }
         });
@@ -514,7 +527,10 @@ public final class SettingsPage {
 
     private void showExportReadyDialog(DiagBundle.BundleResult result, boolean diagnosticBundle) {
         if (host.isFinishing() || host.isDestroyed()) {
-            chrome.say((diagnosticBundle ? "已导出诊断包：" : "已导出运行日志：") + result.displayPath);
+            chrome.say((diagnosticBundle
+                    ? L10n.tr("已导出诊断包：", "已匯出診斷包：", "Diagnostics exported: ", "診断パッケージを出力しました：", "진단 패키지 내보내기 완료: ")
+                    : L10n.tr("已导出运行日志：", "已匯出執行日誌：", "Logs exported: ", "実行ログを出力しました：", "실행 로그 내보내기 완료: "))
+                    + result.displayPath);
             return;
         }
         int titleColor = GlassDialog.titleColor(S);
@@ -523,24 +539,36 @@ public final class SettingsPage {
         LinearLayout content = chrome.column();
         content.setPadding(chrome.dp(20), chrome.dp(18), chrome.dp(20), chrome.dp(16));
         content.addView(chrome.text(
-                diagnosticBundle ? "脱敏诊断包已导出" : "运行日志已导出",
+                diagnosticBundle
+                        ? L10n.tr("脱敏诊断包已导出", "去識別化診斷包已匯出", "Redacted diagnostics exported", "マスク済み診断パッケージを出力しました", "마스킹된 진단 패키지 내보내기 완료")
+                        : L10n.tr("运行日志已导出", "執行日誌已匯出", "Runtime logs exported", "実行ログを出力しました", "실행 로그 내보내기 완료"),
                 16.5f, true, titleColor));
 
         String summary;
         if (diagnosticBundle) {
             String dmesgNote = result.rootOk
-                    ? (result.hasDmesg ? "含内核 dmesg" : "内核无异常记录")
-                    : "未获 Root，跳过内核与守护日志";
+                    ? (result.hasDmesg
+                            ? L10n.tr("含内核 dmesg", "含核心 dmesg", "kernel dmesg", "カーネル dmesg 含む", "커널 dmesg 포함")
+                            : L10n.tr("内核无异常记录", "核心無異常記錄", "no kernel anomalies", "カーネル異常なし", "커널 이상 기록 없음"))
+                    : L10n.tr("未获 Root，跳过内核与守护日志", "未獲 Root，略過核心與守護日誌", "no Root (kernel & daemon logs skipped)", "Root 未取得のためカーネル・デーモンログをスキップ", "Root 권한 없음(커널·데몬 로그 건너뜀)");
             String daemonNote = result.daemonLogCount > 0
-                    ? (" + " + result.daemonLogCount + " 份守护日志")
+                    ? L10n.fmt(" + %d 份守护日志", " + %d 份守護日誌", " + %d daemon logs", " + デーモンログ %d 件", " + 데몬 로그 %d개", result.daemonLogCount)
                     : "";
-            summary = "已自动去除 MAC / IP / SSID / 设备名等个人标识。\n"
-                    + "内容：环境快照 + 脱敏配置 + " + result.logCount + " 份运行日志"
-                    + daemonNote + " + " + dmesgNote
-                    + "（" + Explains.bytes(result.totalBytes) + "）";
+            summary = L10n.fmt(
+                    "已自动去除 MAC / IP / SSID / 设备名等个人标识。\n内容：环境快照 + 脱敏配置 + %d 份运行日志%s + %s（%s）",
+                    "已自動去除 MAC / IP / SSID / 裝置名稱等個人識別資訊。\n內容：環境快照 + 去識別化設定 + %d 份執行日誌%s + %s（%s）",
+                    "Personal identifiers (MAC / IP / SSID / device name) were redacted.\nIncludes: env snapshot + redacted config + %d app logs%s + %s (%s)",
+                    "MAC / IP / SSID / デバイス名などの個人識別情報は自動マスクされました。\n内容：環境スナップショット + マスク済み設定 + 実行ログ %d 件%s + %s（%s）",
+                    "MAC / IP / SSID / 기기 이름 등 개인 식별 정보가 자동 제거되었습니다.\n내용: 환경 스냅샷 + 마스킹된 설정 + 실행 로그 %d개%s + %s(%s)",
+                    result.logCount, daemonNote, dmesgNote, Explains.bytes(result.totalBytes));
         } else {
-            summary = "已将最近 " + result.logCount + " 份运行日志压缩打包（原始未脱敏，适合本地排查，"
-                    + Explains.bytes(result.totalBytes) + "）。";
+            summary = L10n.fmt(
+                    "已将最近 %d 份运行日志压缩打包（原始未脱敏，适合本地排查，%s）。",
+                    "已將最近 %d 份執行日誌壓縮打包（原始未去識別化，適合本機排查，%s）。",
+                    "Bundled the latest %d raw runtime logs for local debugging (%s).",
+                    "直近 %d 件の生ログを圧縮しました（未マスク、ローカル調査用・%s）。",
+                    "최근 %d개의 실행 로그를 압축했습니다(원본 미마스킹, 로컬 분석용, %s).",
+                    result.logCount, Explains.bytes(result.totalBytes));
         }
         TextView detail = chrome.text(summary, 13.5f, false, subColor);
         detail.setPadding(0, chrome.dp(8), 0, chrome.dp(10));
@@ -558,16 +586,18 @@ public final class SettingsPage {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         btnsLp.topMargin = chrome.dp(14);
 
-        TextView closeBtn = chrome.ghostButton("完成", v -> {
+        TextView closeBtn = chrome.ghostButton(L10n.tr("完成", "完成", "Done", "完了", "완료"), v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
         });
-        TextView shareBtn = chrome.mainButton("立即分享", v -> {
+        TextView shareBtn = chrome.mainButton(L10n.tr("立即分享", "立即分享", "Share now", "今すぐ共有", "지금 공유"), v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
-            shareExportZip(result, diagnosticBundle ? "分享脱敏诊断包" : "分享运行日志");
+            shareExportZip(result, diagnosticBundle
+                    ? L10n.tr("分享脱敏诊断包", "分享去識別化診斷包", "Share redacted diagnostics", "マスク済み診断パッケージを共有", "마스킹된 진단 패키지 공유")
+                    : L10n.tr("分享运行日志", "分享執行日誌", "Share runtime logs", "実行ログを共有", "실행 로그 공유"));
         });
         GlassDialog.styleDialogSecondary(chrome, S, closeBtn);
         GlassDialog.styleDialogPrimary(chrome, S, shareBtn);
@@ -588,7 +618,7 @@ public final class SettingsPage {
 
     private void shareExportZip(DiagBundle.BundleResult result, String chooserTitle) {
         if (result.contentUri == null) {
-            chrome.say("已保存到 " + result.displayPath);
+            chrome.say(L10n.fmt("已保存到 %s", "已儲存至 %s", "Saved to %s", "%s に保存しました", "%s에 저장됨", result.displayPath));
             return;
         }
         try {
@@ -599,7 +629,7 @@ public final class SettingsPage {
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             host.startActivity(Intent.createChooser(send, chooserTitle));
         } catch (RuntimeException failed) {
-            chrome.say("无法唤起分享，文件已保存在 " + result.displayPath);
+            chrome.say(L10n.fmt("无法唤起分享，文件已保存在 %s", "無法開啟分享，檔案已儲存在 %s", "Could not open share sheet; file saved at %s", "共有画面を開けません。ファイルは %s に保存されています", "공유 창을 열 수 없습니다. 파일이 %s에 저장되었습니다", result.displayPath));
         }
     }
 
@@ -616,16 +646,17 @@ public final class SettingsPage {
         final Dialog[] ref = new Dialog[1];
         LinearLayout header = chrome.row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(chrome.text("运行日志", 16.5f, true, titleColor),
+        header.addView(chrome.text(L10n.tr("运行日志", "執行日誌", "Runtime logs", "実行ログ", "실행 로그"), 16.5f, true, titleColor),
                 chrome.mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView copyBtn = chrome.text("复制诊断", 13.5f, true, titleColor);
+        String copyLabel = L10n.tr("复制诊断", "複製診斷", "Copy report", "診断をコピー", "진단 복사");
+        TextView copyBtn = chrome.text(copyLabel, 13.5f, true, titleColor);
         copyBtn.setGravity(Gravity.CENTER);
         copyBtn.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
         GlassDialog.styleDialogSecondaryGray(chrome, S, copyBtn);
         copyBtn.setOnClickListener(v -> {
             copyBtn.setEnabled(false);
-            copyBtn.setText("采集中…");
+            copyBtn.setText(L10n.tr("采集中…", "擷取中…", "Collecting…", "収集中…", "수집 중…"));
             com.oshare.airdrop.AppExecutors.io().execute(() -> {
                 String report = Diagnostics.buildClipboardReport(host);
                 host.runOnUiThread(() -> {
@@ -634,14 +665,14 @@ public final class SettingsPage {
                                 host.getSystemService(android.content.ClipboardManager.class);
                         if (cm != null) {
                             cm.setPrimaryClip(android.content.ClipData.newPlainText(
-                                    "OPAirDrop 诊断日志", report));
+                                    L10n.tr("OPAirDrop 诊断日志", "OPAirDrop 診斷日誌", "OPAirDrop diagnostics", "OPAirDrop 診断ログ", "OPAirDrop 진단 로그"), report));
                         }
-                        copyBtn.setText("已复制");
+                        copyBtn.setText(L10n.tr("已复制", "已複製", "Copied", "コピー済み", "복사됨"));
                     } catch (Throwable ignored) {
-                        copyBtn.setText("复制失败");
+                        copyBtn.setText(L10n.tr("复制失败", "複製失敗", "Copy failed", "コピー失敗", "복사 실패"));
                     }
                     copyBtn.postDelayed(() -> {
-                        copyBtn.setText("复制诊断");
+                        copyBtn.setText(copyLabel);
                         copyBtn.setEnabled(true);
                     }, 1500L);
                 });
@@ -652,7 +683,7 @@ public final class SettingsPage {
         copyLp.rightMargin = chrome.dp(8);
         header.addView(copyBtn, copyLp);
 
-        TextView close = chrome.text("关闭", 13.5f, true, titleColor);
+        TextView close = chrome.text(L10n.tr("关闭", "關閉", "Close", "閉じる", "닫기"), 13.5f, true, titleColor);
         close.setGravity(Gravity.CENTER);
         close.setPadding(chrome.dp(14), chrome.dp(6), chrome.dp(14), chrome.dp(6));
         GlassDialog.styleDialogSecondaryGray(chrome, S, close);
@@ -673,7 +704,7 @@ public final class SettingsPage {
         scroller.setClipToPadding(false);
 
         TextView logText = new TextView(host);
-        logText.setText("正在读取日志…");
+        logText.setText(L10n.tr("正在读取日志…", "正在讀取日誌…", "Loading logs…", "ログを読み込み中…", "로그를 불러오는 중…"));
         logText.setTextSize(11.5f);
         logText.setTypeface(Typeface.MONOSPACE);
         logText.setTextColor(bodyColor);
@@ -706,7 +737,9 @@ public final class SettingsPage {
                 if (!dialog.isShowing()) {
                     return;
                 }
-                logText.setText(text.isEmpty() ? "暂无日志记录。" : text);
+                logText.setText(text.isEmpty()
+                        ? L10n.tr("暂无日志记录。", "尚無日誌記錄。", "No log entries yet.", "ログ記録はありません。", "로그 기록이 없습니다.")
+                        : text);
                 scroller.post(() -> {
                     scroller.fullScroll(View.FOCUS_DOWN);
                     thumb.invalidate();
@@ -890,7 +923,9 @@ public final class SettingsPage {
     private View aboutCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "关于 OPAirDrop", "源代码与许可、开发者、版本更新",
+                IconView.NO_ICON,
+                L10n.tr("关于 OPAirDrop", "關於 OPAirDrop", "About OPAirDrop", "OPAirDrop について", "OPAirDrop 정보"),
+                L10n.tr("源代码与许可、开发者、版本更新", "原始碼與授權、開發者、版本更新", "Source code, license, developer & updates", "ソースコード・ライセンス・開発者・アップデート", "소스 코드, 라이선스, 개발자 및 업데이트"),
                 chrome.text("›", 20, true, S.textDim));
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL,

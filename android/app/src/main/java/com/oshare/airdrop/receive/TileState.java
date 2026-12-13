@@ -1,6 +1,7 @@
 package com.oshare.airdrop.receive;
 
 import com.oshare.airdrop.AirdropTile;
+import com.oshare.airdrop.L10n;
 
 /**
  * 磁贴的三态判定（评审 P1-24：从 {@code AirdropTile} 里切出来的纯函数层）。
@@ -38,10 +39,14 @@ public final class TileState {
             String trouble) {
         if (wanted && !live) {
             // 刚点过「开」的两秒里，服务还可能在那次异步绑定的路上，这一段不该被说成失败。
-            return settling ? "正在启动…" : "监听没起来，点一下重试";
+            return settling
+                    ? L10n.tr("正在启动…", "正在啟動…", "Starting…", "起動中…", "시작 중…")
+                    : L10n.tr("监听没起来，点一下重试", "監聽未啟動，點擊重試", "Listener stopped; tap to retry", "待機開始に失敗、タップして再試行", "수신 시작 실패, 탭하여 재시도");
         }
         if (live && !linked) {
-            return trouble == null || trouble.isEmpty() ? "链路未建立，点这里建链" : trouble;
+            return trouble == null || trouble.isEmpty()
+                    ? L10n.tr("链路未建立，点这里建链", "鏈路未建立，點擊此處建鏈", "Link not ready; tap to set up", "リンク未構築、タップして設定", "링크 미연결, 탭하여 설정")
+                    : trouble;
         }
         return null;
     }

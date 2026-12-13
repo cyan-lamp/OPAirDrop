@@ -1,5 +1,7 @@
 package com.oshare.airdrop.receive;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.App;
 import com.oshare.airdrop.BleRadio;
 import com.oshare.airdrop.Log;
@@ -255,22 +257,22 @@ public final class Notices {
         boolean hasPromoted = promoted(context);
         boolean hasBanner = banner(context);
         if (!hasPromoted && !hasBanner) {
-            return "未开启";
+            return L10n.tr("未开启", "未開啟", "Off", "オフ", "꺼짐");
         }
         if (!hasPromoted) {
-            return "未开流体云";
+            return L10n.tr("未开流体云", "未開流體雲", "Live Alerts off", "ライブアラート未許可", "라이브 알림 꺼짐");
         }
-        return hasBanner ? null : "未开横幅";
+        return hasBanner ? null : L10n.tr("未开横幅", "未開橫幅", "Banners off", "バナー未許可", "배너 꺼짐");
     }
 
     public static String formatVisualGap(boolean hasPromoted, boolean hasBanner) {
         if (!hasPromoted && !hasBanner) {
-            return "流体云显示实时活动与横幅通知未开启";
+            return L10n.tr("流体云显示实时活动与横幅通知未开启", "流體雲即時活動與橫幅通知未開啟", "Live Alerts and banner notifications are off", "ライブアラートとバナー通知がオフです", "라이브 알림 및 배너 알림이 꺼져 있습니다");
         }
         if (!hasPromoted) {
-            return "流体云显示实时活动未开启";
+            return L10n.tr("流体云显示实时活动未开启", "流體雲即時活動未開啟", "Live Alerts live activities are off", "ライブアラートのライブアクティビティがオフです", "라이브 알림 실시간 활동이 꺼져 있습니다");
         }
-        return hasBanner ? null : "横幅通知未开启";
+        return hasBanner ? null : L10n.tr("横幅通知未开启", "橫幅通知未開啟", "Banner notifications are off", "バナー通知がオフです", "배너 알림이 꺼져 있습니다");
     }
 
     /**
@@ -394,12 +396,12 @@ public final class Notices {
      */
     public static String shortGap(Context context) {
         if (!allowed(context)) {
-            return "缺通知权限";
+            return L10n.tr("缺通知权限", "缺通知權限", "No notifications", "通知未許可", "알림 권한 없음");
         }
         if (!radio(context)) {
-            return "缺蓝牙权限";
+            return L10n.tr("缺蓝牙权限", "缺藍牙權限", "No Bluetooth", "Bluetooth 未許可", "블루투스 권한 없음");
         }
-        return awake(context) ? null : "受后台限网";
+        return awake(context) ? null : L10n.tr("受后台限网", "背景網路受限", "Background restricted", "バックグラウンド制限", "백그라운드 제한됨");
     }
 
     /**
@@ -410,12 +412,12 @@ public final class Notices {
      */
     public static String gap(Context context) {
         if (!allowed(context)) {
-            return "通知权限未开，收不到邀请";
+            return L10n.tr("通知权限未开，收不到邀请", "通知權限未開，無法收到邀請", "Notifications are off; incoming invitations won't appear", "通知権限がオフのため招待を受信できません", "알림 권한이 꺼져 있어 수신 초대를 받을 수 없습니다");
         }
         if (!radio(context)) {
-            return "蓝牙广播没开，iPhone 发现不了这台设备";
+            return L10n.tr("蓝牙广播没开，iPhone 发现不了这台设备", "藍牙廣播未開，iPhone 無法發現此裝置", "Bluetooth advertising is off; iPhones cannot discover this device", "Bluetooth 発信がオフのため iPhone から検出できません", "블루투스 광고가 꺼져 있어 iPhone이 이 기기를 찾을 수 없습니다");
         }
-        return awake(context) ? null : "后台被限网，点接收会断开";
+        return awake(context) ? null : L10n.tr("后台被限网，点接收会断开", "背景網路受限，點擊接收會中斷", "Background network is restricted; receiving may disconnect", "バックグラウンド通信が制限されており、受信が切断される場合があります", "백그라운드 네트워크가 제한되어 수신 시 연결이 끊길 수 있습니다");
     }
 
     /** 缺的里面，从没问过的那几条。 */

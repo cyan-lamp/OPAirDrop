@@ -1,5 +1,7 @@
 package com.oshare.airdrop.receive;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Identity;
 import com.oshare.airdrop.IdentityStore;
 import com.oshare.airdrop.SettingsScreen;
@@ -356,7 +358,7 @@ public final class Listener {
     private volatile Identity identity;
 
     /** The state line: what the listener is doing, worded for a person. */
-    private volatile Line state = new Line("未开始", false);
+    private volatile Line state = new Line(L10n.tr("未开始", "未開始", "Not started", "未開始", "시작 안 됨"), false);
     /** What the last connection that stored something left behind; empty when none has. */
     private volatile String last = "";
 
@@ -560,7 +562,7 @@ public final class Listener {
             // 把这一代的状态改掉（见 end()/loop finally 里的 gen 比对）。
             long gen = ++generation;
             stopping = false;
-            state = new Line("正在绑定 " + PORT + "…", false);
+            state = new Line(L10n.fmt("正在绑定 %d…", "正在繫結 %d…", "Binding port %d…", "ポート %d をバインド中…", "포트 %d 바인딩 중…", PORT), false);
             worker = new Thread(() -> loop(gen), "opairdrop-listener");
             worker.setDaemon(true);
             worker.start();
@@ -593,7 +595,7 @@ public final class Listener {
             // loop 的代际比对，不会误伤这一代的新 worker。
             worker = null;
             if (shown) {
-                state = new Line("正在停止…", false);
+                state = new Line(L10n.tr("正在停止…", "正在停止…", "Stopping…", "停止中…", "중단 중…"), false);
             }
         }
         closeQuietly(open);
@@ -622,7 +624,7 @@ public final class Listener {
                 return; // 已被 stop+restart 取代：这一代的失败与新页面无关。
             }
             end();
-            setState("无法建立本机证书：" + Explains.describe(failed), true);
+            setState(L10n.fmt("无法建立本机证书：%s", "無法建立本機憑證：%s", "Could not create device certificate: %s", "デバイス証明書を作成できません：%s", "기기 인증서 생성 실패: %s", Explains.describe(failed)), true);
             return;
         }
 
@@ -659,7 +661,7 @@ public final class Listener {
                 return;
             }
             end();
-            setState("无法监听 " + PORT + "：" + Explains.describe(refused), true);
+            setState(L10n.fmt("无法监听 %d：%s", "無法監聽 %d：%s", "Could not listen on port %d: %s", "ポート %d で待機できません：%s", "포트 %d 수신 대기 실패: %s", PORT, Explains.describe(refused)), true);
             return;
         }
 
@@ -671,13 +673,13 @@ public final class Listener {
                 closeQuietly(bound);
                 if (gen == generation) {
                     end();
-                    setState("已停止", false);
+                    setState(L10n.tr("已停止", "已停止", "Stopped", "停止済み", "중지됨"), false);
                 }
                 return;
             }
             server = bound;
         }
-        setState("正在监听 " + PORT + "，等待附近设备", false);
+        setState(L10n.fmt("正在监听 %d，等待附近设备", "正在監聽 %d，等待附近裝置", "Listening on %d for nearby devices", "ポート %d で近くのデバイスを待機中", "포트 %d에서 근처 기기 대기 중", PORT), false);
         // After the bind, never before: see the field comment on why the two are one promise.
         announcer.begin(identity);
 
@@ -695,7 +697,7 @@ public final class Listener {
                     // A bound socket that can no longer accept is not going to start: the
                     // descriptor is gone or the interface it bound to is. Ending here with
                     // the reason on the page beats spinning on a socket that always fails.
-                    setState("接受连接失败：" + Explains.describe(broken), true);
+                    setState(L10n.fmt("接受连接失败：%s", "接受連線失敗：%s", "Accept failed: %s", "接続の受け入れに失敗：%s", "연결 수락 실패: %s", Explains.describe(broken)), true);
                     break;
                 }
                 // 绝不在这条线程上 serve：见类注释「Where the door is」。接待一条连接里最慢的
@@ -729,7 +731,7 @@ public final class Listener {
             announcer.end();
             end();
             if (stopping) {
-                setState("已停止", false);
+                setState(L10n.tr("已停止", "已停止", "Stopped", "停止済み", "중지됨"), false);
             } else {
                 // The loop ended because the socket broke. Its reason is already on the
                 // page; this redraw is for the button, which has to go back to 开始接收 now
@@ -951,7 +953,7 @@ public final class Listener {
                 screen = SettingsScreen.open(file);
             } catch (IOException | RuntimeException unreadable) {
                 Log.i(TAG, "settings unreadable, receiving with defaults: " + Explains.describe(unreadable));
-                setState("设置读不出来，正在用默认值接收", false);
+                setState(L10n.tr("设置读不出来，正在用默认值接收", "無法讀取設定，正使用預設值接收", "Could not read settings; receiving with defaults", "設定を読み込めないためデフォルト値で受信中", "설정을 읽을 수 없어 기본값으로 수신 중"), false);
                 screen = SettingsScreen.defaults(file);
             }
         }
@@ -1106,7 +1108,7 @@ public final class Listener {
                 // 卡片上要说的不是那句话，而是「存到哪儿了」和「每一份叫什么」——这个应用
                 // 没有浏览目录的入口，除了这里没有第二个地方会说出来。
                 attempt.delivered(published);
-                setState("正在监听 " + PORT + "，等待附近设备", false);
+                setState(L10n.fmt("正在监听 %d，等待附近设备", "正在監聽 %d，等待附近裝置", "Listening on %d for nearby devices", "ポート %d で近くのデバイスを待機中", "포트 %d에서 근처 기기 대기 중", PORT), false);
             } else if (attempt.deliveredLinks()) {
                 // 一次纯链接分享：`Items` 里有地址，`Files` 是空的，所以一个字节都不会
                 // `/Upload`，`report` 也就是空的——上面那条分支永远走不到它。
@@ -1118,8 +1120,8 @@ public final class Listener {
                 //
                 // 页面上那句话仍然要换掉：人刚刚在卡片上点了接收，页面还停在「等待附近设备」
                 // 就等于什么都没发生。链接没有落点也没有字节数，所以这句只说到"收到了"为止。
-                last = "已收到链接";
-                setState("正在监听 " + PORT + "，等待附近设备", false);
+                last = L10n.tr("已收到链接", "已收到連結", "Link received", "リンクを受信しました", "링크를 받았습니다");
+                setState(L10n.fmt("正在监听 %d，等待附近设备", "正在監聽 %d，等待附近裝置", "Listening on %d for nearby devices", "ポート %d で近くのデバイスを待機中", "포트 %d에서 근처 기기 대기 중", PORT), false);
             }
         } catch (IOException | RuntimeException refused) {
             // 对端走掉和真正出错，在异常类型上是同一件事，在意思上是两件。legacy 的同一处
@@ -1182,7 +1184,7 @@ public final class Listener {
             meter.close();
             String because = Explains.because(refused, meter.bytes());
             Log.w(TAG, "receive from " + Explains.where(peer) + " failed: " + Explains.describe(refused));
-            setState("接收失败：" + because, true);
+            setState(L10n.fmt("接收失败：%s", "接收失敗：%s", "Receive failed: %s", "受信失敗：%s", "수신 실패: %s", because), true);
             // 页面、卡片、日志说的是同一句话，但页面可能是关着的——而人刚刚是从胶囊上点的
             // 「接收」，那颗胶囊才是他此刻还在看的东西。所以失败必须推到卡片上，而且不能
             // 像其余出口那样把卡撤掉（见 ReceiveHost.Attempt#failed）。
@@ -1325,19 +1327,29 @@ public final class Listener {
         // 说不下的那几份要单独提一句：少了东西而不说，比多一句更难查。用「另有」起头，
         // 是因为它挂在「存到 X/」后面——直接接「1 个没存下」读起来像在说那个目录本身。
         String lost = published.skipped().isEmpty()
-                ? "" : "，另有 " + published.skipped().size() + " 个没存下";
+                ? ""
+                : L10n.fmt("，另有 %d 个没存下", "，另有 %d 個未儲存", ", %d skipped", "（%d 件保存失敗）", ", %d개 저장 실패", published.skipped().size());
         if (entries.size() == 1) {
             Publish.Entry entry = entries.get(0);
-            return "收到「" + entry.name + "」，" + Explains.bytes(entry.size)
-                    + "，存到 " + entry.directory + "/" + lost;
+            return L10n.fmt(
+                    "收到「%s」，%s，存到 %s/%s",
+                    "收到「%s」，%s，儲存至 %s/%s",
+                    "Received %s (%s), saved to %s/%s",
+                    "「%s」（%s）を %s/ に保存しました%s",
+                    "'%s'(%s) 수신, %s/에 저장됨%s",
+                    entry.name, Explains.bytes(entry.size), entry.directory, lost);
         }
         java.util.List<String> names = new java.util.ArrayList<>(entries.size());
         for (Publish.Entry entry : entries) {
             names.add(entry.name);
         }
-        return "收到 " + Confirmation.tallyNames(names, entries.size())
-                + "，共 " + Explains.bytes(published.bytes())
-                + "，存到 " + Explains.where(entries) + lost;
+        return L10n.fmt(
+                "收到 %s，共 %s，存到 %s%s",
+                "收到 %s，共 %s，儲存至 %s%s",
+                "Received %s (%s), saved to %s%s",
+                "%s（計 %s）を %s に保存しました%s",
+                "%s(총 %s) 수신, %s에 저장됨%s",
+                Confirmation.tallyNames(names, entries.size()), Explains.bytes(published.bytes()), Explains.where(entries), lost);
     }
 
     /**

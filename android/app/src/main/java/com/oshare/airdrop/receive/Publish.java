@@ -1,5 +1,7 @@
 package com.oshare.airdrop.receive;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.hook.HansGuard;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.Native;
@@ -117,7 +119,7 @@ public final class Publish {
         File directory = new File(root, Long.toString(System.currentTimeMillis(), 36)
                 + "-" + STAGES.incrementAndGet());
         if (!directory.mkdirs()) {
-            throw new IOException("暂存目录建不出来：" + directory);
+            throw new IOException(L10n.fmt("暂存目录建不出来：%s", "無法建立暫存目錄：%s", "Could not create staging directory: %s", "一時フォルダを作成できません：%s", "임시 폴더를 만들 수 없음: %s", directory));
         }
         return directory;
     }
@@ -145,8 +147,13 @@ public final class Publish {
      * {@code Xxx/AirDrop} 连起来已经是一堵墙，而人真正要认的是「照片进相册」这件事。
      */
     public static String describe() {
-        return "照片和视频进 " + Bucket.PHOTO.root + "/" + FOLDER + "，其余进 "
-                + Bucket.OTHER.root + "/" + FOLDER;
+        return L10n.fmt(
+                "照片和视频进 %s/%s，其余进 %s/%s",
+                "照片與影片存至 %s/%s，其餘存至 %s/%s",
+                "Photos & videos to %s/%s; others to %s/%s",
+                "写真・動画は %s/%s、その他は %s/%s",
+                "사진·동영상은 %s/%s, 기타는 %s/%s",
+                Bucket.PHOTO.root, FOLDER, Bucket.OTHER.root, FOLDER);
     }
 
     /**
@@ -298,7 +305,7 @@ public final class Publish {
             try (InputStream in = new FileInputStream(source);
                  OutputStream out = resolver.openOutputStream(uri, "w")) {
                 if (out == null) {
-                    throw new IOException("「" + directory + "」不给写");
+                    throw new IOException(L10n.fmt("「%s」不给写", "無法寫入「%s」", "Cannot write to %s", "「%s」に書き込めません", "'%s'에 쓸 수 없습니다", directory));
                 }
                 byte[] buffer = new byte[BUFFER];
                 for (int count; (count = in.read(buffer)) != -1; ) {
@@ -307,13 +314,13 @@ public final class Publish {
                 }
             }
             if (copied != source.length()) {
-                throw new IOException("写进去的字节数和收到的对不上：" + name);
+                throw new IOException(L10n.fmt("写进去的字节数和收到的对不上：%s", "寫入位元組數與接收不符：%s", "Written size does not match received size: %s", "書き込みサイズが一致しません：%s", "기록된 크기가 수신 크기와 일치하지 않음: %s", name));
             }
             ContentValues committed = new ContentValues();
             committed.put(MediaStore.MediaColumns.IS_PENDING, 0);
             try {
                 if (resolver.update(uri, committed, null, null) != 1) {
-                    throw new IOException("保存「" + name + "」失败");
+                    throw new IOException(L10n.fmt("保存「%s」失败", "儲存「%s」失敗", "Failed to save %s", "「%s」の保存に失敗しました", "'%s' 저장 실패", name));
                 }
             } catch (IllegalStateException taken) {
                 // Android 14–17 的 MediaProvider 在 insert(IS_PENDING=1) 阶段只建临时
@@ -348,7 +355,7 @@ public final class Publish {
                     }
                 }
                 if (!updated) {
-                    throw new IOException("保存「" + name + "」失败（同名兜底改名被拒）", last);
+                    throw new IOException(L10n.fmt("保存「%s」失败（同名兜底改名被拒）", "儲存「%s」失敗（同名改名遭拒）", "Failed to save %s (rename fallback rejected)", "「%s」の保存に失敗しました（同名リネーム拒否）", "'%s' 저장 실패(이름 변경 거부됨)", name), last);
                 }
             }
         } catch (IOException | RuntimeException failure) {
@@ -408,7 +415,7 @@ public final class Publish {
                     Uri uri = resolver.insert(collection, values);
                     if (uri == null) {
                         // 不是「名字被占」的形态（那是抛异常），而是这一卷根本不给建行。
-                        throw new IOException("无法在「" + directory + "」里创建文件");
+                        throw new IOException(L10n.fmt("无法在「%s」里创建文件", "無法在「%s」建立檔案", "Could not create file in %s", "「%s」にファイルを作成できません", "'%s'에 파일을 만들 수 없습니다", directory));
                     }
                     return uri;
                 } catch (IllegalArgumentException badColumn) {
@@ -440,7 +447,13 @@ public final class Publish {
                 }
             }
         }
-        throw new IOException("「" + name + "」在「" + directory + "」里连着三十二个名字都被占了",
+        throw new IOException(L10n.fmt(
+                "「%s」在「%s」里连着三十二个名字都被占了",
+                "「%s」在「%s」中連續 32 個檔名皆已被佔用",
+                "32 duplicate filenames already exist for %s in %s",
+                "「%s」の同名ファイルが「%s」内に 32 件存在します",
+                "'%s'에 대해 '%s' 내 32개의 중복 파일 이름이 이미 존재합니다",
+                name, directory),
                 refusal);
     }
 

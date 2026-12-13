@@ -1,5 +1,6 @@
 package com.oshare.airdrop.ui;
 
+import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.receive.Notices;
@@ -95,10 +96,21 @@ public final class Explains {
         }
         List<String> names = new ArrayList<>(roots);
         if (names.size() == 2) {
-            return names.get(0) + "、" + names.get(1) + " 两处";
+            return L10n.fmt(
+                    "%s、%s 两处",
+                    "%s、%s 兩處",
+                    "%s and %s",
+                    "%s・%s の2か所",
+                    "%s, %s 2곳",
+                    names.get(0), names.get(1));
         }
-        return names.get(0) + "、" + names.get(1) + "、" + names.get(2)
-                + " 等 " + names.size() + " 处";
+        return L10n.fmt(
+                "%s、%s、%s 等 %d 处",
+                "%s、%s、%s 等 %d 處",
+                "%s, %s, %s and more (%d locations)",
+                "%s・%s・%s など計 %d か所",
+                "%s, %s, %s 등 %d곳",
+                names.get(0), names.get(1), names.get(2), names.size());
     }
 
     /**
@@ -172,11 +184,20 @@ public final class Explains {
         for (Throwable cause = failed; cause != null; cause = cause.getCause()) {
             if (aborted(cause)) {
                 if (landed > 0) {
-                    return "传输在中途被中断，已收到 " + bytes(landed) + "，没有存下";
+                    return L10n.fmt(
+                            "传输在中途被中断，已收到 %s，没有存下",
+                            "傳輸在中途被中斷，已收到 %s，未儲存",
+                            "Transfer interrupted after %s; nothing was saved",
+                            "転送が途中で中断されました（%s 受信済み、未保存）",
+                            "전송이 중간에 중단되었습니다(%s 수신됨, 저장되지 않음)",
+                            bytes(landed));
                 }
-                // 把可行动的那一步一起说出来。措辞与首屏那条提示条、设置页同一个说法对齐
-                // （见 Notices.gap 的「后台被限网」），否则人会以为是两件事。
-                return "连接被系统切断，检查后台限网";
+                return L10n.tr(
+                        "连接被系统切断，检查后台限网",
+                        "連線被系統切斷，請檢查背景網路限制",
+                        "Connection closed by system; check background network restrictions",
+                        "システムにより接続が切断されました。バックグラウンド通信制限を確認してください",
+                        "시스템에 의해 연결이 끊겼습니다. 백그라운드 네트워크 제한을 확인하세요");
             }
             if (cause.getCause() == cause) {
                 break;
@@ -185,48 +206,64 @@ public final class Explains {
         return readable(failed);
     }
 
-    /**
-     * 一句人能读的失败原因。原文只进日志。
-     *
-     * <p>这里原来直接把 {@link #describe} 的返回值交出去，理由是「目录写不进去、设置读不出来
-     * 这类原文本来就带着人能看懂的那半句」。2026-11-19 20:57 那张卡把这个理由推翻了：人看到的是
-     *
-     * <pre>
-     * 接收失败 · transport: the archive could not be read:
-     *            implausible DVZip block length 0 (header 0x00000000 at offset 115)
-     * </pre>
-     *
-     * <p>——英文、术语、十六进制，三样他都不知道该怎么读。而那时这段原文还只有一句；随后
-     * {@code dvzip.rs} 为了查清那一次的成因又往里加了「读过几块、body 起始字节、首块解出什么」，
-     * 加起来上百个字符的十六进制。那些字节是**给日志的**：{@link #describe} 原样进 logcat
-     * （见 {@code serve} 里那句 {@code Log.w(… failed: …)}），屏幕上不该出现它们。
-     *
-     * <p>所以分成两条出口。认不出来的失败回一句不点名的实话，而不是把英文倒给屏幕：认不出来的
-     * 那些（SSL 握手没谈成、磁盘写满）本来就该去日志里看，屏幕上多编一个字都是猜。
-     */
     public static String readable(Throwable failed) {
         String raw = describe(failed);
         // 这几句都来自 Rust 侧 {@code Display} 的固定措辞（inbox::Error 的五个变体 + 空间预检），
         // 是这条链路上**唯一**稳定的锚点：异常类型一路被 JNI 抹平成 IOException。
         if (raw.contains("insufficient storage space")) {
-            return "本机存储空间不足，无法接收";
+            return L10n.tr(
+                    "本机存储空间不足，无法接收",
+                    "本機儲存空間不足，無法接收",
+                    "Not enough storage space to receive",
+                    "ストレージ容量が不足しているため受信できません",
+                    "저장 공간이 부족하여 수신할 수 없습니다");
         }
         if (raw.contains("the archive could not be read")) {
-            return "对面发来的文件包读不出来，让他再发一次";
+            return L10n.tr(
+                    "对面发来的文件包读不出来，让他再发一次",
+                    "無法讀取對方傳來的檔案封包，請對方重新傳送",
+                    "Could not read the incoming archive; ask the sender to try again",
+                    "受信したファイルアーカイブを読み取れません。再送してもらってください",
+                    "상대방이 보낸 파일 묶음을 읽을 수 없습니다. 다시 보내달라고 요청하세요");
         }
         if (raw.contains("the inbox could not be written")) {
-            return "文件没能写到存储上，检查空间够不够";
+            return L10n.tr(
+                    "文件没能写到存储上，检查空间够不够",
+                    "檔案無法寫入儲存空間，請檢查剩餘容量",
+                    "Could not write file to storage; check available space",
+                    "ファイルをストレージに書き込めませんでした。空き容量を確認してください",
+                    "저장소에 파일을 쓸 수 없습니다. 남은 용량을 확인하세요");
         }
         if (raw.contains("exceeds the inbox budget of")) {
-            return "一次传的超过了单次接收上限，没有存下";
+            return L10n.tr(
+                    "一次传的超过了单次接收上限，没有存下",
+                    "單次傳輸超過接收上限，未儲存",
+                    "Transfer exceeds the maximum receive size limit; not saved",
+                    "1回の受信上限を超えたため保存できませんでした",
+                    "단일 수신 용량 제한을 초과하여 저장되지 않았습니다");
         }
         if (raw.contains("no free name for")) {
-            return "同名文件太多，另起一个名字也存不下";
+            return L10n.tr(
+                    "同名文件太多，另起一个名字也存不下",
+                    "同名檔案過多，無法自動重新命名儲存",
+                    "Too many files with the same name; could not save",
+                    "同名ファイルが多すぎるため別名でも保存できませんでした",
+                    "같은 이름의 파일이 너무 많아 저장할 수 없습니다");
         }
         if (raw.contains("resolves outside the inbox")) {
-            return "这一份的文件名不安全，没有存下";
+            return L10n.tr(
+                    "这一份的文件名不安全，没有存下",
+                    "此檔案名稱不安全，未儲存",
+                    "Unsafe file name; not saved",
+                    "安全でないファイル名のため保存しませんでした",
+                    "안전하지 않은 파일 이름이어서 저장되지 않았습니다");
         }
-        return "连接在中途出了问题，这一份没有存下";
+        return L10n.tr(
+                "连接在中途出了问题，这一份没有存下",
+                "連線在中途發生問題，此項目未儲存",
+                "Connection failed mid-transfer; nothing was saved",
+                "転送中に接続エラーが発生したため保存されませんでした",
+                "전송 중 연결에 문제가 발생하여 저장되지 않았습니다");
     }
 
     /** The peer's address, for a log line; "?" when the socket never had one. */

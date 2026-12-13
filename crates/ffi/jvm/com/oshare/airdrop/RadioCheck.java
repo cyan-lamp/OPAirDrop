@@ -33,6 +33,7 @@ public final class RadioCheck {
             System.exit(2);
         }
 
+        L10n.setOverride(L10n.Lang.ZH_CN);
         nothingAskedYet(dir);
         askingPutsTheWordInTheFile(dir);
         everyReceiptShapeReachesThePage(dir);
@@ -40,6 +41,7 @@ public final class RadioCheck {
         aFailureIsNotDrawnAsSuccess(dir);
         askingTwiceLeavesOneFile(dir);
         aFileWithPaddingStillParses(dir);
+        L10n.clearOverride();
 
         System.out.println();
         if (!failures.isEmpty()) {

@@ -1,5 +1,7 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.AirdropTile;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.ReceiveService;
@@ -155,12 +157,27 @@ public final class CoexArbiter {
         int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
         boolean has5gSta = staFreq >= 5180 && staFreq != 5745;
         if (has5gSta) {
-            return "当前 Wi-Fi 与个人热点已占满双通道，点击开启将关闭个人热点。";
+            return L10n.tr(
+                    "当前 Wi-Fi 与个人热点已占满双通道，点击开启将关闭个人热点。",
+                    "目前 Wi-Fi 與個人熱點已佔滿雙通道，點擊開啟將關閉個人熱點。",
+                    "Wi-Fi and Personal Hotspot are occupying both radio channels. Turning on AirDrop will turn off Personal Hotspot.",
+                    "現在の Wi-Fi とテザリングが両チャネルを占有しています。オンにするとテザリングがオフになります。",
+                    "현재 Wi-Fi와 개인용 핫스팟이 듀얼 채널을 모두 사용 중입니다. 켜기를 누르면 개인용 핫스팟이 꺼집니다.");
         }
         if (apFreq >= 5955) {
-            return "6 GHz 热点与隔空投送冲突，点击开启将关闭个人热点。";
+            return L10n.tr(
+                    "6 GHz 热点与隔空投送冲突，点击开启将关闭个人热点。",
+                    "6 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉個人熱點。",
+                    "6 GHz Personal Hotspot conflicts with AirDrop. Turning on AirDrop will turn off Personal Hotspot.",
+                    "6 GHz テザリングは AirDrop と競合します。オンにするとテザリングがオフになります。",
+                    "6 GHz 핫스팟이 AirDrop과 충돌합니다. 켜기를 누르면 개인용 핫스팟이 꺼집니다.");
         }
-        return "5 GHz 热点与隔空投送冲突，点击开启将关闭个人热点（2.4 GHz 热点可共存）。";
+        return L10n.tr(
+                "5 GHz 热点与隔空投送冲突，点击开启将关闭个人热点（2.4 GHz 热点可共存）。",
+                "5 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉個人熱點（2.4 GHz 熱點可共存）。",
+                "5 GHz Personal Hotspot conflicts with AirDrop. Turning on AirDrop will turn off Personal Hotspot (2.4 GHz hotspot can coexist).",
+                "5 GHz テザリングは AirDrop と競合します。オンにするとテザリングがオフになります（2.4 GHz は共存可能）。",
+                "5 GHz 핫스팟이 AirDrop과 충돌합니다. 켜기를 누르면 개인용 핫스팟이 꺼집니다(2.4 GHz 핫스팟은 공존 가능).");
     }
 
     public static void requestResolve(Context context, Runnable onResolved) {
@@ -179,9 +196,9 @@ public final class CoexArbiter {
         ensureReceiver(app);
 
         String reqId = UUID.randomUUID().toString();
-        String title = "关闭热点以开启隔空投送？";
+        String title = L10n.tr("关闭热点以开启隔空投送？", "關閉熱點以開啟 AirDrop？", "Turn off Hotspot to enable AirDrop?", "テザリングをオフにして AirDrop をオンにしますか？", "핫스팟을 끄고 AirDrop을 켤까요?");
         String message = describeConflict(app);
-        String positive = "开启";
+        String positive = L10n.tr("开启", "開啟", "Turn On", "オンにする", "켜기");
 
         Pending pending = new Pending(context, onResolved, onCancelled, title, message, positive, "hotspot");
         PENDING.put(reqId, pending);
@@ -193,7 +210,7 @@ public final class CoexArbiter {
             intent.putExtra(CoexDialogHook.EXTRA_TITLE, title);
             intent.putExtra(CoexDialogHook.EXTRA_MESSAGE, message);
             intent.putExtra(CoexDialogHook.EXTRA_POSITIVE, positive);
-            intent.putExtra(CoexDialogHook.EXTRA_NEGATIVE, "取消");
+            intent.putExtra(CoexDialogHook.EXTRA_NEGATIVE, L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"));
             intent.putExtra(CoexDialogHook.EXTRA_CONFLICT, "hotspot");
             try {
                 app.sendBroadcast(intent);
@@ -258,12 +275,22 @@ public final class CoexArbiter {
         ensureReceiver(app);
 
         String reqId = UUID.randomUUID().toString();
-        String title = "关闭隔空投送以开启热点？";
+        String title = L10n.tr("关闭隔空投送以开启热点？", "關閉 AirDrop 以開啟熱點？", "Turn off AirDrop to enable Hotspot?", "AirDrop をオフにしてテザリングをオンにしますか？", "AirDrop을 끄고 핫스팟을 켤까요?");
         boolean busy = Listener.busy() || SendSession.busy();
         String message = busy
-                ? "当前正在传输文件，点击开启将中断隔空投送并保留个人热点。"
-                : "5 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并保留热点。";
-        String positive = "开启";
+                ? L10n.tr(
+                        "当前正在传输文件，点击开启将中断隔空投送并保留个人热点。",
+                        "目前正在傳輸檔案，點擊開啟將中斷 AirDrop 並保留個人熱點。",
+                        "A transfer is in progress. Turning on Hotspot will interrupt AirDrop.",
+                        "現在ファイル転送中です。オンにすると AirDrop が中断されテザリングが維持されます。",
+                        "현재 파일을 전송 중입니다. 켜기를 누르면 AirDrop이 중단되고 개인용 핫스팟이 유지됩니다.")
+                : L10n.tr(
+                        "5 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并保留热点。",
+                        "5 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉 AirDrop 並保留熱點。",
+                        "5 GHz Hotspot conflicts with AirDrop. Turning on Hotspot will turn off AirDrop.",
+                        "5 GHz テザリングは AirDrop と競合します。オンにすると AirDrop がオフになりテザリングが維持されます。",
+                        "5 GHz 핫스팟이 AirDrop과 충돌합니다. 켜기를 누르면 AirDrop이 꺼지고 핫스팟이 유지됩니다.");
+        String positive = L10n.tr("开启", "開啟", "Turn On", "オンにする", "켜기");
 
         Pending pending = new Pending(app, null, null, title, message, positive, conflictType);
         PENDING.put(reqId, pending);
@@ -275,7 +302,7 @@ public final class CoexArbiter {
             intent.putExtra(CoexDialogHook.EXTRA_TITLE, title);
             intent.putExtra(CoexDialogHook.EXTRA_MESSAGE, message);
             intent.putExtra(CoexDialogHook.EXTRA_POSITIVE, positive);
-            intent.putExtra(CoexDialogHook.EXTRA_NEGATIVE, "取消");
+            intent.putExtra(CoexDialogHook.EXTRA_NEGATIVE, L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"));
             intent.putExtra(CoexDialogHook.EXTRA_CONFLICT, conflictType);
             try {
                 app.sendBroadcast(intent);
@@ -430,7 +457,7 @@ public final class CoexArbiter {
                         pending.settled = true;
                         disableHotspotAndRun(activity.getApplicationContext(), pending.onResolved);
                     })
-                    .setNegativeButton("取消", (d, which) -> {
+                    .setNegativeButton(L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"), (d, which) -> {
                         PENDING.remove(reqId);
                         pending.settled = true;
                         if (pending.onCancelled != null) {

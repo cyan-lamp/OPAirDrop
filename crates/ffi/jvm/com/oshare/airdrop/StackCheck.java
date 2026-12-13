@@ -38,6 +38,7 @@ public final class StackCheck {
             System.exit(2);
         }
 
+        L10n.setOverride(L10n.Lang.ZH_CN);
         noReceiptIsNotAFailure(dir);
         aFullBringUpReadsAsReady(dir);
         aReceiptFromTheLastBootIsNotReady();
@@ -50,6 +51,8 @@ public final class StackCheck {
         detailWithSpacesIsKeptWhole();
         paddingAndBlankLinesAreTolerated(dir);
         preflightFailuresGiveHumanNotices();
+        localizedNoticesCoverAllFiveLanguages();
+        L10n.clearOverride();
 
         System.out.println();
         if (!failures.isEmpty()) {
@@ -380,6 +383,25 @@ public final class StackCheck {
         try (FileOutputStream out = new FileOutputStream(new File(dir, StackState.RECEIPT))) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    private static void localizedNoticesCoverAllFiveLanguages() {
+        StackState.State kiwi = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight detail=unsupported wi-fi chip: pci=17cb:1107(0x028000)",
+                "a1b2c3d4");
+        L10n.setOverride(L10n.Lang.EN);
+        check("EN preflight notice names Qualcomm WCN7850",
+                kiwi.notice().contains("Qualcomm WCN7850"), kiwi.notice());
+        L10n.setOverride(L10n.Lang.ZH_HANT);
+        check("ZH_HANT preflight notice uses Traditional Chinese",
+                kiwi.notice().contains("晶片") && kiwi.notice().contains("WCN7850"), kiwi.notice());
+        L10n.setOverride(L10n.Lang.JA);
+        check("JA preflight notice uses Japanese",
+                kiwi.notice().contains("未対応") && kiwi.notice().contains("WCN7850"), kiwi.notice());
+        L10n.setOverride(L10n.Lang.KO);
+        check("KO preflight notice uses Korean",
+                kiwi.notice().contains("지원되지 않습니다") && kiwi.notice().contains("WCN7850"), kiwi.notice());
+        L10n.setOverride(L10n.Lang.ZH_CN);
     }
 
     private static void check(String what, boolean ok, String detail) {

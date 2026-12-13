@@ -5,9 +5,21 @@ import com.oshare.airdrop.receive.Notices;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 public final class NoticesTest {
+
+    @Before
+    public void pinLocale() {
+        L10n.setOverride(L10n.Lang.ZH_CN);
+    }
+
+    @After
+    public void clearLocale() {
+        L10n.clearOverride();
+    }
 
     @Test
     public void parseShowBannerReadsColorOsChannelDump() {

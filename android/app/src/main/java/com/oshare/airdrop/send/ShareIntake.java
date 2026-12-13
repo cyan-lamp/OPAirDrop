@@ -1,5 +1,7 @@
 package com.oshare.airdrop.send;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Log;
 
 import android.content.ClipData;
@@ -127,7 +129,7 @@ public final class ShareIntake {
                                 AtomicBoolean cancelled, Progress progress) {
         Batch batch = new Batch();
         if (intent == null) {
-            batch.problem = "没有可发送的内容";
+            batch.problem = L10n.tr("没有可发送的内容", "沒有可傳送的內容", "Nothing to send", "送信できる内容がありません", "전송할 내용이 없습니다");
             return batch;
         }
         List<Uri> uris = new ArrayList<>();
@@ -151,7 +153,7 @@ public final class ShareIntake {
 
         CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         if (uris.isEmpty() && (text == null || text.length() == 0)) {
-            batch.problem = "这条分享里没有文件";
+            batch.problem = L10n.tr("这条分享里没有文件", "此分享不包含檔案", "No files in this share", "共有にファイルが含まれていません", "공유된 항목에 파일이 없습니다");
             return batch;
         }
 
@@ -207,7 +209,7 @@ public final class ShareIntake {
                 sessionDir = new File(rootDir, "s-" + System.currentTimeMillis() + "-"
                         + UUID.randomUUID().toString().substring(0, 8));
                 if (!sessionDir.isDirectory() && !sessionDir.mkdirs()) {
-                    batch.problem = "无法创建临时目录";
+                    batch.problem = L10n.tr("无法创建临时目录", "無法建立暫存目錄", "Could not create temp directory", "一時フォルダを作成できません", "임시 폴더를 만들 수 없습니다");
                     batch.closeQuietly();
                     return batch;
                 }
@@ -234,11 +236,11 @@ public final class ShareIntake {
                 Log.w(TAG, "cannot take uri: " + failed.getClass().getSimpleName()
                         + ": " + failed.getMessage());
                 // 一张图坏了不该让其余九张发不出去，但也不能悄悄少发：问题记下来，页面会说。
-                batch.problem = "有一个文件读不出来，已跳过";
+                batch.problem = L10n.tr("有一个文件读不出来，已跳过", "有一個檔案無法讀取，已略過", "One file could not be read and was skipped", "読み込めないファイルを 1 件スキップしました", "읽을 수 없는 파일 1개를 건너뛰었습니다");
             }
         }
         if (!uris.isEmpty() && batch.items.isEmpty() && batch.problem == null) {
-            batch.problem = "没有文件能读出来";
+            batch.problem = L10n.tr("没有文件能读出来", "沒有可讀取的檔案", "No readable files found", "読み込めるファイルがありません", "읽을 수 있는 파일이 없습니다");
         }
 
         if (text != null && text.length() > 0 && !isCancelled(cancelled)) {
@@ -246,19 +248,19 @@ public final class ShareIntake {
                 sessionDir = new File(rootDir, "s-" + System.currentTimeMillis() + "-"
                         + UUID.randomUUID().toString().substring(0, 8));
                 if (!sessionDir.isDirectory() && !sessionDir.mkdirs()) {
-                    batch.problem = "无法创建临时目录";
+                    batch.problem = L10n.tr("无法创建临时目录", "無法建立暫存目錄", "Could not create temp directory", "一時フォルダを作成できません", "임시 폴더를 만들 수 없습니다");
                     batch.closeQuietly();
                     return batch;
                 }
             }
             try {
-                File written = write(sessionDir, uniqueName(usedNames, "分享的文字.txt"),
+                File written = write(sessionDir, uniqueName(usedNames, L10n.tr("分享的文字.txt", "分享的文字.txt", "Shared text.txt", "共有テキスト.txt", "공유된 텍스트.txt")),
                         text.toString().getBytes(StandardCharsets.UTF_8));
                 usedNames.add(written.getName().toLowerCase(Locale.ROOT));
                 batch.items.add(Item.ofFile(written));
                 batch.copiedCount++;
             } catch (Exception failed) {
-                batch.problem = "文字存不下来：" + failed.getMessage();
+                batch.problem = L10n.fmt("文字存不下来：%s", "無法儲存文字：%s", "Could not save text: %s", "テキストを保存できません：%s", "텍스트 저장 실패: %s", failed.getMessage());
             }
         }
         return batch;

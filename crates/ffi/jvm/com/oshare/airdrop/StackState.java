@@ -242,28 +242,74 @@ public final class StackState {
          */
         public String subtitle() {
             if (!present()) {
-                return "还没有回执：驱动没有装过，或者脚本没有跑到写回执这一步";
+                return L10n.tr(
+                        "还没有回执：驱动没有装过，或者脚本没有跑到写回执这一步",
+                        "尚未收到回執：驅動尚未安裝，或腳本未執行到寫入回執的步驟",
+                        "No receipt yet: driver not installed or setup script did not finish",
+                        "応答なし：ドライバ未導入、またはスクリプトが応答書き込み前に終了しました",
+                        "응답 없음: 드라이버가 설치되지 않았거나 스크립트가 완료되지 않았습니다");
             }
             if (stale) {
                 // Two sentences, because "it worked last time" and "it failed last time" are
                 // different news about this boot — and the same news about the next step.
                 return standing == Standing.UP
-                        ? "上次开机装好过，这次开机还没装"
-                        : "回执是上次开机写的，这次开机还没装过";
+                        ? L10n.tr(
+                                "上次开机装好过，这次开机还没装",
+                                "上次開機曾安裝成功，本次開機尚未安裝",
+                                "Installed on previous boot; not installed since reboot",
+                                "前回の起動時は導入済みでしたが、再起動後は未導入です",
+                                "이전 부팅에서 설치되었으나 이번 부팅에서는 아직 설치되지 않았습니다")
+                        : L10n.tr(
+                                "回执是上次开机写的，这次开机还没装过",
+                                "回執為上次開機寫入，本次開機尚未安裝",
+                                "Receipt is from previous boot; not installed since reboot",
+                                "前回の起動時の応答です。再起動後はまだ導入していません",
+                                "이전 부팅의 응답입니다. 이번 부팅에서는 아직 설치하지 않았습니다");
             }
             switch (standing) {
                 case UP:
-                    return "已就绪：AWDL 在 " + iface() + " 上以 " + freqMhz() + " MHz 建链，守护进程与隧道都在";
+                    return L10n.fmt(
+                            "已就绪：AWDL 在 %s 上以 %d MHz 建链，守护进程与隧道都在",
+                            "已就緒：AWDL 在 %s 上以 %d MHz 建鏈，守護行程與通道皆正常",
+                            "Ready: AWDL link up on %s at %d MHz, daemon and tunnel active",
+                            "準備完了：AWDL は %s（%d MHz）でリンク確立済み、デーモンとトンネル稼働中",
+                            "준비 완료: AWDL이 %s(%d MHz)에서 연결되었으며 데몬과 터널이 실행 중입니다",
+                            iface(), freqMhz());
                 case PARTIAL:
-                    return "只成功了一半：" + missingInWords() + "（回执：" + line + "）";
+                    return L10n.fmt(
+                            "只成功了一半：%s（回执：%s）",
+                            "僅成功一半：%s（回執：%s）",
+                            "Partially up: %s (receipt: %s)",
+                            "一部のみ起動：%s（応答：%s）",
+                            "일부만 실행됨: %s(응답: %s)",
+                            missingInWords(), line);
                 case FAILED:
                     if ("preflight".equals(stage())) {
                         String reason = preflightSubtitle();
-                        return "没装成：" + reason + (rc() > 0 ? "（rc=" + rc() + "）" : "");
+                        return L10n.fmt(
+                                "没装成：%s%s",
+                                "安裝失敗：%s%s",
+                                "Install failed: %s%s",
+                                "導入失敗：%s%s",
+                                "설치 실패: %s%s",
+                                reason,
+                                rc() > 0 ? L10n.fmt("（rc=%d）", "（rc=%d）", " (rc=%d)", "（rc=%d）", "(rc=%d)", rc()) : "");
                     }
-                    return "没装成：" + stageInWords() + "（rc=" + rc() + "）";
+                    return L10n.fmt(
+                            "没装成：%s（rc=%d）",
+                            "安裝失敗：%s（rc=%d）",
+                            "Install failed: %s (rc=%d)",
+                            "導入失敗：%s（rc=%d）",
+                            "설치 실패: %s(rc=%d)",
+                            stageInWords(), rc());
                 default:
-                    return "回执看不懂：「" + line + "」";
+                    return L10n.fmt(
+                            "回执看不懂：「%s」",
+                            "無法辨識回執：「%s」",
+                            "Unrecognized receipt: \"%s\"",
+                            "不明な応答：「%s」",
+                            "알 수 없는 응답: \"%s\"",
+                            line);
             }
         }
 
@@ -272,7 +318,7 @@ public final class StackState {
          *
          * <p>Returns empty when the stack is up, stale, or absent (caller falls back to a generic
          * message when needed). Preflight failures parse the hardware/kernel details emitted by
-         * {@code awdl-stack.sh} into direct Chinese reasons such as unsupported SoC or Wi-Fi chip.
+         * {@code awdl-stack.sh} into direct localized reasons such as unsupported SoC or Wi-Fi chip.
          */
         public String notice() {
             if (!present() || stale || up()) {
@@ -281,11 +327,26 @@ public final class StackState {
             if (standing == Standing.PARTIAL) {
                 switch (missing()) {
                     case "link":
-                        return "AWDL 链路未建立";
+                        return L10n.tr(
+                                "AWDL 链路未建立",
+                                "AWDL 連線未建立",
+                                "AWDL link not established",
+                                "AWDL リンクが確立されていません",
+                                "AWDL 링크가 설정되지 않았습니다");
                     case "daemon":
-                        return "AWDL 守护进程未启动";
+                        return L10n.tr(
+                                "AWDL 守护进程未启动",
+                                "AWDL 守護行程未啟動",
+                                "AWDL daemon not running",
+                                "AWDL デーモンが起動していません",
+                                "AWDL 데몬이 실행되지 않았습니다");
                     case "tunnel":
-                        return "AWDL 隧道未建立";
+                        return L10n.tr(
+                                "AWDL 隧道未建立",
+                                "AWDL 通道未建立",
+                                "AWDL tunnel not established",
+                                "AWDL トンネルが確立されていません",
+                                "AWDL 터널이 설정되지 않았습니다");
                     default:
                         return "";
                 }
@@ -300,23 +361,61 @@ public final class StackState {
             }
             switch (stage) {
                 case "wifi":
-                    return "Wi-Fi 状态切换失败";
+                    return L10n.tr(
+                            "Wi-Fi 状态切换失败",
+                            "Wi-Fi 狀態切換失敗",
+                            "Failed to toggle Wi-Fi state",
+                            "Wi-Fi 状態の切り替えに失敗しました",
+                            "Wi-Fi 상태 전환에 실패했습니다");
                 case "precondition":
-                    return "检测到残留驱动，请重启手机后再试";
+                    return L10n.tr(
+                            "检测到残留驱动，请重启手机后再试",
+                            "偵測到殘留驅動，請重新啟動手機後再試",
+                            "Leftover driver detected; please reboot and try again",
+                            "前回のドライバが残っています。再起動後にお試しください",
+                            "이전 드라이버가 남아 있습니다. 재부팅 후 다시 시도하세요");
                 case "driver-swap":
                     switch (code) {
                         case 10:
-                            return "卸载原厂 Wi-Fi 驱动失败";
+                            return L10n.tr(
+                                    "卸载原厂 Wi-Fi 驱动失败",
+                                    "卸載原廠 Wi-Fi 驅動失敗",
+                                    "Failed to unload stock Wi-Fi driver",
+                                    "純正 Wi-Fi ドライバのアンロードに失敗しました",
+                                    "기본 Wi-Fi 드라이버 언로드에 실패했습니다");
                         case 11:
                         case 12:
                         case 13:
                         case 14:
                         case 15:
-                            return "加载 AWDL 驱动模块失败";
+                            return L10n.tr(
+                                    "加载 AWDL 驱动模块失败",
+                                    "載入 AWDL 驅動模組失敗",
+                                    "Failed to load AWDL driver modules",
+                                    "AWDL ドライバモジュールの読み込みに失敗しました",
+                                    "AWDL 드라이버 모듈 로드에 실패했습니다");
                         case 16:
-                            return "驱动加载后未注册出网卡";
+                            return L10n.tr(
+                                    "驱动加载后未注册出网卡",
+                                    "驅動載入後未註冊網路卡",
+                                    "Driver loaded but registered no network interface",
+                                    "ドライバは読み込まれましたがインターフェースが登録されませんでした",
+                                    "드라이버가 로드되었으나 네트워크 인터페이스가 등록되지 않았습니다");
                         default:
-                            return code > 0 ? "换驱动失败（rc=" + code + "）" : "换驱动失败";
+                            return code > 0
+                                    ? L10n.fmt(
+                                            "换驱动失败（rc=%d）",
+                                            "更換驅動失敗（rc=%d）",
+                                            "Driver swap failed (rc=%d)",
+                                            "ドライバ切替失敗（rc=%d）",
+                                            "드라이버 교체 실패(rc=%d)",
+                                            code)
+                                    : L10n.tr(
+                                            "换驱动失败",
+                                            "更換驅動失敗",
+                                            "Driver swap failed",
+                                            "ドライバ切替失敗",
+                                            "드라이버 교체 실패");
                     }
                 default:
                     return "";
@@ -326,11 +425,27 @@ public final class StackState {
         private String preflightSubtitle() {
             switch (rc()) {
                 case 20:
-                    return "驱动文件缺失，请尝试重新安装应用";
+                    return L10n.tr(
+                            "驱动文件缺失，请尝试重新安装应用",
+                            "驅動檔案缺失，請嘗試重新安裝應用程式",
+                            "Driver files missing; please reinstall the app",
+                            "ドライバファイルが見つかりません。アプリを再インストールしてください",
+                            "드라이버 파일이 없습니다. 앱을 다시 설치해 주세요");
                 case 21:
-                    return "暂不支持当前系统内核版本（KMI 不匹配）";
+                    return L10n.tr(
+                            "暂不支持当前系统内核版本（KMI 不匹配）",
+                            "暫不支援目前系統核心版本（KMI 不相符）",
+                            "Unsupported kernel version (KMI mismatch)",
+                            "現在のカーネルバージョンは未対応です（KMI 不一致）",
+                            "현재 커널 버전은 지원되지 않습니다(KMI 불일치)");
                 case 22:
-                    return preflightNotice() + "，目前仅支持骁龙 8 至尊版 + WCN7851";
+                    return L10n.fmt(
+                            "%s，目前仅支持骁龙 8 至尊版 + WCN7851",
+                            "%s，目前僅支援 Snapdragon 8 Elite + WCN7851",
+                            "%s; currently only Snapdragon 8 Elite + WCN7851 is supported",
+                            "%s（現在は Snapdragon 8 Elite + WCN7851 のみ対応）",
+                            "%s (현재 Snapdragon 8 Elite + WCN7851만 지원)",
+                            preflightNotice());
                 default:
                     return stageInWords();
             }
@@ -339,48 +454,113 @@ public final class StackState {
         private String preflightNotice() {
             switch (rc()) {
                 case 20:
-                    return "驱动文件缺失，请重新安装应用";
+                    return L10n.tr(
+                            "驱动文件缺失，请重新安装应用",
+                            "驅動檔案缺失，請重新安裝應用程式",
+                            "Driver files missing; please reinstall the app",
+                            "ドライバファイルが見つかりません。アプリを再インストールしてください",
+                            "드라이버 파일이 없습니다. 앱을 다시 설치해 주세요");
                 case 21:
-                    return "暂不支持当前系统内核版本";
+                    return L10n.tr(
+                            "暂不支持当前系统内核版本",
+                            "暫不支援目前系統核心版本",
+                            "Unsupported system kernel version",
+                            "現在のカーネルバージョンは未対応です",
+                            "현재 시스템 커널 버전은 지원되지 않습니다");
                 case 22:
                     return unsupportedHardwareNotice(detail());
                 default:
-                    return "安装前预检未通过";
+                    return L10n.tr(
+                            "安装前预检未通过",
+                            "安裝前預檢未通過",
+                            "Pre-install check failed",
+                            "導入前チェックに失敗しました",
+                            "설치 전 사전 검사에 실패했습니다");
             }
         }
 
         private static String unsupportedHardwareNotice(String detail) {
             if (detail == null || detail.isEmpty()) {
-                return "暂不支持当前设备平台或 Wi-Fi 芯片";
+                return L10n.tr(
+                        "暂不支持当前设备平台或 Wi-Fi 芯片",
+                        "暫不支援目前裝置平台或 Wi-Fi 晶片",
+                        "Unsupported device platform or Wi-Fi chip",
+                        "この端末のプラットフォームまたは Wi-Fi チップは未対応です",
+                        "현재 기기 플랫폼 또는 Wi-Fi 칩은 지원되지 않습니다");
             }
             String lower = detail.toLowerCase(java.util.Locale.ROOT);
             if (lower.contains("unsupported platform")) {
                 String plat = extractPlatform(detail);
                 String friendly = friendlyPlatform(plat);
                 if (!friendly.isEmpty()) {
-                    return "暂不支持该设备处理器（" + friendly + "）";
+                    return L10n.fmt(
+                            "暂不支持该设备处理器（%s）",
+                            "暫不支援此裝置處理器（%s）",
+                            "Unsupported device processor (%s)",
+                            "この端末のプロセッサは未対応です（%s）",
+                            "지원되지 않는 프로세서입니다(%s)",
+                            friendly);
                 }
                 if (!plat.isEmpty()) {
-                    return "暂不支持该设备处理器（" + plat + "）";
+                    return L10n.fmt(
+                            "暂不支持该设备处理器（%s）",
+                            "暫不支援此裝置處理器（%s）",
+                            "Unsupported device processor (%s)",
+                            "この端末のプロセッサは未対応です（%s）",
+                            "지원되지 않는 프로세서입니다(%s)",
+                            plat);
                 }
-                return "暂不支持该设备处理器";
+                return L10n.tr(
+                        "暂不支持该设备处理器",
+                        "暫不支援此裝置處理器",
+                        "Unsupported device processor",
+                        "この端末のプロセッサは未対応です",
+                        "지원되지 않는 기기 프로세서입니다");
             }
             if (lower.contains("unsupported wi-fi chip") || lower.contains("unsupported wi-fi driver")) {
                 String chip = identifyWifiChip(detail);
                 if (!chip.isEmpty()) {
-                    return "暂不支持" + chip + " Wi-Fi 芯片";
+                    return L10n.fmt(
+                            "暂不支持%s Wi-Fi 芯片",
+                            "暫不支援 %s Wi-Fi 晶片",
+                            "Unsupported %s Wi-Fi chip",
+                            "%s Wi-Fi チップは未対応です",
+                            "%s Wi-Fi 칩은 지원되지 않습니다",
+                            chip);
                 }
                 String rawPci = extractWifiPciId(detail);
                 if (!rawPci.isEmpty()) {
-                    return "暂不支持当前 Wi-Fi 芯片（" + rawPci + "）";
+                    return L10n.fmt(
+                            "暂不支持当前 Wi-Fi 芯片（%s）",
+                            "暫不支援目前 Wi-Fi 晶片（%s）",
+                            "Unsupported Wi-Fi chip (%s)",
+                            "現在の Wi-Fi チップは未対応です（%s）",
+                            "현재 Wi-Fi 칩은 지원되지 않습니다(%s)",
+                            rawPci);
                 }
                 String loaded = extractDetailField(detail, "loaded");
                 if (!loaded.isEmpty() && !"none".equalsIgnoreCase(loaded)) {
-                    return "暂不支持当前 Wi-Fi 驱动（" + loaded + "）";
+                    return L10n.fmt(
+                            "暂不支持当前 Wi-Fi 驱动（%s）",
+                            "暫不支援目前 Wi-Fi 驅動（%s）",
+                            "Unsupported Wi-Fi driver (%s)",
+                            "現在の Wi-Fi ドライバは未対応です（%s）",
+                            "현재 Wi-Fi 드라이버는 지원되지 않습니다(%s)",
+                            loaded);
                 }
-                return "暂不支持当前 Wi-Fi 芯片";
+                return L10n.tr(
+                        "暂不支持当前 Wi-Fi 芯片",
+                        "暫不支援目前 Wi-Fi 晶片",
+                        "Unsupported Wi-Fi chip",
+                        "現在の Wi-Fi チップは未対応です",
+                        "현재 Wi-Fi 칩은 지원되지 않습니다");
             }
-            return "暂不支持当前设备平台或 Wi-Fi 芯片";
+            return L10n.tr(
+                    "暂不支持当前设备平台或 Wi-Fi 芯片",
+                    "暫不支援目前裝置平台或 Wi-Fi 晶片",
+                    "Unsupported device platform or Wi-Fi chip",
+                    "この端末のプラットフォームまたは Wi-Fi チップは未対応です",
+                    "현재 기기 플랫폼 또는 Wi-Fi 칩은 지원되지 않습니다");
         }
 
         private static String extractPlatform(String detail) {
@@ -402,35 +582,37 @@ public final class StackState {
             if (plat == null || plat.isEmpty()) {
                 return "";
             }
+            String snap = L10n.tr("骁龙", "Snapdragon", "Snapdragon", "Snapdragon", "Snapdragon");
+            String dim = L10n.tr("天玑", "天璣", "Dimensity", "Dimensity", "Dimensity");
             switch (plat.toLowerCase(java.util.Locale.ROOT)) {
                 case "pineapple":
-                    return "骁龙 8 Gen 3";
+                    return snap + " 8 Gen 3";
                 case "kalama":
-                    return "骁龙 8 Gen 2";
+                    return snap + " 8 Gen 2";
                 case "taro":
-                    return "骁龙 8 Gen 1";
+                    return snap + " 8 Gen 1";
                 case "lahaina":
-                    return "骁龙 888";
+                    return snap + " 888";
                 case "kona":
-                    return "骁龙 865";
+                    return snap + " 865";
                 case "cliffs":
-                    return "骁龙 8s Gen 3";
+                    return snap + " 8s Gen 3";
                 case "tuna":
-                    return "骁龙 8s Gen 4";
+                    return snap + " 8s Gen 4";
                 case "crow":
-                    return "骁龙 7 Gen 3";
+                    return snap + " 7 Gen 3";
                 case "mt6991":
-                    return "天玑 9400";
+                    return dim + " 9400";
                 case "mt6989":
-                    return "天玑 9300";
+                    return dim + " 9300";
                 case "mt6985":
-                    return "天玑 9200";
+                    return dim + " 9200";
                 case "mt6983":
-                    return "天玑 9000";
+                    return dim + " 9000";
                 case "mt6899":
-                    return "天玑 8400";
+                    return dim + " 8400";
                 case "mt6897":
-                    return "天玑 8300";
+                    return dim + " 8300";
                 default:
                     return "";
             }
@@ -442,19 +624,20 @@ public final class StackState {
             if (!mapped.isEmpty()) {
                 return mapped;
             }
+            String qcom = L10n.tr("高通", "高通", "Qualcomm", "Qualcomm", "Qualcomm");
             String loaded = extractDetailField(detail, "loaded").toLowerCase(java.util.Locale.ROOT);
             if (loaded.contains("qca_cld3_kiwi")) {
-                return "高通 WCN7850";
+                return qcom + " WCN7850";
             }
             if (loaded.equals("qca_cld3_peach") || loaded.contains("qca_cld3_peach,")
                     || loaded.endsWith(",qca_cld3_peach")) {
-                return "高通 WCN7851 (v1)";
+                return qcom + " WCN7851 (v1)";
             }
             if (loaded.contains("qca_cld3_qca6490") || loaded.contains("qca_cld3_hsp")) {
-                return "高通 WCN6855";
+                return qcom + " WCN6855";
             }
             if (loaded.contains("qca_cld3_qca6750")) {
-                return "高通 WCN6750";
+                return qcom + " WCN6750";
             }
             return "";
         }
@@ -463,24 +646,25 @@ public final class StackState {
             if (pciId == null || pciId.isEmpty()) {
                 return "";
             }
+            String qcom = L10n.tr("高通", "高通", "Qualcomm", "Qualcomm", "Qualcomm");
             String id = pciId.toLowerCase(java.util.Locale.ROOT);
             switch (id) {
                 case "17cb:1107":
-                    return "高通 WCN7850";
+                    return qcom + " WCN7850";
                 case "17cb:110c":
-                    return "高通 WCN7851 (v1)";
+                    return qcom + " WCN7851 (v1)";
                 case "17cb:1103":
-                    return "高通 WCN6855";
+                    return qcom + " WCN6855";
                 case "17cb:1101":
-                    return "高通 WCN6850";
+                    return qcom + " WCN6850";
                 case "17cb:1104":
-                    return "高通 WCN6750";
+                    return qcom + " WCN6750";
                 default:
                     if (id.startsWith("14c3:")) {
-                        return "联发科";
+                        return L10n.tr("联发科", "聯發科", "MediaTek", "MediaTek", "MediaTek");
                     }
                     if (id.startsWith("14e4:")) {
-                        return "博通";
+                        return L10n.tr("博通", "博通", "Broadcom", "Broadcom", "Broadcom");
                     }
                     return "";
             }
@@ -564,65 +748,162 @@ public final class StackState {
         public String stageInWords() {
             String stage = stage();
             if (stage.isEmpty()) {
-                return "原因没有写";
+                return L10n.tr("原因没有写", "未記錄原因", "reason not recorded", "理由不明", "사유가 기록되지 않음");
             }
             switch (stage) {
                 case "preflight":
-                    return "安装前预检未通过" + codeInWords()
-                            + (detail().isEmpty() ? "" : "：" + detailInWords());
+                    return L10n.tr(
+                            "安装前预检未通过",
+                            "安裝前預檢未通過",
+                            "Pre-install check failed",
+                            "導入前チェックに失敗",
+                            "설치 전 사전 검사 실패")
+                            + codeInWords()
+                            + (detail().isEmpty() ? "" : L10n.tr("：", "：", ": ", "：", ": ") + detailInWords());
                 case "wifi":
-                    return "Wi-Fi 这一步没过" + (detail().isEmpty() ? "" : "：" + detailInWords());
+                    return L10n.tr(
+                            "Wi-Fi 这一步没过",
+                            "Wi-Fi 步驟失敗",
+                            "Wi-Fi step failed",
+                            "Wi-Fi ステップで失敗",
+                            "Wi-Fi 단계 실패")
+                            + (detail().isEmpty() ? "" : L10n.tr("：", "：", ": ", "：", ": ") + detailInWords());
                 case "precondition":
-                    return "这个 boot 里还有我们的模块在跑，但没有本轮标记，为安全停手";
+                    return L10n.tr(
+                            "这个 boot 里还有我们的模块在跑，但没有本轮标记，为安全停手",
+                            "本次開機仍有本應用模組在執行，但缺少本輪標記，為安全起見已停止",
+                            "Modules from this app are still loaded in this boot without a session marker; stopped for safety",
+                            "この起動で本アプリのモジュールが残存しているため安全のため中止しました",
+                            "현재 부팅에 모듈이 남아 있어 안전을 위해 중단했습니다");
                 case "driver-swap":
-                    return "换驱动失败" + codeInWords();
+                    return L10n.tr("换驱动失败", "更換驅動失敗", "Driver swap failed", "ドライバ切替に失敗", "드라이버 교체 실패")
+                            + codeInWords();
                 default:
-                    return "停在 " + stage + " 这一步" + codeInWords();
+                    return L10n.fmt(
+                            "停在 %s 这一步",
+                            "停在 %s 步驟",
+                            "Stopped at stage %s",
+                            "%s ステップで停止",
+                            "%s 단계에서 중단됨",
+                            stage) + codeInWords();
             }
         }
 
         private String missingInWords() {
             switch (missing()) {
                 case "link":
-                    return IFACE + " 不存在，链路没建起来";
+                    return L10n.fmt(
+                            "%s 不存在，链路没建起来",
+                            "%s 不存在，連線未建立",
+                            "%s is absent; link did not come up",
+                            "%s が存在せず、リンクを確立できませんでした",
+                            "%s이(가) 없어 링크가 설정되지 않았습니다",
+                            IFACE);
                 case "daemon":
-                    return "链路起来了，但守护进程没起";
+                    return L10n.tr(
+                            "链路起来了，但守护进程没起",
+                            "連線已建立，但守護行程未啟動",
+                            "Link is up, but daemon did not start",
+                            "リンクは確立しましたが、デーモンが起動していません",
+                            "링크는 설정되었으나 데몬이 시작되지 않았습니다");
                 case "tunnel":
-                    return "守护进程起了，但没有隧道";
+                    return L10n.tr(
+                            "守护进程起了，但没有隧道",
+                            "守護行程已啟動，但通道未建立",
+                            "Daemon is running, but tunnel is missing",
+                            "デーモンは起動していますが、トンネルがありません",
+                            "데몬은 실행 중이나 터널이 없습니다");
                 default:
-                    return "回执自称成功却缺东西";
+                    return L10n.tr(
+                            "回执自称成功却缺东西",
+                            "回執回報成功但缺少元件",
+                            "Receipt reported partial status with missing component",
+                            "応答は一部成功を示していますが要素が不足しています",
+                            "응답은 부분 성공이나 구성 요소가 누락되었습니다");
             }
         }
 
         private String codeInWords() {
             switch (rc()) {
                 case 10:
-                    return "（rc=10：卸不掉原厂 qca 驱动）";
+                    return L10n.tr(
+                            "（rc=10：卸不掉原厂 qca 驱动）",
+                            "（rc=10：無法卸載原廠 qca 驅動）",
+                            " (rc=10: could not unload stock qca driver)",
+                            "（rc=10：純正 qca ドライバをアンロードできません）",
+                            "(rc=10: 기본 qca 드라이버 언로드 불가)");
                 case 11:
-                    return "（rc=11：装不上 opairshare_wonder_provider.ko）";
+                    return L10n.tr(
+                            "（rc=11：装不上 opairshare_wonder_provider.ko）",
+                            "（rc=11：無法載入 opairshare_wonder_provider.ko）",
+                            " (rc=11: failed to load opairshare_wonder_provider.ko)",
+                            "（rc=11：opairshare_wonder_provider.ko の読み込みに失敗）",
+                            "(rc=11: opairshare_wonder_provider.ko 로드 실패)");
                 case 12:
-                    return "（rc=12：装不上打过补丁的 qca_cld3_peach_v2.ko）";
+                    return L10n.tr(
+                            "（rc=12：装不上打过补丁的 qca_cld3_peach_v2.ko）",
+                            "（rc=12：無法載入修補版 qca_cld3_peach_v2.ko）",
+                            " (rc=12: failed to load patched qca_cld3_peach_v2.ko)",
+                            "（rc=12：パッチ済み qca_cld3_peach_v2.ko の読み込みに失敗）",
+                            "(rc=12: 패치된 qca_cld3_peach_v2.ko 로드 실패)");
                 case 13:
-                    return "（rc=13：卸不掉原厂 mac80211）";
+                    return L10n.tr(
+                            "（rc=13：卸不掉原厂 mac80211）",
+                            "（rc=13：無法卸載原廠 mac80211）",
+                            " (rc=13: could not unload stock mac80211)",
+                            "（rc=13：純正 mac80211 をアンロードできません）",
+                            "(rc=13: 기본 mac80211 언로드 불가)");
                 case 14:
-                    return "（rc=14：装不上打过补丁的 mac80211.ko）";
+                    return L10n.tr(
+                            "（rc=14：装不上打过补丁的 mac80211.ko）",
+                            "（rc=14：無法載入修補版 mac80211.ko）",
+                            " (rc=14: failed to load patched mac80211.ko)",
+                            "（rc=14：パッチ済み mac80211.ko の読み込みに失敗）",
+                            "(rc=14: 패치된 mac80211.ko 로드 실패)");
                 case 15:
-                    return "（rc=15：insmod wonder.ko 失败）";
+                    return L10n.tr(
+                            "（rc=15：insmod wonder.ko 失败）",
+                            "（rc=15：insmod wonder.ko 失敗）",
+                            " (rc=15: insmod wonder.ko failed)",
+                            "（rc=15：insmod wonder.ko に失敗）",
+                            "(rc=15: insmod wonder.ko 실패)");
                 case 16:
-                    return "（rc=16：wonder.ko 装上了但没注册出 wiphy，多半是 -12：HAL 没停干净或内存不够）";
+                    return L10n.tr(
+                            "（rc=16：wonder.ko 装上了但没注册出 wiphy，多半是 -12：HAL 没停干净或内存不够）",
+                            "（rc=16：wonder.ko 已載入但未註冊 wiphy，多半是 -12：HAL 未完全停止或記憶體不足）",
+                            " (rc=16: wonder.ko loaded but registered no wiphy; likely -12: HAL still running or low memory)",
+                            "（rc=16：wonder.ko は読み込み済みですが wiphy 未登録。HAL 未停止またはメモリ不足の可能性があります）",
+                            "(rc=16: wonder.ko가 로드되었으나 wiphy가 등록되지 않음. HAL 미종료 또는 메모리 부족 가능성)");
                 case 20:
-                    return "（rc=20：缺少驱动模块文件，请尝试重新安装应用）";
+                    return L10n.tr(
+                            "（rc=20：缺少驱动模块文件，请尝试重新安装应用）",
+                            "（rc=20：缺少驅動模組檔案，請嘗試重新安裝應用程式）",
+                            " (rc=20: missing driver modules; please reinstall the app)",
+                            "（rc=20：ドライバモジュール不足。アプリを再インストールしてください）",
+                            "(rc=20: 드라이버 모듈 파일 누락. 앱을 다시 설치해 주세요)");
                 case 21:
-                    return "（rc=21：驱动与当前系统内核版本不匹配）";
+                    return L10n.tr(
+                            "（rc=21：驱动与当前系统内核版本不匹配）",
+                            "（rc=21：驅動與目前系統核心版本不相符）",
+                            " (rc=21: driver does not match current kernel version)",
+                            "（rc=21：ドライバが現在のカーネルバージョンと一致しません）",
+                            "(rc=21: 드라이버가 현재 커널 버전과 일치하지 않습니다)");
                 case 22:
-                    return "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8750 + WCN7851）";
+                    return L10n.tr(
+                            "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8750 + WCN7851）",
+                            "（rc=22：目前裝置平台或 Wi-Fi 晶片不相容，僅支援 SM8750 + WCN7851）",
+                            " (rc=22: incompatible platform or Wi-Fi chip; only SM8750 + WCN7851 is supported)",
+                            "（rc=22：非対応のプラットフォームまたは Wi-Fi チップです。SM8750 + WCN7851 のみ対応）",
+                            "(rc=22: 호환되지 않는 플랫폼 또는 Wi-Fi 칩입니다. SM8750 + WCN7851만 지원)");
                 default:
-                    return "（rc=" + rc() + "）";
+                    return L10n.fmt("（rc=%d）", "（rc=%d）", " (rc=%d)", "（rc=%d）", "(rc=%d)", rc());
             }
         }
 
         private String detailInWords() {
-            return detail().isEmpty() ? "没说原因" : detail();
+            return detail().isEmpty()
+                    ? L10n.tr("没说原因", "未說明原因", "no reason given", "理由不明", "사유 없음")
+                    : detail();
         }
 
         /** The value of {@code key=} in the line, or empty. */

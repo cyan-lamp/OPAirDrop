@@ -1,5 +1,7 @@
 package com.oshare.airdrop.send;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.hook.HansGuard;
 import com.oshare.airdrop.receive.LiveCard;
 import com.oshare.airdrop.Log;
@@ -45,7 +47,9 @@ public final class SendHost {
      * 「发给谁」。原来第一行混着两件事，于是在两台设备中间看这张卡的人，要先分辨这是
      * 「隔空投送」还是别的通知，再去找名字。
      */
-    private static final String TITLE = "隔空投送";
+    private static String title() {
+        return L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop");
+    }
 
     public static final int SUCCESS = 1006;
 
@@ -362,7 +366,9 @@ public final class SendHost {
         lastCardAt = now;
         // 三行：身份 / 发给谁 / 几件多大多少百分比。第三行由调用方拼好（它才知道
         // 「3 张照片」还是「1 个文件」），这里只负责把它与百分比摆到该在的位置。
-        show(session, TITLE, "正在发送到「" + peer + "」", percent, line);
+        show(session, title(),
+                L10n.fmt("正在发送到「%s」", "正在傳送至「%s」", "Sending to %s", "「%s」に送信中", "'%s'(으)로 전송 중", peer),
+                percent, line);
         return true;
     }
 
@@ -415,13 +421,15 @@ public final class SendHost {
             return;
         }
         if (status == SUCCESS) {
-            settle(session, status, "隔空投送", line);
+            settle(session, status, title(), line);
             int priorShown = shownPercent;
             long elapsed = transferStartedAt > 0
                     ? Math.max(0, SystemClock.uptimeMillis() - transferStartedAt) : 0;
             // 若此前已展示进度卡但尚未投出 100% 帧，先补一帧 100% 让轨道收满，再切到独立完成卡。
             if (priorShown >= 0 && priorShown < 100) {
-                show(session, TITLE, "正在发送到「" + peer + "」", 100, line);
+                show(session, title(),
+                        L10n.fmt("正在发送到「%s」", "正在傳送至「%s」", "Sending to %s", "「%s」に送信中", "'%s'(으)로 전송 중", peer),
+                        100, line);
             }
             long hold = settleHoldMs(priorShown, elapsed);
             Log.i(TAG, "settling for " + hold + " ms (elapsed " + elapsed
@@ -429,8 +437,9 @@ public final class SendHost {
                     + "%, last heard " + lastPercent + "%)");
             // 这一趟的进度卡 id，在排程时捕获，避免下一趟开始后撤错卡。
             int progress = LiveCard.cardId();
-            Runnable complete = () -> LiveCard.finishWithActions(context, progress, session, "隔空投送",
-                    "已发送到「" + peer + "」", line, null, null);
+            Runnable complete = () -> LiveCard.finishWithActions(context, progress, session, title(),
+                    L10n.fmt("已发送到「%s」", "已傳送至「%s」", "Sent to %s", "「%s」に送信しました", "'%s'(으)로 전송됨", peer),
+                    line, null, null);
             if (hold <= 0) {
                 complete.run();
             } else {
@@ -598,9 +607,9 @@ public final class SendHost {
      */
     public static String headline(String phase, int status) {
         switch (phase) {
-            case "preparing": return "正在准备发送";
-            case "waiting": return "等待对方接受";
-            case "transfer": return "正在发送";
+            case "preparing": return L10n.tr("正在准备发送", "正在準備傳送", "Preparing to send", "送信を準備中", "전송 준비 중");
+            case "waiting": return L10n.tr("等待对方接受", "等待對方接受", "Waiting for peer to accept", "相手の承認待ち", "상대방 수락 대기 중");
+            case "transfer": return L10n.tr("正在发送", "正在傳送", "Sending", "送信中", "전송 중");
             default: return label(status);
         }
     }
@@ -608,14 +617,14 @@ public final class SendHost {
     /** 状态码到一句话。 */
     public static String label(int status) {
         switch (status) {
-            case SUCCESS: return "发送完成";
+            case SUCCESS: return L10n.tr("发送完成", "傳送完成", "Sent", "送信完了", "전송 완료");
             // 与 {@link SendActivity} 那行同词：1008 是 `/Ask` 被拒，人在对面手机上点了拒绝，
             // 「没有接收」读起来像「还没收到」，把已经发生的事说成了还没发生。
-            case REFUSED: return "对方拒绝";
-            case CANCELLED: return "已取消";
-            case TIMEOUT: return "发送超时";
-            case 1013: return "对方空间不足";
-            default: return "发送失败";
+            case REFUSED: return L10n.tr("对方拒绝", "對方拒絕", "Declined", "相手が辞退しました", "상대방이 거절함");
+            case CANCELLED: return L10n.tr("已取消", "已取消", "Cancelled", "キャンセルされました", "취소됨");
+            case TIMEOUT: return L10n.tr("发送超时", "傳送逾時", "Send timed out", "送信タイムアウト", "전송 시간 초과");
+            case 1013: return L10n.tr("对方空间不足", "對方空間不足", "Peer out of storage", "相手の空き容量不足", "상대방 저장 공간 부족");
+            default: return L10n.tr("发送失败", "傳送失敗", "Send failed", "送信失敗", "전송 실패");
         }
     }
 }

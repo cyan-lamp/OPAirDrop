@@ -1,5 +1,7 @@
 package com.oshare.airdrop.receive;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Decision;
 import com.oshare.airdrop.DecisionReceiver;
 import com.oshare.airdrop.ui.Explains;
@@ -189,7 +191,9 @@ public final class ReceiveHost {
         }
         // 混合（anyDcim 为真时不管 anyDownload）或者纯 DCIM 都算相册；
         // 只有「一份 DCIM 都没有」才是纯文件。
-        return anyDcim ? "打开相册" : (anyDownload ? "打开文件" : "打开文件");
+        return anyDcim
+                ? L10n.tr("打开相册", "開啟相簿", "Open Photos", "写真を開く", "사진 열기")
+                : L10n.tr("打开文件", "開啟檔案", "Open file", "ファイルを開く", "파일 열기");
     }
 
     private static android.app.PendingIntent openAction(Context context, Publish.Result published) {
@@ -315,7 +319,7 @@ public final class ReceiveHost {
         private PendingIntent cancelling;
 
         /** 对面叫什么。摘要解析出来之后才可能知道，后面几条要说的话都接着用它。 */
-        private String sender = "Apple 设备";
+        private String sender = L10n.tr("Apple 设备", "Apple 裝置", "Apple device", "Apple デバイス", "Apple 기기");
 
         /**
          * 对面报了几份。
@@ -724,8 +728,10 @@ public final class ReceiveHost {
                         return;
                     }
                     LiveCard.useCard(card);
-                    LiveCard.progressReceiving(context, "隔空投送",
-                            "正在接收「" + sender + "」共享的", detail, shown, cancel);
+                    LiveCard.progressReceiving(context,
+                            L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"),
+                            L10n.fmt("正在接收「%s」共享的", "正在接收「%s」分享的", "Receiving from %s", "「%s」から受信中", "'%s'(으)로부터 수신 중", sender),
+                            detail, shown, cancel);
                 });
             }
         }
@@ -776,7 +782,7 @@ public final class ReceiveHost {
             // （分子是归档成员，分母是 /Ask 的件数，实况一个 .pvt 解出好几个成员），
             // 一起显示就会出现「已收 20/5 个」。
             if (total <= 0 && membersDone > 0 && membersTotal > 0) {
-                parts.add("已收 " + membersDone + "/" + membersTotal + " 份");
+                parts.add(L10n.fmt("已收 %d/%d 份", "已收 %d/%d 個", "Received %d/%d", "%d/%d 件受信済み", "%d/%d개 수신됨", membersDone, membersTotal));
             }
             if (total > 0) {
                 // 封顶到 total：对端可以多发，而一条写着「112%」的卡只会让人以为哪里坏了。
@@ -785,7 +791,7 @@ public final class ReceiveHost {
                 // 总数未知（iPhone 发实况照片时 offer 不带 size、上传还走 chunked 分帧，
                 // 连 /Upload 的 Content-Length 都没有——2026-11-24 实测）：没有分母就没有
                 // 百分比，但「已经到了多少」是事实，写上去比一行光秃秃的「1 个文件」有用。
-                parts.add("已收 " + Explains.bytes(done));
+                parts.add(L10n.fmt("已收 %s", "已收 %s", "Received %s", "%s 受信済み", "%s 수신됨", Explains.bytes(done)));
             }
             // 百分比放最后（2026-11-29 用户要求）：与 SendHost.meta() 同序，
             // 读起来是「几件 · 多大 · 走到哪」。percent < 0（不确定态，还没字节）时不写，
@@ -793,7 +799,9 @@ public final class ReceiveHost {
             if (percent >= 0) {
                 parts.add(percent + "%");
             }
-            return parts.isEmpty() ? "准备中" : String.join(" · ", parts);
+            return parts.isEmpty()
+                    ? L10n.tr("准备中", "準備中", "Preparing", "準備中", "준비 중")
+                    : String.join(" · ", parts);
         }
 
         /**
@@ -848,8 +856,11 @@ public final class ReceiveHost {
                 int card = inviteId();
                 Runnable finish = () -> {
                     LiveCard.useCard(card);
-                    LiveCard.finishWithActions(context, card, "invite-" + card, "隔空投送",
-                            offer == null ? "已接收共享的" : offer.doneHeadline(true),
+                    LiveCard.finishWithActions(context, card, "invite-" + card,
+                            L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"),
+                            offer == null
+                                    ? L10n.tr("已接收共享的", "已接收分享的", "Received", "受信しました", "수신됨")
+                                    : offer.doneHeadline(true),
                             summary, openAction(context, published), openLabel(published));
                 };
                 main.post(() -> {
@@ -865,8 +876,10 @@ public final class ReceiveHost {
                     // 要撤卡重投，形状一变那张卡就会被撤掉重建，轨道**从 0 重播一遍**入场
                     // 动画（2026-11-26 22:16 用户实测）。传同一颗按钮，形状不变，就地更新，
                     // 轨道从当前画到的位置补间到 100%——这正是要的。
-                    LiveCard.progressReceiving(context, "隔空投送",
-                            "正在接收「" + sender + "」共享的", summary, 100, cancelAction());
+                    LiveCard.progressReceiving(context,
+                            L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"),
+                            L10n.fmt("正在接收「%s」共享的", "正在接收「%s」分享的", "Receiving from %s", "「%s」から受信中", "'%s'(으)로부터 수신 중", sender),
+                            summary, 100, cancelAction());
                 });
                 main.postDelayed(finish, hold);
                 // 收完也想摊开：这张卡上【打开文件】是收尾那一步真正的按钮，而它在摊开的那一面
@@ -905,7 +918,9 @@ public final class ReceiveHost {
                 // 和文件那一份同样的形状、同样的理由：收完不自己消失，留到人按【完成】——
                 // 人拿到链接之后的下一步是打开它，而这张卡是唯一告诉他「东西在哪」的东西。
                 LiveCard.useCard(inviteId());
-                LiveCard.finishWithLink(context, "接收完成", linkLine(offer),
+                LiveCard.finishWithLink(context,
+                        L10n.tr("接收完成", "接收完成", "Received", "受信完了", "수신 완료"),
+                        linkLine(offer),
                         openLink(context, offer.urls));
                 cloud = false;
             }
@@ -926,7 +941,8 @@ public final class ReceiveHost {
         private static String linkLine(Confirmation.Offer offer) {
             String first = offer.urls.get(0);
             String host = android.net.Uri.parse(first).getHost();
-            return offer.links + " 个链接 · " + (host == null || host.isEmpty() ? first : host);
+            return L10n.fmt("%d 个链接 · %s", "%d 個連結 · %s", "%d link(s) · %s", "%d 件のリンク · %s", "링크 %d개 · %s",
+                    offer.links, host == null || host.isEmpty() ? first : host);
         }
 
         /**

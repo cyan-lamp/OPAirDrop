@@ -7,6 +7,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.net.Socket;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 /**
@@ -15,6 +17,16 @@ import org.junit.Test;
  * {@code readable} 的五个 Rust 错误短语、{@link Explains#bytes} 的单位阶梯。
  */
 public class ExplainsTest {
+
+    @Before
+    public void pinLocale() {
+        L10n.setOverride(L10n.Lang.ZH_CN);
+    }
+
+    @After
+    public void clearLocale() {
+        L10n.clearOverride();
+    }
 
     @Test
     public void bytes_walks_the_unit_ladder() {

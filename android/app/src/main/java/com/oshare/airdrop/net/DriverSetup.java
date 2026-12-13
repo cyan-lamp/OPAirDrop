@@ -1,5 +1,7 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.StackState;
 
@@ -248,7 +250,7 @@ public final class DriverSetup {
     public static Result boot(Context context, String name) {
         if (!RUNNING.compareAndSet(false, true)) {
             return new Result(-1, new ArrayList<>(), StackState.read(context.getFilesDir()),
-                    "正在装驱动，这一次要先跑完");
+                    L10n.tr("正在装驱动，这一次要先跑完", "正在安裝驅動，請等待目前作業完成", "Driver installation is already running; please wait", "ドライバをインストール中です。完了までお待ちください", "드라이버 설치가 진행 중입니다. 완료될 때까지 기다려 주세요"));
         }
         boolean answered = false;
         try {
@@ -260,7 +262,7 @@ public final class DriverSetup {
             } catch (IOException e) {
                 answered = true;
                 return new Result(-1, new ArrayList<>(), StackState.read(context.getFilesDir()),
-                        "解包失败：" + e.getMessage());
+                        L10n.fmt("解包失败：%s", "解壓失敗：%s", "Unpack failed: %s", "展開に失敗しました：%s", "압축 해제 실패: %s", e.getMessage()));
             }
             Result result = run("boot " + quote(name), context);
             answered = result.code() != STILL_RUNNING;
@@ -405,8 +407,8 @@ public final class DriverSetup {
                         + "ms; not falling back to su while awdld owns it");
                 return new Result(CTL_TIMEOUT_RC,
                         Collections.singletonList("CTL_POWER timeout " + verb + " " + seqStr),
-                        StackState.read(filesDir), "awdld 处理 " + verb + " 超过 "
-                        + (POWER_DONE_MS / 1000L) + " 秒");
+                        StackState.read(filesDir),
+                        L10n.fmt("awdld 处理 %s 超过 %d 秒", "awdld 處理 %s 超過 %d 秒", "awdld %s timed out after %ds", "awdld の %s 処理が %d 秒を超えました", "awdld %s 처리가 %d초를 초과했습니다", verb, POWER_DONE_MS / 1000L));
             }
             try {
                 Thread.sleep(acked ? 40L : 25L);
@@ -486,7 +488,7 @@ public final class DriverSetup {
         } catch (IOException noSu) {
             Su.resetSuCache();
             return new Result(-1, lines, StackState.read(context.getFilesDir()),
-                    "没有 root：找不到 su（" + noSu.getMessage() + "）");
+                    L10n.fmt("没有 root：找不到 su（%s）", "沒有 root：找不到 su（%s）", "No Root: su not found (%s)", "Root なし：su が見つかりません（%s）", "Root 없음: su를 찾을 수 없음(%s)", noSu.getMessage()));
         }
         // Read line-by-line on a dedicated daemon thread so `waitFor` owns the deadline AND
         // every line gets its real arrival timestamp in Diagnostics.
@@ -519,7 +521,7 @@ public final class DriverSetup {
             Thread.currentThread().interrupt();
             process.destroy();
             return new Result(-1, snapshotLines(lines), StackState.read(context.getFilesDir()),
-                    "调用 su 被中断");
+                    L10n.tr("调用 su 被中断", "呼叫 su 被中斷", "su call was interrupted", "su の呼び出しが中断されました", "su 호출이 중단되었습니다"));
         }
         if (!finished) {
             if (RUNNING.get()) {
@@ -527,7 +529,7 @@ public final class DriverSetup {
             }
             return new Result(STILL_RUNNING, snapshotLines(lines),
                     StackState.read(context.getFilesDir()),
-                    "脚本 " + TIMEOUT_SECONDS + " 秒仍在运行");
+                    L10n.fmt("脚本 %d 秒仍在运行", "腳本已執行 %d 秒仍未結束", "Script still running after %ds", "スクリプトが %d 秒経過しても実行中です", "스크립트가 %d초 후에도 계속 실행 중입니다", TIMEOUT_SECONDS));
         }
         if (overran == process) {
             overran = null;
@@ -569,9 +571,21 @@ public final class DriverSetup {
             }
         }
         if (lines.isEmpty()) {
-            return "Root 授权未通过或已失效（exit=" + code + "），请在 Root 管理器中授权或重新激活临时 Root";
+            return L10n.fmt(
+                    "Root 授权未通过或已失效（exit=%d），请在 Root 管理器中授权或重新激活临时 Root",
+                    "Root 授權未通過或已失效（exit=%d），請在 Root 管理器中授權或重新啟用臨時 Root",
+                    "Root permission denied or expired (exit=%d). Grant access in your Root manager or re-activate temporary Root.",
+                    "Root 権限が拒否されたか失効しました（exit=%d）。Root 管理アプリで許可するか一時 Root を再有効化してください。",
+                    "Root 권한이 거부되었거나 만료되었습니다(exit=%d). Root 관리자에서 권한을 허용하거나 임시 Root를 다시 활성화하세요.",
+                    code);
         }
-        return "Root 授权未通过或已失效（exit=" + code + "）：" + lines.get(0);
+        return L10n.fmt(
+                "Root 授权未通过或已失效（exit=%d）：%s",
+                "Root 授權未通過或已失效（exit=%d）：%s",
+                "Root permission denied or expired (exit=%d): %s",
+                "Root 権限が拒否されたか失効しました（exit=%d）：%s",
+                "Root 권한이 거부되었거나 만료되었습니다(exit=%d): %s",
+                code, lines.get(0));
     }
 
     /**
@@ -584,7 +598,12 @@ public final class DriverSetup {
         }
         for (String line : lines) {
             if (line.startsWith("STACK_BUSY")) {
-                return "另一个驱动操作（安装、卸载、休眠或唤醒）正在进行，请稍后再试";
+                return L10n.tr(
+                        "另一个驱动操作（安装、卸载、休眠或唤醒）正在进行，请稍后再试",
+                        "另一個驅動作業（安裝、卸載、休眠或喚醒）正在進行，請稍後再試",
+                        "Another driver operation (install, uninstall, sleep, or wake) is in progress; please try again shortly",
+                        "別のドライバ操作（インストール・削除・スリープ・起動）が進行中です。少し待ってからお試しください",
+                        "다른 드라이버 작업(설치, 제거, 절전 또는 깨우기)이 진행 중입니다. 잠시 후 다시 시도하세요");
             }
         }
         return "";

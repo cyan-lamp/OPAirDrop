@@ -6,6 +6,8 @@ import com.oshare.airdrop.receive.TileState;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 /**
@@ -19,6 +21,16 @@ public class AirdropTileTest {
 
     private static final int INACTIVE = TileState.INACTIVE;
     private static final int ACTIVE = TileState.ACTIVE;
+
+    @Before
+    public void pinLocale() {
+        L10n.setOverride(L10n.Lang.ZH_CN);
+    }
+
+    @After
+    public void clearLocale() {
+        L10n.clearOverride();
+    }
 
     @Test
     public void wanted_but_service_down_is_inactive_and_clickable() {

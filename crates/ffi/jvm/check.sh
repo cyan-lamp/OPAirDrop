@@ -115,6 +115,7 @@ CONTEXT
 # compile, which looks like a code error and is not one. The `run_java` below already says
 # `-Dfile.encoding=UTF-8` for the same reason.
 javac -encoding UTF-8 -sourcepath "$(native "$work/stubs")" -d "$classes" \
+  "$here"/com/oshare/airdrop/L10n.java \
   "$here"/com/oshare/airdrop/Native.java \
   "$here"/com/oshare/airdrop/Report.java \
   "$here"/com/oshare/airdrop/RoundTrip.java \

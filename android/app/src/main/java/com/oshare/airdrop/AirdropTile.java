@@ -83,6 +83,7 @@ public final class AirdropTile extends TileService {
     @Override
     public void onStartListening() {
         super.onStartListening();
+        App.syncLocale(this);
         bound = this;
         Log.i(TAG, "tile| listening");
         render();
@@ -258,9 +259,9 @@ public final class AirdropTile extends TileService {
 
         tile.setState(TileState.stateOf(wanted, live, effectiveLinked));
         if (live && !linked && waking) {
-            tile.setSubtitle("正在唤醒链路…");
+            tile.setSubtitle(L10n.tr("正在唤醒链路…", "正在喚醒鏈路…", "Waking link…", "リンク起動中…", "링크 깨우는 중…"));
         } else if (live && (linked || sleeping)) {
-            tile.setSubtitle("所有人");
+            tile.setSubtitle(L10n.tr("所有人", "所有人", "Everyone", "すべての人", "모든 사람"));
         } else {
             tile.setSubtitle(TileState.subtitleOf(wanted, live, effectiveLinked, settling,
                     StackKeeper.note()));

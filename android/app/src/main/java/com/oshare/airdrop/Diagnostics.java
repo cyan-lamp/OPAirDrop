@@ -236,7 +236,12 @@ public final class Diagnostics {
             sb.append(new String(data, StandardCharsets.UTF_8));
         }
         if (truncated) {
-            sb.insert(0, "（日志较长，仅展示最新 256 KB；完整内容请点击「导出日志」）\n\n");
+            sb.insert(0, L10n.tr(
+                    "（日志较长，仅展示最新 256 KB；完整内容请点击「导出日志」）\n\n",
+                    "（日誌較長，僅顯示最新 256 KB；完整內容請點擊「匯出日誌」）\n\n",
+                    "(Log is long; showing latest 256 KB. Tap Export logs for full history.)\n\n",
+                    "（ログが長いため最新 256 KB のみ表示しています。全体は「ログを出力」から確認できます）\n\n",
+                    "(로그가 길어 최근 256 KB만 표시합니다. 전체 내용은 '로그 내보내기'를 누르세요.)\n\n"));
         }
         return sb.toString();
     }

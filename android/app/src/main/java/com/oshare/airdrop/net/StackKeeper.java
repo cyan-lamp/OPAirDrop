@@ -1,5 +1,7 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.AirdropTile;
 import com.oshare.airdrop.receive.Listener;
 import com.oshare.airdrop.Log;
@@ -189,7 +191,7 @@ public final class StackKeeper {
                 } else if (before || note.isEmpty()) {
                     // 只写一次。这句话要去通知栏，不是去日志，而它每八秒重复一次会让那条
                     // 常驻通知一直重绘。
-                    note = "AWDL 链路未建立，请在功能页建链";
+                    note = L10n.tr("AWDL 链路未建立，请在功能页建链", "AWDL 鏈路未建立，請在功能頁建鏈", "AWDL link is down; install driver on the Features tab", "AWDL リンク未構築。機能タブでドライバをインストールしてください", "AWDL 링크 미연결. 기능 탭에서 드라이버를 설치하세요");
                     Log.w(TAG, "stack| " + TUNNEL + " is absent; the tile cannot be green");
                     push(context);
                 }

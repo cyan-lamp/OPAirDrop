@@ -6,7 +6,11 @@ import com.oshare.airdrop.hook.Lsp;
 import com.oshare.airdrop.receive.Notices;
 
 import android.app.Application;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.os.Build;
+import android.os.LocaleList;
+import java.util.Locale;
 
 /**
  * 进程启动时把接收端对齐到那块磁贴的开关。
@@ -30,6 +34,7 @@ public final class App extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        syncLocale(this);
         // 先接日志，再干别的：后面每一步失败都该留下痕迹。
         Log.install(this);
         // 每个进程的第一行写清楚「这是哪一版、在哪台机器上」。日志是按天切的一个文件，一天里
@@ -52,5 +57,31 @@ public final class App extends Application {
         // 连 LSPosed 框架的服务（异步绑定）：首页环境板块的「LSPosed 框架」行读它的
         // 版本与作用域。状态缓存在 Lsp 的静态字段里，绑定/掉线时各页自己决定重画。
         Lsp.connect(this);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        syncLocale(newConfig);
+    }
+
+    /** 将 Android 当前语言（含 Android 13+ 单应用语言）同步给纯 Java 的 {@link L10n}。 */
+    public static void syncLocale(Context context) {
+        if (context == null || context.getResources() == null) {
+            return;
+        }
+        syncLocale(context.getResources().getConfiguration());
+    }
+
+    public static void syncLocale(Configuration config) {
+        if (config == null) {
+            return;
+        }
+        LocaleList locales = config.getLocales();
+        if (locales != null && !locales.isEmpty()) {
+            L10n.syncLocale(locales.get(0));
+        } else {
+            L10n.syncLocale(Locale.getDefault());
+        }
     }
 }

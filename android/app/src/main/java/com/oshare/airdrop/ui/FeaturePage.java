@@ -1,5 +1,6 @@
 package com.oshare.airdrop.ui;
 
+import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.SettingsScreen;
 import com.oshare.airdrop.StackState;
 
@@ -58,9 +59,28 @@ public final class FeaturePage {
     private static final String TAG = "OPAirDrop";
 
     /** 安装进行时的状态提示，告知用户 Wi-Fi 会短暂断开以免误以为异常。 */
-    private static final String RUNNING_LINE = "正在安装驱动并建链，约 15 秒，期间 Wi-Fi 会短暂断开…";
+    private static String runningLine() {
+        return L10n.tr(
+                "正在安装驱动并建链，约 15 秒，期间 Wi-Fi 会短暂断开…",
+                "正在安裝驅動並建鏈，約 15 秒，期間 Wi-Fi 會短暫斷開…",
+                "Installing driver and bringing up AWDL (~15s). Wi-Fi will disconnect briefly…",
+                "ドライバをインストールしてリンクを構築中（約 15 秒）。一時的に Wi-Fi が切断されます…",
+                "드라이버 설치 및 링크 구성 중(약 15초). 잠시 Wi-Fi가 끊어집니다…");
+    }
     /** 驱动卡片内常驻副标题。 */
-    private static final String DRIVER_SUBTITLE = "安装约 15 秒，设备重启后需重新安装";
+    private static String driverSubtitle() {
+        return L10n.tr(
+                "安装约 15 秒，设备重启后需重新安装",
+                "安裝約 15 秒，裝置重啟後需重新安裝",
+                "Takes ~15s; reinstall required after device reboot",
+                "インストールに約 15 秒かかります。再起動後は再インストールが必要です",
+                "설치에 약 15초 소요되며, 기기 재부팅 후 다시 설치해야 합니다");
+    }
+    private static String onOff(boolean on) {
+        return on
+                ? L10n.tr("打开", "開啟", "On", "オン", "켜짐")
+                : L10n.tr("关闭", "關閉", "Off", "オフ", "꺼짐");
+    }
 
     /**
      * 输入浮窗那张卡的圆角，单位 dp。
@@ -147,30 +167,30 @@ public final class FeaturePage {
         // 驱动排在最前，尽管它一天只按一次（每次重启按一次）。理由在类注释「驱动为什么在
         // 最前面」那一段：冷启动之后 wonder0 根本不存在，下面每一张卡说的都是一个还没建起来
         // 的链路。放在最底下的话，最要紧的那件事要滚过三张「此刻没有链路」的卡才找得到。
-        body.addView(chrome.sectionTitle("驱动"));
+        body.addView(chrome.sectionTitle(L10n.tr("驱动", "驅動", "Driver", "ドライバ", "드라이버")));
         body.addView(driverCard(), chrome.margins(0, 8));
         body.addView(autoBootCard(), chrome.margins(0, 8));
 
         // STA 共存已由驱动层自动处理（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC）；
         // 针对物理上无法避免的 5 GHz 异频（非 149）/ DFS 冲突，提供传输期按需独占射频开关。
-        body.addView(chrome.sectionTitle("无线共存"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("无线共存", "無線共存", "Wireless coexistence", "ワイヤレス共存", "무선 공존")), chrome.margins(6, 0));
         body.addView(exclusive5gCard(), chrome.margins(0, 8));
 
-        body.addView(chrome.sectionTitle("省电策略"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("省电策略", "省電策略", "Power saving", "省電力", "절전 정책")), chrome.margins(6, 0));
         body.addView(bleWakeCard(), chrome.margins(0, 8));
 
-        body.addView(chrome.sectionTitle("通知管理"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("通知管理", "通知管理", "Notifications", "通知管理", "알림 관리")), chrome.margins(6, 0));
         body.addView(liveAutoCloseCard(), chrome.margins(0, 8));
 
         // 接收文件保存位置原先在设置页的「接收」里。那一块撤了，但这一项是唯一还在用的接收设置，
         // 于是单独拎出来放在这里：它和驱动/射频一样是「按了就换行为」的东西，留一席之地。
-        body.addView(chrome.sectionTitle("保存位置"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("保存位置", "儲存位置", "Save location", "保存先", "저장 위치")), chrome.margins(6, 0));
         body.addView(directoryCard(), chrome.margins(0, 8));
 
         // 设备显示：原来在设置页叫「设备」，是一行文本设置（对端看到的名字）。它是「改完对端
         // 立刻读到什么」的行为，和这一页其余「拨一下就换行为」的东西同类，于是搬过来。原先还有
         // 第二行改机型，已撤——理由见 deviceCard()。
-        body.addView(chrome.sectionTitle("设备显示"), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("设备显示", "裝置顯示", "Device display", "デバイス表示", "기기 표시")), chrome.margins(6, 0));
         body.addView(deviceCard(), chrome.margins(0, 8));
 
         return chrome.scroller(body);
@@ -221,12 +241,14 @@ public final class FeaturePage {
         LinearLayout card = chrome.card();
 
         LinearLayout head = chrome.row();
-        head.addView(chrome.text("内核驱动", 16, true, S.text),
+        head.addView(chrome.text(L10n.tr("内核驱动", "核心驅動", "Kernel driver", "カーネルドライバ", "커널 드라이버"), 16, true, S.text),
                 chrome.mm(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         driverPill = chrome.statusPill(
-                driverBusy ? "正在装" : uninstallBusy ? "正在卸"
-                        : uninstalled ? "未安装"
-                        : updateAvail ? "有新驱动" : standingLabel(state),
+                driverBusy ? L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중")
+                        : uninstallBusy ? L10n.tr("正在卸", "卸載中", "Uninstalling", "削除中", "제거 중")
+                        : uninstalled ? L10n.tr("未安装", "未安裝", "Not installed", "未インストール", "미설치")
+                        : updateAvail ? L10n.tr("有新驱动", "有新驅動", "Update available", "更新あり", "업데이트 있음")
+                        : standingLabel(state),
                 driverBusy || uninstallBusy || updateAvail ? S.accent
                         : uninstalled ? S.gray : standingColor(state));
         head.addView(driverPill);
@@ -236,19 +258,29 @@ public final class FeaturePage {
         String noteText;
         int noteInk;
         if (driverBusy) {
-            noteText = RUNNING_LINE;
+            noteText = runningLine();
             noteInk = S.textDim;
         } else if (uninstallBusy) {
-            noteText = "正在卸载驱动、恢复原厂驱动与网络环境…";
+            noteText = L10n.tr(
+                    "正在卸载驱动、恢复原厂驱动与网络环境…",
+                    "正在卸載驅動、恢復原廠驅動與網路環境…",
+                    "Uninstalling driver and restoring stock Wi-Fi driver…",
+                    "ドライバをアンインストールして純正ドライバとネットワーク環境を復元中…",
+                    "드라이버를 제거하고 순정 드라이버와 네트워크 환경을 복원하는 중…");
             noteInk = S.textDim;
         } else if (updateAvail) {
-            noteText = "检测到新版内核驱动，点击更新自动卸旧装新（约 15 秒，期间 Wi-Fi 会短暂断开）";
+            noteText = L10n.tr(
+                    "检测到新版内核驱动，点击更新自动卸旧装新（约 15 秒，期间 Wi-Fi 会短暂断开）",
+                    "偵測到新版核心驅動，點擊更新自動卸舊裝新（約 15 秒，期間 Wi-Fi 會短暫斷開）",
+                    "New kernel driver detected. Tap Update to replace it automatically (~15s, Wi-Fi will disconnect briefly).",
+                    "新しいカーネルドライバが検出されました。「ドライバを更新」で自動置換します（約 15 秒、一時的に Wi-Fi が切断されます）。",
+                    "새 커널 드라이버가 감지되었습니다. 업데이트를 눌러 자동으로 교체하세요(약 15초, 잠시 Wi-Fi가 끊어집니다).");
             noteInk = S.accent;
         } else if (!uninstalled && state.present() && !state.stale() && !state.up()) {
             noteText = state.subtitle();
             noteInk = noteColor(state);
         } else {
-            noteText = DRIVER_SUBTITLE;
+            noteText = driverSubtitle();
             noteInk = S.textDim;
         }
         driverNote = chrome.text(noteText, 13.5f, false, noteInk);
@@ -262,9 +294,17 @@ public final class FeaturePage {
         LinearLayout actions = chrome.row();
         actions.setClipChildren(false);
         actions.setClipToPadding(false);
-        uninstallButton = chrome.ghostButton(uninstallBusy ? "正在卸…" : "卸载", view -> startUninstall());
+        uninstallButton = chrome.ghostButton(
+                uninstallBusy
+                        ? L10n.tr("正在卸…", "卸載中…", "Uninstalling…", "削除中…", "제거 중…")
+                        : L10n.tr("卸载", "卸載", "Uninstall", "アンインストール", "제거"),
+                view -> startUninstall());
         driverButton = chrome.mainButton(
-                driverBusy ? "正在装…" : updateAvail ? "更新驱动" : buttonLabel(state),
+                driverBusy
+                        ? L10n.tr("正在装…", "安裝中…", "Installing…", "インストール中…", "설치 중…")
+                        : updateAvail
+                        ? L10n.tr("更新驱动", "更新驅動", "Update driver", "ドライバを更新", "드라이버 업데이트")
+                        : buttonLabel(state),
                 view -> startDriver());
         GlassDialog.styleCardSecondary(chrome, S, uninstallButton);
         GlassDialog.styleCardPrimary(chrome, S, driverButton);
@@ -329,12 +369,12 @@ public final class FeaturePage {
         }
         driverButton.setEnabled(false);
         driverButton.setAlpha(0.5f);
-        driverButton.setText("正在装…");
+        driverButton.setText(L10n.tr("正在装…", "安裝中…", "Installing…", "インストール中…", "설치 중…"));
         if (driverPill != null) {
-            chrome.setPill(driverPill, "正在装", S.accent);
+            chrome.setPill(driverPill, L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중"), S.accent);
         }
         driverNote.setTextColor(S.textDim);
-        driverNote.setText(RUNNING_LINE);
+        driverNote.setText(runningLine());
         followDriver(run, 0);
 
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
@@ -356,14 +396,19 @@ public final class FeaturePage {
         uninstallBusy = true;
         uninstallButton.setEnabled(false);
         uninstallButton.setAlpha(0.5f);
-        uninstallButton.setText("正在卸…");
+        uninstallButton.setText(L10n.tr("正在卸…", "卸載中…", "Uninstalling…", "削除中…", "제거 중…"));
         driverButton.setEnabled(false);
         driverButton.setAlpha(0.5f);
         if (driverPill != null) {
-            chrome.setPill(driverPill, "正在卸", S.accent);
+            chrome.setPill(driverPill, L10n.tr("正在卸", "卸載中", "Uninstalling", "削除中", "제거 중"), S.accent);
         }
         driverNote.setTextColor(S.textDim);
-        driverNote.setText("正在卸载驱动、恢复原厂驱动与网络环境…");
+        driverNote.setText(L10n.tr(
+                "正在卸载驱动、恢复原厂驱动与网络环境…",
+                "正在卸載驅動、恢復原廠驅動與網路環境…",
+                "Uninstalling driver and restoring stock Wi-Fi driver…",
+                "ドライバをアンインストールして純正ドライバとネットワーク環境を復元中…",
+                "드라이버를 제거하고 순정 드라이버와 네트워크 환경을 복원하는 중…"));
         followUninstall(0);
 
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
@@ -376,7 +421,9 @@ public final class FeaturePage {
         if (!uninstallBusy || uninstallButton == null || !uninstallButton.isAttachedToWindow()) {
             return;
         }
-        uninstallButton.setText("正在卸… " + seconds + " 秒");
+        uninstallButton.setText(L10n.fmt(
+                "正在卸… %d 秒", "卸載中… %d 秒", "Uninstalling… %ds", "削除中… %d 秒", "제거 중… %d초",
+                seconds));
         uninstallButton.postDelayed(() -> followUninstall(seconds + 1), 1000);
     }
 
@@ -386,7 +433,7 @@ public final class FeaturePage {
 
         LinearLayout trailing = chrome.row();
         trailing.setGravity(Gravity.CENTER_VERTICAL);
-        autoBootValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        autoBootValue = chrome.text(onOff(on), 14, false, S.textDim);
         trailing.addView(autoBootValue);
 
         SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
@@ -397,19 +444,19 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "开机自动加载驱动",
-                "开机解锁后后台静默建链",
+                L10n.tr("开机自动加载驱动", "開機自動載入驅動", "Auto-load driver on boot", "起動時にドライバを自動読込", "부팅 시 드라이버 자동 로드"),
+                L10n.tr("开机解锁后后台静默建链", "開機解鎖後背景靜默建鏈", "Silently bring up AWDL after unlocking", "起動後のロック解除時にバックグラウンドで自動構築", "부팅 후 잠금 해제 시 백그라운드에서 자동 구성"),
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 BootDriver.enabled(host),
-                "设备重启后需手动在上方点击安装驱动",
-                "开机解锁后后台静默加载驱动并自动休眠省电（请确保系统已允许本应用自启动）",
+                L10n.tr("设备重启后需手动在上方点击安装驱动", "裝置重啟後需手動在上方點擊安裝驅動", "Manually tap Install above after each reboot", "再起動後に上から手動でドライバをインストールします", "재부팅 후 위에서 수동으로 드라이버를 설치해야 합니다"),
+                L10n.tr("开机解锁后后台静默加载驱动并自动休眠省电（请确保系统已允许本应用自启动）", "開機解鎖後背景靜默載入驅動並自動休眠省電（請確保系統已允許本應用自啟動）", "Silently loads the driver after unlocking and sleeps to save battery (ensure auto-start is allowed)", "ロック解除後にドライバを自動読込して省電力待機します（自動起動を許可してください）", "잠금 해제 후 백그라운드에서 드라이버를 로드하고 절전 대기합니다(자동 실행 허용 필요)"),
                 opt -> {
                     BootDriver.setEnabled(host, opt);
                     if (autoBootValue != null) {
-                        autoBootValue.setText(opt ? "打开" : "关闭");
+                        autoBootValue.setText(onOff(opt));
                     }
                 }));
         return card;
@@ -421,7 +468,7 @@ public final class FeaturePage {
 
         LinearLayout trailing = chrome.row();
         trailing.setGravity(Gravity.CENTER_VERTICAL);
-        exclusive5gValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        exclusive5gValue = chrome.text(onOff(on), 14, false, S.textDim);
         trailing.addView(exclusive5gValue);
 
         SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
@@ -432,20 +479,20 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "传大文件时临时断开冲突 5G Wi-Fi",
-                "避免异频或窄频宽 5G Wi-Fi 拖慢速度，传完自动恢复",
+                L10n.tr("传大文件时临时断开冲突 5G Wi-Fi", "傳大檔案時暫時中斷衝突 5G Wi-Fi", "Pause conflicting 5 GHz Wi-Fi for large files", "大容量転送時に競合する 5GHz Wi-Fi を一時切断", "대용량 전송 시 충돌하는 5GHz Wi-Fi 일시 해제"),
+                L10n.tr("避免异频或窄频宽 5G Wi-Fi 拖慢速度，传完自动恢复", "避免異頻或窄頻寬 5G Wi-Fi 拖慢速度，傳完自動恢復", "Prevents off-channel or narrow 5 GHz Wi-Fi slowdown; reconnects automatically", "異チャネル・狭帯域 5GHz Wi-Fi による速度低下を防ぎ、完了後に自動復帰", "다른 채널·협대역 5GHz Wi-Fi 속도 저하를 방지하고 완료 후 자동 복구"),
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 RadioSession.transferExclusive5gEnabled(host),
                 true,
-                "全程保持 Wi-Fi 不断开，连接异频或 149 信道窄频宽（<80 MHz）5G Wi-Fi 时走共存模式（速度可能明显下降）",
-                "连接非 149 信道 5G Wi-Fi（含 DFS）或 149 信道窄频宽（<80 MHz）Wi-Fi 传输 ≥50 MB 大文件时，临时断开 Wi-Fi 跑满速，传完自动重连（<50 MB 小文件及 2.4G / 6G / 149 信道 80 MHz Wi-Fi 不受影响）",
+                L10n.tr("全程保持 Wi-Fi 不断开，连接异频或 149 信道窄频宽（<80 MHz）5G Wi-Fi 时走共存模式（速度可能明显下降）", "全程保持 Wi-Fi 不中斷，連線異頻或 149 頻道窄頻寬（<80 MHz）5G Wi-Fi 時走共存模式（速度可能明顯下降）", "Keep Wi-Fi connected throughout; uses coexistence mode on off-channel or narrow (<80 MHz) ch 149 5 GHz Wi-Fi (may reduce speed)", "常に Wi-Fi 接続を維持します。異チャネルや狭帯域（<80 MHz）5GHz 接続時は共存モードになり速度が低下する場合があります", "항상 Wi-Fi 연결을 유지합니다. 다른 채널 또는 협대역(<80 MHz) 5GHz Wi-Fi에서는 공존 모드로 동작해 속도가 느려질 수 있습니다"),
+                L10n.tr("连接非 149 信道 5G Wi-Fi（含 DFS）或 149 信道窄频宽（<80 MHz）Wi-Fi 传输 ≥50 MB 大文件时，临时断开 Wi-Fi 跑满速，传完自动重连（<50 MB 小文件及 2.4G / 6G / 149 信道 80 MHz Wi-Fi 不受影响）", "連線非 149 頻道 5G Wi-Fi（含 DFS）或 149 頻道窄頻寬（<80 MHz）Wi-Fi 傳輸 ≥50 MB 大檔案時，暫時中斷 Wi-Fi 跑滿速，傳完自動重連（<50 MB 小檔案及 2.4G / 6G / 149 頻道 80 MHz Wi-Fi 不受影響）", "Temporarily disconnects conflicting 5 GHz Wi-Fi (non-ch 149, DFS, or <80 MHz) for ≥50 MB transfers to run at full speed, then reconnects (2.4/6 GHz, 80 MHz ch 149, and <50 MB files are unaffected)", "非 149ch（DFS 含む）や狭帯域（<80 MHz）の 5GHz Wi-Fi 接続時に 50 MB 以上を転送する際、一時切断して最高速で転送し完了後に自動再接続します（2.4/6GHz・149ch 80MHz・50MB 未満は影響なし）", "비-149채널(DFS 포함) 또는 협대역(<80 MHz) 5GHz Wi-Fi에서 50 MB 이상 파일 전송 시 일시 해제하여 최대 속도로 전송 후 자동 재연결합니다(2.4/6GHz, 149ch 80MHz 및 50 MB 미만 파일은 영향 없음)"),
                 opt -> {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {
-                        exclusive5gValue.setText(opt ? "打开" : "关闭");
+                        exclusive5gValue.setText(onOff(opt));
                     }
                 }));
         return card;
@@ -457,7 +504,7 @@ public final class FeaturePage {
 
         LinearLayout trailing = chrome.row();
         trailing.setGravity(Gravity.CENTER_VERTICAL);
-        bleWakeValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        bleWakeValue = chrome.text(onOff(on), 14, false, S.textDim);
         trailing.addView(bleWakeValue);
 
         SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
@@ -468,20 +515,20 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "BLE 按需唤醒（省电）",
-                "亮屏待机休眠 AWDL，检测到 Apple 设备分享时秒级唤醒",
+                L10n.tr("BLE 按需唤醒（省电）", "BLE 按需喚醒（省電）", "BLE wake-on-demand (power saving)", "BLE オンデマンド起動（省電力）", "BLE 온디맨드 깨우기(절전)"),
+                L10n.tr("亮屏待机休眠 AWDL，检测到 Apple 设备分享时秒级唤醒", "亮屏待機休眠 AWDL，偵測到 Apple 裝置分享時秒級喚醒", "Sleeps AWDL while idle and wakes instantly when a nearby Apple device shares", "待機中は AWDL をスリープし、Apple デバイスの共有を検知すると瞬時に起動", "대기 중 AWDL을 절전하고 Apple 기기 공유 감지 시 즉시 깨우기"),
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 BleWakeScanner.enabled(host),
                 true,
-                "亮屏开接收时全程保持 AWDL 常醒（最快发现，功耗较高）",
-                "仅开蓝牙硬件过滤待机，检测到附近 Apple 设备打开隔空投送时自动唤醒（对齐原生 iOS，省电）",
+                L10n.tr("亮屏开接收时全程保持 AWDL 常醒（最快发现，功耗较高）", "亮屏開接收時全程保持 AWDL 常醒（最快發現，功耗較高）", "Keep AWDL always awake while receiving (fastest discovery, higher battery use)", "受信中は常に AWDL を維持します（最速検知、消費電力増）", "수신 중 AWDL을 항상 깨워 둡니다(가장 빠른 탐색, 배터리 소모 증가)"),
+                L10n.tr("仅开蓝牙硬件过滤待机，检测到附近 Apple 设备打开隔空投送时自动唤醒（对齐原生 iOS，省电）", "僅開藍牙硬體過濾待機，偵測到附近 Apple 裝置開啟 AirDrop 時自動喚醒（對齊原生 iOS，省電）", "Idle with Bluetooth hardware filter only; wakes automatically when a nearby Apple device opens AirDrop (matches native iOS, saves battery)", "Bluetooth ハードウェアフィルタのみで待機し、近くの Apple デバイスが AirDrop を開くと自動起動します（iOS と同等、省電力）", "블루투스 하드웨어 필터로만 대기하다 근처 Apple 기기가 AirDrop을 열면 자동 깨우기(iOS와 동일, 절전)"),
                 opt -> {
                     BleWakeScanner.setEnabled(host, opt);
                     if (bleWakeValue != null) {
-                        bleWakeValue.setText(opt ? "打开" : "关闭");
+                        bleWakeValue.setText(onOff(opt));
                     }
                     if (opt && !BleWakeScanner.hasPermission(host)) {
                         host.requestPermissions(
@@ -497,7 +544,7 @@ public final class FeaturePage {
 
         LinearLayout trailing = chrome.row();
         trailing.setGravity(Gravity.CENTER_VERTICAL);
-        liveAutoCloseValue = chrome.text(on ? "打开" : "关闭", 14, false, S.textDim);
+        liveAutoCloseValue = chrome.text(onOff(on), 14, false, S.textDim);
         trailing.addView(liveAutoCloseValue);
 
         SettingsPage.DoubleChevronView chevron = new SettingsPage.DoubleChevronView(host, S.textDim);
@@ -508,19 +555,19 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                "流体云自动关闭",
-                "发送或接收完成卡 5 秒后自动销卡",
+                L10n.tr("流体云自动关闭", "流體雲自動關閉", "Auto-dismiss Live Alerts", "ライブアラートを自動で閉じる", "라이브 알림 자동 닫기"),
+                L10n.tr("发送或接收完成卡 5 秒后自动销卡", "傳送或接收完成卡 5 秒後自動銷卡", "Auto-dismiss completed transfer cards after 5 seconds", "送受信完了カードを 5 秒後に自動で閉じます", "송수신 완료 카드를 5초 후 자동으로 닫습니다"),
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
                 card, row,
                 LiveCard.autoCloseEnabled(host),
-                "完成卡常驻流体云，需手动点击「完成」或「打开文件」后关闭",
-                "发送或接收完成卡弹出 5 秒后自动销卡，不再占用流体云胶囊",
+                L10n.tr("完成卡常驻流体云，需手动点击「完成」或「打开文件」后关闭", "完成卡常駐流體雲，需手動點擊「完成」或「開啟檔案」後關閉", "Keep completed card in Live Alerts until you tap Done or Open file", "完了カードは「完了」または「ファイルを開く」をタップするまで表示し続けます", "완료 카드를 '완료' 또는 '파일 열기'를 누를 때까지 라이브 알림에 유지합니다"),
+                L10n.tr("发送或接收完成卡弹出 5 秒后自动销卡，不再占用流体云胶囊", "傳送或接收完成卡彈出 5 秒後自動銷卡，不再佔用流體雲膠囊", "Dismiss completed send/receive cards automatically after 5 seconds", "完了カード表示から 5 秒後に自動で閉じ、カプセルを占有しません", "완료 카드 표시 5초 후 자동으로 닫아 라이브 알림 공간을 비웁니다"),
                 opt -> {
                     LiveCard.setAutoCloseEnabled(host, opt);
                     if (liveAutoCloseValue != null) {
-                        liveAutoCloseValue.setText(opt ? "打开" : "关闭");
+                        liveAutoCloseValue.setText(onOff(opt));
                     }
                 }));
         return card;
@@ -649,8 +696,12 @@ public final class FeaturePage {
 
         boolean[] values = {false, true};
         String[] labels = defaultOn
-                ? new String[]{"关闭", "打开（默认）"}
-                : new String[]{"关闭（默认）", "打开"};
+                ? new String[]{
+                        L10n.tr("关闭", "關閉", "Off", "オフ", "꺼짐"),
+                        L10n.tr("打开（默认）", "開啟（預設）", "On (default)", "オン（デフォルト）", "켜짐(기본값)")}
+                : new String[]{
+                        L10n.tr("关闭（默认）", "關閉（預設）", "Off (default)", "オフ（デフォルト）", "꺼짐(기본값)"),
+                        L10n.tr("打开", "開啟", "On", "オン", "켜짐")};
         String[] descs = {offDesc, onDesc};
 
         for (int i = 0; i < values.length; i++) {
@@ -770,9 +821,16 @@ public final class FeaturePage {
         if (ok) {
             // 置位后重画，徽章才会从旧回执的「已就绪」改成「未安装」。
             setUninstalled(true);
-            chrome.say("已卸载驱动，恢复原厂驱动与网络环境");
+            chrome.say(L10n.tr(
+                    "已卸载驱动，恢复原厂驱动与网络环境",
+                    "已卸載驅動，恢復原廠驅動與網路環境",
+                    "Driver uninstalled; stock Wi-Fi driver restored",
+                    "ドライバをアンインストールし、純正ドライバとネットワーク環境を復元しました",
+                    "드라이버가 제거되었으며 순정 드라이버와 네트워크 환경이 복원되었습니다"));
         } else {
-            chrome.say("卸载未成功：" + result.subtitle());
+            chrome.say(L10n.fmt(
+                    "卸载未成功：%s", "卸載未成功：%s", "Uninstall failed: %s", "アンインストール失敗：%s", "제거 실패: %s",
+                    result.subtitle()));
         }
         // 整页重画，让驱动徽章、note、按钮、回执都回到「原厂」的真实状态。
         refreshSelf();
@@ -802,7 +860,9 @@ public final class FeaturePage {
         if (!driverBusy) {
             return;
         }
-        driverButton.setText("正在装… " + seconds + " 秒");
+        driverButton.setText(L10n.fmt(
+                "正在装… %d 秒", "安裝中… %d 秒", "Installing… %ds", "インストール中… %d 秒", "설치 중… %d초",
+                seconds));
         driverButton.postDelayed(() -> followDriver(run, seconds + 1), 1000);
     }
 
@@ -850,12 +910,14 @@ public final class FeaturePage {
         // 也不是这一次装成的，不能报「已就绪」。
         if (!state.up() || !result.problem().isEmpty()) {
             String notice = !result.problem().isEmpty() ? result.problem() : state.notice();
-            chrome.say(notice.isEmpty() ? "没装成，原因在卡片上" : notice);
+            chrome.say(notice.isEmpty()
+                    ? L10n.tr("没装成，原因在卡片上", "未安裝成功，原因見卡片", "Install failed; see card for details", "インストールに失敗しました。詳細はカードを確認してください", "설치에 실패했습니다. 카드에서 원인을 확인하세요")
+                    : notice);
             return;
         }
         // 装成功，清掉「已卸载」标记：下一次重画才会按新回执显示「已就绪」。
         setUninstalled(false);
-        chrome.say("AWDL 已就绪");
+        chrome.say(L10n.tr("AWDL 已就绪", "AWDL 已就緒", "AWDL is ready", "AWDL の準備ができました", "AWDL 준비 완료"));
         if (onChanged != null) {
             onChanged.run();
         }
@@ -864,23 +926,23 @@ public final class FeaturePage {
     /** 徽章上那几个字：只区分回执的几种样子，不重复下面那句话。 */
     private String standingLabel(StackState.State state) {
         if (!state.present()) {
-            return "未装";
+            return L10n.tr("未装", "未安裝", "Not installed", "未インストール", "미설치");
         }
         if (state.stale()) {
             // 回执在，但它说的是上一次开机。用「本次未装」而不是「已就绪」：冷启动之后
             // wonder0 根本不存在，这时候说就绪是这一页能犯的最坏的错——人正拿着手机看
             // 为什么对面看不见自己。
-            return "本次未装";
+            return L10n.tr("本次未装", "本次未安裝", "Needs reinstall", "再起動後未導入", "재부팅 후 미설치");
         }
         switch (state.standing()) {
             case UP:
-                return "已就绪";
+                return L10n.tr("已就绪", "已就緒", "Ready", "準備完了", "준비 완료");
             case PARTIAL:
-                return "一半";
+                return L10n.tr("一半", "部分就緒", "Partial", "一部稼働", "일부 준비");
             case FAILED:
-                return "失败";
+                return L10n.tr("失败", "失敗", "Failed", "失敗", "실패");
             default:
-                return "看不懂";
+                return L10n.tr("看不懂", "未知狀態", "Unknown", "不明", "알 수 없음");
         }
     }
 
@@ -911,7 +973,7 @@ public final class FeaturePage {
      * 走短路径，几秒就回，所以「安装」既是第一次也是重试时该说的话。
      */
     private String buttonLabel(StackState.State state) {
-        return "安装";
+        return L10n.tr("安装", "安裝", "Install", "インストール", "설치");
     }
 
     /**
@@ -939,7 +1001,9 @@ public final class FeaturePage {
         if (!state.present()) {
             return "";
         }
-        return state.stale() ? "上次开机：" + state.line() : state.line();
+        return state.stale()
+                ? L10n.tr("上次开机：", "上次開機：", "Previous boot: ", "前回の起動：", "이전 부팅: ") + state.line()
+                : state.line();
     }
 
     /**
@@ -974,15 +1038,19 @@ public final class FeaturePage {
 
         TextView[] nameSub = new TextView[1];
         LinearLayout nameRow = chrome.featureRow(
-                IconView.NO_ICON, "对端看到的名字", nameLine(),
+                IconView.NO_ICON,
+                L10n.tr("对端看到的名字", "對方看到的名稱", "Name shown to peers", "相手に通知される名前", "상대방에게 표시되는 이름"),
+                nameLine(),
                 chrome.text("›", 20, true, S.textDim), nameSub);
         nameDisplayValue = nameSub[0];
         chrome.addRow(card, nameRow, chrome.rowHeight());
         // 卡片里只剩这一行，四个角都给满：CORNERS_TOP/BOTTOM 是给「上下两行拼一张卡」用的，
         // 单行用它会得到一对平角压在卡片圆角上。
         chrome.setRowAction(nameRow, true, Scheme.CORNERS_ALL,
-                () -> askSetting("device.name", "对端看到的名字",
-                        "留空则用系统设备名（蓝牙名称）", () -> {
+                () -> askSetting("device.name",
+                        L10n.tr("对端看到的名字", "對方看到的名稱", "Name shown to peers", "相手に通知される名前", "상대방에게 표시되는 이름"),
+                        L10n.tr("留空则用系统设备名（蓝牙名称）", "留空則使用系統裝置名稱（藍牙名稱）", "Leave blank to use system device name", "空欄の場合はシステムのデバイス名を使用", "비워 두면 시스템 기기 이름 사용"),
+                        () -> {
                             if (nameDisplayValue != null) {
                                 nameDisplayValue.setText(nameLine());
                             }
@@ -996,7 +1064,13 @@ public final class FeaturePage {
         if (!storedText("device.name").isEmpty()) {
             return shown;
         }
-        return shown + "（名字留空，用的是系统设备名）";
+        return L10n.fmt(
+                "%s（名字留空，用的是系统设备名）",
+                "%s（名稱留空，使用系統裝置名稱）",
+                "%s (system device name)",
+                "%s（空欄のためシステム名を使用）",
+                "%s (시스템 기기 이름 사용)",
+                shown);
     }
 
     /** 一行存下来的原文（去空白）；表读不出来或没这一行就是空串。 */
@@ -1012,7 +1086,9 @@ public final class FeaturePage {
         LinearLayout card = chrome.rowCard();
         TextView[] sub = new TextView[1];
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "接收文件保存位置", directoryLine(),
+                IconView.NO_ICON,
+                L10n.tr("接收文件保存位置", "接收檔案儲存位置", "Received files folder", "受信ファイルの保存先", "수신 파일 저장 위치"),
+                directoryLine(),
                 chrome.text("›", 20, true, S.textDim), sub);
         directoryValue = sub[0];
         chrome.addRow(card, row, chrome.rowHeight());
@@ -1026,12 +1102,21 @@ public final class FeaturePage {
         SettingsScreen fresh = settingsNow();
         SettingsScreen.Setting setting = fresh == null ? null : fresh.setting("receive.directory");
         String value = setting == null ? "" : setting.value().trim();
-        return value.isEmpty() ? "DCIM/AirDrop（媒体）· Download/AirDrop（其他）" : value;
+        return value.isEmpty()
+                ? L10n.tr(
+                        "DCIM/AirDrop（媒体）· Download/AirDrop（其他）",
+                        "DCIM/AirDrop（媒體）· Download/AirDrop（其他）",
+                        "DCIM/AirDrop (media) · Download/AirDrop (other)",
+                        "DCIM/AirDrop（メディア）· Download/AirDrop（その他）",
+                        "DCIM/AirDrop(미디어) · Download/AirDrop(기타)")
+                : value;
     }
 
     /** 弹一个输入框改保存位置；框里是存下来的原文，不是加了说明的副标题。 */
     private void askDirectory() {
-        askSetting("receive.directory", "接收文件保存位置", "留空则按文件类型分目录保存",
+        askSetting("receive.directory",
+                L10n.tr("接收文件保存位置", "接收檔案儲存位置", "Received files folder", "受信ファイルの保存先", "수신 파일 저장 위치"),
+                L10n.tr("留空则按文件类型分目录保存", "留空則依檔案類型分目錄儲存", "Leave blank to sort by file type", "空欄の場合はファイル種別ごとに保存", "비워 두면 파일 유형별 기본 폴더에 저장"),
                 () -> {
                     if (directoryValue != null) {
                         directoryValue.setText(directoryLine());
@@ -1076,12 +1161,12 @@ public final class FeaturePage {
 
         LinearLayout actions = chrome.row();
         final Dialog[] ref = new Dialog[1];
-        TextView cancel = chrome.ghostButton("取消", view -> {
+        TextView cancel = chrome.ghostButton(L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"), view -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
         });
-        TextView save = chrome.mainButton("保存", view -> {
+        TextView save = chrome.mainButton(L10n.tr("保存", "儲存", "Save", "保存", "저장"), view -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
@@ -1139,8 +1224,8 @@ public final class FeaturePage {
         content.addView(field, chrome.margins(14, 0));
 
         LinearLayout actions = chrome.row();
-        TextView cancel = chrome.ghostButton("取消", view -> dialog.dismiss());
-        TextView save = chrome.mainButton("保存", view -> {
+        TextView cancel = chrome.ghostButton(L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"), view -> dialog.dismiss());
+        TextView save = chrome.mainButton(L10n.tr("保存", "儲存", "Save", "保存", "저장"), view -> {
             // 先关窗再写：写成功了要弹一条「已保存」，而那条提示挂在主界面的通知条上，
             // 浮窗还盖着的时候它会被挡在下面。
             dialog.dismiss();
@@ -1247,7 +1332,7 @@ public final class FeaturePage {
     private void saveSetting(String key, String value, Runnable onSaved) {
         SettingsScreen fresh = settingsNow();
         if (fresh == null) {
-            chrome.say("设置读不出来，没保存");
+            chrome.say(L10n.tr("设置读不出来，没保存", "設定無法讀取，未儲存", "Could not read settings; not saved", "設定を読み込めないため保存できませんでした", "설정을 읽을 수 없어 저장하지 못했습니다"));
             return;
         }
         fresh.set(key, value);
@@ -1255,7 +1340,7 @@ public final class FeaturePage {
         try {
             problems = fresh.save();
         } catch (IOException failed) {
-            chrome.say("没保存成功：" + failed.getMessage());
+            chrome.say(L10n.fmt("没保存成功：%s", "儲存失敗：%s", "Save failed: %s", "保存に失敗しました：%s", "저장 실패: %s", failed.getMessage()));
             return;
         }
         if (!problems.isEmpty()) {
@@ -1267,7 +1352,7 @@ public final class FeaturePage {
             listener.rebindAnnouncing();
         }
         onSaved.run();
-        chrome.say("已保存");
+        chrome.say(L10n.tr("已保存", "已儲存", "Saved", "保存しました", "저장됨"));
     }
 
     /** 现开一份设置表：这一页的 screen 可能已经旧了，拿旧快照保存会覆盖别处的改动。 */

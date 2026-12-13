@@ -247,34 +247,91 @@ public final class RadioShare {
                 if (!asked) {
                     // The default. Said out loud because it is the state this app starts in:
                     // no session is running, so the AP stays connected either way.
-                    return "默认：会话未开始，AP 保持连接（Wi-Fi 开启）";
+                    return L10n.tr(
+                            "默认：会话未开始，AP 保持连接（Wi-Fi 开启）",
+                            "預設：工作階段未開始，AP 保持連線（Wi-Fi 開啟）",
+                            "Default: no active session, AP stays connected (Wi-Fi on)",
+                            "デフォルト：セッション未開始、AP 接続維持（Wi-Fi オン）",
+                            "기본값: 세션 시작 전, AP 연결 유지(Wi-Fi 켜짐)");
                 }
-                return "已请求" + chinese(want) + "，还没有回执——守护进程可能没在运行";
+                return L10n.fmt(
+                        "已请求%s，还没有回执——守护进程可能没在运行",
+                        "已請求%s，尚未收到回執——守護行程可能未在執行",
+                        "Requested %s, no receipt yet — daemon may not be running",
+                        "%sを要求しましたが応答がありません——デーモンが動作していない可能性があります",
+                        "%s을(를) 요청했으나 응답이 없습니다 — 데몬이 실행 중이 아닐 수 있습니다",
+                        modeLabel(want));
             }
             if (!receipt.answers(want)) {
-                return "已请求" + chinese(want) + "，回执还停在「" + receipt.line() + "」";
+                return L10n.fmt(
+                        "已请求%s，回执还停在「%s」",
+                        "已請求%s，回執仍停留在「%s」",
+                        "Requested %s, receipt is still \"%s\"",
+                        "%sを要求しましたが、応答は「%s」のままです",
+                        "%s을(를) 요청했으나 응답이 아직 \"%s\" 상태입니다",
+                        modeLabel(want), receipt.line());
             }
             switch (receipt.standing()) {
                 case CONFIRMED:
                     if (want == Want.EXCLUSIVE) {
                         // 2026-11-25 会话制：独占不再关 Wi-Fi——AP 的断开由应用侧的
                         // WifiManager 负责，守护只确认 Wi-Fi 开着（STA 接口可用）。
-                        return "独占中：AP 已断开，Wi-Fi 保持开启";
+                        return L10n.tr(
+                                "独占中：AP 已断开，Wi-Fi 保持开启",
+                                "獨佔中：AP 已中斷連線，Wi-Fi 保持開啟",
+                                "Exclusive: AP disconnected, Wi-Fi stays on",
+                                "占有中：AP 切断済み、Wi-Fi はオンのまま",
+                                "독점 모드: AP 연결 해제됨, Wi-Fi 켜짐 유지");
                     }
                     int mhz = staMhz();
                     return mhz == 5745
-                            ? "共存中：AP 在 149 信道，与 AWDL 同信道，互不打断"
+                            ? L10n.tr(
+                                    "共存中：AP 在 149 信道，与 AWDL 同信道，互不打断",
+                                    "共存中：AP 在 149 頻道，與 AWDL 同頻道，互不中斷",
+                                    "Coexisting: AP is on channel 149, same as AWDL, uninterrupted",
+                                    "共存中：AP はチャンネル 149、AWDL と同チャンネルで途切れません",
+                                    "공존 중: AP가 AWDL과 같은 149번 채널을 사용하여 끊김 없음")
                             : mhz > 0
-                                    ? "共享中：AP 在 " + mhz + " MHz（跨信道，会话将断开它）"
-                                    : "共享中：Wi-Fi 开着，与 AWDL 共用射频";
+                                    ? L10n.fmt(
+                                            "共享中：AP 在 %d MHz（跨信道，会话将断开它）",
+                                            "共用中：AP 在 %d MHz（跨頻道，工作階段將中斷連線）",
+                                            "Shared: AP is on %d MHz (cross-channel, session will disconnect it)",
+                                            "共有中：AP は %d MHz（異チャンネルのためセッション中は切断）",
+                                            "공유 중: AP가 %d MHz에 있음(채널 불일치로 세션 시 연결 해제)",
+                                            mhz)
+                                    : L10n.tr(
+                                            "共享中：Wi-Fi 开着，与 AWDL 共用射频",
+                                            "共用中：Wi-Fi 開啟中，與 AWDL 共用射頻",
+                                            "Shared: Wi-Fi is on, sharing radio with AWDL",
+                                            "共有中：Wi-Fi オン、AWDL と無線を共有",
+                                            "공유 중: Wi-Fi 켜짐, AWDL과 무선 공유");
                 case PENDING:
                     return want == Want.SHARE
-                            ? "正在开 Wi-Fi，等 STA 拿到信道"
-                            : "正在确认 Wi-Fi 开启";
+                            ? L10n.tr(
+                                    "正在开 Wi-Fi，等 STA 拿到信道",
+                                    "正在開啟 Wi-Fi，等待 STA 取得頻道",
+                                    "Turning on Wi-Fi, waiting for STA channel",
+                                    "Wi-Fi をオンにして STA のチャンネル取得を待機中",
+                                    "Wi-Fi를 켜고 STA 채널 할당 대기 중")
+                            : L10n.tr(
+                                    "正在确认 Wi-Fi 开启",
+                                    "正在確認 Wi-Fi 開啟",
+                                    "Confirming Wi-Fi is on",
+                                    "Wi-Fi がオンであることを確認中",
+                                    "Wi-Fi 켜짐 확인 중");
                 case FAILED:
-                    return (want == Want.SHARE ? "共享失败：" : "独占失败：") + reason(receipt.detail());
+                    return (want == Want.SHARE
+                            ? L10n.tr("共享失败：", "共用失敗：", "Share failed: ", "共有失敗：", "공유 실패: ")
+                            : L10n.tr("独占失败：", "獨佔失敗：", "Exclusive failed: ", "占有失敗：", "독점 실패: "))
+                            + reason(receipt.detail());
                 default:
-                    return "回执看不懂：「" + receipt.line() + "」";
+                    return L10n.fmt(
+                            "回执看不懂：「%s」",
+                            "無法辨識回執：「%s」",
+                            "Unrecognized receipt: \"%s\"",
+                            "不明な応答：「%s」",
+                            "알 수 없는 응답: \"%s\"",
+                            receipt.line());
             }
         }
 
@@ -334,34 +391,67 @@ public final class RadioShare {
     /** One catalog of the daemon's reasons, in the person's words. Unknown ones pass through. */
     static String reason(String why) {
         if (why == null || why.isEmpty()) {
-            return "没有说原因";
+            return L10n.tr("没有说原因", "未說明原因", "no reason given", "理由不明", "사유 없음");
         }
         switch (why) {
             case "wi-fi did not turn on":
-                return "Wi-Fi 没有打开";
+                return L10n.tr(
+                        "Wi-Fi 没有打开",
+                        "Wi-Fi 未開啟",
+                        "Wi-Fi did not turn on",
+                        "Wi-Fi がオンになりませんでした",
+                        "Wi-Fi가 켜지지 않았습니다");
             case "wi-fi on, no association":
-                return "Wi-Fi 开了，但 STA 没有关联到信道";
+                return L10n.tr(
+                        "Wi-Fi 开了，但 STA 没有关联到信道",
+                        "Wi-Fi 已開啟，但 STA 未關聯到頻道",
+                        "Wi-Fi is on, but STA has no channel association",
+                        "Wi-Fi はオンですが、STA がチャンネルに接続していません",
+                        "Wi-Fi는 켜졌으나 STA가 채널에 연결되지 않았습니다");
             case "cannot read wi-fi state":
-                return "读不到 Wi-Fi 状态";
+                return L10n.tr(
+                        "读不到 Wi-Fi 状态",
+                        "無法讀取 Wi-Fi 狀態",
+                        "Cannot read Wi-Fi state",
+                        "Wi-Fi の状態を読み取れません",
+                        "Wi-Fi 상태를 읽을 수 없습니다");
             default:
                 break;
         }
         // "wi-fi still on" / "wi-fi still off" / "wi-fi still unknown"——2026-11-25 会话制
         // 之后两种状态都在等 Wi-Fi 开启，失败原因就是它没开成。
         if (why.startsWith("wi-fi still")) {
-            return "Wi-Fi 没有按请求开启";
+            return L10n.tr(
+                    "Wi-Fi 没有按请求开启",
+                    "Wi-Fi 未依請求開啟",
+                    "Wi-Fi did not turn on as requested",
+                    "Wi-Fi が要求どおりオンになりませんでした",
+                    "Wi-Fi가 요청대로 켜지지 않았습니다");
         }
         if (why.startsWith("unknown request")) {
-            return "守护进程看不懂这个请求（新旧版本不一致）";
+            return L10n.tr(
+                    "守护进程看不懂这个请求（新旧版本不一致）",
+                    "守護行程無法辨識此請求（新舊版本不一致）",
+                    "Daemon did not recognize this request (version mismatch)",
+                    "デーモンがこの要求を認識できません（バージョン不一致）",
+                    "데몬이 이 요청을 인식하지 못했습니다(버전 불일치)");
         }
         if (why.startsWith("svc wifi")) {
-            return "调 svc wifi 失败：" + why;
+            return L10n.fmt(
+                    "调 svc wifi 失败：%s",
+                    "呼叫 svc wifi 失敗：%s",
+                    "svc wifi failed: %s",
+                    "svc wifi の実行に失敗：%s",
+                    "svc wifi 실행 실패: %s",
+                    why);
         }
         return why;
     }
 
-    private static String chinese(Want want) {
-        return want == Want.SHARE ? "共享" : "独占";
+    private static String modeLabel(Want want) {
+        return want == Want.SHARE
+                ? L10n.tr("共享", "共用", "share", "共有", "공유")
+                : L10n.tr("独占", "獨佔", "exclusive", "占有", "독점");
     }
 
     /** One receipt line into its three parts. */

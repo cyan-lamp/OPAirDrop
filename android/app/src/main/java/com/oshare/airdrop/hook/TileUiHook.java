@@ -1,5 +1,7 @@
 package com.oshare.airdrop.hook;
 
+import com.oshare.airdrop.L10n;
+
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -392,8 +394,9 @@ public final class TileUiHook {
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
             header.setPadding(dp(ctx, 20), dp(ctx, 11), dp(ctx, 20), 0);
+            Locale loc = ctx.getResources().getConfiguration().getLocales().get(0);
             TextView titleView = new TextView(ctx);
-            titleView.setText("隔空投送");
+            titleView.setText(L10n.tr(loc, "隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"));
             titleView.setTextColor(primaryText);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
             titleView.setSingleLine(true);
@@ -407,7 +410,9 @@ public final class TileUiHook {
             everyoneRadio = new RadioCircleView(ctx, accentBlue, radioRingColor);
             TextView[] subHolder = new TextView[1];
             LinearLayout row1 = buildOptionRow(
-                    ctx, "所有人（10分钟）", "可被附近 Apple 设备发现",
+                    ctx,
+                    L10n.tr(loc, "所有人（10分钟）", "所有人（10分鐘）", "Everyone for 10 Minutes", "すべての人（10分間）", "모든 사람(10분 동안)"),
+                    L10n.tr(loc, "可被附近 Apple 设备发现", "可被附近 Apple 裝置發現", "Discoverable by nearby Apple devices", "近くの Apple デバイスから検出可能", "근처 Apple 기기에서 검색 가능"),
                     primaryText, secondaryText, rippleColor, everyoneRadio, subHolder);
             everyoneSub = subHolder[0];
             everyoneSub.setFontFeatureSettings("tnum");
@@ -432,7 +437,9 @@ public final class TileUiHook {
             // Row 2: 接收关闭
             offRadio = new RadioCircleView(ctx, accentBlue, radioRingColor);
             LinearLayout row2 = buildOptionRow(
-                    ctx, "接收关闭", "不可被 Apple 设备发现",
+                    ctx,
+                    L10n.tr(loc, "接收关闭", "關閉接收", "Receiving Off", "受信しない", "수신 끔"),
+                    L10n.tr(loc, "不可被 Apple 设备发现", "無法被 Apple 裝置發現", "Not discoverable by Apple devices", "Apple デバイスから検出されません", "Apple 기기에서 검색되지 않음"),
                     primaryText, secondaryText, rippleColor, offRadio, null);
             row2.setOnClickListener(v -> {
                 cachedOn = false;
@@ -469,26 +476,51 @@ public final class TileUiHook {
         }
 
         private void render() {
+            Locale loc = context.getResources().getConfiguration().getLocales().get(0);
+            String discoverable = L10n.tr(
+                    loc,
+                    "可被附近 Apple 设备发现",
+                    "可被附近 Apple 裝置發現",
+                    "Discoverable by nearby Apple devices",
+                    "近くの Apple デバイスから検出可能",
+                    "근처 Apple 기기에서 검색 가능");
             boolean on = cachedOn;
             everyoneRadio.setChecked(on);
             offRadio.setChecked(!on);
             if (!on) {
-                everyoneSub.setText("可被附近 Apple 设备发现");
+                everyoneSub.setText(discoverable);
                 return;
             }
             long until = cachedUntilMs;
             if (until <= 0L) {
-                everyoneSub.setText("可被附近 Apple 设备发现");
+                everyoneSub.setText(discoverable);
                 return;
             }
             long left = until - System.currentTimeMillis();
             if (left > 0L) {
                 long totalSecs = (left + 999L) / 1000L;
-                String text = String.format(
-                        Locale.US, "%02d : %02d 后将关闭接收", totalSecs / 60L, totalSecs % 60L);
-                everyoneSub.setText(text);
+                String mmss = String.format(Locale.US, "%02d : %02d", totalSecs / 60L, totalSecs % 60L);
+                everyoneSub.setText(String.format(
+                        Locale.US,
+                        L10n.tr(
+                                loc,
+                                "%s 后将关闭接收",
+                                "%s 後將關閉接收",
+                                "Turning off in %s",
+                                "%s 後に受信をオフにします",
+                                "%s 후 수신 꺼짐"),
+                        mmss));
             } else {
-                everyoneSub.setText("00 : 00 后将关闭接收");
+                everyoneSub.setText(String.format(
+                        Locale.US,
+                        L10n.tr(
+                                loc,
+                                "%s 后将关闭接收",
+                                "%s 後將關閉接收",
+                                "Turning off in %s",
+                                "%s 後に受信をオフにします",
+                                "%s 후 수신 꺼짐"),
+                        "00 : 00"));
             }
         }
 

@@ -1,5 +1,6 @@
 package com.oshare.airdrop.hook;
 
+import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.ui.PanelGlass;
 
 import android.app.Application;
@@ -161,10 +162,13 @@ public final class CoexDialogHook {
                         return;
                     }
                     sendAck(sysCtx, reqId);
+                    java.util.Locale loc = sysCtx.getResources().getConfiguration().getLocales().get(0);
+                    String defaultPositive = L10n.tr(loc, "开启", "開啟", "Turn On", "オンにする", "켜기");
+                    String defaultNegative = L10n.tr(loc, "取消", "取消", "Cancel", "キャンセル", "취소");
                     new Handler(Looper.getMainLooper()).post(() ->
                             showGlassSystemDialog(sysCtx, reqId, title, message,
-                                    positive != null ? positive : "开启",
-                                    negative != null ? negative : "取消",
+                                    positive != null ? positive : defaultPositive,
+                                    negative != null ? negative : defaultNegative,
                                     conflict != null ? conflict : "hotspot"));
                 }
             };

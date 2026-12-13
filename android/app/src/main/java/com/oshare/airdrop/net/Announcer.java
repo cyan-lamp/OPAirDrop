@@ -1,5 +1,7 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Identity;
 
 import com.oshare.airdrop.receive.Listener;
@@ -156,7 +158,7 @@ public final class Announcer {
             synchronized (lock) {
                 begun = false;
             }
-            asideProblem = "广播未起：" + refused;
+            asideProblem = L10n.fmt("广播未起：%s", "廣播未啟動：%s", "Broadcast failed: %s", "ブロードキャスト未開始：%s", "브로드캐스트 시작 안 됨: %s", refused);
             Log.w(TAG, "announcer could not be created", refused);
             return;
         }

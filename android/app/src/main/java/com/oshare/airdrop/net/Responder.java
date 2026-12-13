@@ -1,5 +1,7 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Identity;
 
 import com.oshare.airdrop.App;
@@ -474,7 +476,7 @@ public final class Responder {
      */
     public String aside() {
         String problem = trouble;
-        return problem.isEmpty() ? "" : "广播未起：" + problem;
+        return problem.isEmpty() ? "" : L10n.fmt("广播未起：%s", "廣播未啟動：%s", "Broadcast failed: %s", "ブロードキャスト未開始：%s", "브로드캐스트 시작 안 됨: %s", problem);
     }
 
     /**
@@ -716,7 +718,7 @@ public final class Responder {
     private MulticastSocket bind() throws IOException {
         NetworkInterface network = NetworkInterface.getByName(interfaceName);
         if (network == null) {
-            throw new IOException("没有网卡 " + interfaceName + "（AWDL 链路没建）");
+            throw new IOException(L10n.fmt("没有网卡 %s（AWDL 链路没建）", "找不到網路介面 %s（AWDL 鏈路未建立）", "Interface %s not found (AWDL link is down)", "インターフェース %s がありません（AWDL リンク未構築）", "인터페이스 %s 없음(AWDL 링크 미연결)", interfaceName));
         }
 
         MulticastSocket opened = new MulticastSocket(null);
@@ -807,7 +809,7 @@ public final class Responder {
             // Reaching here means the socket is gone or unusable; the page should say so rather
             // than keep claiming the device is visible.
             if (running) {
-                fail(new IOException("广播循环已结束"));
+                fail(new IOException(L10n.tr("广播循环已结束", "廣播迴圈已結束", "Broadcast loop ended", "ブロードキャストループが終了しました", "브로드캐스트 루프가 종료됨")));
             }
         }
     }
@@ -1129,7 +1131,7 @@ public final class Responder {
     private void transmit(byte[] packet, SocketAddress unicastTo) throws IOException {
         MulticastSocket held = socket;
         if (held == null) {
-            throw new IOException("广播未启动");
+            throw new IOException(L10n.tr("广播未启动", "廣播未啟動", "Broadcast not started", "ブロードキャスト未開始", "브로드캐스트가 시작되지 않음"));
         }
         try {
             sendOnce(held, packet, unicastTo);
@@ -1149,7 +1151,7 @@ public final class Responder {
         } else {
             InetAddress multicast = group;
             if (multicast == null) {
-                throw new IOException("这个网卡上没有组播组");
+                throw new IOException(L10n.tr("这个网卡上没有组播组", "此網路介面無多播群組", "No multicast group on this interface", "このインターフェースにマルチキャストグループがありません", "이 인터페이스에 멀티캐스트 그룹이 없습니다"));
             }
             datagram = new DatagramPacket(packet, packet.length, multicast, PORT);
         }

@@ -244,10 +244,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private TextView subtitle;
 
     /** 标题下一行说发了什么。重建时从它重放。 */
-    private String subtitleText = "正在准备……";
+    private String subtitleText = L10n.tr("正在准备……", "正在準備……", "Preparing…", "準備中…", "준비 중…");
 
     /** 中部此刻说的话（没有设备时显示在雷达下面）。 */
-    private String searching = "正在搜索附近设备……";
+    private String searching = L10n.tr("正在搜索附近设备……", "正在搜尋附近裝置……", "Searching for nearby devices…", "近くのデバイスを検索中…", "근처 기기 검색 중…");
     /** 最近一次发现到的、能连的设备。 */
     private List<Peers.Peer> found = new ArrayList<>();
 
@@ -334,8 +334,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     return;
                 }
                 status(peer, phase == SendPhase.CANCELLING
-                        ? "正在停止…"
-                        : "正在发送给「" + liveSendPeer + "」，再点它一次可以取消");
+                        ? L10n.tr("正在停止…", "正在停止…", "Stopping…", "停止中…", "중단 중…")
+                        : L10n.fmt(
+                                "正在发送给「%s」，再点它一次可以取消",
+                                "正在傳送給「%s」，再點它一次可以取消",
+                                "Sending to %s; tap it again to cancel",
+                                "「%s」に送信中。もう一度タップするとキャンセルできます",
+                                "'%s'(으)로 전송 중입니다. 다시 탭하면 취소됩니다",
+                                liveSendPeer));
                 return;
             }
             // 点的时候回表里取一次这一台：对端可能已经被清掉又加回来了（一次广播空白就够
@@ -504,6 +510,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 丢掉了「对方拒绝却显示发送失败」的那一次全线日志）。2026-12-08 起类与
         // BLUETOOTH_SCAN 权限一并移除，需要时从 git 历史取回。
         super.onCreate(state);
+        App.syncLocale(this);
 
         S = schemeOf(getResources().getConfiguration());
         density = getResources().getDisplayMetrics().density;
@@ -607,7 +614,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         } catch (ActivityNotFoundException none) {
             picking = false;
             Log.w(TAG, "no document picker on this device", none);
-            subtitleText = "这台机器没有文件选择器";
+            subtitleText = L10n.tr("这台机器没有文件选择器", "此裝置沒有檔案選擇器", "No file picker on this device", "このデバイスにはファイル選択アプリがありません", "이 기기에 파일 선택기가 없습니다");
             if (subtitle != null) {
                 subtitle.setText(subtitleText);
             }
@@ -1096,7 +1103,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         titles.setPadding(dp(14), 0, 0, 0);
 
         TextView title = new TextView(this);
-        title.setText("隔空投送");
+        title.setText(L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"));
         title.setTextSize(22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(S.text);
@@ -1229,7 +1236,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             return;
         }
         reachable = peers;
-        searching = problem != null ? problem : "正在搜索附近设备……";
+        searching = problem != null ? problem
+                : L10n.tr("正在搜索附近设备……", "正在搜尋附近裝置……", "Searching for nearby devices…", "近くのデバイスを検索中…", "근처 기기 검색 중…");
         long now = System.currentTimeMillis();
         settle(now);
         probeNames(now);
@@ -1567,15 +1575,15 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         card.setLayoutParams(params);
 
         TextView head = new TextView(this);
-        head.setText("未看到附近 Apple 设备？");
+        head.setText(L10n.tr("未看到附近 Apple 设备？", "未看到附近 Apple 裝置？", "Don't see nearby Apple devices?", "近くに Apple デバイスが表示されませんか？", "근처에 Apple 기기가 보이지 않나요?"));
         head.setTextSize(15);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setTextColor(S.text);
         card.addView(head);
 
-        card.addView(tipLine("打开双方设备蓝牙", dp(10)));
-        card.addView(tipLine("将 Apple 设备隔空投送设为「所有人（10分钟）」", dp(6)));
-        card.addView(tipLine("保持 Apple 设备屏幕唤醒状态", dp(6)));
+        card.addView(tipLine(L10n.tr("打开双方设备蓝牙", "開啟雙方裝置藍牙", "Turn on Bluetooth on both devices", "両方のデバイスで Bluetooth をオンにする", "양쪽 기기에서 블루투스 켜기"), dp(10)));
+        card.addView(tipLine(L10n.tr("将 Apple 设备隔空投送设为「所有人（10分钟）」", "將 Apple 裝置的 AirDrop 設為「所有人（10 分鐘）」", "Set AirDrop on the Apple device to \"Everyone for 10 Minutes\"", "Apple デバイスの AirDrop を「すべての人（10 分間のみ）」にする", "Apple 기기의 AirDrop을 '모든 사람(10분 동안)'으로 설정"), dp(6)));
+        card.addView(tipLine(L10n.tr("保持 Apple 设备屏幕唤醒状态", "保持 Apple 裝置螢幕喚醒狀態", "Keep the Apple device screen awake", "Apple デバイスの画面をオンのままにする", "Apple 기기 화면을 켜 둔 상태로 유지"), dp(6)));
         return card;
     }
 
@@ -1601,7 +1609,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         queuedPeer = null;
         clearFiles();
         totalBytes = 0;
-        subtitleText = "正在准备文件…";
+        subtitleText = L10n.tr("正在准备文件…", "正在準備檔案…", "Preparing files…", "ファイルを準備中…", "파일 준비 중…");
         if (subtitle != null) {
             subtitle.setText(subtitleText);
         }
@@ -1615,9 +1623,17 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             }
             if (total > 0) {
                 int pct = (int) Math.min(99L, (copied * 100L) / total);
-                subtitleText = "正在准备文件… " + pct + "% (" + size(copied) + " / " + size(total) + ")";
+                subtitleText = L10n.fmt(
+                        "正在准备文件… %d%% (%s / %s)", "正在準備檔案… %d%% (%s / %s)",
+                        "Preparing files… %d%% (%s / %s)", "ファイルを準備中… %d%% (%s / %s)",
+                        "파일 준비 중… %d%% (%s / %s)",
+                        pct, size(copied), size(total));
             } else {
-                subtitleText = "正在准备文件… " + size(copied);
+                subtitleText = L10n.fmt(
+                        "正在准备文件… %s", "正在準備檔案… %s",
+                        "Preparing files… %s", "ファイルを準備中… %s",
+                        "파일 준비 중… %s",
+                        size(copied));
             }
             if (subtitle != null) {
                 subtitle.setText(subtitleText);
@@ -1642,15 +1658,20 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     + ", fdZeroCopy=" + batch.fdZeroCopyCount
                     + ", copied=" + batch.copiedCount + ")"
                     + (batch.problem == null ? "" : ", problem: " + batch.problem));
+            String nothingToSend = L10n.tr("没有可发送的内容", "沒有可傳送的內容", "Nothing to send", "送信できる内容がありません", "전송할 내용이 없습니다");
             subtitleText = files.isEmpty()
-                    ? (batch.problem == null ? "没有可发送的内容" : batch.problem)
-                    : files.size() + " 个文件 · " + size(totalBytes);
+                    ? (batch.problem == null ? nothingToSend : batch.problem)
+                    : L10n.fmt(
+                            "%d 个文件 · %s", "%d 個檔案 · %s", "%d file(s) · %s", "%d 件のファイル · %s", "%d개 파일 · %s",
+                            files.size(), size(totalBytes));
             if (subtitle != null) {
                 subtitle.setText(subtitleText);
             }
             if (files.isEmpty()) {
                 android.widget.Toast.makeText(
-                        SendActivity.this, "无效文件，请重新选择", android.widget.Toast.LENGTH_SHORT).show();
+                        SendActivity.this,
+                        L10n.tr("无效文件，请重新选择", "無效檔案，請重新選擇", "Invalid file; please choose again", "無効なファイルです。もう一度選択してください", "유효하지 않은 파일입니다. 다시 선택하세요"),
+                        android.widget.Toast.LENGTH_SHORT).show();
                 queuedPeer = null;
                 if (panel != null) {
                     panel.close();
@@ -1665,7 +1686,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 if (!files.isEmpty() && phase == SendPhase.IDLE) {
                     send(pending);
                 } else if (files.isEmpty()) {
-                    status(pending, batch.problem == null ? "没有可发送的内容" : batch.problem);
+                    status(pending, batch.problem == null ? nothingToSend : batch.problem);
                 }
             }
         });
@@ -1690,11 +1711,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         Log.i(TAG, "send() entered, phase was IDLE, caller: " + trail);
         if (intakePending) {
             queuedPeer = peer;
-            status(peer, "正在准备文件…");
+            status(peer, L10n.tr("正在准备文件…", "正在準備檔案…", "Preparing files…", "ファイルを準備中…", "파일 준비 중…"));
             return;
         }
         if (files.isEmpty()) {
-            status(peer, "没有可发送的内容");
+            status(peer, L10n.tr("没有可发送的内容", "沒有可傳送的內容", "Nothing to send", "送信できる内容がありません", "전송할 내용이 없습니다"));
             return;
         }
         // 先起名字，再置 {@link #sending}：反过来的话，中间那一瞬 sending 已经是 true 而键
@@ -1712,13 +1733,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         SendSession.began();
         Log.i(TAG, "send to " + peer.name + " — " + peer.address + ":" + peer.port
                 + " host=" + peer.host + ", " + files.size() + " file(s)");
-        status(peer, "正在连接…");
+        status(peer, L10n.tr("正在连接…", "正在連線…", "Connecting…", "接続中…", "연결 중…"));
         // 失败时卡上那颗【重试】要落回这里。把「再发一遍」记成动作本身，而不是记一对参数：
         // 这一次要发的东西全在 {@link #files} 里、发去哪全在这个 peer 上，写第二份就是第二个
         // 会过期的副本。
         // 也从这一刻起卡片接手这块屏幕。两边的数字取自下面同一个进度回调，不各算一遍。
         // 标题上的名字用 {@link #label}：这里多半还只有「iPhone」，握手那一步会把它换成真名。
-        SendHost.begin(sendSession, label(peer), files.size() + " 个文件");
+        SendHost.begin(sendSession, label(peer), L10n.fmt(
+                "%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", files.size()));
 
         List<String> paths = new ArrayList<>();
         List<ParcelFileDescriptor> sendFds = new ArrayList<>();
@@ -1742,8 +1764,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             Log.w(TAG, "send failed to dup fd: " + dupFailed);
             settle();
             SendSession.ended();
-            status(peer, "文件无法读取");
-            SendHost.finished(sendSession, label(peer), SendHost.FAILED, "文件无法读取", false);
+            String unreadableMsg = L10n.tr("文件无法读取", "無法讀取檔案", "Cannot read file", "ファイルを読み込めません", "파일을 읽을 수 없습니다");
+            status(peer, unreadableMsg);
+            SendHost.finished(sendSession, label(peer), SendHost.FAILED, unreadableMsg, false);
             return;
         }
 
@@ -1784,10 +1807,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     // 环褪回未开始：留着满圈会读成「还在跑」，而它已经跑完了。
                     grid.removeProgress(peer.name);
                     redrawProgress(peer.name);
-                    status(peer, "已发送 · " + size(moved));
+                    status(peer, L10n.fmt("已发送 · %s", "已傳送 · %s", "Sent · %s", "送信完了 · %s", "전송 완료 · %s", size(moved)));
                     // 终态。卡片只在 SUCCESS 上放成功的动画，所以这个码不能换成别的。
                     SendHost.finished(sendSession, label(peer), SendHost.SUCCESS,
-                            files.size() + " 个文件 · " + size(moved), false);
+                            L10n.fmt("%d 个文件 · %s", "%d 個檔案 · %s", "%d file(s) · %s", "%d 件のファイル · %s", "%d개 파일 · %s", files.size(), size(moved)), false);
                 });
             } catch (Exception failed) {
                 // 先把这个决定记下来：下面那段 lambda 里 phase 会被清回 IDLE，那时再问就
@@ -1824,19 +1847,21 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 boolean localArchiveError = rawMsg != null
                         && (rawMsg.contains("cpio ") || rawMsg.contains("zip ")
                         || rawMsg.contains("No such file"));
-                String message = stopped ? "已取消"
+                String message = stopped ? L10n.tr("已取消", "已取消", "Cancelled", "キャンセルされました", "취소됨")
                         // 2026-11-29：「对方拒绝」→「已拒绝」。
                         // 面板上那台设备的名字就在这一行的左边，再写「对方」是重复；
                         // 而「已拒绝」说的是**这件事的状态**，不是**那个人的态度**——
                         // 后者在一个几百毫秒的自动决定里未必成立（可能是对面屏幕锁着）。
-                        : refused ? "已拒绝"
-                        : impostor ? "对方身份不符"
-                        : timedOut ? (flight.moving.get() ? "对方不再回应" : "对方没有接受")
-                        : unopened ? "对方没有在接收"
-                        : localArchiveError ? "文件打包失败"
+                        : refused ? L10n.tr("已拒绝", "已拒絕", "Declined", "辞退されました", "거절됨")
+                        : impostor ? L10n.tr("对方身份不符", "對方身分不符", "Peer identity mismatch", "相手の身元が一致しません", "상대방 신원 불일치")
+                        : timedOut ? (flight.moving.get()
+                                ? L10n.tr("对方不再回应", "對方無回應", "Peer stopped responding", "相手からの応答がありません", "상대방 응답 없음")
+                                : L10n.tr("对方没有接受", "對方未接受", "Peer did not accept", "相手が受け入れませんでした", "상대방이 수락하지 않음"))
+                        : unopened ? L10n.tr("对方没有在接收", "對方未開啟接收", "Peer is not receiving", "相手が受信待機していません", "상대방이 수신 중이 아님")
+                        : localArchiveError ? L10n.tr("文件打包失败", "檔案打包失敗", "Failed to package files", "ファイルのパッケージに失敗", "파일 패키징 실패")
                         // 原文（"Connection reset" 之类）只进日志：页面那行是给站在两台手机
                         // 中间的人看的，他要知道的是「还得再试一次」，不是异常类名。
-                        : "连接被中断";
+                        : L10n.tr("连接被中断", "連線已中斷", "Connection interrupted", "接続が中断されました", "연결이 중단됨");
                 // 「谁、为什么、去改哪里」这句是给「手机在别人手里」那一刻写的，所以只点名
                 // 设置和屏幕。名字那一截留到主线程再拼：真名是握手时问回来的，而这里是发送
                 // 线程——在这一侧读 realNames 会和一个正在写的 UI 线程撞上，而且读到的多半
@@ -1950,7 +1975,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     // 2026-11-29：这一档也不投卡了。握手完成到人点接受之间
                                     // 只有几百毫秒，为它换一次卡片形状，系统就要撤卡重投，
                                     // 轨道从零重播一遍——代价远大于它提供的信息。
-                                    status(peer, "已连接，正在请求发送…");
+                                    status(peer, L10n.tr("已连接，正在请求发送…", "已連線，正在請求傳送…", "Connected, requesting…", "接続済み、送信をリクエスト中…", "연결됨, 전송 요청 중…"));
                                 }
                                 case Native.Progress.WAITING -> {
                                     if (flight.moving.get()) {
@@ -1965,7 +1990,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     // 用户要的是「等待中...」，因为「等待对方接受…」把「对方」
                                     // 这个词说了两遍（面板上那台设备的名字就在旁边），而且
                                     // 「接受」比实际发生的事窄——对面可能只是还没看手机。
-                                    status(peer, "等待中...");
+                                    status(peer, L10n.tr("等待中...", "等待中...", "Waiting…", "待機中…", "대기 중…"));
                                 }
                                 case Native.Progress.SENDING -> {
                                     // 对面点了接受，字节开始走。这一档之后关面板不该再
@@ -1993,15 +2018,16 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     grid.progress(peer.name,
                                             allWhole == 0 ? 0f : Math.min(1f, (float) allDone / allWhole));
                                     redrawProgress(peer.name);
-                                    String count = "发送中 "
-                                            + (allWhole == 0 ? 0 : allDone * 100 / allWhole) + "%";
+                                    long pctVal = allWhole == 0 ? 0 : allDone * 100 / allWhole;
+                                    String count = L10n.fmt("发送中 %d%%", "傳送中 %d%%", "Sending %d%%", "送信中 %d%%", "전송 중 %d%%", pctVal);
                                     // 2026-11-27：列表文字原来每帧都更新、卡片却按节拍更新，
                                     // 同一时刻显示两个数（真机见过 39% vs 59%）。现在只有卡片
                                     // 真的投出去那一帧才同步文字，两个数字永远一致。
                                     // 胶囊标题用真名（/Discover 带回的那个），不是 hash。
+                                    String fileCount = L10n.fmt("%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", files.size());
                                     if (SendHost.progress(sendSession, label(peer),
                                             allWhole == 0 ? -1 : (int) (allDone * 100 / allWhole),
-                                            files.size() + " 个文件" + (whole == 0 ? ""
+                                            fileCount + (whole == 0 ? ""
                                                     : " · " + size(allDone) + " / " + size(allWhole)))) {
                                         status(peer, count);
                                     }
@@ -2014,7 +2040,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                             + "waiting for the reports)");
                                     grid.progress(peer.name, 1f);
                                     redrawProgress(peer.name);
-                                    status(peer, "已发送，等待确认…");
+                                    status(peer, L10n.tr("已发送，等待确认…", "已傳送，等待確認…", "Sent, awaiting confirmation…", "送信済み、確認待ち…", "전송됨, 확인 대기 중…"));
                                 }
                                 default -> {
                                 }
@@ -2392,9 +2418,15 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         String device = oshareDeviceName();
         String account = cachedOshareAccount;
         if (account != null && !account.isEmpty()) {
-            return "本设备：" + account + "（" + device + "）";
+            return L10n.fmt(
+                    "本设备：%s（%s）", "本裝置：%s（%s）", "This device: %s (%s)",
+                    "このデバイス：%s（%s）", "이 기기: %s (%s)",
+                    account, device);
         }
-        return "本设备：" + device;
+        return L10n.fmt(
+                "本设备：%s", "本裝置：%s", "This device: %s",
+                "このデバイス：%s", "이 기기: %s",
+                device);
     }
 
     /** 对齐一加互传 {@code com.oplus.oshare.utils.y.h(Context)}：蓝牙名称 → 系统设备名 → Build.MODEL。 */

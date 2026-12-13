@@ -4,6 +4,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.oshare.airdrop.L10n;
+
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -11,6 +15,16 @@ import java.util.Collections;
 import java.util.Map;
 
 public class DriverSetupTest {
+
+    @Before
+    public void pinLocale() {
+        L10n.setOverride(L10n.Lang.ZH_CN);
+    }
+
+    @After
+    public void clearLocale() {
+        L10n.clearOverride();
+    }
 
     @Test
     public void parseManifestHandlesValidCommentsAndRejectsTraversal() {

@@ -1,5 +1,7 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.L10n;
+
 import com.oshare.airdrop.Identity;
 
 import com.oshare.airdrop.App;
@@ -541,7 +543,7 @@ public final class Peers {
             if (model.startsWith("Android")) {
                 return "Android";
             }
-            return "附近设备";
+            return L10n.tr("附近设备", "附近裝置", "Nearby device", "近くのデバイス", "근처 기기");
         }
 
         /**

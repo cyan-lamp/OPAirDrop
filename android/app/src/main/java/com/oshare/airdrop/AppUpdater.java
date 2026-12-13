@@ -165,10 +165,16 @@ public final class AppUpdater {
 
             int code = link.getResponseCode();
             if (code == 404) {
-                return Release.problem("仓库地址打不开（HTTP 404）");
+                return Release.problem(L10n.tr(
+                        "仓库地址打不开（HTTP 404）", "無法開啟儲存庫（HTTP 404）",
+                        "Repository not found (HTTP 404)", "リポジトリにアクセスできません（HTTP 404）",
+                        "저장소에 접근할 수 없습니다(HTTP 404)"));
             }
             if (code == 403 || code == 429) {
-                return Release.problem("GitHub 限流了，过一会儿再试（HTTP " + code + "）");
+                return Release.problem(L10n.fmt(
+                        "GitHub 限流了，过一会儿再试（HTTP %d）", "GitHub 速率受限，請稍後再試（HTTP %d）",
+                        "GitHub rate limited; try again later (HTTP %d)", "GitHub のレート制限に達しました。後でお試しください（HTTP %d）",
+                        "GitHub 요청 제한에 도달했습니다. 잠시 후 다시 시도하세요(HTTP %d)", code));
             }
             if (code != 200) {
                 return Release.problem("HTTP " + code);
@@ -184,7 +190,8 @@ public final class AppUpdater {
             String body = latest.optString("body", "").trim();
             String url = latest.optString("html_url", "").trim();
             if (tag.isEmpty()) {
-                return Release.problem("发行版里没有 tag");
+                return Release.problem(L10n.tr(
+                        "发行版里没有 tag", "發行版缺少 tag", "Release has no tag", "リリースにタグがありません", "릴리스에 태그가 없습니다"));
             }
 
             String apkUrl = null;
@@ -234,11 +241,15 @@ public final class AppUpdater {
         LinearLayout content = chrome.column();
         content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
 
-        TextView heading = chrome.text("发现新版本 " + release.tag, 17, true, titleColor);
+        TextView heading = chrome.text(
+                L10n.fmt("发现新版本 %s", "發現新版本 %s", "Update Available: %s", "新バージョン %s", "새 버전 %s", release.tag),
+                17, true, titleColor);
         content.addView(heading);
 
-        String meta = "当前版本 " + currentVersion
-                + (release.apkSize > 0 ? " · 安装包 " + formatBytes(release.apkSize) : "");
+        String meta = L10n.fmt("当前版本 %s", "目前版本 %s", "Current: %s", "現在：%s", "현재 버전 %s", currentVersion)
+                + (release.apkSize > 0
+                        ? L10n.fmt(" · 安装包 %s", " · 安裝檔 %s", " · APK %s", " · APK %s", " · 설치 파일 %s", formatBytes(release.apkSize))
+                        : "");
         TextView sub = chrome.text(meta, 12.5f, false, subColor);
         sub.setPadding(0, chrome.dp(4), 0, 0);
         content.addView(sub);
@@ -250,7 +261,7 @@ public final class AppUpdater {
         notesScroll.setPadding(chrome.dp(14), chrome.dp(12), chrome.dp(14), chrome.dp(12));
 
         String notes = release.body == null || release.body.isEmpty()
-                ? "包含功能优化与问题修复。"
+                ? L10n.tr("包含功能优化与问题修复。", "包含功能最佳化與問題修正。", "Includes improvements and bug fixes.", "機能改善と不具合修正が含まれます。", "기능 개선 및 버그 수정이 포함되어 있습니다.")
                 : release.body;
         TextView notesText = chrome.text(notes, 13, false, titleColor);
         notesText.setLineSpacing(0f, 1.3f);
@@ -264,7 +275,7 @@ public final class AppUpdater {
         // 下载进度区（点击「立即更新」后显示）
         LinearLayout progressBox = chrome.column();
         progressBox.setVisibility(View.GONE);
-        TextView progressLabel = chrome.text("准备下载…", 13, true, titleColor);
+        TextView progressLabel = chrome.text(L10n.tr("准备下载…", "準備下載…", "Preparing download…", "ダウンロード準備中…", "다운로드 준비 중…"), 13, true, titleColor);
         progressBox.addView(progressLabel);
 
         FrameLayout track = new FrameLayout(host);
@@ -291,14 +302,14 @@ public final class AppUpdater {
         // 按钮行：初始为「暂不更新 / 立即更新」，下载中切换为「后台下载」
         final Dialog[] ref = new Dialog[1];
         LinearLayout actions = chrome.row();
-        TextView later = chrome.ghostButton("暂不更新", v -> {
+        TextView later = chrome.ghostButton(L10n.tr("暂不更新", "暫不更新", "Later", "あとで", "나중에"), v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
         });
         GlassDialog.styleDialogSecondary(chrome, S, later);
 
-        TextView updateBtn = chrome.mainButton("立即更新", null);
+        TextView updateBtn = chrome.mainButton(L10n.tr("立即更新", "立即更新", "Update Now", "今すぐ更新", "지금 업데이트"), null);
         GlassDialog.styleDialogPrimary(chrome, S, updateBtn);
 
         int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
@@ -309,14 +320,19 @@ public final class AppUpdater {
         content.addView(actions, chrome.margins(18, 0));
 
         final long[] lastProgress = {0L, release.apkSize};
-        TextView bgBtn = chrome.ghostButton("后台下载", v -> {
+        TextView bgBtn = chrome.ghostButton(L10n.tr("后台下载", "背景下載", "Download in Background", "バックグラウンドで続行", "백그라운드에서 다운로드"), v -> {
             bgNotify.set(true);
             postProgressNotification(host.getApplicationContext(), release.tag,
                     lastProgress[0], lastProgress[1]);
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
-            say(host, chrome, "已转入后台下载，可在通知栏查看进度");
+            say(host, chrome, L10n.tr(
+                    "已转入后台下载，可在通知栏查看进度",
+                    "已轉入背景下載，可在通知列查看進度",
+                    "Downloading in background — check notifications for progress",
+                    "バックグラウンドダウンロードに切り替えました",
+                    "백그라운드 다운로드로 전환되었습니다. 알림창에서 진행률을 확인하세요"));
         });
         GlassDialog.styleDialogSecondary(chrome, S, bgBtn);
         bgBtn.setVisibility(View.GONE);
@@ -336,11 +352,11 @@ public final class AppUpdater {
                 return;
             }
             if (!downloading.compareAndSet(false, true)) {
-                say(host, chrome, "已有更新正在下载中");
+                say(host, chrome, L10n.tr("已有更新正在下载中", "已有更新正在下載中", "An update is already downloading", "すでにダウンロード中です", "이미 업데이트를 다운로드 중입니다"));
                 return;
             }
             bgNotify.set(false);
-            heading.setText("正在下载 " + release.tag);
+            heading.setText(L10n.fmt("正在下载 %s", "正在下載 %s", "Downloading %s", "%s をダウンロード中", "%s 다운로드 중", release.tag));
             progressBox.setVisibility(View.VISIBLE);
             actions.setVisibility(View.GONE);
             bgBtn.setVisibility(View.VISIBLE);
@@ -394,8 +410,13 @@ public final class AppUpdater {
                         }
                         if (total > 0) {
                             int pct = (int) Math.min(100, (done * 100L) / total);
-                            progressLabel.setText("正在下载… " + pct + "% · "
-                                    + formatBytes(done) + " / " + formatBytes(total));
+                            progressLabel.setText(L10n.fmt(
+                                    "正在下载… %d%% · %s / %s",
+                                    "正在下載… %d%% · %s / %s",
+                                    "Downloading… %d%% · %s / %s",
+                                    "ダウンロード中… %d%% · %s / %s",
+                                    "다운로드 중… %d%% · %s / %s",
+                                    pct, formatBytes(done), formatBytes(total)));
                             int w = track.getWidth();
                             if (w > 0) {
                                 ViewGroup.LayoutParams lp = fill.getLayoutParams();
@@ -403,12 +424,16 @@ public final class AppUpdater {
                                 fill.setLayoutParams(lp);
                             }
                         } else {
-                            progressLabel.setText("正在下载… " + formatBytes(done));
+                            progressLabel.setText(L10n.fmt(
+                                    "正在下载… %s", "正在下載… %s", "Downloading… %s", "ダウンロード中… %s", "다운로드 중… %s",
+                                    formatBytes(done)));
                         }
                     });
                 });
                 if (!part.renameTo(target)) {
-                    throw new IOException("无法写入目标文件 " + target.getName());
+                    throw new IOException(L10n.fmt(
+                            "无法写入目标文件 %s", "無法寫入目標檔案 %s", "Could not write %s",
+                            "%s に書き込めません", "%s 파일에 쓸 수 없습니다", target.getName()));
                 }
                 outFile = target;
                 Log.i("OPAirDrop", "updater| download complete: " + target.getName()
@@ -437,7 +462,7 @@ public final class AppUpdater {
                     if (wasBg) {
                         postFailedNotification(app, release.tag, failMsg);
                     }
-                    say(targetHost, chrome, "下载失败：" + failMsg);
+                    say(targetHost, chrome, L10n.fmt("下载失败：%s", "下載失敗：%s", "Download failed: %s", "ダウンロード失敗：%s", "다운로드 실패: %s", failMsg));
                     return;
                 }
                 if (targetHost.isFinishing() || targetHost.isDestroyed()) {
@@ -468,8 +493,15 @@ public final class AppUpdater {
         }
         if (nm.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
             NotificationChannel ch = new NotificationChannel(
-                    UPDATE_CHANNEL_ID, "应用更新", NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("后台下载应用更新时的进度与完成通知");
+                    UPDATE_CHANNEL_ID,
+                    L10n.tr("应用更新", "應用程式更新", "App Updates", "アプリ更新", "앱 업데이트"),
+                    NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription(L10n.tr(
+                    "后台下载应用更新时的进度与完成通知",
+                    "背景下載應用程式更新時的進度與完成通知",
+                    "Progress and completion alerts for background app updates",
+                    "バックグラウンドでのアプリ更新の進捗と完了通知",
+                    "백그라운드 앱 업데이트 진행률 및 완료 알림"));
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
@@ -484,11 +516,11 @@ public final class AppUpdater {
         boolean determinate = total > 0;
         int pct = determinate ? (int) Math.min(100, (done * 100L) / total) : 0;
         String text = determinate
-                ? "已下载 " + pct + "% · " + formatBytes(done) + " / " + formatBytes(total)
-                : "正在下载… " + formatBytes(done);
+                ? L10n.fmt("已下载 %d%% · %s / %s", "已下載 %d%% · %s / %s", "Downloaded %d%% · %s / %s", "%d%% 完了 · %s / %s", "%d%% 다운로드됨 · %s / %s", pct, formatBytes(done), formatBytes(total))
+                : L10n.fmt("正在下载… %s", "正在下載… %s", "Downloading… %s", "ダウンロード中… %s", "다운로드 중… %s", formatBytes(done));
         Notification n = new Notification.Builder(app, UPDATE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("正在下载 OPAirDrop " + tag)
+                .setContentTitle(L10n.fmt("正在下载 OPAirDrop %s", "正在下載 OPAirDrop %s", "Downloading OPAirDrop %s", "OPAirDrop %s をダウンロード中", "OPAirDrop %s 다운로드 중", tag))
                 .setContentText(text)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
@@ -514,8 +546,8 @@ public final class AppUpdater {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(app, UPDATE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("OPAirDrop " + tag + " 下载完成")
-                .setContentText("点击安装新版本")
+                .setContentTitle(L10n.fmt("OPAirDrop %s 下载完成", "OPAirDrop %s 下載完成", "OPAirDrop %s downloaded", "OPAirDrop %s のダウンロード完了", "OPAirDrop %s 다운로드 완료", tag))
+                .setContentText(L10n.tr("点击安装新版本", "點選安裝新版本", "Tap to install the update", "タップして新バージョンをインストール", "탭하여 새 버전 설치"))
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setOngoing(false)
@@ -534,8 +566,8 @@ public final class AppUpdater {
         }
         Notification n = new Notification.Builder(app, UPDATE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle("OPAirDrop " + tag + " 下载失败")
-                .setContentText(why == null ? "请稍后重试" : why)
+                .setContentTitle(L10n.fmt("OPAirDrop %s 下载失败", "OPAirDrop %s 下載失敗", "OPAirDrop %s download failed", "OPAirDrop %s のダウンロードに失敗", "OPAirDrop %s 다운로드 실패", tag))
+                .setContentText(why == null ? L10n.tr("请稍后重试", "請稍後再試", "Please try again later", "後でもう一度お試しください", "잠시 후 다시 시도하세요") : why)
                 .setAutoCancel(true)
                 .setOngoing(false)
                 .build();
@@ -574,19 +606,17 @@ public final class AppUpdater {
                     conn.disconnect();
                     conn = null;
                     if (next == null || next.isEmpty()) {
-                        throw new IOException("重定向缺少目标地址");
+                        throw new IOException(L10n.tr("重定向缺少目标地址", "重新導向缺少目標網址", "Redirect missing Location header", "リダイレクト先 URL がありません", "리디렉션 대상 주소가 없습니다"));
                     }
                     URL resolved = new URL(new URL(currentUrl), next);
-                    // 安装包只认 HTTPS：重定向链里出现明文跳转就停，不把一个可被中途替换的
-                    // 文件交给安装器（2026-12-08 审查）。
                     if (!"https".equalsIgnoreCase(resolved.getProtocol())) {
-                        throw new IOException("下载被重定向到非 HTTPS 地址，已中止");
+                        throw new IOException(L10n.tr("下载被重定向到非 HTTPS 地址，已中止", "下載被重新導向至非 HTTPS 網址，已中止", "Download redirected to non-HTTPS URL; aborted", "非 HTTPS URL へのリダイレクトのため中止しました", "비-HTTPS 주소로 리디렉션되어 중단되었습니다"));
                     }
                     currentUrl = resolved.toString();
                     continue;
                 }
                 if (code != 200) {
-                    throw new IOException("下载返回 HTTP " + code);
+                    throw new IOException(L10n.fmt("下载返回 HTTP %d", "下載回傳 HTTP %d", "Download returned HTTP %d", "ダウンロードエラー HTTP %d", "다운로드 오류 HTTP %d", code));
                 }
                 long total = conn.getContentLengthLong();
                 if (total <= 0) {
@@ -608,15 +638,16 @@ public final class AppUpdater {
                         }
                     }
                     cb.onProgress(done, total);
-                    // 连接被对端提前关掉时 read() 返回 -1 而不是抛异常：不核对长度，一个
-                    // 半截 APK 会被改名成正式文件交给安装器，用户看到的是「解析包时出现问题」。
                     if (total > 0 && done != total) {
-                        throw new IOException("下载不完整（" + done + " / " + total + " 字节）");
+                        throw new IOException(L10n.fmt(
+                                "下载不完整（%d / %d 字节）", "下載不完整（%d / %d 位元組）",
+                                "Incomplete download (%d / %d bytes)", "ダウンロードが不完全です（%d / %d バイト）",
+                                "다운로드가 불완전합니다(%d / %d 바이트)", done, total));
                     }
                 }
                 return;
             }
-            throw new IOException("重定向次数过多");
+            throw new IOException(L10n.tr("重定向次数过多", "重新導向次數過多", "Too many redirects", "リダイレクト回数が多すぎます", "리디렉션 횟수가 너무 많습니다"));
         } finally {
             if (conn != null) {
                 conn.disconnect();
@@ -640,17 +671,24 @@ public final class AppUpdater {
 
         LinearLayout content = chrome.column();
         content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
-        content.addView(chrome.text("需要授权安装未知应用", 17, true, titleColor));
+        content.addView(chrome.text(L10n.tr(
+                "需要授权安装未知应用", "需要授權安裝未知應用程式", "Permission Required to Install Apps",
+                "不明なアプリのインストール許可が必要です", "알 수 없는 앱 설치 권한 필요"), 17, true, titleColor));
 
         TextView intro = chrome.text(
-                "新版本安装包已下载完成，请授予 OPAirDrop「安装未知应用」权限，授权返回后将自动启动安装。",
+                L10n.tr(
+                        "新版本安装包已下载完成，请授予 OPAirDrop「安装未知应用」权限，授权返回后将自动启动安装。",
+                        "新版本安裝檔已下載完成，請授予 OPAirDrop「安裝未知應用程式」權限，授權返回後將自動開始安裝。",
+                        "The update APK is ready. Please allow OPAirDrop to install unknown apps; installation will start automatically when you return.",
+                        "新しい APK のダウンロードが完了しました。OPAirDrop に「不明なアプリのインストール」を許可すると、戻った際に自動でインストールを開始します。",
+                        "새 버전 설치 파일이 다운로드되었습니다. OPAirDrop에 '알 수 없는 앱 설치' 권한을 허용하면 돌아왔을 때 자동으로 설치가 시작됩니다."),
                 13.5f, false, subColor);
         intro.setLineSpacing(0f, 1.3f);
         content.addView(intro, chrome.margins(10, 0));
 
         final Dialog[] ref = new Dialog[1];
         LinearLayout actions = chrome.row();
-        TextView cancel = chrome.ghostButton("取消", v -> {
+        TextView cancel = chrome.ghostButton(L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"), v -> {
             pendingInstallApk = null;
             if (ref[0] != null) {
                 ref[0].dismiss();
@@ -658,7 +696,7 @@ public final class AppUpdater {
         });
         GlassDialog.styleDialogSecondary(chrome, S, cancel);
 
-        TextView grant = chrome.mainButton("前往授权", v -> {
+        TextView grant = chrome.mainButton(L10n.tr("前往授权", "前往授權", "Grant Permission", "許可へ進む", "권한 허용"), v -> {
             if (ref[0] != null) {
                 ref[0].dismiss();
             }
@@ -667,7 +705,12 @@ public final class AppUpdater {
                         Uri.parse("package:" + host.getPackageName()));
                 host.startActivity(intent);
             } catch (ActivityNotFoundException ignored) {
-                chrome.say("无法打开安装权限设置页，请手动在系统设置中开启");
+                chrome.say(L10n.tr(
+                        "无法打开安装权限设置页，请手动在系统设置中开启",
+                        "無法開啟安裝權限設定頁，請手動於系統設定中開啟",
+                        "Cannot open install permission settings; please enable manually in Settings",
+                        "インストール許可設定を開けません。システム設定から手動で有効にしてください",
+                        "설치 권한 설정을 열 수 없습니다. 시스템 설정에서 직접 허용해 주세요"));
             }
         });
         GlassDialog.styleDialogPrimary(chrome, S, grant);

@@ -69,6 +69,7 @@ public final class AboutActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        App.syncLocale(this);
 
         int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         lightMode = mode != Configuration.UI_MODE_NIGHT_YES;
@@ -82,16 +83,16 @@ public final class AboutActivity extends Activity {
 
         LinearLayout body = chrome.pageBody();
 
-        body.addView(chrome.sectionTitle("源码"), chrome.margins(8, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("源码", "原始碼", "Source Code", "ソースコード", "소스 코드")), chrome.margins(8, 0));
         body.addView(sourceCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle("开源许可"));
+        body.addView(chrome.sectionTitle(L10n.tr("开源许可", "開源授權", "Open Source Licenses", "オープンソースライセンス", "오픈소스 라이선스")));
         body.addView(licenseCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle("开发作者"));
+        body.addView(chrome.sectionTitle(L10n.tr("开发作者", "開發作者", "Developer", "開発者", "개발자")));
         body.addView(authorCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle("版本更新"));
+        body.addView(chrome.sectionTitle(L10n.tr("版本更新", "版本更新", "Updates", "アップデート", "업데이트")));
         body.addView(updateCard(), chrome.margins(0, 16));
 
         ScrollView scroll = chrome.scroller(body);
@@ -105,7 +106,8 @@ public final class AboutActivity extends Activity {
         root.addView(frostVeil, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
 
-        LinearLayout header = buildGlassHeader(this, chrome, lightMode, scroll, "关于", diameter);
+        LinearLayout header = buildGlassHeader(this, chrome, lightMode, scroll,
+                L10n.tr("关于", "關於", "About", "このアプリについて", "정보"), diameter);
         FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);
@@ -307,7 +309,8 @@ public final class AboutActivity extends Activity {
     private View sourceCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "源代码仓库",
+                IconView.NO_ICON,
+                L10n.tr("源代码仓库", "原始碼儲存庫", "Source Repository", "ソースリポジトリ", "소스 저장소"),
                 "github.com/cyan-lamp/OPAirDrop", chevron());
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> open(REPO));
@@ -318,8 +321,15 @@ public final class AboutActivity extends Activity {
     private View licenseCard() {
         LinearLayout card = chrome.rowCard();
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "开源许可",
-                "GNU GPL-2.0 与第三方组件许可", chevron());
+                IconView.NO_ICON,
+                L10n.tr("开源许可", "開源授權", "Open Source Licenses", "オープンソースライセンス", "오픈소스 라이선스"),
+                L10n.tr(
+                        "GNU GPL-2.0 与第三方组件许可",
+                        "GNU GPL-2.0 與第三方元件授權",
+                        "GNU GPL-2.0 and third-party licenses",
+                        "GNU GPL-2.0 およびサードパーティライセンス",
+                        "GNU GPL-2.0 및 서드파티 라이선스"),
+                chevron());
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
                 () -> startActivity(new Intent(this, LicenseActivity.class)));
@@ -397,21 +407,16 @@ public final class AboutActivity extends Activity {
         LinearLayout card = chrome.rowCard();
         TextView[] sub = new TextView[1];
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, "检测更新",
-                "当前 " + currentVersion, null, sub);
+                IconView.NO_ICON,
+                L10n.tr("检测更新", "檢查更新", "Check for Updates", "アップデートを確認", "업데이트 확인"),
+                L10n.fmt("当前 %s", "目前 %s", "Current: %s", "現在：%s", "현재 %s", currentVersion),
+                null, sub);
         updateLine = sub[0];
         chrome.addWrappingRow(card, row);
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, this::onUpdateRow);
         return card;
     }
 
-    /**
-     * 按下去做什么：查到新版本之后，这一行就变成「去打开发行版页面」。
-     *
-     * <p>两件事共用一行是有意的。人按「检测更新」的目的不是「看到一个版本号」，而是「拿到
-     * 新的那一份」；把它拆成「检测」和「去下载」两颗按钮，中间那一步（发现有了，再去找下载
-     * 在哪）就得由人自己补。副标题把当前这一行的作用说出来，所以它不是隐藏行为。
-     */
     private void onUpdateRow() {
         if (newer != null) {
             AppUpdater.showUpdateDialog(this, chrome, newer, currentVersion);
@@ -426,7 +431,7 @@ public final class AboutActivity extends Activity {
         }
         checking = true;
         newer = null;
-        updateLine.setText("正在检查…");
+        updateLine.setText(L10n.tr("正在检查…", "正在檢查…", "Checking…", "確認中…", "확인 중…"));
         AppExecutors.net().execute(() -> {
             AppUpdater.Release result = AppUpdater.fetchLatest(currentVersion);
             runOnUiThread(() -> settle(result));
@@ -439,22 +444,31 @@ public final class AboutActivity extends Activity {
             return;
         }
         if (result.problem != null) {
-            updateLine.setText("检查失败：" + result.problem);
+            updateLine.setText(L10n.fmt(
+                    "检查失败：%s", "檢查失敗：%s", "Check failed: %s", "確認に失敗：%s", "확인 실패: %s",
+                    result.problem));
             return;
         }
         if (result.tag == null) {
-            updateLine.setText("暂无新版本");
+            updateLine.setText(L10n.tr("暂无新版本", "暫無新版本", "No updates available", "新しいバージョンはありません", "새 버전 없음"));
             return;
         }
         if (AppUpdater.newerThan(result.tag, currentVersion)) {
             newer = result;
-            updateLine.setText("发现新版本 " + result.tag
-                    + "（当前 " + currentVersion + "），点此更新");
+            updateLine.setText(L10n.fmt(
+                    "发现新版本 %s（当前 %s），点此更新",
+                    "發現新版本 %s（目前 %s），點此更新",
+                    "New version %s available (current %s), tap to update",
+                    "新バージョン %s（現在 %s）があります。タップして更新",
+                    "새 버전 %s(현재 %s) 발견, 탭하여 업데이트",
+                    result.tag, currentVersion));
             AppUpdater.showUpdateDialog(this, chrome, result, currentVersion);
             return;
         }
         // 当前版本 >= 仓库最新发行版时，始终显示本机版本号而非落后的仓库 tag。
-        updateLine.setText("已是最新（" + currentVersion + "）");
+        updateLine.setText(L10n.fmt(
+                "已是最新（%s）", "已是最新（%s）", "Up to date (%s)", "最新です（%s）", "최신 버전입니다(%s)",
+                currentVersion));
     }
 
     /** 打开一个链接。没有浏览器时不能静默——把地址本身交出来，人还能抄走。 */
@@ -463,9 +477,9 @@ public final class AboutActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException noBrowser) {
             new AlertDialog.Builder(this)
-                    .setTitle("没有能打开链接的应用")
+                    .setTitle(L10n.tr("没有能打开链接的应用", "沒有可開啟連結的應用程式", "No app found to open link", "リンクを開けるアプリがありません", "링크를 열 수 있는 앱이 없습니다"))
                     .setMessage(url)
-                    .setPositiveButton("知道了", null)
+                    .setPositiveButton(L10n.tr("知道了", "知道了", "OK", "OK", "확인"), null)
                     .show();
         }
     }

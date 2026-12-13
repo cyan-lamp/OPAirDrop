@@ -77,7 +77,15 @@ import java.io.IOException;
  */
 public final class MainActivity extends Activity {
     /** 底栏三格，顺序就是页序。 */
-    private static final String[] TABS = {"首页", "功能", "设置"};
+    private static String[] tabTitles() {
+        return new String[] {
+            L10n.tr("首页", "首頁", "Home", "ホーム", "홈"),
+            L10n.tr("功能", "功能", "Features", "機能", "기능"),
+            L10n.tr("设置", "設定", "Settings", "設定", "설정")
+        };
+    }
+
+    private static final int TAB_COUNT = 3;
 
     /**
      * 底栏三格的图标，用 NAV_ 那一组而不是页内那组。
@@ -186,6 +194,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        App.syncLocale(this);
         int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         lightMode = mode != Configuration.UI_MODE_NIGHT_YES;
         S = Scheme.of(lightMode);
@@ -411,7 +420,14 @@ public final class MainActivity extends Activity {
         if (returningFromVisualSettings) {
             returningFromVisualSettings = false;
             String visualGap = Notices.visualGap(this);
-            showNotice(visualGap == null ? "流体云与横幅通知已开启" : visualGap,
+            showNotice(visualGap == null
+                            ? L10n.tr(
+                                    "流体云与横幅通知已开启",
+                                    "流體雲與橫幅通知已開啟",
+                                    "Live Alerts and banner notifications are enabled",
+                                    "Live Alerts とバナー通知が有効になりました",
+                                    "Live Alerts 및 배너 알림이 켜졌습니다")
+                            : visualGap,
                     visualGap == null ? S.green : S.orange);
         } else if (askedOnOpen && Notices.allowed(this) && Notices.radio(this)
                 && !Notices.unseenAwake(this) && Notices.unseenVisual(this)) {
@@ -477,7 +493,14 @@ public final class MainActivity extends Activity {
         String gap = Notices.gap(this);
         // 现在这个回调也会在「刚打开应用」之后响一次，那时接收端可能还没开——所以齐了的话
         // 不说「可以收到邀请了」（那要有东西在听才成立），说一句两边都站得住的。
-        showNotice(gap == null ? "权限齐了，可以开始互传了" : gap,
+        showNotice(gap == null
+                        ? L10n.tr(
+                                "权限齐了，可以开始互传了",
+                                "權限已齊全，可以開始互傳了",
+                                "Permissions granted — ready to share",
+                                "権限が揃いました。共有を開始できます",
+                                "권한이 모두 허용되었습니다. 공유를 시작할 수 있습니다")
+                        : gap,
                 gap == null ? S.green : S.orange);
         if (Notices.allowed(this)) {
             LiveCard.prepareChannels(this);
@@ -868,9 +891,10 @@ public final class MainActivity extends Activity {
         tabsRow = chrome.row();
         tabsRow.setPadding(dp(10), dp(6), dp(10), dp(8));
 
-        tabIcons = new IconView[TABS.length];
-        tabLabels = new TextView[TABS.length];
-        for (int i = 0; i < TABS.length; i++) {
+        String[] titles = tabTitles();
+        tabIcons = new IconView[TAB_COUNT];
+        tabLabels = new TextView[TAB_COUNT];
+        for (int i = 0; i < TAB_COUNT; i++) {
             LinearLayout tab = chrome.column();
             tab.setGravity(Gravity.CENTER);
 
@@ -878,7 +902,7 @@ public final class MainActivity extends Activity {
             tabIcons[i] = icon;
             tab.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
-            TextView label = chrome.text(TABS[i], 11, false, S.textDim);
+            TextView label = chrome.text(titles[i], 11, false, S.textDim);
             label.setPadding(0, dp(3), 0, 0);
             tabLabels[i] = label;
             tab.addView(label, new LinearLayout.LayoutParams(
@@ -901,8 +925,8 @@ public final class MainActivity extends Activity {
                     downX[0] = x;
                     downY[0] = y;
                     moved[0] = false;
-                    hover[0] = Math.min(TABS.length - 1, Math.max(0,
-                            (int) (x / Math.max(1f, view.getWidth()) * TABS.length)));
+                    hover[0] = Math.min(TAB_COUNT - 1, Math.max(0,
+                            (int) (x / Math.max(1f, view.getWidth()) * TAB_COUNT)));
                     navBar.animate().cancel();
                     cancelNavMorph();
                     group.getChildAt(hover[0]).animate().scaleX(0.94f).scaleY(0.94f)
@@ -915,8 +939,8 @@ public final class MainActivity extends Activity {
                         moved[0] = true;
                     }
                     if (moved[0]) {
-                        int near = Math.min(TABS.length - 1, Math.max(0,
-                                (int) (x / Math.max(1f, view.getWidth()) * TABS.length)));
+                        int near = Math.min(TAB_COUNT - 1, Math.max(0,
+                                (int) (x / Math.max(1f, view.getWidth()) * TAB_COUNT)));
                         if (near != hover[0]) {
                             if (hover[0] >= 0) {
                                 group.getChildAt(hover[0]).animate()
@@ -1286,7 +1310,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateTabVisuals(int activeTab) {
-        for (int i = 0; i < TABS.length; i++) {
+        for (int i = 0; i < TAB_COUNT; i++) {
             boolean selected = i == activeTab;
             tabIcons[i].setColor(selected ? S.accent : S.textDim);
             tabLabels[i].setTextColor(selected ? S.accent : S.textDim);
@@ -1388,13 +1412,26 @@ public final class MainActivity extends Activity {
 
     private View brokenFeaturePage(Exception failed) {
         LinearLayout body = chrome.pageBody();
-        body.addView(chrome.sectionTitle("接收"));
+        body.addView(chrome.sectionTitle(L10n.tr("接收", "接收", "Receive", "受信", "수신")));
         LinearLayout card = chrome.card();
-        card.addView(chrome.text("设置读不出来", 16, true, S.text));
-        TextView why = chrome.caption("开关没有可写的地方：" + failed.getMessage());
+        card.addView(chrome.text(L10n.tr(
+                "设置读不出来", "無法讀取設定", "Cannot read settings", "設定を読み込めません", "설정을 읽을 수 없습니다"),
+                16, true, S.text));
+        TextView why = chrome.caption(L10n.fmt(
+                "开关没有可写的地方：%s",
+                "開關沒有可寫入的位置：%s",
+                "No writable location for switches: %s",
+                "スイッチの保存先に書き込めません：%s",
+                "스위치 설정을 저장할 수 없습니다: %s",
+                failed.getMessage()));
         why.setPadding(0, dp(3), 0, 0);
         card.addView(why);
-        TextView hint = chrome.caption("到「设置」页可以删除那个文件后重试。");
+        TextView hint = chrome.caption(L10n.tr(
+                "到「设置」页可以删除那个文件后重试。",
+                "前往「設定」頁刪除該檔案後重試。",
+                "Go to Settings to delete the file and try again.",
+                "「設定」タブでファイルを削除してからやり直してください。",
+                "'설정' 탭에서 해당 파일을 삭제한 후 다시 시도하세요."));
         hint.setPadding(0, dp(8), 0, 0);
         card.addView(hint);
         body.addView(card, chrome.margins(0, 16));
