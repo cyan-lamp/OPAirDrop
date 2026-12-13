@@ -12,6 +12,7 @@ import com.oshare.airdrop.send.SendSession;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -26,16 +27,14 @@ import android.util.SparseIntArray;
 import android.view.Gravity;
 import android.view.Window;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,8 +58,11 @@ public final class CoexArbiter {
     private static final int SOFTAP_BAND_5GHZ = 2;
     private static final int SOFTAP_BAND_6GHZ = 4;
 
+    private static final String PERMISSION_STATUS_BAR_SERVICE =
+            "android.permission.STATUS_BAR_SERVICE";
     private static final long PROBE_CACHE_MS = 1500L;
     private static final long YIELD_COOLDOWN_MS = 3500L;
+    private static final long PENDING_EXPIRY_MS = 60_000L;
     private static final Pattern FREQ_PATTERN = Pattern.compile("\\((\\d{4})\\s*MHz\\)");
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -69,6 +71,7 @@ public final class CoexArbiter {
         t.setDaemon(true);
         return t;
     });
+    private static final AtomicBoolean PROBE_IN_FLIGHT = new AtomicBoolean(false);
 
     private static volatile long lastProbeAt;
     private static volatile boolean lastProbeOk;
@@ -78,7 +81,8 @@ public final class CoexArbiter {
     private static volatile long suppressYieldUntil;
 
     private static final class Pending {
-        final Context context;
+        final Context appContext;
+        final WeakReference<Activity> activityRef;
         final Runnable onResolved;
         final Runnable onCancelled;
         final String title;
@@ -90,7 +94,10 @@ public final class CoexArbiter {
 
         Pending(Context context, Runnable onResolved, Runnable onCancelled, String title,
                 String message, String positive, String conflictType) {
-            this.context = context;
+            this.appContext = context.getApplicationContext();
+            this.activityRef = (context instanceof Activity)
+                    ? new WeakReference<>((Activity) context)
+                    : null;
             this.onResolved = onResolved;
             this.onCancelled = onCancelled;
             this.title = title;
@@ -117,12 +124,58 @@ public final class CoexArbiter {
 
     /**
      * 判断当前已开启的个人热点是否与隔空投送（固定 5745 MHz / ch149）构成射频硬冲突。
+     * 主线程调用时不阻塞执行 {@code iw dev}，直接返回缓存判定并异步刷新。
      */
     public static boolean isHotspotHardConflict(Context context) {
         if (context == null) {
             return true;
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return isHotspotHardConflictCached(context,
+                    () -> HotspotState.onRadioFreqsRefreshed(context));
+        }
         refreshRadioFreqsIfStale(context);
+        return evaluateHotspotHardConflict(context);
+    }
+
+    /** 非阻塞读取热点硬冲突判定（仅使用缓存频率），若缓存过期则合并调度异步刷新并回调。 */
+    public static boolean isHotspotHardConflictCached(Context context, Runnable onRefreshed) {
+        if (context == null) {
+            return true;
+        }
+        if (isProbeStale()) {
+            refreshRadioFreqsAsync(context, onRefreshed);
+        }
+        return evaluateHotspotHardConflict(context);
+    }
+
+    /** 在后台共存线程异步刷新 {@code iw dev} 射频频率，通过 {@link #PROBE_IN_FLIGHT} 合并并发请求。 */
+    public static void refreshRadioFreqsAsync(Context context, Runnable onRefreshed) {
+        if (context == null || !isProbeStale()) {
+            return;
+        }
+        if (!PROBE_IN_FLIGHT.compareAndSet(false, true)) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                refreshRadioFreqsIfStale(app);
+                if (onRefreshed != null) {
+                    onRefreshed.run();
+                }
+            } finally {
+                PROBE_IN_FLIGHT.set(false);
+            }
+        });
+    }
+
+    private static boolean isProbeStale() {
+        long ts = lastProbeAt;
+        return ts == 0L || (SystemClock.uptimeMillis() - ts) >= PROBE_CACHE_MS;
+    }
+
+    private static boolean evaluateHotspotHardConflict(Context context) {
         int apFreq = cachedApFreq;
         int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
         boolean staConflict = staFreq >= 5180 && staFreq != 5745;
@@ -152,7 +205,11 @@ public final class CoexArbiter {
 
     /** 简短清晰的正文说明。 */
     public static String describeConflict(Context context) {
-        refreshRadioFreqsIfStale(context);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            refreshRadioFreqsAsync(context, null);
+        } else {
+            refreshRadioFreqsIfStale(context);
+        }
         int apFreq = cachedApFreq;
         int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
         boolean has5gSta = staFreq >= 5180 && staFreq != 5745;
@@ -202,10 +259,12 @@ public final class CoexArbiter {
 
         Pending pending = new Pending(context, onResolved, onCancelled, title, message, positive, "hotspot");
         PENDING.put(reqId, pending);
+        schedulePendingExpiry(reqId, pending);
 
         if (Lsp.scoped()) {
             Intent intent = new Intent(CoexDialogHook.ACTION_SHOW);
             intent.setPackage(Lsp.SCOPE_SYSTEMUI);
+            attachCallerToken(app, intent);
             intent.putExtra(CoexDialogHook.EXTRA_REQ_ID, reqId);
             intent.putExtra(CoexDialogHook.EXTRA_TITLE, title);
             intent.putExtra(CoexDialogHook.EXTRA_MESSAGE, message);
@@ -294,10 +353,12 @@ public final class CoexArbiter {
 
         Pending pending = new Pending(app, null, null, title, message, positive, conflictType);
         PENDING.put(reqId, pending);
+        schedulePendingExpiry(reqId, pending);
 
         if (Lsp.scoped()) {
             Intent intent = new Intent(CoexDialogHook.ACTION_SHOW);
             intent.setPackage(Lsp.SCOPE_SYSTEMUI);
+            attachCallerToken(app, intent);
             intent.putExtra(CoexDialogHook.EXTRA_REQ_ID, reqId);
             intent.putExtra(CoexDialogHook.EXTRA_TITLE, title);
             intent.putExtra(CoexDialogHook.EXTRA_MESSAGE, message);
@@ -418,9 +479,10 @@ public final class CoexArbiter {
             filter.addAction(CoexDialogHook.ACTION_RESULT);
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
-                    app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+                    app.registerReceiver(receiver, filter, PERMISSION_STATUS_BAR_SERVICE, null,
+                            Context.RECEIVER_EXPORTED);
                 } else {
-                    app.registerReceiver(receiver, filter);
+                    app.registerReceiver(receiver, filter, PERMISSION_STATUS_BAR_SERVICE, null);
                 }
                 receiverInstalled = true;
             } catch (Throwable t) {
@@ -429,17 +491,28 @@ public final class CoexArbiter {
         }
     }
 
+    private static void attachCallerToken(Context app, Intent intent) {
+        PendingIntent token = PendingIntent.getBroadcast(
+                app, 0, new Intent(), PendingIntent.FLAG_IMMUTABLE);
+        intent.putExtra(CoexDialogHook.EXTRA_CALLER_TOKEN, token);
+    }
+
+    private static void schedulePendingExpiry(String reqId, Pending pending) {
+        MAIN.postDelayed(() -> {
+            if (!pending.settled && PENDING.remove(reqId, pending)) {
+                pending.settled = true;
+                Log.i(TAG, "coex-arbiter| 仲裁请求超时自动清理 req=" + reqId
+                        + " conflict=" + pending.conflictType);
+            }
+        }, PENDING_EXPIRY_MS);
+    }
+
     private static void showFallbackDialog(String reqId, Pending pending) {
         if (pending.settled) {
             return;
         }
-        if (!(pending.context instanceof Activity)) {
-            PENDING.remove(reqId);
-            pending.settled = true;
-            return;
-        }
-        Activity activity = (Activity) pending.context;
-        if (activity.isFinishing() || activity.isDestroyed()) {
+        Activity activity = pending.activityRef != null ? pending.activityRef.get() : null;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             PENDING.remove(reqId);
             pending.settled = true;
             return;
@@ -455,7 +528,7 @@ public final class CoexArbiter {
                     .setPositiveButton(pending.positive, (d, which) -> {
                         PENDING.remove(reqId);
                         pending.settled = true;
-                        disableHotspotAndRun(activity.getApplicationContext(), pending.onResolved);
+                        disableHotspotAndRun(pending.appContext, pending.onResolved);
                     })
                     .setNegativeButton(L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"), (d, which) -> {
                         PENDING.remove(reqId);
@@ -498,15 +571,11 @@ public final class CoexArbiter {
                 Thread.sleep(1000L);
             } catch (InterruptedException ignored) {
             }
-            try {
-                String stackPath = app.getFilesDir().getAbsolutePath() + "/kernel/awdl-stack.sh";
-                Process p = new ProcessBuilder("su", "-c",
-                        "sh '" + stackPath + "' sleep >/dev/null 2>&1 || true")
-                        .redirectErrorStream(true)
-                        .start();
-                p.waitFor(4, TimeUnit.SECONDS);
-            } catch (Throwable t) {
-                Log.i(TAG, "coex-arbiter| 休眠 AWDL 异常：" + t);
+            String stackPath = app.getFilesDir().getAbsolutePath() + "/kernel/awdl-stack.sh";
+            Su.Result sleepRes = Su.sh("sh '" + stackPath + "' sleep >/dev/null 2>&1 || true", 4_000);
+            if (!sleepRes.started || sleepRes.timedOut) {
+                Log.i(TAG, "coex-arbiter| 休眠 AWDL 异常：started=" + sleepRes.started
+                        + " timedOut=" + sleepRes.timedOut);
             }
             MAIN.post(() -> AwdlPower.evaluate(app));
             try {
@@ -520,6 +589,7 @@ public final class CoexArbiter {
             }
             Intent start = new Intent(CoexDialogHook.ACTION_START_HOTSPOT);
             start.setPackage(Lsp.SCOPE_SYSTEMUI);
+            attachCallerToken(app, start);
             try {
                 app.sendBroadcast(start);
                 Log.i(TAG, "coex-arbiter| 已通知 SystemUI 拉起个人热点");
@@ -532,18 +602,16 @@ public final class CoexArbiter {
     private static void disableHotspotAndRun(Context app, Runnable onResolved) {
         IO.execute(() -> {
             Log.i(TAG, "coex-arbiter| 用户确认关闭个人热点，开始执行关闭");
-            try {
-                Process p = new ProcessBuilder("su", "-c",
-                        "cmd wifi stop-softap 2>/dev/null || true; "
-                                + "service call tethering 4 i32 0 >/dev/null 2>&1 || true")
-                        .redirectErrorStream(true)
-                        .start();
-                p.waitFor(4, TimeUnit.SECONDS);
-            } catch (Throwable t) {
-                Log.i(TAG, "coex-arbiter| root 关闭热点异常：" + t);
+            Su.Result stopRes = Su.sh(
+                    "cmd wifi stop-softap 2>/dev/null || true; "
+                            + "service call tethering 4 i32 0 >/dev/null 2>&1 || true",
+                    4_000);
+            if (!stopRes.started || stopRes.timedOut) {
+                Log.i(TAG, "coex-arbiter| root 关闭热点异常：started=" + stopRes.started
+                        + " timedOut=" + stopRes.timedOut);
             }
-            long deadline = System.currentTimeMillis() + 3500L;
-            while (System.currentTimeMillis() < deadline) {
+            long deadline = SystemClock.uptimeMillis() + 3500L;
+            while (SystemClock.uptimeMillis() < deadline) {
                 if (!HotspotState.rawActive(app)) {
                     break;
                 }

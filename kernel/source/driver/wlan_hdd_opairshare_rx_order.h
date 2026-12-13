@@ -19,6 +19,7 @@ static struct sk_buff *opairshare_order_slots[OPAIRSHARE_ORDER_WINDOW];
 static u16 opairshare_order_seq[OPAIRSHARE_ORDER_WINDOW];
 static u8 opairshare_order_peer[6], opairshare_order_last_peer[6];
 static u16 opairshare_order_next, opairshare_order_last;
+static unsigned int opairshare_order_pending;
 static bool opairshare_order_active, opairshare_order_observed;
 static unsigned long opairshare_order_deadline;
 static u64 opairshare_order_held, opairshare_order_released, opairshare_order_late;
@@ -29,16 +30,13 @@ static DECLARE_DELAYED_WORK(opairshare_order_work, opairshare_order_timeout);
 static int opairshare_order_stats_get(char *out, const struct kernel_param *kp)
 {
 	unsigned long flags;
-	unsigned int i, pending = 0;
 	int n;
 	(void)kp;
 	spin_lock_irqsave(&opairshare_order_lock, flags);
-	for (i = 0; i < OPAIRSHARE_ORDER_WINDOW; i++)
-		pending += !!opairshare_order_slots[i];
 	n = scnprintf(out, 256,
 		"active=%u wait_ms=%u next=%u pending=%u held=%llu released=%llu late=%llu skipped=%llu timeouts=%llu\n",
 		opairshare_order_active, READ_ONCE(passthru_awdl_rx_order_ms), opairshare_order_next,
-		pending, opairshare_order_held, opairshare_order_released, opairshare_order_late,
+		opairshare_order_pending, opairshare_order_held, opairshare_order_released, opairshare_order_late,
 		opairshare_order_skipped, opairshare_order_timeouts);
 	spin_unlock_irqrestore(&opairshare_order_lock, flags);
 	return n;
@@ -63,6 +61,8 @@ static void opairshare_order_advance(u16 end, struct sk_buff_head *out)
 		struct sk_buff *skb = opairshare_order_slots[slot];
 		if (skb && opairshare_order_seq[slot] == opairshare_order_next) {
 			opairshare_order_slots[slot] = NULL;
+			if (opairshare_order_pending)
+				opairshare_order_pending--;
 			__skb_queue_tail(out, skb);
 			opairshare_order_released++;
 		} else {
@@ -107,8 +107,8 @@ static void opairshare_order_timeout(struct work_struct *work)
 	opairshare_order_timeouts++;
 	opairshare_order_deadline = 0;
 	opairshare_order_flush(&out);
-	opairshare_order_emit(&out);
 	spin_unlock_irqrestore(&opairshare_order_lock, flags);
+	opairshare_order_emit(&out);
 }
 
 void opairshare_pas_rx_order_start(const u8 *peer, u16 ssn)
@@ -124,8 +124,8 @@ void opairshare_pas_rx_order_start(const u8 *peer, u16 ssn)
 		ether_addr_equal(peer, opairshare_order_last_peer) ?
 		(opairshare_order_last + 1) & 4095 : ssn;
 	opairshare_order_active = true;
-	opairshare_order_emit(&out);
 	spin_unlock_irqrestore(&opairshare_order_lock, flags);
+	opairshare_order_emit(&out);
 }
 
 void opairshare_pas_rx_order_end(void)
@@ -138,8 +138,8 @@ void opairshare_pas_rx_order_end(void)
 	opairshare_order_observed = false;
 	opairshare_order_deadline = 0;
 	opairshare_order_flush(&out);
-	opairshare_order_emit(&out);
 	spin_unlock_irqrestore(&opairshare_order_lock, flags);
+	opairshare_order_emit(&out);
 }
 
 static void opairshare_order_stop(void)
@@ -221,28 +221,24 @@ static bool opairshare_order_receive(struct sk_buff *skb, struct net_device *tar
 	skb_reset_mac_header(copy);
 	opairshare_order_slots[slot] = copy;
 	opairshare_order_seq[slot] = seq;
+	opairshare_order_pending++;
 	opairshare_order_held++;
 	consumed = true;
 	opairshare_order_ready(&out);
 	/* First gap sets the deadline; later packets must not extend it. */
-	{
-		unsigned int i, pending = 0;
-		for (i = 0; i < OPAIRSHARE_ORDER_WINDOW; i++)
-			pending += !!opairshare_order_slots[i];
-		if (pending) {
-			if (!opairshare_order_deadline)
-				opairshare_order_deadline = jiffies + msecs_to_jiffies(wait);
-			if (!delayed_work_pending(&opairshare_order_work))
-				schedule_delayed_work(&opairshare_order_work,
-					time_before(jiffies, opairshare_order_deadline) ?
-					opairshare_order_deadline - jiffies : 1);
-		} else {
-			opairshare_order_deadline = 0;
-			cancel_delayed_work(&opairshare_order_work);
-		}
+	if (opairshare_order_pending) {
+		if (!opairshare_order_deadline)
+			opairshare_order_deadline = jiffies + msecs_to_jiffies(wait);
+		if (!delayed_work_pending(&opairshare_order_work))
+			schedule_delayed_work(&opairshare_order_work,
+				time_before(jiffies, opairshare_order_deadline) ?
+				opairshare_order_deadline - jiffies : 1);
+	} else {
+		opairshare_order_deadline = 0;
+		cancel_delayed_work(&opairshare_order_work);
 	}
 unlock:
-	opairshare_order_emit(&out);
 	spin_unlock_irqrestore(&opairshare_order_lock, flags);
+	opairshare_order_emit(&out);
 	return consumed;
 }

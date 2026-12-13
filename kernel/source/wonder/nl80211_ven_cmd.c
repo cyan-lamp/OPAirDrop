@@ -43,6 +43,12 @@ wonder_set_frequency_policy[WONDER_VEN_ATTR_CHANNEL_ATTR_MAX + 1] = {
 };
 
 static const struct nla_policy
+wonder_top_filter_policy[WONDER_VEN_ATTR_TOP_FILTER_MAX + 1] = {
+	[WONDER_VEN_ATTR_TOP_FILTER_TYPE] = { .type = NLA_U32 },
+	[WONDER_VEN_ATTR_TOP_FILTER_PARAMS] = { .type = NLA_NESTED },
+};
+
+static const struct nla_policy
 wonder_filter_params_policy[WONDER_VEN_ATTR_FILTER_PARAM_MAX + 1] = {
 	WONDER_POL_SCALAR(WONDER_VEN_ATTR_FILTER_BSSID_ENABLED),
 	WONDER_POL_BINARY(WONDER_VEN_ATTR_FILTER_BSSID_ADDR),
@@ -116,7 +122,8 @@ static int wonder_vendor_cmd_set_filter(struct wiphy *wiphy,
 	int ret;
 
 	/* Parse top-level attributes */
-	if (nla_parse(tb, WONDER_VEN_ATTR_TOP_FILTER_MAX, data, data_len, NULL, NULL) < 0) {
+	if (nla_parse(tb, WONDER_VEN_ATTR_TOP_FILTER_MAX, data, data_len,
+		      wonder_top_filter_policy, NULL) < 0) {
 		wonder_error("Failed to parse top-level attributes\n");
 		return -EINVAL;
 	}

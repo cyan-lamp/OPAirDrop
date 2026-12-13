@@ -96,7 +96,7 @@ public final class SplashOverlay {
          *  缺口边缘 120°/60° 的径向直边），fill 用图标同款渐变。 */
         private final android.graphics.Bitmap layerInner;
         private final android.graphics.Bitmap layerOuter;
-        private final long startedAt = System.currentTimeMillis();
+        private final long startedAt = android.os.SystemClock.uptimeMillis();
         private final DecelerateInterpolator curve = new DecelerateInterpolator(1.5f);
         private final float unit;
         private final float cx;
@@ -187,7 +187,7 @@ public final class SplashOverlay {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            long t = System.currentTimeMillis() - startedAt;
+            long t = android.os.SystemClock.uptimeMillis() - startedAt;
             int w = getWidth();
             int h = getHeight();
 
@@ -240,13 +240,28 @@ public final class SplashOverlay {
                 if (parent != null) {
                     parent.removeView(this);
                 }
-                if (layerInner != null) {
+                if (layerInner != null && !layerInner.isRecycled()) {
                     layerInner.recycle();
                 }
-                if (layerOuter != null) {
+                if (layerOuter != null && !layerOuter.isRecycled()) {
                     layerOuter.recycle();
                 }
             }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            animate().cancel();
+            if (layerInner != null && !layerInner.isRecycled()) {
+                layerInner.recycle();
+            }
+            if (layerOuter != null && !layerOuter.isRecycled()) {
+                layerOuter.recycle();
+            }
+            if (attached != null && attached.get() == this) {
+                attached.clear();
+            }
+            super.onDetachedFromWindow();
         }
 
         /** 扇形揭示：以圆心为顶点、左右两个扇形随进度向上张开，clip 后画层位图。 */

@@ -327,6 +327,14 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn read_ref(&self, offset: usize) -> Result<u32, Error> {
+        let raw = read_unsigned(self.data, offset, self.ref_size).ok_or(Error::Truncated)?;
+        if raw >= self.offsets.len() as u64 {
+            return Err(Error::BadReference(u32::try_from(raw).unwrap_or(u32::MAX)));
+        }
+        Ok(raw as u32)
+    }
+
     fn spend_bytes(&mut self, bytes: usize) -> Result<(), Error> {
         if bytes > self.byte_budget {
             return Err(Error::TooManyNodes);
@@ -456,40 +464,42 @@ impl<'a> Reader<'a> {
             }
             0xa | 0xc => {
                 let (start, count) = self.length(offset, info)?;
+                if count > self.budget {
+                    return Err(Error::TooManyNodes);
+                }
                 if count > self.data.len() / self.ref_size {
                     return Err(Error::Truncated);
                 }
                 self.need(start, count * self.ref_size)?;
-                let mut items = Vec::with_capacity(count);
+                let mut items = Vec::with_capacity(count.min(1024));
                 for i in 0..count {
-                    let reference =
-                        read_unsigned(self.data, start + i * self.ref_size, self.ref_size)
-                            .ok_or(Error::Truncated)? as u32;
+                    let reference = self.read_ref(start + i * self.ref_size)?;
                     items.push(self.object(reference, depth + 1)?);
                 }
                 Value::Array(items)
             }
             0xd => {
                 let (start, count) = self.length(offset, info)?;
-                if count > self.data.len() / self.ref_size {
+                if count > self.budget / 2 {
+                    return Err(Error::TooManyNodes);
+                }
+                if count > self.data.len() / (self.ref_size * 2) {
                     return Err(Error::Truncated);
                 }
                 self.need(start, count * self.ref_size * 2)?;
-                let mut pairs = Vec::with_capacity(count);
+                let mut pairs = Vec::with_capacity(count.min(1024));
                 for i in 0..count {
-                    let key_ref = read_unsigned(self.data, start + i * self.ref_size, self.ref_size)
-                        .ok_or(Error::Truncated)? as u32;
-                    let value_ref = read_unsigned(
-                        self.data,
-                        start + (count + i) * self.ref_size,
-                        self.ref_size,
-                    )
-                    .ok_or(Error::Truncated)? as u32;
+                    let key_ref = self.read_ref(start + i * self.ref_size)?;
+                    let value_ref = self.read_ref(start + (count + i) * self.ref_size)?;
                     let key = self.object(key_ref, depth + 1)?;
                     let value = self.object(value_ref, depth + 1)?;
                     let key = match key {
                         Value::String(s) => s,
-                        other => format!("{other:?}"),
+                        other => {
+                            let text = format!("{other:?}");
+                            self.spend_bytes(text.len())?;
+                            text
+                        }
                     };
                     pairs.push((key, value));
                 }
@@ -1065,5 +1075,46 @@ mod tests {
         bytes.extend_from_slice(&0u64.to_be_bytes()); // top
         bytes.extend_from_slice(&table.to_be_bytes());
         assert_eq!(parse(&bytes), Err(Error::TooManyNodes));
+    }
+
+    #[test]
+    fn oversized_array_and_dict_counts_are_rejected_against_budget() {
+        for (marker, count) in [(0xaf_u8, MAX_OBJECTS + 1), (0xdf_u8, MAX_OBJECTS / 2 + 1)] {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend_from_slice(&[marker, 0x13]); // extended length, 8-byte int
+            bytes.extend_from_slice(&count.to_be_bytes());
+            let table = bytes.len() as u64;
+            bytes.push(8); // offset of object 0
+            bytes.extend_from_slice(&[0u8; 6]);
+            bytes.push(1); // offset_width
+            bytes.push(1); // ref_width
+            bytes.extend_from_slice(&1u64.to_be_bytes()); // count
+            bytes.extend_from_slice(&0u64.to_be_bytes()); // top
+            bytes.extend_from_slice(&table.to_be_bytes());
+            assert_eq!(parse(&bytes), Err(Error::TooManyNodes));
+        }
+    }
+
+    #[test]
+    fn out_of_range_64bit_reference_is_rejected_not_truncated() {
+        // 8-byte reference 0x0000_0001_0000_0000 would truncate `as u32` to 0 (cyclic/valid).
+        let mut bytes = MAGIC.to_vec();
+        let mut offsets = Vec::new();
+        offsets.push(bytes.len() as u64);
+        bytes.push(0xa1); // 1-element array
+        bytes.extend_from_slice(&0x0000_0001_0000_0000u64.to_be_bytes());
+        offsets.push(bytes.len() as u64);
+        bytes.extend_from_slice(&[0x10, 0x00]); // int 0
+        let table = bytes.len() as u64;
+        for off in &offsets {
+            bytes.push(*off as u8);
+        }
+        bytes.extend_from_slice(&[0u8; 6]);
+        bytes.push(1); // offset_width
+        bytes.push(8); // ref_width (8 bytes)
+        bytes.extend_from_slice(&(offsets.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&0u64.to_be_bytes());
+        bytes.extend_from_slice(&table.to_be_bytes());
+        assert_eq!(parse(&bytes), Err(Error::BadReference(u32::MAX)));
     }
 }

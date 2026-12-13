@@ -43,6 +43,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -182,6 +184,119 @@ public final class GlassDialog {
     private static final float CAPSULE_CORNER_WEIGHT = 1.0f;
 
     /**
+     * 缓存 ColorOS 私有材质/轮廓/阴影反射句柄：缺失类或方法只在类初始化时失败一次，
+     * 避免在 {@code getOutline()} 等每帧热路径上重复 {@code Class.forName} 抛异常。
+     */
+    private static final class OplusReflect {
+        static final Method BG_EFFECT_SET;
+        static final Constructor<?> OUTLINE_CTOR;
+        static final Method OUTLINE_SMOOTH_ROUND_RECT;
+        static final Constructor<?> EDGE_CTOR;
+        static final Constructor<?> SHADOW_CTOR;
+        static final Constructor<?> CORNER_CTOR;
+        static final Method MATERIAL_SET_EDGE;
+        static final Method MATERIAL_SET_SHADOW;
+        static final Method MATERIAL_SET_CORNER;
+        static final Method MATERIAL_SET_CAUSTIC_COLOR;
+        static final Method MATERIAL_SET_CAUSTIC_LAYOUT;
+        static final Method MATERIAL_SET_CAUSTIC_PARAMS;
+        static final Constructor<?> OPLUS_VIEW_CTOR;
+        static final Method OPLUS_VIEW_SET_LIGHT_FLOAT;
+        static final Method OPLUS_VIEW_SET_LIGHT_INT;
+
+        static {
+            Method bgEffectSet = null;
+            try {
+                Class<?> cls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
+                bgEffectSet = cls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class);
+            } catch (Throwable ignored) {
+            }
+            BG_EFFECT_SET = bgEffectSet;
+
+            Constructor<?> outlineCtor = null;
+            Method outlineSmooth = null;
+            try {
+                Class<?> cls = Class.forName("com.oplus.graphics.OplusOutline");
+                outlineCtor = cls.getConstructor(Outline.class);
+                outlineSmooth = cls.getMethod("setSmoothRoundRect",
+                        int.class, int.class, int.class, int.class, float.class, float.class);
+            } catch (Throwable ignored) {
+            }
+            OUTLINE_CTOR = outlineCtor;
+            OUTLINE_SMOOTH_ROUND_RECT = outlineSmooth;
+
+            Constructor<?> edgeCtor = null;
+            Constructor<?> shadowCtor = null;
+            Constructor<?> cornerCtor = null;
+            Method setEdge = null;
+            Method setShadow = null;
+            Method setCorner = null;
+            Method setCausticColor = null;
+            Method setCausticLayout = null;
+            Method setCausticParams = null;
+            try {
+                Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+                try {
+                    Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
+                    edgeCtor = edgeCls.getConstructor(int.class, float.class, float.class, float.class);
+                    setEdge = utilCls.getMethod("setEdgeParams", View.class, edgeCls);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
+                    shadowCtor = shadowCls.getConstructor(int.class, float.class, float.class, float.class);
+                    setShadow = utilCls.getMethod("setShadowParams", View.class, shadowCls);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Class<?> cornerCls = Class.forName("com.oplus.view.material.OplusMaterialCornerParams");
+                    cornerCtor = cornerCls.getConstructor(float.class, float.class);
+                    setCorner = utilCls.getMethod("setCornerParams", View.class, cornerCls);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    setCausticColor = utilCls.getMethod("setOutlineCausticShadowColor", View.class, int.class);
+                    setCausticLayout = utilCls.getMethod("setOutlineCausticShadowLayout",
+                            View.class, int.class, int.class, int.class, int.class);
+                    setCausticParams = utilCls.getMethod("setOutlineCausticShadowParams",
+                            View.class, float.class, float.class, float.class,
+                            float.class, float.class, float.class);
+                } catch (Throwable ignored) {
+                }
+            } catch (Throwable ignored) {
+            }
+            EDGE_CTOR = edgeCtor;
+            SHADOW_CTOR = shadowCtor;
+            CORNER_CTOR = cornerCtor;
+            MATERIAL_SET_EDGE = setEdge;
+            MATERIAL_SET_SHADOW = setShadow;
+            MATERIAL_SET_CORNER = setCorner;
+            MATERIAL_SET_CAUSTIC_COLOR = setCausticColor;
+            MATERIAL_SET_CAUSTIC_LAYOUT = setCausticLayout;
+            MATERIAL_SET_CAUSTIC_PARAMS = setCausticParams;
+
+            Constructor<?> oplusViewCtor = null;
+            Method setLightFloat = null;
+            Method setLightInt = null;
+            try {
+                Class<?> oplusViewCls = Class.forName("com.oplus.view.OplusView");
+                oplusViewCtor = oplusViewCls.getConstructor(View.class);
+                try {
+                    setLightFloat = oplusViewCls.getMethod("setOverrideLightSourceGeometry",
+                            float.class, float.class, float.class, float.class, float.class);
+                } catch (NoSuchMethodException e) {
+                    setLightInt = oplusViewCls.getMethod("setOverrideLightSourceGeometry",
+                            float.class, int.class, int.class, int.class, int.class);
+                }
+            } catch (Throwable ignored) {
+            }
+            OPLUS_VIEW_CTOR = oplusViewCtor;
+            OPLUS_VIEW_SET_LIGHT_FLOAT = setLightFloat;
+            OPLUS_VIEW_SET_LIGHT_INT = setLightInt;
+        }
+    }
+
+    /**
      * 复刻仲裁弹窗（ColorOS 17 {@code COUIButton.SECONDARY}）左侧/次级全胶囊按钮的完整参数：
      * 实时背景模糊（{@code blur=25, #CCFFFFFF/#33FFFFFF SRC_OVER}）、全胶囊超椭圆轮廓与
      * {@code OplusMaterialCornerParams(r, 1.0f)}、{@code TYPE_CONTENT_CAPSULE_2} 边光内阴影、
@@ -300,7 +415,7 @@ public final class GlassDialog {
     }
 
     private static boolean applyGalleryBackdropBlur(View view, boolean light) {
-        if (Build.VERSION.SDK_INT < 31) {
+        if (Build.VERSION.SDK_INT < 31 || OplusReflect.BG_EFFECT_SET == null) {
             return false;
         }
         try {
@@ -318,9 +433,7 @@ public final class GlassDialog {
                 c2 = RenderEffect.createColorFilterEffect(
                         new BlendModeColorFilter(0xB37F7F7F, BlendMode.OVERLAY), c1);
             }
-            Class<?> cls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
-            cls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
-                    .invoke(null, c2, view);
+            OplusReflect.BG_EFFECT_SET.invoke(null, c2, view);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -328,19 +441,18 @@ public final class GlassDialog {
     }
 
     private static void applyGalleryCircleStroke(View view, float density, boolean light, float radiusPx) {
+        if (OplusReflect.EDGE_CTOR == null || OplusReflect.SHADOW_CTOR == null
+                || OplusReflect.MATERIAL_SET_EDGE == null || OplusReflect.MATERIAL_SET_SHADOW == null) {
+            return;
+        }
         try {
-            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
-            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
-            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
             float edgeAlpha = light ? 0.20f : 0.60f;
             float shadowFadeIn = light ? 0.15f : 0.10f;
             // TYPE_FRAMEWORK_CIRCLE_1: strokeType=2 (circle), edgeWidth=1.9dp, edgeAngle=0.0f
-            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(2, 1.9f * density, edgeAlpha, 0.0f);
-            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(2, 1.0f, shadowFadeIn, 1.0f);
-            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, view, edge);
-            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, view, shadow);
+            Object edge = OplusReflect.EDGE_CTOR.newInstance(2, 1.9f * density, edgeAlpha, 0.0f);
+            Object shadow = OplusReflect.SHADOW_CTOR.newInstance(2, 1.0f, shadowFadeIn, 1.0f);
+            OplusReflect.MATERIAL_SET_EDGE.invoke(null, view, edge);
+            OplusReflect.MATERIAL_SET_SHADOW.invoke(null, view, shadow);
             applyNativeCornerParams(view, radiusPx, 2.0f);
         } catch (Throwable ignored) {
         }
@@ -355,39 +467,34 @@ public final class GlassDialog {
         }
         view.setElevation(16.0f * density);
 
-        try {
-            Class<?> oplusViewCls = Class.forName("com.oplus.view.OplusView");
-            Object oplusView = oplusViewCls.getConstructor(View.class).newInstance(view);
-            float lightY = -160.0f * density;
-            float lightZ = 0.0f;
-            float lightR = 800.0f * density;
-            float blurR = 0.0f;
+        if (OplusReflect.OPLUS_VIEW_CTOR != null) {
             try {
-                oplusViewCls.getMethod("setOverrideLightSourceGeometry",
-                                float.class, float.class, float.class, float.class, float.class)
-                        .invoke(oplusView, -1.0f, lightY, lightZ, lightR, blurR);
-            } catch (NoSuchMethodException e) {
-                oplusViewCls.getMethod("setOverrideLightSourceGeometry",
-                                float.class, int.class, int.class, int.class, int.class)
-                        .invoke(oplusView, -1.0f, Math.round(lightY), Math.round(lightZ),
-                                Math.round(lightR), Math.round(blurR));
+                Object oplusView = OplusReflect.OPLUS_VIEW_CTOR.newInstance(view);
+                float lightY = -160.0f * density;
+                float lightZ = 0.0f;
+                float lightR = 800.0f * density;
+                float blurR = 0.0f;
+                if (OplusReflect.OPLUS_VIEW_SET_LIGHT_FLOAT != null) {
+                    OplusReflect.OPLUS_VIEW_SET_LIGHT_FLOAT.invoke(oplusView, -1.0f, lightY, lightZ, lightR, blurR);
+                } else if (OplusReflect.OPLUS_VIEW_SET_LIGHT_INT != null) {
+                    OplusReflect.OPLUS_VIEW_SET_LIGHT_INT.invoke(oplusView, -1.0f, Math.round(lightY),
+                            Math.round(lightZ), Math.round(lightR), Math.round(blurR));
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
 
-        try {
-            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
-            int causticColor = light ? 0x2EFFFFFF : 0x33FFFFFF;
-            utilCls.getMethod("setOutlineCausticShadowColor", View.class, int.class)
-                    .invoke(null, view, causticColor);
-            utilCls.getMethod("setOutlineCausticShadowLayout",
-                            View.class, int.class, int.class, int.class, int.class)
-                    .invoke(null, view, 0, 0, 0, Math.round(4.9f * density));
-            utilCls.getMethod("setOutlineCausticShadowParams",
-                            View.class, float.class, float.class, float.class,
-                            float.class, float.class, float.class)
-                    .invoke(null, view, 9.23f * density, 0.6f, 0.6f, 18.0f, 0.45f, 0.6f);
-        } catch (Throwable ignored) {
+        if (OplusReflect.MATERIAL_SET_CAUSTIC_COLOR != null
+                && OplusReflect.MATERIAL_SET_CAUSTIC_LAYOUT != null
+                && OplusReflect.MATERIAL_SET_CAUSTIC_PARAMS != null) {
+            try {
+                int causticColor = light ? 0x2EFFFFFF : 0x33FFFFFF;
+                OplusReflect.MATERIAL_SET_CAUSTIC_COLOR.invoke(null, view, causticColor);
+                OplusReflect.MATERIAL_SET_CAUSTIC_LAYOUT.invoke(null, view, 0, 0, 0, Math.round(4.9f * density));
+                OplusReflect.MATERIAL_SET_CAUSTIC_PARAMS.invoke(
+                        null, view, 9.23f * density, 0.6f, 0.6f, 18.0f, 0.45f, 0.6f);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -518,9 +625,9 @@ public final class GlassDialog {
      * 才会执行 {@code OplusMaterialUtil} 的原生边光与内阴影着色器；因此需挂载在 {@code navBlur} 之上、
      * {@code tabsRow} 之下的独立透明覆盖层上，并绑定极小半径背景渲染效果以激活原生描边通道。
      */
-    public static void applyNavBarMaterial(View navEdgeOverlay, boolean light) {
+    public static boolean applyNavBarMaterial(View navEdgeOverlay, boolean light) {
         if (navEdgeOverlay == null) {
-            return;
+            return false;
         }
         float density = navEdgeOverlay.getResources().getDisplayMetrics().density;
         float defaultRadius = 28.0f * density;
@@ -533,30 +640,30 @@ public final class GlassDialog {
                 setSmoothCapsuleOutline(outline, view.getWidth(), view.getHeight(), r);
             }
         });
-        if (Build.VERSION.SDK_INT >= 31) {
+        boolean bgApplied = Build.VERSION.SDK_INT < 31;
+        if (Build.VERSION.SDK_INT >= 31 && OplusReflect.BG_EFFECT_SET != null) {
             try {
                 RenderEffect passthroughBlur = RenderEffect.createBlurEffect(
                         0.5f, 0.5f, Shader.TileMode.MIRROR);
-                Class<?> bgCls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
-                bgCls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
-                        .invoke(null, passthroughBlur, navEdgeOverlay);
+                OplusReflect.BG_EFFECT_SET.invoke(null, passthroughBlur, navEdgeOverlay);
+                bgApplied = true;
             } catch (Throwable ignored) {
             }
         }
-        try {
-            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
-            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
-            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
-            float edgeAlpha = light ? 0.25f : 0.80f;
-            float shadowFadeIn = light ? 0.10f : 0.03f;
-            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(1, 2.5f * density, edgeAlpha, 0.0f);
-            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(1, 1.0f, shadowFadeIn, 1.0f);
-            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, navEdgeOverlay, edge);
-            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, navEdgeOverlay, shadow);
-            applyNativeCornerParams(navEdgeOverlay, defaultRadius);
-        } catch (Throwable ignored) {
+        boolean materialApplied = false;
+        if (OplusReflect.EDGE_CTOR != null && OplusReflect.SHADOW_CTOR != null
+                && OplusReflect.MATERIAL_SET_EDGE != null && OplusReflect.MATERIAL_SET_SHADOW != null) {
+            try {
+                float edgeAlpha = light ? 0.25f : 0.80f;
+                float shadowFadeIn = light ? 0.10f : 0.03f;
+                Object edge = OplusReflect.EDGE_CTOR.newInstance(1, 2.5f * density, edgeAlpha, 0.0f);
+                Object shadow = OplusReflect.SHADOW_CTOR.newInstance(1, 1.0f, shadowFadeIn, 1.0f);
+                OplusReflect.MATERIAL_SET_EDGE.invoke(null, navEdgeOverlay, edge);
+                OplusReflect.MATERIAL_SET_SHADOW.invoke(null, navEdgeOverlay, shadow);
+                applyNativeCornerParams(navEdgeOverlay, defaultRadius);
+                materialApplied = true;
+            } catch (Throwable ignored) {
+            }
         }
         navEdgeOverlay.addOnLayoutChangeListener((v, left, top, right, bottom, ol, ot, or, ob) -> {
             int h = bottom - top;
@@ -564,24 +671,25 @@ public final class GlassDialog {
                 applyNativeCornerParams(v, h * 0.5f);
             }
         });
+        return bgApplied && materialApplied;
     }
 
     public static void setSmoothCapsuleOutline(Outline outline, int w, int h, float radiusPx) {
-        try {
-            Class<?> cls = Class.forName("com.oplus.graphics.OplusOutline");
-            Object oplusOutline = cls.getConstructor(Outline.class).newInstance(outline);
-            cls.getMethod("setSmoothRoundRect",
-                            int.class, int.class, int.class, int.class, float.class, float.class)
-                    .invoke(oplusOutline, 0, 0, w, h, radiusPx, CAPSULE_CORNER_WEIGHT);
-            return;
-        } catch (Throwable ignored) {
+        if (OplusReflect.OUTLINE_CTOR != null && OplusReflect.OUTLINE_SMOOTH_ROUND_RECT != null) {
+            try {
+                Object oplusOutline = OplusReflect.OUTLINE_CTOR.newInstance(outline);
+                OplusReflect.OUTLINE_SMOOTH_ROUND_RECT.invoke(
+                        oplusOutline, 0, 0, w, h, radiusPx, CAPSULE_CORNER_WEIGHT);
+                return;
+            } catch (Throwable ignored) {
+            }
         }
         outline.setRoundRect(0, 0, w, h, radiusPx);
     }
 
     private static boolean applyNativeButtonBackdropBlur(View view, boolean light,
                                                          boolean primary, int lightSecondaryFill) {
-        if (Build.VERSION.SDK_INT < 31) {
+        if (Build.VERSION.SDK_INT < 31 || OplusReflect.BG_EFFECT_SET == null) {
             return false;
         }
         try {
@@ -603,9 +711,7 @@ public final class GlassDialog {
                     new BlendModeColorFilter(layer1Color, BlendMode.SRC_OVER), blur);
             RenderEffect c2 = RenderEffect.createColorFilterEffect(
                     new BlendModeColorFilter(layer2Color, layer2Mode), c1);
-            Class<?> cls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
-            cls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
-                    .invoke(null, c2, view);
+            OplusReflect.BG_EFFECT_SET.invoke(null, c2, view);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -617,31 +723,30 @@ public final class GlassDialog {
     }
 
     private static void applyNativeCornerParams(View view, float radiusPx, float weight) {
+        if (OplusReflect.CORNER_CTOR == null || OplusReflect.MATERIAL_SET_CORNER == null) {
+            return;
+        }
         try {
-            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
-            Class<?> cornerCls = Class.forName("com.oplus.view.material.OplusMaterialCornerParams");
-            Object corner = cornerCls.getConstructor(float.class, float.class)
-                    .newInstance(radiusPx, weight);
-            utilCls.getMethod("setCornerParams", View.class, cornerCls).invoke(null, view, corner);
+            Object corner = OplusReflect.CORNER_CTOR.newInstance(radiusPx, weight);
+            OplusReflect.MATERIAL_SET_CORNER.invoke(null, view, corner);
         } catch (Throwable ignored) {
         }
     }
 
     private static void applyNativeCapsuleMaterial(View view, float density, boolean light,
                                                    boolean primary, float radiusPx) {
+        if (OplusReflect.EDGE_CTOR == null || OplusReflect.SHADOW_CTOR == null
+                || OplusReflect.MATERIAL_SET_EDGE == null || OplusReflect.MATERIAL_SET_SHADOW == null) {
+            return;
+        }
         try {
-            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
-            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
-            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
             float edgeAlpha = primary ? (light ? 0.30f : 0.26f) : 0.50f;
             float shadowFadeIn = primary ? (light ? 0.10f : 0.08f) : (light ? 0.10f : 0.05f);
             float shadowScale = primary ? (light ? 1.0f : 0.8f) : 1.0f;
-            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(1, 2.8f * density, edgeAlpha, 0.0f);
-            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
-                    .newInstance(1, shadowScale, shadowFadeIn, 1.0f);
-            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, view, edge);
-            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, view, shadow);
+            Object edge = OplusReflect.EDGE_CTOR.newInstance(1, 2.8f * density, edgeAlpha, 0.0f);
+            Object shadow = OplusReflect.SHADOW_CTOR.newInstance(1, shadowScale, shadowFadeIn, 1.0f);
+            OplusReflect.MATERIAL_SET_EDGE.invoke(null, view, edge);
+            OplusReflect.MATERIAL_SET_SHADOW.invoke(null, view, shadow);
             applyNativeCornerParams(view, radiusPx);
         } catch (Throwable ignored) {
         }
@@ -1258,12 +1363,30 @@ public final class GlassDialog {
         }
     }
 
+    /** 同步关闭任意弹窗（若为 {@link AnimatedGlassDialog} 则跳过退出动画直接卸载窗口）。 */
+    public static void dismissImmediately(Dialog dialog) {
+        if (dialog == null) {
+            return;
+        }
+        if (dialog instanceof AnimatedGlassDialog) {
+            ((AnimatedGlassDialog) dialog).dismissImmediately();
+            return;
+        }
+        if (dialog.isShowing()) {
+            try {
+                dialog.dismiss();
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
     /** 支持统一展开/关闭缩放淡入淡出动画的浮窗 Dialog。 */
     private static final class AnimatedGlassDialog extends Dialog {
         interface ProgressCallback {
             void onProgress(float fraction);
         }
 
+        private final Activity host;
         private View animTarget;
         private boolean dismissing;
         private ProgressCallback progressCb;
@@ -1271,6 +1394,7 @@ public final class GlassDialog {
 
         AnimatedGlassDialog(Activity host) {
             super(host);
+            this.host = host;
         }
 
         void setAnimTarget(View target) {
@@ -1282,12 +1406,34 @@ public final class GlassDialog {
             this.doneCb = doneCb;
         }
 
+        public void dismissImmediately() {
+            dismissing = true;
+            if (animTarget != null) {
+                animTarget.animate().cancel();
+            }
+            if (doneCb != null) {
+                Runnable cb = doneCb;
+                doneCb = null;
+                cb.run();
+            }
+            if (isShowing()) {
+                try {
+                    super.dismiss();
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+        }
+
         private void animateClose(Runnable after) {
             if (dismissing) {
                 return;
             }
-            if (animTarget == null || !isShowing()) {
-                if (doneCb != null) doneCb.run();
+            if (animTarget == null || !isShowing() || host == null || host.isFinishing() || host.isDestroyed()) {
+                if (doneCb != null) {
+                    Runnable cb = doneCb;
+                    doneCb = null;
+                    cb.run();
+                }
                 after.run();
                 return;
             }
@@ -1304,7 +1450,11 @@ public final class GlassDialog {
                         }
                     })
                     .withEndAction(() -> {
-                        if (doneCb != null) doneCb.run();
+                        if (doneCb != null) {
+                            Runnable cb = doneCb;
+                            doneCb = null;
+                            cb.run();
+                        }
                         after.run();
                     })
                     .start();
@@ -1312,13 +1462,17 @@ public final class GlassDialog {
 
         @Override
         public void cancel() {
+            if (host == null || host.isFinishing() || host.isDestroyed()) {
+                dismissImmediately();
+                return;
+            }
             animateClose(super::cancel);
         }
 
         @Override
         public void dismiss() {
-            if (dismissing) {
-                super.dismiss();
+            if (dismissing || host == null || host.isFinishing() || host.isDestroyed()) {
+                dismissImmediately();
                 return;
             }
             animateClose(super::dismiss);

@@ -189,7 +189,12 @@ public final class AwdlPower {
             Log.i(TAG, "power| installed screenOn=" + screenOn
                     + " link=" + linkUp + " driverReady=" + driverReady + " state=" + initial);
             if (initial == State.AWAKE && driverReady) {
-                // 进程冷启时若底层隧道仍在线，等 App.onCreate 完成 ReceiveService.follow 后再统一裁决是否应休眠。
+                // 进程冷启（例如被划卡重建）时若底层隧道仍在线且亮屏开着接收，先给一段 BLE 交接窗口，
+                // 避免重启后 300 ms 就误睡发 mDNS TTL=0 把附近正在看隔空投送的 iPhone 闪掉。
+                if (screenOn && ReceiveService.listening(app)) {
+                    BleWakeScanner.boost(app);
+                    extendBleWindow(app, POST_SEND_HANDOFF_MS);
+                }
                 MAIN.post(() -> evaluate(app));
             }
         }
@@ -391,32 +396,41 @@ public final class AwdlPower {
         }
         Log.i(TAG, "power| wake failure #" + failures + "; next automatic try in "
                 + (backoff / 1000L) + "s");
-        MAIN.post(() -> {
+        synchronized (STATE_LOCK) {
+            if (wakeFailures == 0) {
+                return;
+            }
             Runnable old = pendingWakeRetry;
             if (old != null) {
                 MAIN.removeCallbacks(old);
             }
+            Runnable[] holder = new Runnable[1];
             Runnable retry = () -> {
-                pendingWakeRetry = null;
+                synchronized (STATE_LOCK) {
+                    if (pendingWakeRetry == holder[0]) {
+                        pendingWakeRetry = null;
+                    }
+                }
                 evaluate(app);
             };
+            holder[0] = retry;
             pendingWakeRetry = retry;
             MAIN.postDelayed(retry, backoff + 100L);
-        });
+        }
     }
 
     private static void clearWakeBackoff(String why) {
         synchronized (STATE_LOCK) {
+            Runnable old = pendingWakeRetry;
+            if (old != null) {
+                MAIN.removeCallbacks(old);
+                pendingWakeRetry = null;
+            }
             if (wakeFailures == 0) {
                 return;
             }
             wakeFailures = 0;
             wakeRetryAt = 0L;
-        }
-        Runnable old = pendingWakeRetry;
-        if (old != null) {
-            MAIN.removeCallbacks(old);
-            pendingWakeRetry = null;
         }
         Log.i(TAG, "power| wake backoff cleared (" + why + ")");
     }
@@ -439,19 +453,28 @@ public final class AwdlPower {
             return;
         }
         Context app = context.getApplicationContext();
-        long cap = android.os.SystemClock.elapsedRealtime() + POST_TRANSFER_COOLDOWN_MS;
-        if (bleWakeUntil > cap || bleWakeUntil < android.os.SystemClock.elapsedRealtime()) {
-            bleWakeUntil = cap;
-            Runnable old = pendingBleExpire;
-            if (old != null) {
-                MAIN.removeCallbacks(old);
+        long now = android.os.SystemClock.elapsedRealtime();
+        long cap = now + POST_TRANSFER_COOLDOWN_MS;
+        synchronized (STATE_LOCK) {
+            if (bleWakeUntil > cap || bleWakeUntil < now) {
+                bleWakeUntil = cap;
+                Runnable old = pendingBleExpire;
+                if (old != null) {
+                    MAIN.removeCallbacks(old);
+                }
+                Runnable[] holder = new Runnable[1];
+                Runnable expire = () -> {
+                    synchronized (STATE_LOCK) {
+                        if (pendingBleExpire == holder[0]) {
+                            pendingBleExpire = null;
+                        }
+                    }
+                    evaluate(app);
+                };
+                holder[0] = expire;
+                pendingBleExpire = expire;
+                MAIN.postDelayed(expire, POST_TRANSFER_COOLDOWN_MS + 250L);
             }
-            Runnable expire = () -> {
-                pendingBleExpire = null;
-                evaluate(app);
-            };
-            pendingBleExpire = expire;
-            MAIN.postDelayed(expire, POST_TRANSFER_COOLDOWN_MS + 250L);
         }
         evaluate(app);
     }
@@ -479,21 +502,30 @@ public final class AwdlPower {
     }
 
     private static void extendBleWindow(Context app, long durationMs) {
-        long target = android.os.SystemClock.elapsedRealtime() + durationMs;
-        if (target > bleWakeUntil) {
-            bleWakeUntil = target;
+        synchronized (STATE_LOCK) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            long target = now + durationMs;
+            if (target > bleWakeUntil) {
+                bleWakeUntil = target;
+            }
+            Runnable old = pendingBleExpire;
+            if (old != null) {
+                MAIN.removeCallbacks(old);
+            }
+            long delay = Math.max(500L, bleWakeUntil - now + 250L);
+            Runnable[] holder = new Runnable[1];
+            Runnable expire = () -> {
+                synchronized (STATE_LOCK) {
+                    if (pendingBleExpire == holder[0]) {
+                        pendingBleExpire = null;
+                    }
+                }
+                evaluate(app);
+            };
+            holder[0] = expire;
+            pendingBleExpire = expire;
+            MAIN.postDelayed(expire, delay);
         }
-        Runnable old = pendingBleExpire;
-        if (old != null) {
-            MAIN.removeCallbacks(old);
-        }
-        long delay = Math.max(500L, bleWakeUntil - android.os.SystemClock.elapsedRealtime() + 250L);
-        Runnable expire = () -> {
-            pendingBleExpire = null;
-            evaluate(app);
-        };
-        pendingBleExpire = expire;
-        MAIN.postDelayed(expire, delay);
     }
 
     /** 显式同步 BLE 硬件扫描开关（有副作用，仅由 {@link #evaluate} 统一调用）。 */
@@ -603,17 +635,16 @@ public final class AwdlPower {
     }
 
     private static void cancelSleep() {
-        Runnable old = pendingSleep;
-        if (old != null) {
-            MAIN.removeCallbacks(old);
-            pendingSleep = null;
+        synchronized (STATE_LOCK) {
+            Runnable old = pendingSleep;
+            if (old != null) {
+                MAIN.removeCallbacks(old);
+                pendingSleep = null;
+            }
         }
     }
 
     private static void scheduleSleep(Context app) {
-        if (pendingSleep != null) {
-            return;
-        }
         long delayMs;
         if (screenOn && ReceiveService.listening(app) && BleWakeScanner.active()) {
             delayMs = BLE_IDLE_SLEEP_DELAY_MS;
@@ -622,16 +653,27 @@ public final class AwdlPower {
         } else {
             delayMs = SLEEP_DELAY_MS;
         }
-        Runnable task = () -> {
-            pendingSleep = null;
-            if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
-                    || !driverReadyThisBoot(app)) {
+        synchronized (STATE_LOCK) {
+            if (pendingSleep != null) {
                 return;
             }
-            WORKER.execute(() -> doSleep(app));
-        };
-        pendingSleep = task;
-        MAIN.postDelayed(task, delayMs);
+            Runnable[] holder = new Runnable[1];
+            Runnable task = () -> {
+                synchronized (STATE_LOCK) {
+                    if (pendingSleep == holder[0]) {
+                        pendingSleep = null;
+                    }
+                }
+                if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
+                        || !driverReadyThisBoot(app)) {
+                    return;
+                }
+                WORKER.execute(() -> doSleep(app));
+            };
+            holder[0] = task;
+            pendingSleep = task;
+            MAIN.postDelayed(task, delayMs);
+        }
     }
 
     private static void doSleep(Context app) {
@@ -665,18 +707,33 @@ public final class AwdlPower {
             throw failed;
         }
         if (result.code() == 0) {
+            boolean alreadyWaking = false;
             synchronized (STATE_LOCK) {
-                state = State.SLEEPING;
+                if (state == State.WAKING) {
+                    alreadyWaking = true;
+                } else {
+                    state = State.SLEEPING;
+                }
             }
             Log.i(TAG, "power| AWDL link sleeping (wakelocks released)");
+            if (alreadyWaking) {
+                Log.i(TAG, "power| wake already queued during sleep, deferring to queued doWake");
+                return;
+            }
             // 休眠耗时约 0.5 s；若期间用户重新开了接收/亮屏/打开发送页，立即反手唤醒，绝不卡死在 sleeping。
             if (needAwake(app)) {
-                Log.i(TAG, "power| needAwake flipped true during sleep, waking immediately");
+                boolean wakeInline = false;
                 synchronized (STATE_LOCK) {
-                    state = State.WAKING;
+                    if (state == State.SLEEPING) {
+                        state = State.WAKING;
+                        wakeInline = true;
+                    }
                 }
-                doWake(app);
-                return;
+                if (wakeInline) {
+                    Log.i(TAG, "power| needAwake flipped true during sleep, waking immediately");
+                    doWake(app);
+                    return;
+                }
             }
             AirdropTile.refresh(app);
         } else {
@@ -705,12 +762,25 @@ public final class AwdlPower {
             }
             state = State.WAKING;
         }
-        Log.i(TAG, "power| waking AWDL link...");
-        // 与 DriverSetup.wake 并行提前预热 BLE 广播（不提前 bind awdltun0 mDNS，避免网卡未就绪报错）。
-        if (ReceiveService.running()) {
-            Listener.of(app).prewarmBle();
+        DriverSetup.Result result = null;
+        boolean completed = false;
+        try {
+            Log.i(TAG, "power| waking AWDL link...");
+            // 与 DriverSetup.wake 并行提前预热 BLE 广播（不提前 bind awdltun0 mDNS，避免网卡未就绪报错）。
+            if (ReceiveService.running()) {
+                Listener.of(app).prewarmBle();
+            }
+            result = DriverSetup.wake(app);
+            completed = true;
+        } finally {
+            if (!completed) {
+                synchronized (STATE_LOCK) {
+                    if (state == State.WAKING) {
+                        state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                    }
+                }
+            }
         }
-        DriverSetup.Result result = DriverSetup.wake(app);
         if (result.code() == 0 && StackKeeper.link()) {
             synchronized (STATE_LOCK) {
                 state = State.AWAKE;

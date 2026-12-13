@@ -1,6 +1,7 @@
 package com.oshare.airdrop.ui;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -14,6 +15,11 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * 页面里所有零件的出处：卡片、行、徽章、按钮、图标砖、分隔线。
@@ -66,10 +72,28 @@ public final class Chrome {
     private final Scheme scheme;
     private Notice notice;
     private ScrollHooks hooks;
+    private final Set<Dialog> trackedDialogs = Collections.newSetFromMap(new WeakHashMap<>());
 
     public Chrome(Activity host, Scheme scheme) {
         this.host = host;
         this.scheme = scheme;
+    }
+
+    public void trackDialog(Dialog dialog) {
+        if (dialog != null) {
+            trackedDialogs.add(dialog);
+        }
+    }
+
+    public void dismissTrackedDialogs() {
+        if (trackedDialogs.isEmpty()) {
+            return;
+        }
+        ArrayList<Dialog> snapshot = new ArrayList<>(trackedDialogs);
+        trackedDialogs.clear();
+        for (Dialog dialog : snapshot) {
+            GlassDialog.dismissImmediately(dialog);
+        }
     }
 
     public Scheme scheme() {

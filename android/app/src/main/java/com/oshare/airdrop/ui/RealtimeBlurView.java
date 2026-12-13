@@ -205,7 +205,10 @@ public final class RealtimeBlurView extends View {
         // 切后台再回到前台时 HWUI 会回收离线 RenderNode 的 display list，必须标脏并唤醒宿主重录。
         if (visibility == VISIBLE && hub != null) {
             hub.dirty = true;
-            hub.root.postInvalidateOnAnimation();
+            View r = hub.rootView();
+            if (r != null) {
+                r.postInvalidateOnAnimation();
+            }
             postInvalidateOnAnimation();
         }
     }
@@ -215,14 +218,35 @@ public final class RealtimeBlurView extends View {
         super.onWindowFocusChanged(hasWindowFocus);
         if (hasWindowFocus && hub != null) {
             hub.dirty = true;
-            hub.root.postInvalidateOnAnimation();
+            View r = hub.rootView();
+            if (r != null) {
+                r.postInvalidateOnAnimation();
+            }
             postInvalidateOnAnimation();
         }
     }
 
-    public void setCaptureRoot(View root) {
-        if (root == null) {
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (glowFade != null) {
+            glowFade.cancel();
+            glowFade = null;
+        }
+        if (hub != null) {
+            Hub h = hub;
             hub = null;
+            h.detach(this);
+        }
+    }
+
+    public void setCaptureRoot(View root) {
+        if (hub != null) {
+            Hub prev = hub;
+            hub = null;
+            prev.detach(this);
+        }
+        if (root == null) {
             return;
         }
         Hub h = HUBS.get(root);
@@ -465,7 +489,9 @@ public final class RealtimeBlurView extends View {
      *  the flat backing while the deferred post() capture catches up. */
     public void captureNow() {
         if (hub == null) return;
-        int w = hub.root.getWidth(), h = hub.root.getHeight();
+        View r = hub.rootView();
+        if (r == null) return;
+        int w = r.getWidth(), h = r.getHeight();
         if (w != 0 && h != 0) hub.record(w, h);
     }
 
@@ -794,10 +820,12 @@ public final class RealtimeBlurView extends View {
     /** Fetch this pane's blurred backdrop from the shared hub and record
      *  where the pane's content origin sits inside it (scratch px). */
     private Bitmap capture() {
-        if (hub == null || hub.root.getWidth() == 0) return null;
+        if (hub == null) return null;
+        View r = hub.rootView();
+        if (r == null || r.getWidth() == 0) return null;
         Bitmap b = hub.acquire(blurRadius, liquidSat, glassLift);
         if (b == null) return null;
-        offsetRelativeToRoot(this, hub.root, HERE);
+        offsetRelativeToRoot(this, r, HERE);
         originX = HERE[0] / (float) FACTOR;
         originY = HERE[1] / (float) FACTOR;
         return b;
@@ -808,7 +836,9 @@ public final class RealtimeBlurView extends View {
      *  re-draws the root once and blurs it once per distinct frost recipe.
      *  Panes fetch the result in their onDraw. */
     private static final class Hub {
-        public final View root;
+        public final java.lang.ref.WeakReference<View> root;
+        private final android.view.ViewTreeObserver.OnScrollChangedListener scrollListener;
+        private final android.view.ViewTreeObserver.OnPreDrawListener preDrawListener;
         public final java.util.ArrayList<java.lang.ref.WeakReference<RealtimeBlurView>> views =
             new java.util.ArrayList<>();
         public int fill = Color.WHITE;
@@ -891,9 +921,15 @@ public final class RealtimeBlurView extends View {
          * ALSO subtracting scroll (the v54 bug) it double-applied and
          * sampled past the last page, blanking all frost.
          */
+        View rootView() {
+            return root.get();
+        }
+
         private void record(int w, int h) {
             // re-entrant call from a nested pane's onDraw (see `recording`)
             if (recording) return;
+            View r = rootView();
+            if (r == null) return;
             if (node == null) node = new RenderNode("frost-capture");
             node.setPosition(0, 0, w, h);
             recording = true;
@@ -902,8 +938,8 @@ public final class RealtimeBlurView extends View {
                 try {
                     // opaque page base — same role as the scratch eraseColor
                     rc.drawColor(fill);
-                    rc.translate(-root.getScrollX(), -root.getScrollY());
-                    root.draw(rc);
+                    rc.translate(-r.getScrollX(), -r.getScrollY());
+                    r.draw(rc);
                 } finally {
                     node.endRecording();
                 }
@@ -997,7 +1033,9 @@ public final class RealtimeBlurView extends View {
             // nested pane during a root traversal: never capture, never fall
             // through to the software path (that would recurse too)
             if (recording) return false;
-            int rw = root.getWidth(), rh = root.getHeight();
+            View r = rootView();
+            if (r == null) return false;
+            int rw = r.getWidth(), rh = r.getHeight();
             if (rw == 0 || rh == 0) return false;
             if (!nodeValid || node == null || !node.hasDisplayList()
                 || node.getWidth() != rw || node.getHeight() != rh) {
@@ -1015,9 +1053,11 @@ public final class RealtimeBlurView extends View {
                 // the initiating pane) and get the real frost next frame.
                 if (!recQueued) {
                     recQueued = true;
-                    root.post(() -> {
+                    r.post(() -> {
                         recQueued = false;
-                        int w = root.getWidth(), h = root.getHeight();
+                        View rv = rootView();
+                        if (rv == null) return;
+                        int w = rv.getWidth(), h = rv.getHeight();
                         if (w == 0 || h == 0) return;
                         record(w, h);
                         for (int i = 0; i < views.size(); i++) {
@@ -1039,7 +1079,7 @@ public final class RealtimeBlurView extends View {
                 pane.postInvalidateOnAnimation();
             }
             RenderNode gpuNode = acquireGpuNode(radius, sat, lift, rw, rh);
-            offsetRelativeToRoot(pane, root, HERE);
+            offsetRelativeToRoot(pane, r, HERE);
             // content px p (viewport) lands at pane-local p - (paneOffset
             // - rootOffset), 1:1, no resampling, immune to ancestor scaleX/scaleY
             c.save();
@@ -1063,11 +1103,11 @@ public final class RealtimeBlurView extends View {
             Blurred(float r, float s, int l) { radius = r; sat = s; lift = l; }
         }
 
-        public Hub(View root) {
-            this.root = root;
+        public Hub(View rootView) {
+            this.root = new java.lang.ref.WeakReference<>(rootView);
             // 页面纵向滚动或横向翻页时标脏并在「当前同一帧 VSync」直接 invalidate()，
             // 让 OnPreDrawListener 在本帧绘制前同步重录，彻底消除与底层滚动内容错开 1 帧导致的抖动。
-            root.getViewTreeObserver().addOnScrollChangedListener(() -> {
+            this.scrollListener = () -> {
                 if (recording) return;
                 dirty = true;
                 for (int i = 0; i < views.size(); i++) {
@@ -1076,8 +1116,8 @@ public final class RealtimeBlurView extends View {
                         v.invalidate();
                     }
                 }
-            });
-            root.getViewTreeObserver().addOnPreDrawListener(() -> {
+            };
+            this.preDrawListener = () -> {
                 boolean any = false;
                 for (int i = 0; i < views.size(); i++) {
                     RealtimeBlurView v = views.get(i).get();
@@ -1086,6 +1126,8 @@ public final class RealtimeBlurView extends View {
                         any = true;
                 }
                 if (!any) return true;
+                View r = rootView();
+                if (r == null) return true;
                 // Capture NOW, at PreDraw: preDraw listeners are dispatched
                 // at the TOP of performDraw, before the framework records
                 // ANY view's RenderNode for the live pass — the offscreen
@@ -1098,7 +1140,7 @@ public final class RealtimeBlurView extends View {
                 // frame: jank, stepping, flat semi-transparent flashes.)
                 // After this record the panes' onDraw in the SAME frame
                 // finds a valid node and draws the GPU frost 1:1.
-                int w = root.getWidth(), h = root.getHeight();
+                int w = r.getWidth(), h = r.getHeight();
                 if (w == 0 || h == 0) return true;
                 // 评审 P1-17：只在这三件事真的发生时才重拍——有人标了 dirty
                 // （refresh()/setFill/尺寸变化），或者根的尺寸变了。旧写法每帧无条件
@@ -1132,7 +1174,59 @@ public final class RealtimeBlurView extends View {
                     }
                 }
                 return true;
-            });
+            };
+            rootView.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
+            rootView.getViewTreeObserver().addOnPreDrawListener(preDrawListener);
+        }
+
+        void detach(RealtimeBlurView view) {
+            for (int i = views.size() - 1; i >= 0; i--) {
+                RealtimeBlurView v = views.get(i).get();
+                if (v == null || v == view) {
+                    views.remove(i);
+                }
+            }
+            if (views.isEmpty()) {
+                release();
+            }
+        }
+
+        void release() {
+            View r = rootView();
+            if (r != null) {
+                android.view.ViewTreeObserver vto = r.getViewTreeObserver();
+                if (vto.isAlive()) {
+                    vto.removeOnScrollChangedListener(scrollListener);
+                    vto.removeOnPreDrawListener(preDrawListener);
+                }
+                HUBS.remove(r);
+            }
+            if (node != null) {
+                node.discardDisplayList();
+                node = null;
+            }
+            nodeValid = false;
+            for (int i = 0; i < gpuRecipes.size(); i++) {
+                RenderNode wrapper = gpuRecipes.get(i).wrapper;
+                wrapper.setRenderEffect(null);
+                wrapper.discardDisplayList();
+            }
+            gpuRecipes.clear();
+            if (raw != null) {
+                rawCanvas.setBitmap(null);
+                raw.recycle();
+                raw = null;
+            }
+            rawValid = false;
+            for (int i = 0; i < recipes.size(); i++) {
+                Blurred b = recipes.get(i);
+                if (b.bmp != null) {
+                    b.canvas.setBitmap(null);
+                    b.bmp.recycle();
+                    b.bmp = null;
+                }
+            }
+            recipes.clear();
         }
 
         public void setFill(int color) {
@@ -1146,9 +1240,15 @@ public final class RealtimeBlurView extends View {
          *  re-capturing and re-blurring only what changed since the last
          *  frame. */
         public Bitmap acquire(float radius, float sat, int lift) {
-            int bw = Math.max(1, root.getWidth() / FACTOR);
-            int bh = Math.max(1, root.getHeight() / FACTOR);
-            if (raw == null || raw.getWidth() != bw || raw.getHeight() != bh) {
+            View r = rootView();
+            if (r == null) return null;
+            int bw = Math.max(1, r.getWidth() / FACTOR);
+            int bh = Math.max(1, r.getHeight() / FACTOR);
+            if (raw == null || raw.isRecycled() || raw.getWidth() != bw || raw.getHeight() != bh) {
+                if (raw != null && !raw.isRecycled()) {
+                    rawCanvas.setBitmap(null);
+                    raw.recycle();
+                }
                 raw = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
                 rawCanvas.setBitmap(raw);
                 rawValid = false;
@@ -1161,13 +1261,17 @@ public final class RealtimeBlurView extends View {
             }
             Blurred e = null;
             for (int i = 0; i < recipes.size(); i++) {
-                Blurred r = recipes.get(i);
-                if (r.radius == radius && r.sat == sat && r.lift == lift) { e = r; break; }
+                Blurred rec = recipes.get(i);
+                if (rec.radius == radius && rec.sat == sat && rec.lift == lift) { e = rec; break; }
             }
             if (e == null) {
                 if (recipes.size() >= 4) e = recipes.get(0);
                 else { e = new Blurred(radius, sat, lift); recipes.add(e); }
-                if (e.bmp == null || e.bmp.getWidth() != bw || e.bmp.getHeight() != bh) {
+                if (e.bmp == null || e.bmp.isRecycled() || e.bmp.getWidth() != bw || e.bmp.getHeight() != bh) {
+                    if (e.bmp != null && !e.bmp.isRecycled()) {
+                        e.canvas.setBitmap(null);
+                        e.bmp.recycle();
+                    }
                     e.bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
                     e.canvas.setBitmap(e.bmp);
                 }
@@ -1206,8 +1310,10 @@ public final class RealtimeBlurView extends View {
         private void drawRaw() {
             // re-entrant call from a nested pane's onDraw (see `recording`)
             if (recording) return;
-            root.getLocationOnScreen(rootLoc);
-            int scrollX = root.getScrollX(), scrollY = root.getScrollY();
+            View r = rootView();
+            if (r == null) return;
+            r.getLocationOnScreen(rootLoc);
+            int scrollX = r.getScrollX(), scrollY = r.getScrollY();
             bands.clear();
             for (int i = 0; i < views.size(); i++) {
                 RealtimeBlurView v = views.get(i).get();
@@ -1215,14 +1321,14 @@ public final class RealtimeBlurView extends View {
                 if (!v.isAttachedToWindow() || v.getVisibility() != VISIBLE
                     || v.getWidth() == 0 || v.getHeight() == 0
                     || v.frostScale <= 0f) continue;
-                offsetRelativeToRoot(v, root, HERE);
+                offsetRelativeToRoot(v, r, HERE);
                 int m = v.pad + 1;
                 addBand(HERE[1] / (float) FACTOR - m,
                         (HERE[1] + v.getHeight()) / (float) FACTOR + m);
             }
             if (bands.isEmpty()) return;
             raw.eraseColor(fill);
-            int rootW = root.getWidth();
+            int rootW = r.getWidth();
             // ONE traversal for all bands: a multi-rect Path clips to the
             // union of its rects natively (UNION Region.Op is banned on P+,
             // but path-clip union is not — this is the standard workaround).
@@ -1244,7 +1350,7 @@ public final class RealtimeBlurView extends View {
             rawCanvas.clipPath(bandPath);
             recording = true;
             try {
-                root.draw(rawCanvas);
+                r.draw(rawCanvas);
             } finally {
                 recording = false;
             }

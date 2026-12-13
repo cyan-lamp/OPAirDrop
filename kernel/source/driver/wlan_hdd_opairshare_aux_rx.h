@@ -257,11 +257,15 @@ static int opairshare_aux_resync_set(const char *text, const struct kernel_param
 		return ret;
 	if (!val)
 		return 0;
+	mutex_lock(&opairshare_aux_route_lock);
 	if (!READ_ONCE(opairshare_aux_flags_owned) ||
-	    !READ_ONCE(opairshare_aux_forward_enabled))
+	    !READ_ONCE(opairshare_aux_forward_enabled)) {
+		mutex_unlock(&opairshare_aux_route_lock);
 		return -ENODEV;
+	}
 	pr_info("OPAIRSHAREAUXDBS: manual/watchdog resync requested\n");
 	mod_delayed_work(system_wq, &opairshare_aux_dbs_work, 0);
+	mutex_unlock(&opairshare_aux_route_lock);
 	return 0;
 }
 static const struct kernel_param_ops opairshare_aux_resync_ops = {
@@ -431,8 +435,10 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 	QDF_STATUS status;
 	int ret;
 	opairshare_aux_route_stop();
-	if (!mon)
-		return opairshare_aux_restore_flags(hdd_ctx);
+	if (!mon) {
+		ret = opairshare_aux_restore_flags(hdd_ctx);
+		goto drain_dbs;
+	}
 	ASSERT_RTNL();
 	if (opairshare_aux_flags_owned) {
 		void *soc = cds_get_context(QDF_MODULE_ID_SOC);
@@ -477,7 +483,19 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 		(long long)atomic64_read(&opairshare_aux_seen),
 		(long long)atomic64_read(&opairshare_aux_forwarded),
 		(long long)atomic64_read(&opairshare_aux_dropped));
-	return opairshare_aux_restore_flags(hdd_ctx);
+	ret = opairshare_aux_restore_flags(hdd_ctx);
+drain_dbs:
+	/* Drain any in-flight DBS resync worker outside RTNL so it cannot
+	 * deadlock or trigger lockdep against rtnl_trylock() in the worker.
+	 */
+	if (rtnl_is_locked()) {
+		rtnl_unlock();
+		cancel_delayed_work_sync(&opairshare_aux_dbs_work);
+		rtnl_lock();
+	} else {
+		cancel_delayed_work_sync(&opairshare_aux_dbs_work);
+	}
+	return ret;
 }
 
 static int opairshare_aux_start(struct hdd_context *hdd_ctx,

@@ -1413,7 +1413,9 @@ static void opairshare_bridge_worker(struct work_struct *work)
 
 				if (!skb_copy_bits(item->skb, item->radiotap_len, hdr26, sizeof(hdr26)) &&
 				    hdr26[0] == 0x88 && hdr26[1] == 0 && !(hdr26[4] & 1)) {
-					if (unlikely(!opairshare_awdl_target_dp_ready(id, hdr26 + 4))) {
+					bool dp_ready = opairshare_awdl_target_dp_ready(id, hdr26 + 4);
+
+					if (unlikely(!dp_ready)) {
 						if (bh_off) {
 							local_bh_enable();
 							bh_off = false;
@@ -1421,8 +1423,11 @@ static void opairshare_bridge_worker(struct work_struct *work)
 						opairshare_target_learn(wma, item, id, hdr26 + 4);
 						if (opairshare_target_ensure(wma, item->vdev, id, hdr26 + 4))
 							goto drop;
+						dp_ready = opairshare_awdl_target_dp_ready(id, hdr26 + 4);
+						if (!dp_ready)
+							opairshare_awdl_target_touch(id, hdr26 + 4);
 					}
-					if (opairshare_awdl_target_dp_ready(id, hdr26 + 4)) {
+					if (dp_ready) {
 						extern qdf_nbuf_t dp_tx_send_passthru(
 							struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 							qdf_nbuf_t nbuf);
@@ -1639,6 +1644,8 @@ static void opairshare_bridge_worker(struct work_struct *work)
 			opairshare_bridge_done();
 			continue;
 		}
+		if (data[0] == 0x88 && data[1] == 0 && !(data[4] & 1))
+			opairshare_awdl_target_touch(id, data + 4);
 		/* Pin the self peer of this PAS instance, rather than letting a
 		 * global destination lookup select a peer on another STA vdev.
 		 */

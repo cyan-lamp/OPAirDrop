@@ -309,6 +309,10 @@ public final class ReceiveHost {
         /** 这条连接。人说取消时关掉它，读字节的那条线程会从这里出来。 */
         private final Socket peer;
 
+        /** 与 Listener 共享的 1 字节回推流，防止邀请看门狗探测时吞掉对端提前发来的首字节。 */
+        private volatile java.io.PushbackInputStream peerIn;
+        private volatile boolean watchdogStop;
+
         /**
          * 进度卡上【取消接收】那颗按钮，第一次画进度时造一次。
          *
@@ -402,6 +406,10 @@ public final class ReceiveHost {
             this.id = id;
             this.session = session;
             this.peer = peer;
+        }
+
+        public void attachInput(java.io.PushbackInputStream in) {
+            this.peerIn = in;
         }
 
         public String session() {
@@ -993,23 +1001,38 @@ public final class ReceiveHost {
             if (watchdog != null) {
                 return;
             }
+            watchdogStop = false;
             Thread t = new Thread(() -> {
-                while (!Thread.currentThread().isInterrupted()) {
+                while (!watchdogStop && !Thread.currentThread().isInterrupted()) {
                     try {
                         Thread.sleep(2_000);
                     } catch (InterruptedException stopped) {
                         Thread.currentThread().interrupt();
                         return;
                     }
-                    if (Thread.currentThread().isInterrupted()) {
+                    if (watchdogStop || Thread.currentThread().isInterrupted()) {
                         return;
                     }
                     boolean dead = false;
+                    boolean earlyByte = false;
                     int before = -1;
                     try {
                         before = peer.getSoTimeout();
                         peer.setSoTimeout(300);
-                        dead = peer.getInputStream().read() < 0;
+                        java.io.PushbackInputStream in = peerIn;
+                        if (in != null) {
+                            int b = in.read();
+                            if (b < 0) {
+                                dead = true;
+                            } else {
+                                // 对端提前发来字节：回推给共享 PushbackInputStream，交由后续
+                                // BufferedInputStream 完整读取，并退出看门狗避免重复抢读。
+                                in.unread(b);
+                                earlyByte = true;
+                            }
+                        } else {
+                            dead = peer.getInputStream().read() < 0;
+                        }
                     } catch (java.net.SocketTimeoutException quiet) {
                         // 邀请阶段对端不发数据：静默就是「还活着」。
                         dead = false;
@@ -1024,6 +1047,9 @@ public final class ReceiveHost {
                                 // 连接已经没了，超时值也就没有意义了。
                             }
                         }
+                    }
+                    if (earlyByte || watchdogStop) {
+                        return;
                     }
                     if (dead) {
                         Log.i(TAG, "invitation " + session
@@ -1044,21 +1070,26 @@ public final class ReceiveHost {
          * 停掉看门狗，并**等它真的退出**。
          *
          * <p>{@code join} 是这里唯一不能省的一步：{@code interrupt()} 不能打断阻塞中的
-         * socket read，只有 300 ms 的 soTimeout 能。没有 join，{@code decide} 可能在这条
-         * 线程还在 read 里的时候返回，随后 native 开始读 body——两个读者，正是 2026-11-29
-         * 那一版把每次传输都读断的原因。
+         * socket read，只有 300 ms 的 soTimeout 能。循环等待 {@code isAlive()} 彻底结束，
+         * 确保 {@code decide} 返回、native 开始读 body 之前不会再有第二个读者。
          */
         private void stopWatchdog() {
             Thread t = watchdog;
             if (t == null) {
                 return;
             }
+            watchdogStop = true;
             watchdog = null;
             t.interrupt();
-            try {
-                // 比探针的 300 ms 超时多留一倍余量：它最多再完成一次 read 就会看到中断位。
-                t.join(700);
-            } catch (InterruptedException stopped) {
+            boolean interrupted = false;
+            while (t.isAlive()) {
+                try {
+                    t.join(500);
+                } catch (InterruptedException stopped) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
                 Thread.currentThread().interrupt();
             }
         }

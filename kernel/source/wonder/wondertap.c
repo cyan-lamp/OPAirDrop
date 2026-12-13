@@ -4,11 +4,14 @@
 #include <linux/export.h>
 #include <linux/etherdevice.h>
 #include <linux/delay.h>
+#include <linux/rwsem.h>
+#include <linux/string.h>
 
 #include "include/wonder/wondertap.h"
 #include "wondertap_internal.h"
 #include "wonder_log.h"
 
+static DECLARE_RWSEM(wondertap_ops_rwsem);
 static const struct wondertap_ops *wondertap_ops = NULL;
 
 static bool wondertap_is_up(struct wondertap_data *wondertap)
@@ -23,11 +26,13 @@ int wondertap_register_ops(const struct wondertap_ops *ops)
 		return -EINVAL;
 	}
 
+	down_write(&wondertap_ops_rwsem);
 	if (wondertap_ops) {
 		wonder_warn("Overwriting existing vendor operations pointer\n");
 	}
 
 	wondertap_ops = ops;
+	up_write(&wondertap_ops_rwsem);
 	wonder_info("Registered new vendor operations\n");
 
 	return 0;
@@ -35,10 +40,13 @@ int wondertap_register_ops(const struct wondertap_ops *ops)
 
 void wondertap_unregister_ops(const struct wondertap_ops *ops)
 {
+	down_write(&wondertap_ops_rwsem);
 	if (wondertap_ops == ops) {
 		wondertap_ops = NULL;
+		up_write(&wondertap_ops_rwsem);
 		wonder_info("Unregistered vendor operations.\n");
 	} else {
+		up_write(&wondertap_ops_rwsem);
 		wonder_warn("Attempted to unregister with an incorrect ops pointer.\n");
 	}
 }
@@ -90,6 +98,7 @@ int wondertap_init(struct wondertap_data *wondertap, const struct wondertap_init
 		goto out;
 	}
 
+	down_read(&wondertap_ops_rwsem);
 	if (wondertap_ops && wondertap_ops->init) {
 		eth_random_addr(wondertap->mac_addr);
 		params.channel = wondertap->cached_freq;
@@ -118,12 +127,12 @@ int wondertap_init(struct wondertap_data *wondertap, const struct wondertap_init
 			wonder_info("Vendor init successful. State set to UP.\n");
 		} else {
 			wonder_error("Vendor init failed: %d\n", ret);
-			goto out;
 		}
 	} else {
 		wonder_error("Vendor operation 'init' is not implemented\n");
 		ret = -EOPNOTSUPP;
 	}
+	up_read(&wondertap_ops_rwsem);
 
 out:
 	mutex_unlock(&wondertap->lock);
@@ -135,6 +144,7 @@ void wondertap_deinit(struct wondertap_data *wondertap)
 	struct wondertap_deinit_params params;
 
 	mutex_lock(&wondertap->lock);
+	down_read(&wondertap_ops_rwsem);
 	if (wondertap_ops && wondertap_ops->deinit) {
 		memset(&params, 0, sizeof(params));
 		memcpy(params.country_code, wondertap->cached_country_code, sizeof(wondertap->cached_country_code));
@@ -145,6 +155,7 @@ void wondertap_deinit(struct wondertap_data *wondertap)
 	} else {
 		wonder_error("Vendor operation 'deinit' is not implemented\n");
 	}
+	up_read(&wondertap_ops_rwsem);
 	wondertap->state = WONDERTAP_STATE_DOWN;
 	mutex_unlock(&wondertap->lock);
 }
@@ -158,11 +169,15 @@ int wondertap_set_freq(struct wondertap_data *wondertap, const struct wondertap_
 		if (wondertap->cached_freq.freq == params->freq &&
 		    wondertap->cached_freq.bandwidth == params->bandwidth) {
 			ret = 0; /* Already on this successfully cached channel. */
-		} else if (wondertap_ops && wondertap_ops->set_freq) {
-			ret = wondertap_ops->set_freq(wondertap->vendor_handle, params);
 		} else {
-			wonder_error("Vendor operation 'set_freq' is not implemented\n");
-			ret = -EOPNOTSUPP;
+			down_read(&wondertap_ops_rwsem);
+			if (wondertap_ops && wondertap_ops->set_freq) {
+				ret = wondertap_ops->set_freq(wondertap->vendor_handle, params);
+			} else {
+				wonder_error("Vendor operation 'set_freq' is not implemented\n");
+				ret = -EOPNOTSUPP;
+			}
+			up_read(&wondertap_ops_rwsem);
 		}
 	} else {
 		wonder_warn("wondertap is not active; caching incoming channel settings.\n");
@@ -184,6 +199,7 @@ int wondertap_set_filter(struct wondertap_data *wondertap, enum wondertap_filter
 
 	mutex_lock(&wondertap->lock);
 	if (wondertap_is_up(wondertap)) {
+		down_read(&wondertap_ops_rwsem);
 		if (wondertap_ops && wondertap_ops->set_filter) {
 			ret = wondertap_ops->set_filter(wondertap->vendor_handle,
 				filter_type, params);
@@ -191,6 +207,7 @@ int wondertap_set_filter(struct wondertap_data *wondertap, enum wondertap_filter
 			wonder_error("Vendor operation 'set_filter' is not implemented\n");
 			ret = -EOPNOTSUPP;
 		}
+		up_read(&wondertap_ops_rwsem);
 	} else {
 		wonder_error("wondertap is invalid or not up.\n");
 		ret = -ENODEV;
@@ -208,12 +225,14 @@ int wondertap_set_fixed_tx_rate(struct wondertap_data *wondertap, const struct w
 	wondertap->cached_tx_rate = *params;
 	wondertap->cache_flags |= WONDERTAP_CACHE_TX_RATE_SET;
 	if (wondertap_is_up(wondertap)) {
+		down_read(&wondertap_ops_rwsem);
 		if (wondertap_ops && wondertap_ops->set_fixed_tx_rate) {
 			ret = wondertap_ops->set_fixed_tx_rate(wondertap->vendor_handle, params);
 		} else {
 			wonder_error("Vendor operation 'set_fixed_tx_rate' is not implemented\n");
 			ret = -EOPNOTSUPP;
 		}
+		up_read(&wondertap_ops_rwsem);
 	} else {
 		wonder_warn("wondertap is not active; caching incoming fixed TX rate settings.\n");
 		ret = 0;
@@ -235,12 +254,14 @@ int wondertap_set_tx_rate_mask(struct wondertap_data *wondertap, const struct wo
 	wondertap->cached_tx_rate.gi = WONDERTAP_RATE_GI_DEFAULT;
 	wondertap->cache_flags |= WONDERTAP_CACHE_TX_RATE_SET;
 	if (wondertap_is_up(wondertap)) {
+		down_read(&wondertap_ops_rwsem);
 		if (wondertap_ops && wondertap_ops->set_tx_rate_mask) {
 			ret = wondertap_ops->set_tx_rate_mask(wondertap->vendor_handle, params);
 		} else {
 			wonder_error("Vendor operation 'set_tx_rate_mask' is not implemented\n");
 			ret = -EOPNOTSUPP;
 		}
+		up_read(&wondertap_ops_rwsem);
 	} else {
 		wonder_warn("wondertap is not active; caching incoming TX rate settings.\n");
 		ret = -ENODEV;
@@ -252,9 +273,19 @@ int wondertap_set_tx_rate_mask(struct wondertap_data *wondertap, const struct wo
 
 int wondertap_set_reg(struct wondertap_data *wondertap, const char *country_code)
 {
+	ssize_t len;
+
+	if (!country_code || strnlen(country_code, sizeof(wondertap->cached_country_code)) != 2)
+		return -EINVAL;
+
 	mutex_lock(&wondertap->lock);
 
-	memcpy(wondertap->cached_country_code, country_code, sizeof(wondertap->cached_country_code));
+	len = strscpy(wondertap->cached_country_code, country_code,
+		      sizeof(wondertap->cached_country_code));
+	if (len < 0) {
+		mutex_unlock(&wondertap->lock);
+		return -EINVAL;
+	}
 	wondertap->cache_flags |= WONDERTAP_CACHE_COUNTRY_CODE_SET;
 
 	wonder_error("Update country code=%s\n", wondertap->cached_country_code);
@@ -266,12 +297,17 @@ int wondertap_set_reg(struct wondertap_data *wondertap, const char *country_code
 
 int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
 {
-	if (wondertap_ops && wondertap_ops->get_capabilities) {
-		return wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
-	}
+	int ret = -EOPNOTSUPP;
 
-	wonder_error("Vendor operation 'get_capabilities' is not implemented\n");
-	return -EOPNOTSUPP;
+	down_read(&wondertap_ops_rwsem);
+	if (wondertap_ops && wondertap_ops->get_capabilities) {
+		ret = wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
+	} else {
+		wonder_error("Vendor operation 'get_capabilities' is not implemented\n");
+	}
+	up_read(&wondertap_ops_rwsem);
+
+	return ret;
 }
 
 int wondertap_get_interface_mac_address(struct wondertap_data *wondertap, u8 (*mac_addr)[ETH_ALEN])

@@ -177,6 +177,7 @@ static void opairshare_ba_worker(struct work_struct *work)
 	rc = -ENOENT;
 	if (!opairshare_awdl_target_match(id, f + 10))
 		goto failed;
+	opairshare_awdl_target_touch(id, f + 10);
 	rc = opairshare_target_ensure(wma, e->vdev, id, f + 10);
 	if (rc)
 		goto failed;

@@ -390,6 +390,7 @@ public final class SettingsPage {
                 rowView.setForeground(null);
             }
         });
+        chrome.trackDialog(popup);
         popup.show();
     }
 

@@ -498,4 +498,22 @@ public final class SnapPager extends HorizontalScrollView {
             }
         }
     }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (settle != null) {
+            settle.cancel();
+            settle = null;
+        }
+        settleTarget = -1;
+        if (bounce != null) {
+            bounce.cancel();
+            bounce = null;
+        }
+        if (tracker != null) {
+            tracker.recycle();
+            tracker = null;
+        }
+        super.onDetachedFromWindow();
+    }
 }

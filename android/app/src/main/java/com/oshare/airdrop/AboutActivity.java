@@ -201,6 +201,7 @@ public final class AboutActivity extends Activity {
 
         backBtn.setClickable(true);
         backBtn.setFocusable(true);
+        backBtn.setContentDescription(L10n.tr("返回", "返回", "Back", "戻る", "뒤로"));
         backBtn.setOnClickListener(view -> host.finish());
         com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backBtn);
         row.addView(backBtn, new LinearLayout.LayoutParams(diameter, diameter));

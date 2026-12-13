@@ -114,7 +114,7 @@ bool opairshare_passthru_want_wide(void)
 
 
 /* Native PAS/NDI management TX lifecycle; opt-in, disabled by default. */
-bool opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev);
+int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev, struct net_device *dev);
 int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq);
 int opairshare_pas_mgmt_pause(uint8_t id);
 int opairshare_pas_channel_begin(uint8_t id, u64 *cookie);

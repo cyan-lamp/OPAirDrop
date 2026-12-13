@@ -9,6 +9,7 @@ import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -251,7 +252,7 @@ public final class FluidModule extends XposedModule {
     private static final long PROGRESS_ANIM_MS = 0L;
 
     private static volatile long sLastOwnNotifyAt;
-    private static int sProgressSpeedups;
+    private static final AtomicInteger sProgressSpeedups = new AtomicInteger();
 
     /**
      * 静态钩住 {@link ValueAnimator#addUpdateListener}：拦截 ColorOS 流体云进度条
@@ -275,6 +276,10 @@ public final class FluidModule extends XposedModule {
 
     private Object speedUpProgressAnimator(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
+        long lastNotify = sLastOwnNotifyAt;
+        if (lastNotify == 0L || SystemClock.uptimeMillis() - lastNotify > OWN_NOTIFY_WINDOW_MS) {
+            return result;
+        }
         Object listener = chain.getArg(0);
         if (listener == null) {
             return result;
@@ -285,16 +290,13 @@ public final class FluidModule extends XposedModule {
                 || listenerName.indexOf('.', PROGRESS_LISTENER_PKG.length()) >= 0) {
             return result;
         }
-        if (SystemClock.uptimeMillis() - sLastOwnNotifyAt > OWN_NOTIFY_WINDOW_MS) {
-            return result;
-        }
         Object self = chain.getThisObject();
         if (self instanceof ValueAnimator anim) {
             long orig = anim.getDuration();
             if (orig > PROGRESS_ANIM_MS) {
                 anim.setDuration(PROGRESS_ANIM_MS);
                 anim.setInterpolator(null);
-                int hits = ++sProgressSpeedups;
+                int hits = sProgressSpeedups.incrementAndGet();
                 if (hits == 1 || hits % 50 == 0) {
                     log(Log.INFO, TAG, "流体云进度条实时绘制：跳过 " + orig + " ms 补间 → 0 ms (第 "
                             + hits + " 次)");
@@ -573,8 +575,8 @@ public final class FluidModule extends XposedModule {
     }
 
     /** 跳过计数：日志只在第 1 次和此后每 25 次打一条，进度卡每秒刷新好几轮，别刷屏。 */
-    private static int sSkipCount;
-    private static int sOtherCount;
+    private static final AtomicInteger sSkipCount = new AtomicInteger();
+    private static final AtomicInteger sOtherCount = new AtomicInteger();
 
     private Object skipShrinkTimer(XposedInterface.Chain chain) throws Throwable {
         Object key = chain.getArg(0);
@@ -584,9 +586,9 @@ public final class FluidModule extends XposedModule {
         Object rawDelay = chain.getArg(1);
         long delayMs = rawDelay instanceof Number ? ((Number) rawDelay).longValue() : -1L;
         if (delayMs == 3000L) {
-            sSkipCount++;
-            if (sSkipCount == 1 || sSkipCount % 25 == 0) {
-                log(Log.INFO, TAG, "第 " + sSkipCount + " 次跳过自家的缩回定时器（key=" + key + "）");
+            int skipped = sSkipCount.incrementAndGet();
+            if (skipped == 1 || skipped % 25 == 0) {
+                log(Log.INFO, TAG, "第 " + skipped + " 次跳过自家的缩回定时器（key=" + key + "）");
             }
             // 不调 proceed()：这个定时任务根本不排。
             return null;
@@ -595,8 +597,8 @@ public final class FluidModule extends XposedModule {
         // 卡 3 秒就缩回。key 只见 过 "capsuleToBubble" 这类动作名——那不是 per-card 的。
         // 这里把 delay（arg1，「3 秒缩回」应为 3000）和调用栈一起打出来，定位真正的
         // 排队调用方。栈是混淆后的名字，但调用链结构 + delay 足以对上号。
-        sOtherCount++;
-        if (sOtherCount <= 50) {
+        int other = sOtherCount.incrementAndGet();
+        if (other <= 50) {
             Object delay = chain.getArg(1);
             StringBuilder frames = new StringBuilder();
             StackTraceElement[] stack = new Throwable().getStackTrace();
@@ -604,7 +606,7 @@ public final class FluidModule extends XposedModule {
                 frames.append(stack[i].getClassName()).append('.')
                         .append(stack[i].getMethodName()).append(" <- ");
             }
-            log(Log.INFO, TAG, "缩回定时器 #" + sOtherCount + " key=" + key
+            log(Log.INFO, TAG, "缩回定时器 #" + other + " key=" + key
                     + " delay=" + delay + " 栈: " + frames);
         }
         return chain.proceed();

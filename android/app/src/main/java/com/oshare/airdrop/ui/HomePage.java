@@ -521,6 +521,7 @@ public final class HomePage {
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
             window.setAttributes(lp);
         }
+        chrome.trackDialog(popup);
         popup.show();
     }
 
@@ -822,7 +823,9 @@ public final class HomePage {
     }
 
     private static void setInfo(TextView view, String text) {
-        view.setText(text == null || text.isEmpty() ? "未知" : text);
+        view.setText(text == null || text.isEmpty()
+                ? L10n.tr("未知", "未知", "Unknown", "不明", "알 수 없음")
+                : text);
     }
 
     private static String firstNonEmpty(String first, String second) {

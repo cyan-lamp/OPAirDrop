@@ -82,36 +82,6 @@ public final class FeaturePage {
                 : L10n.tr("关闭", "關閉", "Off", "オフ", "꺼짐");
     }
 
-    /**
-     * 输入浮窗那张卡的圆角，单位 dp。
-     *
-     * <p>22 不是随便挑的：它就是 {@code Chrome.CARD_RADIUS}，页面里每一张卡的圆角。浮窗是从
-     * 「保存位置」那一行里弹出来的，如果它比那一行所属的卡更圆或更方，看起来就像另一个 App 的
-     * 控件飘在上面。同一档半径让它是「那张卡被拎起来了」，而不是「弹了个对话框」。
-     *
-     * <p>这里抄一份常量而不是直接读 {@code Chrome.CARD_RADIUS}，是因为那个字段是 private——
-     * 页面与 Chrome 之间只走方法，不互相翻对方的常量表。要改就两处一起改，注释互相指着。
-     */
-    private static final float SHEET_RADIUS_DP = 22f;
-
-    /**
-     * 弹窗玻璃的模糊半径，dp——交给 {@link PanelGlass#radius}（收物理像素，过 dp()）。
-     *
-     * <p>20 这档原来在 RealtimeBlurView 上是 5 的四倍：浮窗是 86% 屏宽、一两百 dp 高的一
-     * 整块，背后是整页文字，太浅的半径只够把字糊成灰色轮廓，人眼仍认得出哪一行。换成系统
-     * 模糊之后单位不同了，但「这一张卡要够糊才算一张卡」的结论不变，20dp 起步。
-     */
-    private static final float SHEET_BLUR_RADIUS = 20f;
-
-    /**
-     * 浮窗里输入框、取消、保存三件东西的底色不透明度，单位 0-255。
-     *
-     * <p>0xBF = 191 ≈ 75%。这三块原来是实底（{@code cardHi} / {@code accent} 原样），压在
-     * 一片强模糊的霜面上显得像贴上去的三张纸；给到 75%，霜面的明暗能从底下透上来一点，它们
-     * 才像长在这张卡上的一层。
-     */
-    private static final int SHEET_CONTROL_ALPHA = 0xBF;
-
     private final Activity host;
     private final Chrome chrome;
     private final Scheme S;
@@ -801,6 +771,7 @@ public final class FeaturePage {
                 rowView.setForeground(null);
             }
         });
+        chrome.trackDialog(popup);
         popup.show();
     }
 
@@ -1040,7 +1011,7 @@ public final class FeaturePage {
         LinearLayout nameRow = chrome.featureRow(
                 IconView.NO_ICON,
                 L10n.tr("对端看到的名字", "對方看到的名稱", "Name shown to peers", "相手に通知される名前", "상대방에게 표시되는 이름"),
-                nameLine(),
+                nameLine(screen),
                 chrome.text("›", 20, true, S.textDim), nameSub);
         nameDisplayValue = nameSub[0];
         chrome.addRow(card, nameRow, chrome.rowHeight());
@@ -1060,8 +1031,12 @@ public final class FeaturePage {
 
     /** 对端此刻会读到的名字；名字留空时注明它其实是系统设备名。 */
     private String nameLine() {
+        return nameLine(settingsNow());
+    }
+
+    private String nameLine(SettingsScreen source) {
         String shown = listener.peerName();
-        if (!storedText("device.name").isEmpty()) {
+        if (!storedText(source, "device.name").isEmpty()) {
             return shown;
         }
         return L10n.fmt(
@@ -1074,9 +1049,9 @@ public final class FeaturePage {
     }
 
     /** 一行存下来的原文（去空白）；表读不出来或没这一行就是空串。 */
-    private String storedText(String key) {
-        SettingsScreen fresh = settingsNow();
-        SettingsScreen.Setting setting = fresh == null ? null : fresh.setting(key);
+    private String storedText(SettingsScreen source, String key) {
+        SettingsScreen resolved = source != null ? source : settingsNow();
+        SettingsScreen.Setting setting = resolved == null ? null : resolved.setting(key);
         return setting == null ? "" : setting.value().trim();
     }
 
@@ -1088,7 +1063,7 @@ public final class FeaturePage {
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 L10n.tr("接收文件保存位置", "接收檔案儲存位置", "Received files folder", "受信ファイルの保存先", "수신 파일 저장 위치"),
-                directoryLine(),
+                directoryLine(screen),
                 chrome.text("›", 20, true, S.textDim), sub);
         directoryValue = sub[0];
         chrome.addRow(card, row, chrome.rowHeight());
@@ -1098,9 +1073,12 @@ public final class FeaturePage {
 
     /** 目录那行的副标题：填了就显示自定义路径，留空时展示当前默认保存目录。 */
     private String directoryLine() {
-        // 现读盘，不依赖构造时那份 screen：保存之后要立刻显示新值，而 screen 是 final 的旧快照。
-        SettingsScreen fresh = settingsNow();
-        SettingsScreen.Setting setting = fresh == null ? null : fresh.setting("receive.directory");
+        return directoryLine(settingsNow());
+    }
+
+    private String directoryLine(SettingsScreen source) {
+        SettingsScreen resolved = source != null ? source : settingsNow();
+        SettingsScreen.Setting setting = resolved == null ? null : resolved.setting("receive.directory");
         String value = setting == null ? "" : setting.value().trim();
         return value.isEmpty()
                 ? L10n.tr(
@@ -1200,132 +1178,8 @@ public final class FeaturePage {
                 }
             }, 100);
         });
+        chrome.trackDialog(dialog);
         dialog.show();
-    }
-
-    /**
-     * 浮窗那张卡：玻璃打底，内容压在上面。
-     *
-     * <p>模糊与 SendActivity 的面板同一套（{@link PanelGlass}，系统 GPU 合成，评审 4.2
-     * 的「两套模糊圆角弹窗」在此合并）。卡片本体先是一块圆角实底——拿不到系统玻璃时它
-     * 就是卡片本身，读得清；拿到玻璃后 background 被模糊 Drawable 顶掉，再叠一层圆角
-     * 半透明染色保可读性（见 {@link #installSheetGlass}）。
-     */
-    private View sheet(String title, EditText field, String key, Runnable onSaved, Dialog dialog) {
-        int radius = chrome.dp(SHEET_RADIUS_DP);
-
-        LinearLayout content = chrome.column();
-        content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
-        content.addView(chrome.text(title, 17, true, S.text));
-        // 输入框与两颗按钮的底色统一压到 75%（见 washControl）。圆角沿用 Chrome 里
-        // darkInput / ghostButton / mainButton 各自那一档（14 / 16 / 16），不顺手统一成一个
-        // 数：14 的输入框配 16 的按钮，两个角不一样圆，上下挨着就看得出来。
-        washControl(field, S.cardHi, 14);
-        content.addView(field, chrome.margins(14, 0));
-
-        LinearLayout actions = chrome.row();
-        TextView cancel = chrome.ghostButton(L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"), view -> dialog.dismiss());
-        TextView save = chrome.mainButton(L10n.tr("保存", "儲存", "Save", "保存", "저장"), view -> {
-            // 先关窗再写：写成功了要弹一条「已保存」，而那条提示挂在主界面的通知条上，
-            // 浮窗还盖着的时候它会被挡在下面。
-            dialog.dismiss();
-            saveSetting(key, field.getText().toString(), onSaved);
-        });
-        washControl(cancel, S.cardHi, 16);
-        washControl(save, S.accent, 16);
-        LinearLayout.LayoutParams cancelLp = chrome.mm(0, chrome.dp(46), 1f);
-        cancelLp.rightMargin = chrome.dp(10);
-        actions.addView(cancel, cancelLp);
-        actions.addView(save, chrome.mm(0, chrome.dp(46), 1f));
-        content.addView(actions, chrome.margins(18, 0));
-
-        // 卡片本体：圆角实底打底——拿不到系统玻璃时它就是卡片本身，读得清。拿到玻璃后
-        // 这张底会被模糊 Drawable 顶掉（见 installSheetGlass），所以两条路都读得清。
-        FrameLayout card = new FrameLayout(host);
-        GradientDrawable base = new GradientDrawable();
-        base.setCornerRadius(radius);
-        base.setColor(S.card);
-        card.setBackground(base);
-
-        // 玻璃在卡片 attach 出自己的 ViewRootImpl 之后装（PanelGlass 从 ViewRootManager
-        // 拿模糊 Drawable，而那要等窗口挂上）——attach 回调里再 post 一拍，窗口就绪。
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View v) {
-                card.removeOnAttachStateChangeListener(this);
-                card.post(() -> installSheetGlass(card));
-            }
-
-            @Override
-            public void onViewDetachedFromWindow(View v) {
-            }
-        });
-
-        card.addView(content, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return card;
-    }
-
-    /**
-     * 给弹窗卡片装系统级模糊（评审 4.2 的「两套模糊圆角弹窗」合并：与 SendActivity 的
-     * 面板同一套 {@link PanelGlass}，模糊走 GPU 合成，不再是 {@link RealtimeBlurView} 的
-     * 应用层逐帧采样）。
-     *
-     * <p>必须在窗口真正 show 之后调用——{@link PanelGlass} 要从 {@code ViewRootManager} 拿
-     * 模糊 Drawable，而那要等卡片 attach 出自己的 ViewRootImpl。拿不到就什么都不做：卡片
-     * 留在圆角实底上，读得清，只是不是玻璃。
-     */
-    private void installSheetGlass(FrameLayout card) {
-        int radius = chrome.dp(SHEET_RADIUS_DP);
-        PanelGlass glass = PanelGlass.attach(card);
-        if (glass == null) {
-            Log.i(TAG, "sheet glass: unavailable, solid background");
-            return;
-        }
-        boolean round = glass.corners(radius, radius);
-        boolean blur = glass.radius(chrome.dp(SHEET_BLUR_RADIUS));
-        card.setBackground(glass.drawable());
-        // 可读性染色：玻璃是透的，标题和按钮之间的空隙会直接露出桌面。叠一层圆角半透明
-        // （与原来 RealtimeBlurView 那层 tint 同色同值），放在 setForeground 上——背景位
-        // 已经被模糊 Drawable 占了。
-        GradientDrawable tint = new GradientDrawable();
-        tint.setCornerRadius(radius);
-        tint.setColor((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        card.setForeground(tint);
-        Log.i(TAG, "sheet glass: " + glass.source() + " radius=" + chrome.dp(SHEET_BLUR_RADIUS)
-                + (blur ? "" : "(rejected)") + " corner=" + radius + (round ? "" : "(rejected)"));
-    }
-
-    /** 浮窗的宽度：屏宽的 86%。窗口和内容测量必须用同一个数，差一点量出来的高度就是错的。 */
-    private int sheetWidth() {
-        return (int) (host.getResources().getDisplayMetrics().widthPixels * 0.86f);
-    }
-
-
-    /**
-     * 把浮窗里一件控件的实底换成 75% 不透明的同色底，圆角不变。
-     *
-     * <p># 为什么重新画一张，而不是改原来那张
-     *
-     * <p>{@code GradientDrawable} 只进不出：{@code setColor} 之后没有 {@code getColor}，读不回
-     * {@code darkInput} / {@code ghostButton} / {@code mainButton} 当时填的是哪个色。而这三个
-     * 颜色都有出处（{@link Scheme#cardHi}、{@link Scheme#accent}），调用方本来就拿着——直接再
-     * 画一张，比给 Chrome 加三个「带 alpha」的重载干净：那三个重载只有这里会用。
-     *
-     * <p># 为什么只改这三件
-     *
-     * <p>设置页、关于页里的同一个 {@code darkInput} 仍然是不透明实底。它们底下没有霜面，压到
-     * 75% 只会把页面底色透出来，看起来像没画完。这一条限定在浮窗内。
-     *
-     * @param control  输入框或按钮
-     * @param color    它原来的实底色（只看低 24 位）
-     * @param radiusDp 圆角，必须和控件原来那一档一致（14 是输入框、16 是按钮）
-     */
-    private void washControl(View control, int color, int radiusDp) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor((color & 0x00FFFFFF) | SHEET_CONTROL_ALPHA << 24);
-        control.setBackground(bg);
     }
 
     /** 写一行文本设置；成功回调刷新，失败把库给的原因说出来。 */

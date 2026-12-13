@@ -264,7 +264,13 @@ public final class LicenseActivity extends Activity {
         try (InputStream in = getResources().openRawResource(R.raw.open_source_licenses)) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (Exception failed) {
-            return "读不出来：" + failed;
+            return L10n.fmt(
+                    "读不出来：%s",
+                    "無法讀取：%s",
+                    "Unable to read: %s",
+                    "読み込めません：%s",
+                    "읽을 수 없음: %s",
+                    failed);
         }
     }
 }

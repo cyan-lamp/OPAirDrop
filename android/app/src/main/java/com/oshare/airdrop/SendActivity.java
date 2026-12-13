@@ -203,6 +203,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     private Scheme S;
     private float density;
+    private int lastOrientation;
+    private int lastScreenWidthDp;
 
     /** 玻璃壳与手势。内容域留在 Activity，通过 {@link SendPanel.Host} 与它接缝。 */
     private SendPanel panel;
@@ -512,8 +514,11 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         super.onCreate(state);
         App.syncLocale(this);
 
-        S = schemeOf(getResources().getConfiguration());
+        Configuration cfg = getResources().getConfiguration();
+        S = schemeOf(cfg);
         density = getResources().getDisplayMetrics().density;
+        lastOrientation = cfg.orientation;
+        lastScreenWidthDp = cfg.screenWidthDp;
         PeerNames.load(this);
 
         Intent source = getIntent();
@@ -696,6 +701,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 评审 P1-14：销毁时把静态侧的回调摘干净（有传输在跑的那一段由 settle() 收尾时
         // 自己清，见上面那条 if）。detach 里刻意不动 replay——卡片上的【重试】要靠它。
         SendHost.detach(this);
+        if (panel != null) {
+            panel.destroyNow();
+            panel = null;
+        }
         super.onDestroy();
     }
 
@@ -956,17 +965,25 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     @Override
     public void onConfigurationChanged(Configuration next) {
         super.onConfigurationChanged(next);
-        // 密度缓存在这里刷新（评审 4.4）：manifest 声明了 configChanges="density"，
-        // 改字体/显示大小不会重建 Activity——缓存不刷新的话，之后所有的 dp() 都按
-        // 旧密度算。scheme 只在明暗变化时重建，密度是每次都跟着系统走。
-        density = getResources().getDisplayMetrics().density;
+        // 密度与布局指标缓存在这里刷新：manifest 声明了 configChanges="density|orientation|screenSize|screenLayout"，
+        // 改字体/显示大小或旋转不会重建 Activity——缓存不刷新的话，之后的 dp() 与布局都按旧指标算。
+        float nextDensity = getResources().getDisplayMetrics().density;
+        boolean layoutChanged = Math.abs(nextDensity - density) > 0.001f
+                || next.orientation != lastOrientation
+                || next.screenWidthDp != lastScreenWidthDp;
+        density = nextDensity;
+        lastOrientation = next.orientation;
+        lastScreenWidthDp = next.screenWidthDp;
         Scheme fresh = schemeOf(next);
-        if (fresh.light == S.light) {
+        boolean themeChanged = fresh.light != S.light;
+        if (!themeChanged && !layoutChanged) {
             return;
         }
         S = fresh;
-        panel.refreshTheme();
-        rebuild();
+        if (panel != null) {
+            panel.refreshTheme();
+            rebuild();
+        }
     }
 
     // ------------------------------------------------------------------ 面板宿主（SendPanel 的读口）
@@ -1170,6 +1187,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         back.addView(arrow, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
         back.setClickable(true);
         back.setFocusable(true);
+        back.setContentDescription(L10n.tr("返回", "返回", "Back", "戻る", "뒤로"));
         back.setOnClickListener(view -> panel.close());
         com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(back);
         bar.addView(back, new LinearLayout.LayoutParams(backSize, backSize));
@@ -1424,6 +1442,16 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             canvas.drawRenderNode(blurNode);
             canvas.restoreToCount(save);
         }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                blurNode.setRenderEffect(null);
+            }
+            blurNode.discardDisplayList();
+            lastRadius = -1f;
+        }
     }
 
     /**
@@ -1472,6 +1500,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 springAnim.cancel();
                 springAnim = null;
             }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            cancelSpring();
         }
 
         private void setOverscroll(float px) {

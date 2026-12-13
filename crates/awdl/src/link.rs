@@ -425,6 +425,16 @@ const QUEUE_LIMIT: usize = 4096;
 /// split between them says which is happening without anyone having to reason about it.
 const WAIT_BUCKETS_US: [u64; 6] = [500, 1_000, 2_000, 4_000, 8_000, 16_000];
 
+/// Returns `true` when a radio TX error is transient socket/qdisc backpressure
+/// (`WouldBlock` or `ENOBUFS`) rather than a permanent descriptor failure.
+fn is_tx_backpressure(err: &io::Error) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let enobufs = err.raw_os_error() == Some(libc::ENOBUFS);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let enobufs = false;
+    err.kind() == io::ErrorKind::WouldBlock || enobufs
+}
+
 /// The guard a frame of this class has to keep from the head of a slot.
 fn guard_tu(group: bool) -> u8 {
     if group {
@@ -694,6 +704,9 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// Peers already primed for kernel `dp_tx` target learning in this session (either by
     /// an ordinary unicast TCP packet or by our 1-shot harmless IPv6/TCP RST prime).
     dms_primed: Vec<Mac>,
+    /// Set when the last [`Self::flush`] hit socket TX backpressure (`WouldBlock` / `ENOBUFS`)
+    /// so the event loop backs off `poll()` by at least 1 ms instead of busy-spinning at 0 ms.
+    tx_backpressured: bool,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -737,7 +750,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             dms: false,
             dms_peers: Vec::with_capacity(DMS_PEER_CAP),
             dms_primed: Vec::with_capacity(DMS_PEER_CAP),
+            tx_backpressured: false,
         }
+    }
+
+    /// Whether the most recent [`Self::flush`] stopped due to radio TX backpressure
+    /// (`WouldBlock` or `ENOBUFS`).
+    pub fn tx_backpressured(&self) -> bool {
+        self.tx_backpressured
     }
 
     /// Enable or disable Layer-2 Directed Multicast (wrapping `ff02::` packets in unicast
@@ -1290,6 +1310,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// same phone, only `--channel` changed: 149 gave 7/20 at 491 ms, 44 gave 15/20 at
     /// 410 ms with a 6.5 ms minimum and 46 packets received against 8.
     pub fn flush(&mut self, now_us: u64) -> usize {
+        self.tx_backpressured = false;
         if self.peer.is_some() && now_us.saturating_sub(self.last_anchor_us) > PEER_SILENCE_US {
             // Release a departed anchor even if no new action frames are arriving to trigger
             // `listen()`. Otherwise a dead neighbour's 2/16-slot ch-44 map stays latched
@@ -1421,11 +1442,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                                     };
                             }
                             if sent < want {
+                                self.tx_backpressured = true;
                                 break;
                             }
                             continue;
                         }
-                        Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        Err(ref err) if is_tx_backpressure(err) => {
+                            self.tx_backpressured = true;
                             break;
                         }
                         Err(_) => {
@@ -1521,12 +1544,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         self.queue.rotate_left(1);
                     }
                 }
-                Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
+                Err(ref err) if is_tx_backpressure(err) => {
                     // Socket send buffer / qdisc is temporarily full: leave the packet at the
                     // head of the queue to retry on the next tick instead of creating a silent
                     // burst loss that halves TCP cwnd.
                     self.seq = self.seq.wrapping_sub(1);
                     self.awdl_seq = self.awdl_seq.wrapping_sub(1);
+                    self.tx_backpressured = true;
                     break;
                 }
                 Err(_) => {

@@ -120,21 +120,21 @@ public final class KeepAlive {
     /** ReceiveService 运行期间的 OOM adj 上限（与前台感知服务同级，防 LMKD 回收）。 */
     private static final int PERCEPTIBLE_APP_ADJ = 200;
 
-    private static java.lang.reflect.Field priProcessNameField;
-    private static java.lang.reflect.Field priUidField;
-    private static Method priHasStartedServicesMethod;
-    private static Method priGetCurAdjMethod;
-    private static Method priSetCurAdjMethod;
-    private static Method priGetCurRawAdjMethod;
-    private static Method priSetCurRawAdjMethod;
-    private static java.lang.reflect.Field activeServicesAmField;
+    private static volatile java.lang.reflect.Field priProcessNameField;
+    private static volatile java.lang.reflect.Field priUidField;
+    private static volatile Method priHasStartedServicesMethod;
+    private static volatile Method priGetCurAdjMethod;
+    private static volatile Method priSetCurAdjMethod;
+    private static volatile Method priGetCurRawAdjMethod;
+    private static volatile Method priSetCurRawAdjMethod;
+    private static volatile java.lang.reflect.Field activeServicesAmField;
 
-    private static Method hansPkgNameGetter;
-    private static java.lang.reflect.Field hansPkgNameField;
-    private static java.lang.reflect.Field hansPkgUidField;
-    private static java.lang.reflect.Field procInfoField;
-    private static java.lang.reflect.Field procUidField;
-    private static java.lang.reflect.Field appInfoPkgField;
+    private static volatile Method hansPkgNameGetter;
+    private static volatile java.lang.reflect.Field hansPkgNameField;
+    private static volatile java.lang.reflect.Field hansPkgUidField;
+    private static volatile java.lang.reflect.Field procInfoField;
+    private static volatile java.lang.reflect.Field procUidField;
+    private static volatile java.lang.reflect.Field appInfoPkgField;
 
     /**
      * 调用链深度 + 这条链上跳过几刀。{@code [0]} 深度，{@code [1]} 跳过数。
@@ -149,9 +149,13 @@ public final class KeepAlive {
         }
     };
 
-    private static Method propGet;
+    private static final long ENABLED_CACHE_MS = 5_000L;
+    private static volatile boolean cachedEnabled = true;
+    private static volatile long cachedEnabledAt;
 
-    private static Method setStopped;
+    private static volatile Method propGet;
+
+    private static volatile Method setStopped;
 
     /** 延迟补刀用的 handler，懒建。 */
     private static volatile android.os.Handler retry;
@@ -340,7 +344,7 @@ public final class KeepAlive {
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                     .setId("opairdrop-noti-rate-exempt")
                     .intercept(chain -> {
-                        if (enabled() && PKG.equals(chain.getArg(0))) {
+                        if (PKG.equals(chain.getArg(0)) && enabled()) {
                             return 0.0f;
                         }
                         return chain.proceed();
@@ -441,10 +445,7 @@ public final class KeepAlive {
 
     private static Object onHansCall(XposedInterface.Chain chain, Method method, int mode)
             throws Throwable {
-        if (!enabled()) {
-            return chain.proceed();
-        }
-        if (!matchesSelfInHansArgs(chain, method)) {
+        if (!matchesSelfInHansArgs(chain, method) || !enabled()) {
             return chain.proceed();
         }
         int n = ++hansBlocked;
@@ -459,14 +460,11 @@ public final class KeepAlive {
 
     private static Object onNetDestroySocket(XposedInterface.Chain chain, Method method)
             throws Throwable {
-        if (!enabled()) {
-            return chain.proceed();
-        }
         Object arg0 = chain.getArg(0);
         if (arg0 instanceof Integer uidObj) {
             int uid = uidObj;
             int self = resolveOwnUid(chain.getThisObject());
-            if (self > 0 && uid == self) {
+            if (self > 0 && uid == self && enabled()) {
                 int n = ++hansBlocked;
                 if (n <= 8 || n % 50 == 0) {
                     info("后台拆链豁免本应用（第 " + n + " 次）：" + method.getName() + " uid=" + uid);
@@ -482,12 +480,14 @@ public final class KeepAlive {
         Class<?>[] params = method.getParameterTypes();
         int intUid = -1;
         boolean matched = false;
+        boolean uidUpdated = false;
         for (int i = 0; i < params.length; i++) {
             Object v = chain.getArg(i);
             if (v == null) {
                 continue;
             }
-            if (v instanceof Integer iv && intUid < 0) {
+            if (v instanceof Integer iv && intUid < 0
+                    && iv >= android.os.Process.FIRST_APPLICATION_UID) {
                 intUid = iv;
             } else if (v instanceof String s) {
                 if (PKG.equals(s)) {
@@ -501,6 +501,7 @@ public final class KeepAlive {
                         int u = readHansPackageUid(v);
                         if (u > 0) {
                             ownUid = u;
+                            uidUpdated = true;
                         }
                         matched = true;
                     }
@@ -510,14 +511,19 @@ public final class KeepAlive {
                         int u = readProcessRecordUid(v);
                         if (u > 0) {
                             ownUid = u;
+                            uidUpdated = true;
                         }
                         matched = true;
                     }
                 }
             }
         }
-        if (matched && intUid > 0) {
-            ownUid = intUid;
+        if (matched) {
+            if (intUid > 0) {
+                ownUid = intUid;
+            } else if (!uidUpdated) {
+                refreshOwnUid(chain.getThisObject());
+            }
         }
         return matched;
     }
@@ -603,8 +609,12 @@ public final class KeepAlive {
         if (cached > 0) {
             return cached;
         }
+        return refreshOwnUid(target);
+    }
+
+    private static int refreshOwnUid(Object target) {
         if (target == null) {
-            return -1;
+            return ownUid;
         }
         try {
             ClassLoader loader = target.getClass().getClassLoader();
@@ -614,7 +624,7 @@ public final class KeepAlive {
                     "com.android.server.LocalServices", false, loader);
             Object pmi = localServices.getMethod("getService", Class.class).invoke(null, pmiClass);
             if (pmi == null) {
-                return -1;
+                return ownUid;
             }
             Method m = pmiClass.getMethod("getPackageUid", String.class, long.class, int.class);
             Object r = m.invoke(pmi, PKG, 0L, 0);
@@ -625,19 +635,20 @@ public final class KeepAlive {
         } catch (Throwable ignored) {
             // 拿不到就不拦，方向安全。
         }
-        return -1;
+        return ownUid;
     }
 
     /** 参数里认出我们的包名（String 或 String[]）就跳过这次全量清理；无关的照旧放行。 */
     private static Object onNotificationSweep(XposedInterface.Chain chain, Method method)
             throws Throwable {
-        if (!enabled()) {
-            return chain.proceed();
-        }
         Class<?>[] params = method.getParameterTypes();
         for (int i = 0; i < params.length; i++) {
             Object value = chain.getArg(i);
             if (value instanceof String && PKG.equals(value)) {
+                refreshOwnUid(chain.getThisObject());
+                if (!enabled()) {
+                    return chain.proceed();
+                }
                 info("划掉不清通知：跳过 " + method.getName() + " 的本轮清理");
                 return defaultValue(method.getReturnType());
             }
@@ -649,6 +660,10 @@ public final class KeepAlive {
                     }
                 }
                 if (keep < packages.length) {
+                    refreshOwnUid(chain.getThisObject());
+                    if (!enabled()) {
+                        return chain.proceed();
+                    }
                     info("划掉不清通知：从 " + method.getName() + " 批量清理中剔除本应用");
                     if (keep == 0) {
                         return defaultValue(method.getReturnType());
@@ -715,6 +730,7 @@ public final class KeepAlive {
         nest[0]++;
         try {
             if (indexOfPkg(chain, target) >= 0) {
+                refreshOwnUid(chain.getThisObject());
                 int caller = callerPid(chain, target);
                 if (caller == android.os.Process.myPid()) {
                     if (!enabled()) {
@@ -912,17 +928,28 @@ public final class KeepAlive {
     }
 
     private static boolean enabled() {
+        long now = android.os.SystemClock.uptimeMillis();
+        long ts = cachedEnabledAt;
+        if (ts != 0L && (now - ts) < ENABLED_CACHE_MS) {
+            return cachedEnabled;
+        }
+        boolean val;
         try {
-            if (propGet == null) {
-                propGet = Class.forName("android.os.SystemProperties")
+            Method getter = propGet;
+            if (getter == null) {
+                getter = Class.forName("android.os.SystemProperties")
                         .getMethod("get", String.class, String.class);
+                propGet = getter;
             }
-            Object value = propGet.invoke(null, SWITCH, "1");
-            return !"0".equals(value);
+            Object value = getter.invoke(null, SWITCH, "1");
+            val = !"0".equals(value);
         } catch (Throwable t) {
             // 读不到开关就当它开着：这个钩子的失效方向是「照旧被杀」，不是「停不掉」。
-            return true;
+            val = true;
         }
+        cachedEnabled = val;
+        cachedEnabledAt = now;
+        return val;
     }
 
     /**
@@ -950,13 +977,11 @@ public final class KeepAlive {
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                     .setId("opairdrop-send-no-zoom-flex")
                     .intercept(chain -> {
-                        if (enabled()) {
-                            Object pkg = chain.getArg(0);
-                            Object cpn = chain.getArg(1);
-                            if (isSendActivity(pkg instanceof String ? (String) pkg : null,
-                                    cpn instanceof String ? (String) cpn : null)) {
-                                return Boolean.FALSE;
-                            }
+                        Object pkg = chain.getArg(0);
+                        Object cpn = chain.getArg(1);
+                        if (isSendActivity(pkg instanceof String ? (String) pkg : null,
+                                cpn instanceof String ? (String) cpn : null) && enabled()) {
+                            return Boolean.FALSE;
                         }
                         return chain.proceed();
                     });
@@ -976,11 +1001,10 @@ public final class KeepAlive {
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                     .setId("opairdrop-send-no-zoom-cfg")
                     .intercept(chain -> {
-                        if (enabled()) {
-                            Object target = chain.getArg(0);
-                            if (target instanceof String && isSendActivity(null, (String) target)) {
-                                return Boolean.FALSE;
-                            }
+                        Object target = chain.getArg(0);
+                        if (target instanceof String && isSendActivity(null, (String) target)
+                                && enabled()) {
+                            return Boolean.FALSE;
                         }
                         return chain.proceed();
                     });
@@ -1028,19 +1052,17 @@ public final class KeepAlive {
                     .setId("opairdrop-keepalive-idle-service")
                     .intercept(chain -> {
                         try {
-                            if (enabled()) {
-                                Object arg0 = chain.getArg(0);
-                                if (arg0 instanceof Integer) {
-                                    int uid = (Integer) arg0;
-                                    int targetUid = resolveOwnUidFromActiveServices(chain.getThisObject());
-                                    if (targetUid > 0 && uid == targetUid) {
-                                        int n = ++idleServiceBlocked;
-                                        if (n <= 5 || n % 50 == 0) {
-                                            info("已拦 ActiveServices.stopInBackgroundLocked(uid="
-                                                    + uid + ")，避免 ReceiveService 空闲被停，第 " + n + " 次");
-                                        }
-                                        return null;
+                            Object arg0 = chain.getArg(0);
+                            if (arg0 instanceof Integer) {
+                                int uid = (Integer) arg0;
+                                int targetUid = resolveOwnUidFromActiveServices(chain.getThisObject());
+                                if (targetUid > 0 && uid == targetUid && enabled()) {
+                                    int n = ++idleServiceBlocked;
+                                    if (n <= 5 || n % 50 == 0) {
+                                        info("已拦 ActiveServices.stopInBackgroundLocked(uid="
+                                                + uid + ")，避免 ReceiveService 空闲被停，第 " + n + " 次");
                                     }
+                                    return null;
                                 }
                             }
                         } catch (Throwable ignored) {

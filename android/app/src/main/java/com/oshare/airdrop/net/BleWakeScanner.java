@@ -103,18 +103,26 @@ public final class BleWakeScanner {
         }
         Context app = context.getApplicationContext();
         boostUntil = SystemClock.elapsedRealtime() + BOOST_DURATION_MS;
-        Runnable old = pendingStepDown;
-        if (old != null) {
-            MAIN.removeCallbacks(old);
-        }
-        Runnable stepDown = () -> {
-            pendingStepDown = null;
-            if (scanning && activeScanMode == ScanSettings.SCAN_MODE_LOW_LATENCY) {
-                sync(app, true);
+        synchronized (LOCK) {
+            Runnable old = pendingStepDown;
+            if (old != null) {
+                MAIN.removeCallbacks(old);
             }
-        };
-        pendingStepDown = stepDown;
-        MAIN.postDelayed(stepDown, BOOST_DURATION_MS + 150L);
+            Runnable[] holder = new Runnable[1];
+            Runnable stepDown = () -> {
+                synchronized (LOCK) {
+                    if (pendingStepDown == holder[0]) {
+                        pendingStepDown = null;
+                    }
+                }
+                if (scanning && activeScanMode == ScanSettings.SCAN_MODE_LOW_LATENCY) {
+                    sync(app, true);
+                }
+            };
+            holder[0] = stepDown;
+            pendingStepDown = stepDown;
+            MAIN.postDelayed(stepDown, BOOST_DURATION_MS + 150L);
+        }
         if (scanning && activeScanMode != ScanSettings.SCAN_MODE_LOW_LATENCY) {
             sync(app, true);
         }

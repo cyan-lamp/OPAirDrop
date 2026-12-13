@@ -671,7 +671,11 @@ mod device {
             // to the real schedule/rate timer (<= 1000 ms).
             let max_sleep_us = if ctl_fd >= 0 { 1_000_000 } else { 200_000 };
             let wait = if due == 0 {
-                0
+                if active_link.tx_backpressured() {
+                    1
+                } else {
+                    0
+                }
             } else {
                 due.min(max_sleep_us).div_ceil(1000) as i32
             };
@@ -812,7 +816,7 @@ mod device {
             }
 
             if let Some(rc) = rate_ctl.as_mut() {
-                rc.tick(now_us(), active_link.schedule().describe_peer());
+                rc.tick(now_us(), || active_link.schedule().describe_peer());
             }
 
             let now = now_us();
@@ -937,6 +941,9 @@ mod device {
                     }
                     cli::PowerCmd::Sleep => {
                         pc.publish(&format!("working {}", req.seq));
+                        if let Some(rc) = rate_ctl.as_mut() {
+                            rc.reset();
+                        }
                         drop(link.take());
                         // The link is already dropped, so the dormant loop below is entered even
                         // when `sleep-iface` fails (e.g. the stack lock was busy: rc=23). Remember
@@ -983,6 +990,11 @@ mod device {
                                             pc.publish(&format!("failed {} {err}", dreq.seq));
                                             continue;
                                         }
+                                        if !args.channel_given {
+                                            if let Some(channel) = link_freq_channel() {
+                                                args.channel = channel;
+                                            }
+                                        }
                                         match open_link(&args, &last_service_raw) {
                                             Ok(new_link) => {
                                                 radio_fd = new_link.radio().as_raw_fd();
@@ -990,6 +1002,11 @@ mod device {
                                                 last_stats = new_link.stats();
                                                 last_status = now_us();
                                                 mismatch_reported = false;
+                                                rx_wd_last_total = 0;
+                                                rx_wd_last_rx_us = 0;
+                                                rx_wd_last_kick_us = 0;
+                                                rx_wd_had_peer = false;
+                                                tlvs_logged = false;
                                                 if let Some(rc) = rate_ctl.as_mut() {
                                                     rc.reset();
                                                 }
@@ -1148,11 +1165,12 @@ mod device {
             cmd.status().map(|s| s.success()).unwrap_or(false)
         }
 
-        fn tick(&mut self, now_us: u64, peer_map: String) {
+        fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, peer_map: F) {
             if now_us.saturating_sub(self.last_tick_us) < Self::TICK_US {
                 return;
             }
             self.last_tick_us = now_us;
+            let peer_map = peer_map();
             let moved = match self.read_total_bytes() {
                 Some(total) => {
                     let delta = self
@@ -1205,6 +1223,9 @@ mod device {
         }
 
         fn reset(&mut self) {
+            if self.wide {
+                let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
+            }
             self.wide = false;
             self.quiet_ticks = 0;
             self.last_bytes = None;

@@ -350,11 +350,22 @@ public final class HotspotState {
         return probeRawHotspot(app);
     }
 
+    static void onRadioFreqsRefreshed(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        boolean now = probeRawHotspot(app) && CoexArbiter.isHotspotHardConflict(app);
+        if (now != active) {
+            update(app, now, "async-probe");
+        }
+    }
+
     private static boolean probeNow(Context app) {
         if (!probeRawHotspot(app)) {
             return false;
         }
-        return CoexArbiter.isHotspotHardConflict(app);
+        return CoexArbiter.isHotspotHardConflictCached(app, () -> onRadioFreqsRefreshed(app));
     }
 
     private static boolean probeRawHotspot(Context app) {

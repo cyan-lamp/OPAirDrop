@@ -384,10 +384,14 @@ stack_lock() {
         if [ -z "$STACK_LOCK_BUSY" ]; then
             # 没有活着的持有者。刚 mkdir、还没写 pid 的那一瞬间也会走到这里，
             # 所以没有 pid 的空锁要放满 5 秒才回收。
-            _lk_age=$(( $(date +%s) - $(stat -c %Y "$STACK_LOCK" 2>/dev/null || echo 0) ))
+            _lk_now=$(date +%s)
+            _lk_mtime=$(stat -c %Y "$STACK_LOCK" 2>/dev/null || echo "$_lk_now")
+            _lk_age=$(( _lk_now - _lk_mtime ))
             if [ -s "$STACK_LOCK/pid" ] || [ "$_lk_age" -ge 5 ]; then
                 say "STACK_LOCK stale ($(cat "$STACK_LOCK/pid" 2>/dev/null || echo 'no pid')); taking over"
-                rm -rf "$STACK_LOCK"
+                if mv "$STACK_LOCK" "$STACK_LOCK.stale.$$" 2>/dev/null; then
+                    rm -rf "$STACK_LOCK.stale.$$"
+                fi
                 continue
             fi
         fi
@@ -419,11 +423,15 @@ locked() {
         say "STACK_BUSY $_lk_entry refused after ${_lk_wait}s: another stack operation is running (holder=${STACK_LOCK_BUSY:-unknown})"
         return 23
     fi
-    # `exit`（例如 die）回不到这里，交给 EXIT trap 放锁；cmd_boot 会换成连同 boot-running 一起清的版本。
+    # `exit`（例如 die）回不到这里，交给 EXIT trap 放锁；收到 HUP/INT/TERM 时放锁并以标准信号码退出。
     trap 'stack_unlock' EXIT
+    trap 'stack_unlock; exit 129' HUP
+    trap 'stack_unlock; exit 130' INT
+    trap 'stack_unlock; exit 143' TERM
     "$@"
     _lk_rc=$?
     stack_unlock
+    trap - EXIT HUP INT TERM
     return "$_lk_rc"
 }
 
@@ -1745,6 +1753,10 @@ cmd_start() {
         dump_driver_diag || true
         restore_drivers || true
         rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+        if [ "$wifi_before" = 1 ]; then
+            svc wifi enable || true
+        fi
+        freezer_restore || true
         return "$rc"
     fi
 
@@ -2386,10 +2398,12 @@ cmd_boot() {
     rm -f "$STATE/stack-sleeping"
     # 建链/换驱动期间置位 boot-running，防止后台 guard 在 wonder0 尚未重建完成时抢先拉起僵尸 awdld。
     echo $$ > "$STATE/boot-running"
-    # EXIT 时连同驱动栈锁一起放（`exit` 回不到 `locked` 里）。HUP/INT/TERM 仍只清
-    # boot-running：trap 跑完脚本会接着往下走，这时放锁等于让别人插进换了一半的驱动。
+    # EXIT 时连同驱动栈锁一起放（`exit` 回不到 `locked` 里）；收到 HUP/INT/TERM 时
+    # 清理 boot-running 并放锁后按标准信号码退出，避免删掉标记后继续执行。
     trap 'rm -f "$STATE/boot-running"; stack_unlock' EXIT
-    trap 'rm -f "$STATE/boot-running"' HUP INT TERM
+    trap 'rm -f "$STATE/boot-running"; stack_unlock; exit 129' HUP
+    trap 'rm -f "$STATE/boot-running"; stack_unlock; exit 130' INT
+    trap 'rm -f "$STATE/boot-running"; stack_unlock; exit 143' TERM
     RECOVER_WIFI=
     if same_boot "$STATE/stack-boot"; then
         _cur_fp=$(cat "$STATE/stack-ko-sha" 2>/dev/null || cat "$(app_dir)/stack-ko-sha" 2>/dev/null || true)
@@ -2532,6 +2546,9 @@ cmd_boot() {
         dump_driver_diag || true
         restore_drivers || true
         rm -f "$STATE/stack-boot" "$STATE/stack-sleeping" "$STATE/boot-running"
+        if [ "$wifi_before" = 1 ]; then
+            svc wifi enable || true
+        fi
         freezer_restore || true
         stop_guard || true
         boot_receipt "$rc" driver-swap "the driver swap failed at rc=$rc"

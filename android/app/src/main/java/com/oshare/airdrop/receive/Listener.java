@@ -988,6 +988,11 @@ public final class Listener {
             staged = Publish.stage(context);
             stall = new Stall(meter, Explains.where(peer));
             stall.start();
+            // 共享 1 字节 PushbackInputStream：邀请看门狗探测若提前读到字节会 unread 回流，
+            // 确保 BufferedInputStream 与后续 native 上传流不丢字节。
+            java.io.PushbackInputStream peerIn =
+                    new java.io.PushbackInputStream(peer.getInputStream(), 1);
+            attempt.attachInput(peerIn);
             // 有人要发东西过来时问一次。问的是人，所以这条线程会停在这里等——它只服务这一个
             // 连接，等的时候确实没有别的事该做；但别的连接各有各的线程，门不会因此关上。
             byte[] frame = Native.serveWatched(
@@ -1006,8 +1011,7 @@ public final class Listener {
                     // 加 64 KiB 缓冲后，一次 `read(1)` 只是内存里搬一个字节，socket 只在缓冲
                     // 见底时才碰一次。
                     new Spoken(
-                            new Patient(new java.io.BufferedInputStream(
-                                    peer.getInputStream(), 64 * 1024)),
+                            new Patient(new java.io.BufferedInputStream(peerIn, 64 * 1024)),
                             Explains.where(peer), System.currentTimeMillis(), declared),
                     peer.getOutputStream(),
                     summary -> {

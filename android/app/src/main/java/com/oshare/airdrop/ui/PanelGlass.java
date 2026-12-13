@@ -3,6 +3,7 @@ package com.oshare.airdrop.ui;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 /**
@@ -56,6 +57,60 @@ import java.lang.reflect.Method;
  */
 public final class PanelGlass {
 
+    private static final class Reflect {
+        static final Constructor<?> VIEW_ROOT_MANAGER_CTOR;
+        static final Method VIEW_ROOT_MANAGER_GET_BLUR;
+        static final Method VIEW_GET_VIEW_ROOT_IMPL;
+        static final Constructor<?> BLUR_PARAM_CTOR;
+        static final Method BLUR_PARAM_SET_TYPE;
+        static final Method BLUR_PARAM_SET_MATERIAL;
+        static final Method BLUR_PARAM_SET_SMOOTH_TYPE;
+        static final Method BLUR_PARAM_SET_SMOOTH_WEIGHT;
+        static volatile Method viewRootCreateBlur;
+        static volatile boolean viewRootCreateBlurChecked;
+
+        static {
+            Constructor<?> vrmCtor = null;
+            Method vrmGetBlur = null;
+            try {
+                Class<?> type = Class.forName("com.oplus.view.ViewRootManager");
+                vrmCtor = type.getConstructor(View.class);
+                vrmGetBlur = type.getMethod("getBackgroundBlurDrawable");
+            } catch (Throwable ignored) {
+            }
+            VIEW_ROOT_MANAGER_CTOR = vrmCtor;
+            VIEW_ROOT_MANAGER_GET_BLUR = vrmGetBlur;
+
+            Method getViewRoot = null;
+            try {
+                getViewRoot = View.class.getDeclaredMethod("getViewRootImpl");
+                getViewRoot.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            VIEW_GET_VIEW_ROOT_IMPL = getViewRoot;
+
+            Constructor<?> paramCtor = null;
+            Method setType = null;
+            Method setMaterial = null;
+            Method setSmoothType = null;
+            Method setSmoothWeight = null;
+            try {
+                Class<?> paramClass = Class.forName("com.oplus.graphics.OplusBlurParam");
+                paramCtor = paramClass.getConstructor();
+                setType = paramClass.getMethod("setBlurType", int.class);
+                setMaterial = paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class);
+                setSmoothType = paramClass.getMethod("setSmoothCornerType", int.class);
+                setSmoothWeight = paramClass.getMethod("setSmoothCornerWeight", float.class);
+            } catch (Throwable ignored) {
+            }
+            BLUR_PARAM_CTOR = paramCtor;
+            BLUR_PARAM_SET_TYPE = setType;
+            BLUR_PARAM_SET_MATERIAL = setMaterial;
+            BLUR_PARAM_SET_SMOOTH_TYPE = setSmoothType;
+            BLUR_PARAM_SET_SMOOTH_WEIGHT = setSmoothWeight;
+        }
+    }
+
     /** 系统造出来的模糊 Drawable。设给面板的 background，它自己铺满并跟着 View 走。 */
     private final Drawable drawable;
     /** 这条 Drawable 是从哪个入口拿到的：{@code coloros} / {@code aosp}。只用于日志。 */
@@ -92,7 +147,7 @@ public final class PanelGlass {
     public static PanelGlass attach(View host) {
         Object manager = colorOsManager(host);
         if (manager != null) {
-            Drawable drawable = invokeDrawable(manager, "getBackgroundBlurDrawable");
+            Drawable drawable = invokeColorOsBlurDrawable(manager);
             if (drawable != null) {
                 return new PanelGlass(drawable, "coloros", manager);
             }
@@ -131,14 +186,16 @@ public final class PanelGlass {
      *                     {@code false} 使用标准圆角（与浮窗 {@code Outline.setRoundRect} 像素级对齐）。
      */
     public boolean applyMaterial(boolean light, boolean smoothCorner) {
-        if (setBlurParams == null) {
+        if (setBlurParams == null || Reflect.BLUR_PARAM_CTOR == null
+                || Reflect.BLUR_PARAM_SET_TYPE == null
+                || Reflect.BLUR_PARAM_SET_MATERIAL == null
+                || Reflect.BLUR_PARAM_SET_SMOOTH_TYPE == null) {
             materialApplied = false;
             return false;
         }
         try {
-            Class<?> paramClass = Class.forName("com.oplus.graphics.OplusBlurParam");
-            Object param = paramClass.getConstructor().newInstance();
-            paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
+            Object param = Reflect.BLUR_PARAM_CTOR.newInstance();
+            Reflect.BLUR_PARAM_SET_TYPE.invoke(param, 2);
             // 浅色模式禁用 blendMode=3（高亮减淡会把浅色背景过曝成纯白糊平模糊纹理），
             // 统一使用与深色一致的 blendMode=2，并降低浅色叠白权重，使浅色/深色呈现同等清晰的实时高斯模糊。
             // 深色用中性灰（约 #3A3A3D）且降低叠色权重：原先 #1F1F1F 叠 0.36/0.48 整块发黑，看不出玻璃感。
@@ -149,11 +206,10 @@ public final class PanelGlass {
             float[] mixColor = light
                     ? new float[]{0.94f, 0.95f, 0.96f, 0.24f}
                     : new float[]{0.21f, 0.21f, 0.22f, 0.38f};
-            paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
-                    .invoke(param, blendMode, blendColor, mixColor);
-            paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, smoothCorner ? 1 : 0);
-            if (smoothCorner) {
-                paramClass.getMethod("setSmoothCornerWeight", float.class).invoke(param, 3.0f);
+            Reflect.BLUR_PARAM_SET_MATERIAL.invoke(param, blendMode, blendColor, mixColor);
+            Reflect.BLUR_PARAM_SET_SMOOTH_TYPE.invoke(param, smoothCorner ? 1 : 0);
+            if (smoothCorner && Reflect.BLUR_PARAM_SET_SMOOTH_WEIGHT != null) {
+                Reflect.BLUR_PARAM_SET_SMOOTH_WEIGHT.invoke(param, 3.0f);
             }
             materialApplied = invoke(setBlurParams, param);
             return materialApplied;
@@ -174,20 +230,22 @@ public final class PanelGlass {
      * </ul>
      */
     public boolean applySystemDialogMaterial(boolean light) {
-        if (setBlurParams == null) {
+        if (setBlurParams == null || Reflect.BLUR_PARAM_CTOR == null
+                || Reflect.BLUR_PARAM_SET_TYPE == null
+                || Reflect.BLUR_PARAM_SET_MATERIAL == null
+                || Reflect.BLUR_PARAM_SET_SMOOTH_TYPE == null
+                || Reflect.BLUR_PARAM_SET_SMOOTH_WEIGHT == null) {
             materialApplied = false;
             return false;
         }
         try {
-            Class<?> paramClass = Class.forName("com.oplus.graphics.OplusBlurParam");
-            Object param = paramClass.getConstructor().newInstance();
-            paramClass.getMethod("setBlurType", int.class).invoke(param, 2);
+            Object param = Reflect.BLUR_PARAM_CTOR.newInstance();
+            Reflect.BLUR_PARAM_SET_TYPE.invoke(param, 2);
             float[] blendColor = argbToFloats(light ? 0x509F9F9F : 0xB2292929);
             float[] mixColor = argbToFloats(light ? 0xDC909090 : 0x8C777777);
-            paramClass.getMethod("setMaterialParams", int.class, float[].class, float[].class)
-                    .invoke(param, 3, blendColor, mixColor);
-            paramClass.getMethod("setSmoothCornerType", int.class).invoke(param, 1);
-            paramClass.getMethod("setSmoothCornerWeight", float.class).invoke(param, 3.0f);
+            Reflect.BLUR_PARAM_SET_MATERIAL.invoke(param, 3, blendColor, mixColor);
+            Reflect.BLUR_PARAM_SET_SMOOTH_TYPE.invoke(param, 1);
+            Reflect.BLUR_PARAM_SET_SMOOTH_WEIGHT.invoke(param, 3.0f);
             materialApplied = invoke(setBlurParams, param);
             return materialApplied;
         } catch (Throwable unsupported) {
@@ -237,18 +295,23 @@ public final class PanelGlass {
      * 一加互传用的也是它，所以这台机器上一定有。
      */
     private static Object colorOsManager(View host) {
+        if (Reflect.VIEW_ROOT_MANAGER_CTOR == null) {
+            return null;
+        }
         try {
-            Class<?> type = Class.forName("com.oplus.view.ViewRootManager");
-            return type.getConstructor(View.class).newInstance(host);
+            return Reflect.VIEW_ROOT_MANAGER_CTOR.newInstance(host);
         } catch (Throwable missing) {
             return null;
         }
     }
 
     /** 在 manager 上取那条 Drawable。拿不到就是「这个 ROM 没接上」，走 AOSP。 */
-    private static Drawable invokeDrawable(Object manager, String name) {
+    private static Drawable invokeColorOsBlurDrawable(Object manager) {
+        if (Reflect.VIEW_ROOT_MANAGER_GET_BLUR == null) {
+            return null;
+        }
         try {
-            Object drawable = manager.getClass().getMethod(name).invoke(manager);
+            Object drawable = Reflect.VIEW_ROOT_MANAGER_GET_BLUR.invoke(manager);
             return drawable instanceof Drawable ? (Drawable) drawable : null;
         } catch (Throwable missing) {
             return null;
@@ -257,16 +320,28 @@ public final class PanelGlass {
 
     /** AOSP 的入口：{@code View.getViewRootImpl().createBackgroundBlurDrawable()}。 */
     private static Drawable fromAosp(View host) {
+        if (Reflect.VIEW_GET_VIEW_ROOT_IMPL == null) {
+            return null;
+        }
         try {
-            Method root = View.class.getDeclaredMethod("getViewRootImpl");
-            root.setAccessible(true);
-            Object viewRoot = root.invoke(host);
+            Object viewRoot = Reflect.VIEW_GET_VIEW_ROOT_IMPL.invoke(host);
             if (viewRoot == null) {
                 return null;
             }
-            Method create = viewRoot.getClass()
-                    .getDeclaredMethod("createBackgroundBlurDrawable");
-            create.setAccessible(true);
+            Method create = Reflect.viewRootCreateBlur;
+            if (create == null && !Reflect.viewRootCreateBlurChecked) {
+                Reflect.viewRootCreateBlurChecked = true;
+                try {
+                    create = viewRoot.getClass().getDeclaredMethod("createBackgroundBlurDrawable");
+                    create.setAccessible(true);
+                    Reflect.viewRootCreateBlur = create;
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            if (create == null) {
+                return null;
+            }
             Object drawable = create.invoke(viewRoot);
             return drawable instanceof Drawable ? (Drawable) drawable : null;
         } catch (Throwable missing) {

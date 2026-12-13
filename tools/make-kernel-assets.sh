@@ -35,7 +35,7 @@ fi
 
 mkdir -p "$out"
 for file in mac80211 qca_cld3_peach_v2 opairshare_wonder_provider wonder; do
-    gzip -9 -c "$payload/$file.ko" >"$out/$file.ko.gz"
+    gzip -9 -n -c "$payload/$file.ko" >"$out/$file.ko.gz"
     printf '%s\t%s\t%s\n' "$file" \
         "$(wc -c <"$payload/$file.ko" | tr -d ' ')" \
         "$(wc -c <"$out/$file.ko.gz" | tr -d ' ')"

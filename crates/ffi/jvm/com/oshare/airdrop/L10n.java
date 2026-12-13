@@ -110,10 +110,13 @@ public final class L10n {
         return pick(forced != null ? forced : of(locale), zhCn, zhHant, en, ja, ko);
     }
 
-    /** Formats a localized template string using {@link Locale#getDefault()}. */
+    /** Formats a localized template string using the active language's {@link Locale}. */
     public static String fmt(
             String zhCn, String zhHant, String en, String ja, String ko, Object... args) {
-        Locale loc = syncedLocale != null ? syncedLocale : Locale.getDefault();
+        Lang forced = overrideLang;
+        Locale loc = forced != null
+                ? localeFor(forced)
+                : (syncedLocale != null ? syncedLocale : Locale.getDefault());
         return String.format(loc, tr(zhCn, zhHant, en, ja, ko), args);
     }
 
@@ -126,8 +129,27 @@ public final class L10n {
             String ja,
             String ko,
             Object... args) {
-        Locale loc = locale != null ? locale : Locale.getDefault();
+        Lang forced = overrideLang;
+        Locale loc = forced != null
+                ? localeFor(forced)
+                : (locale != null ? locale : Locale.getDefault());
         return String.format(loc, tr(locale, zhCn, zhHant, en, ja, ko), args);
+    }
+
+    private static Locale localeFor(Lang lang) {
+        switch (lang) {
+            case ZH_CN:
+                return Locale.SIMPLIFIED_CHINESE;
+            case ZH_HANT:
+                return Locale.TRADITIONAL_CHINESE;
+            case JA:
+                return Locale.JAPANESE;
+            case KO:
+                return Locale.KOREAN;
+            case EN:
+            default:
+                return Locale.ENGLISH;
+        }
     }
 
     private static String pick(

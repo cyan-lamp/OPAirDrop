@@ -115,7 +115,7 @@ public final class SendPanel {
 
     private final Host host;
     private final Context context;
-    private final float density;
+    private float density;
 
     /** 全屏外层容器：承载顶部半透明暗罩（点空白可关闭）以及距顶 40dp 的面板本体。 */
     private final FrameLayout backdrop;
@@ -124,7 +124,7 @@ public final class SendPanel {
     /** 面板顶缘外侧的柔和抬升阴影（内部完全镂空，不透黑也不压暗整屏）。 */
     private final EdgeShadow edgeShadow;
     /** 面板在父容器中的自然顶部偏移（40dp = 一加互传 coui_panel_min_padding_top）。 */
-    private final int baseTopPx;
+    private int baseTopPx;
     /** 根：负责下滑关闭与上滑进入。它在配置变更时**不**重建，重建的是它里面的内容。 */
     private final Sheet sheet;
     /** 内容容器。Activity 的 {@code rebuild} 清空它再填。 */
@@ -140,12 +140,19 @@ public final class SendPanel {
     private Dialog dialog;
     /** 正在跑的那段位移（上滑、回弹、滑出）。按下时要能把它停掉。 */
     private ValueAnimator slide;
+    private final Runnable installGlassTask = this::installGlass;
+    private Runnable slideInTask;
+    private final Runnable closeFallback = () -> {
+        if (this.closing) {
+            dismissPanel();
+        }
+    };
     /** 面板背景的实时模糊；{@code null} 表示这台机器给不了，走纯色退路。 */
     private PanelGlass glass;
     /** 盖在模糊之上的染色层（无原生 OplusBlurParam 材质时的退路）。 */
     private View tint;
     /** 面板上方左右圆角像素值（固定 45dp，对齐一加互传 IOSShareActivity）。 */
-    private final float topCornerPx;
+    private float topCornerPx;
 
     /**
      * 面板**应当**画在哪（相对它自己的自然位置 0）。位置只有这一个真相。
@@ -238,11 +245,34 @@ public final class SendPanel {
         controller.setSystemBarsAppearance(host.light() ? mask : 0, mask);
     }
 
-    /** 换配色时重刷材质、模糊半径、染色层与系统栏；没有玻璃时它就是不透明的页底。 */
+    /** 换配色或配置变更时重刷密度/布局指标、材质、模糊半径、染色层与系统栏；没有玻璃时它就是不透明的页底。 */
     public void refreshTheme() {
+        float nextDensity = host.density();
+        if (Math.abs(nextDensity - density) > 0.001f) {
+            density = nextDensity;
+            baseTopPx = dp(TOP_OFFSET_DP);
+            topCornerPx = dp(CORNER_DP);
+            int shadowPadPx = dp(EdgeShadow.PAD_DP);
+            int shadowHeightPx = shadowPadPx + Math.round(topCornerPx) + dp(8);
+            ViewGroup.LayoutParams sLp = edgeShadow.getLayoutParams();
+            if (sLp instanceof FrameLayout.LayoutParams shadowLp) {
+                shadowLp.height = shadowHeightPx;
+                shadowLp.topMargin = Math.max(0, baseTopPx - shadowPadPx);
+                edgeShadow.setLayoutParams(shadowLp);
+            }
+            ViewGroup.LayoutParams shLp = sheet.getLayoutParams();
+            if (shLp instanceof FrameLayout.LayoutParams sheetLp) {
+                sheetLp.topMargin = baseTopPx;
+                sheetLp.bottomMargin = -baseTopPx;
+                sheet.setLayoutParams(sheetLp);
+            }
+            sheet.invalidateOutline();
+            sheet.requestApplyInsets();
+        }
         applyWindowBars();
         if (glass != null) {
             glass.applyMaterial(host.light(), false);
+            glass.corners(topCornerPx, 0f);
             glass.radius(dp(blurDp()));
             sheet.invalidate();
         }
@@ -391,7 +421,7 @@ public final class SendPanel {
 
         refreshTheme();
         // 玻璃要等 attach 之后才装得上（模糊 Drawable 由 ViewRootImpl 创建）。
-        sheet.post(this::installGlass);
+        sheet.post(installGlassTask);
     }
 
     /**
@@ -405,7 +435,11 @@ public final class SendPanel {
     public void slideIn() {
         sheet.setVisibility(View.INVISIBLE);
         edgeShadow.setVisibility(View.INVISIBLE);
-        sheet.post(() -> {
+        slideInTask = () -> {
+            slideInTask = null;
+            if (closing || dialog == null || !dialog.isShowing()) {
+                return;
+            }
             int height = sheet.getHeight();
             place(height > 0 ? height : dp(600));
             sheet.setVisibility(View.VISIBLE);
@@ -413,7 +447,8 @@ public final class SendPanel {
             layer(true);
             slideTo(offset(), 0f, ENTER_MS, new DecelerateInterpolator(1.6f),
                     () -> layer(false));
-        });
+        };
+        sheet.post(slideInTask);
     }
 
     /**
@@ -560,7 +595,7 @@ public final class SendPanel {
     private final class Sheet extends FrameLayout {
         private final int slop;
         private final int fling;
-        private final VelocityTracker tracker = VelocityTracker.obtain();
+        private VelocityTracker tracker = VelocityTracker.obtain();
         /**
          * 按下那一刻的**屏幕**坐标，不是视图坐标。
          *
@@ -637,10 +672,30 @@ public final class SendPanel {
          *
          * <p>用副本是因为 `offsetLocation` 会改写事件本身，而事件还要继续往下传。
          */
+        private VelocityTracker ensureTracker() {
+            if (tracker == null) {
+                tracker = VelocityTracker.obtain();
+            }
+            return tracker;
+        }
+
+        void recycleTracker() {
+            if (tracker != null) {
+                tracker.recycle();
+                tracker = null;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            recycleTracker();
+        }
+
         private void track(MotionEvent event) {
             MotionEvent copy = MotionEvent.obtain(event);
             copy.offsetLocation(getLeft(), getTop());
-            tracker.addMovement(copy);
+            ensureTracker().addMovement(copy);
             copy.recycle();
         }
 
@@ -685,7 +740,7 @@ public final class SendPanel {
                     // 停在哪就从哪接着拖：见 {@link #startTop}。
                     startTop = offset();
                     shown = startTop;
-                    tracker.clear();
+                    ensureTracker().clear();
                     track(event);
                     return false;
                 }
@@ -795,8 +850,11 @@ public final class SendPanel {
                         springBackRigid();
                         return true;
                     }
-                    tracker.computeCurrentVelocity(1000);
-                    float velocity = tracker.getYVelocity();
+                    float velocity = 0f;
+                    if (tracker != null) {
+                        tracker.computeCurrentVelocity(1000);
+                        velocity = tracker.getYVelocity();
+                    }
                     boolean leave = offset() > getHeight() * LEAVE_FRACTION || velocity > fling;
                     if (leave) {
                         close();
@@ -978,11 +1036,31 @@ public final class SendPanel {
         // 兜底。上面那个 end action 挂在动画上，而动画是可以被下一次按下取消的——那一刻
         // finish 就永远不会来，页面停在一半、closing 一直为真。带着 closing 再判一次：中途
         // 被按停时那个标记已经被清掉，这一下什么也不做。
-        sheet.postDelayed(() -> {
-            if (closing) {
-                dismissPanel();
+        sheet.removeCallbacks(closeFallback);
+        sheet.postDelayed(closeFallback, EXIT_MS + 150);
+    }
+
+    /** 宿主 Activity 销毁时同步释放动画、回调、速度追踪器与窗口，杜绝 WindowLeaked。 */
+    public void destroyNow() {
+        closing = true;
+        cancelSlide();
+        sheet.removeCallbacks(installGlassTask);
+        sheet.removeCallbacks(closeFallback);
+        if (slideInTask != null) {
+            sheet.removeCallbacks(slideInTask);
+            slideInTask = null;
+        }
+        sheet.recycleTracker();
+        if (dialog != null) {
+            dialog.setOnDismissListener(null);
+            if (dialog.isShowing()) {
+                try {
+                    dialog.dismiss();
+                } catch (IllegalArgumentException ignored) {
+                }
             }
-        }, EXIT_MS + 150);
+            dialog = null;
+        }
     }
 
     /** 关掉面板窗口，Activity 随之结束（Dialog 的 dismiss 回调里 finish）。 */

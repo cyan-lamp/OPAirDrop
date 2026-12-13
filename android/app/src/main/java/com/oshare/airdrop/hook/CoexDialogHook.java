@@ -5,6 +5,7 @@ import com.oshare.airdrop.ui.PanelGlass;
 
 import android.app.Application;
 import android.app.Dialog;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -74,6 +75,9 @@ public final class CoexDialogHook {
     public static final String EXTRA_NEGATIVE = "negative_text";
     public static final String EXTRA_CONFLICT = "conflict_type";
     public static final String EXTRA_ACCEPTED = "accepted";
+    public static final String EXTRA_CALLER_TOKEN = "caller_token";
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static final int TYPE_SYSTEM_ERROR = 2010;
     private static final int TYPE_SYSTEM_DIALOG = 2008;
@@ -114,6 +118,18 @@ public final class CoexDialogHook {
         }
     }
 
+    private static boolean verifyCallerToken(Intent intent) {
+        PendingIntent token;
+        if (Build.VERSION.SDK_INT >= 33) {
+            token = intent.getParcelableExtra(EXTRA_CALLER_TOKEN, PendingIntent.class);
+        } else {
+            @SuppressWarnings("deprecation")
+            PendingIntent legacy = intent.getParcelableExtra(EXTRA_CALLER_TOKEN);
+            token = legacy;
+        }
+        return token != null && SELF_PKG.equals(token.getCreatorPackage());
+    }
+
     private static Context currentApplication() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
@@ -145,11 +161,15 @@ public final class CoexDialogHook {
                         return;
                     }
                     String action = intent.getAction();
-                    if (ACTION_START_HOTSPOT.equals(action)) {
-                        new Handler(Looper.getMainLooper()).post(() -> startWifiHotspot(sysCtx));
+                    if (!ACTION_START_HOTSPOT.equals(action) && !ACTION_SHOW.equals(action)) {
                         return;
                     }
-                    if (!ACTION_SHOW.equals(action)) {
+                    if (!verifyCallerToken(intent)) {
+                        Log.w(TAG, "coex-dialog| 拒绝未认证的广播 action=" + action);
+                        return;
+                    }
+                    if (ACTION_START_HOTSPOT.equals(action)) {
+                        MAIN.post(() -> startWifiHotspot(sysCtx));
                         return;
                     }
                     String reqId = intent.getStringExtra(EXTRA_REQ_ID);
@@ -165,7 +185,7 @@ public final class CoexDialogHook {
                     java.util.Locale loc = sysCtx.getResources().getConfiguration().getLocales().get(0);
                     String defaultPositive = L10n.tr(loc, "开启", "開啟", "Turn On", "オンにする", "켜기");
                     String defaultNegative = L10n.tr(loc, "取消", "取消", "Cancel", "キャンセル", "취소");
-                    new Handler(Looper.getMainLooper()).post(() ->
+                    MAIN.post(() ->
                             showGlassSystemDialog(sysCtx, reqId, title, message,
                                     positive != null ? positive : defaultPositive,
                                     negative != null ? negative : defaultNegative,

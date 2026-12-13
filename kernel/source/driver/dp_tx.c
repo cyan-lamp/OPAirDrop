@@ -8697,7 +8697,7 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	if (qdf_unlikely(!vdev))
 		return nbuf;
 
-	if (qdf_nbuf_len(nbuf) < 8)
+	if (qdf_nbuf_len(nbuf) < 8 || !pskb_may_pull(nbuf, 8))
 		return nbuf;
 
 	rtlen = qdf_nbuf_get_radiotap_len(nbuf);
@@ -8711,8 +8711,15 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	 * only for shorter wonder.ko control frames that carry wonder_txd.
 	 */
 	if (qdf_nbuf_len(nbuf) >= rtlen + 24) {
-		const uint8_t *hdr = qdf_nbuf_data(nbuf) + rtlen;
-		uint16_t fc = hdr[0] | ((uint16_t)hdr[1] << 8);
+		unsigned int need = qdf_nbuf_len(nbuf) >= rtlen + 26 ?
+			rtlen + 26 : rtlen + 24;
+		const uint8_t *hdr;
+		uint16_t fc;
+
+		if (!pskb_may_pull(nbuf, need))
+			return nbuf;
+		hdr = qdf_nbuf_data(nbuf) + rtlen;
+		fc = hdr[0] | ((uint16_t)hdr[1] << 8);
 
 		msdu_info.is_unicast = !(hdr[4] & 1);
 		msdu_info.frame_type = (fc & 0x000c);
@@ -8727,6 +8734,8 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		else
 			msdu_info.tid = 0;
 	} else {
+		if (!pskb_may_pull(nbuf, rtlen))
+			return nbuf;
 		if (qdf_nbuf_headroom(nbuf) < sizeof(qdf_wonder_txd_t))
 			return nbuf;
 		dp_tx_set_metadata_passthru(vdev, nbuf, &msdu_info);
@@ -8781,13 +8790,13 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		    qdf_nbuf_len(nbuf) >= 26 && (hdr[0] & 0xfc) == 0x88) {
 			if (hdr[24] & 0x80)
 				pr_warn_ratelimited("OPAIRSHARENWIFI: unexpected A-MSDU bit in NATIVE_WIFI frame\n");
-			if (!skb_ensure_writable(nbuf, 26)) {
-				hdr = qdf_nbuf_data(nbuf);
-				memmove(hdr + 2, hdr, 24);
-				qdf_nbuf_pull_head(nbuf, 2);
-				qdf_nbuf_data(nbuf)[0] &= ~0x80;
-				atomic64_inc(&opairshare_dp_tx_nwifi_strip);
-			}
+			if (skb_ensure_writable(nbuf, 26))
+				return nbuf;
+			hdr = qdf_nbuf_data(nbuf);
+			memmove(hdr + 2, hdr, 24);
+			qdf_nbuf_pull_head(nbuf, 2);
+			qdf_nbuf_data(nbuf)[0] &= ~0x80;
+			atomic64_inc(&opairshare_dp_tx_nwifi_strip);
 		}
 	}
 

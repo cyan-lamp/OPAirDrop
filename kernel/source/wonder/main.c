@@ -245,6 +245,7 @@ static int wonder_probe(struct platform_device *pdev)
 	} else if (pdev->dev.of_node) {
 		/* DT product with a broken phandle: keep failing as before. */
 		dev_err(&pdev->dev, "%s(): Missing 'wondertap-provider' in DTS\n", __func__);
+		wonder_mac80211_exit();
 		return -ENODEV;
 	} else {
 		/* No-DT path: the provider component is matched by its device name. */
@@ -265,9 +266,16 @@ static int wonder_probe(struct platform_device *pdev)
 	ret = component_master_add_with_match(&pdev->dev, &wonder_comp_ops, match);
 	if (ret) {
 		dev_err(&pdev->dev, "%s(): Missing component\n", __func__);
+		wonder_mac80211_exit();
 		return -ENODEV;
 	}
-	return wonder_debugfs_init(wonder);
+	ret = wonder_debugfs_init(wonder);
+	if (ret) {
+		component_master_del(&pdev->dev, &wonder_comp_ops);
+		wonder_mac80211_exit();
+		return ret;
+	}
+	return 0;
 }
 
 static void wonder_remove(struct platform_device *pdev)

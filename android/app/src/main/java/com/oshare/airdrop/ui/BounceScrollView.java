@@ -312,4 +312,13 @@ public final class BounceScrollView extends ScrollView {
         bounce.addUpdateListener(a -> setRubberY((Float) a.getAnimatedValue()));
         bounce.start();
     }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        stopRubberAnims();
+        bounce = null;
+        rubberOut = null;
+        flingScroller.abortAnimation();
+        super.onDetachedFromWindow();
+    }
 }

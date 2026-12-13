@@ -1664,6 +1664,7 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
         return -1;
     };
     let env = held.env;
+    let table = unsafe { table(env) };
     // SAFETY: `env` is the valid environment the stream was made with.
     //
     // Checked before anything else crosses: a callback can be entered again after an earlier
@@ -1671,9 +1672,11 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
     // process under CheckJNI instead of failing this connection.
     if unsafe { pending(env) } {
         stream.failed = true;
+        if held.detach {
+            unsafe { (entry!(table, ExceptionClear))(env) };
+        }
         return -1;
     }
-    let table = unsafe { table(env) };
 
     let want = len.min(READ_CHUNK) as jsize;
     // SAFETY: `stream.read` is `InputStream.read([BII)I` on `stream.stream`, `buffer` is an
@@ -1686,8 +1689,12 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
     // SAFETY: `env` is valid.
     if unsafe { pending(env) } {
         // The Java exception is the one the caller should see, so it is left pending and
-        // the shim is told not to throw over it.
+        // the shim is told not to throw over it — unless this thread was freshly attached
+        // (`held.detach`), where detaching with a pending exception aborts under CheckJNI.
         stream.failed = true;
+        if held.detach {
+            unsafe { (entry!(table, ExceptionClear))(env) };
+        }
         return -1;
     }
     if got < 0 {
@@ -1706,6 +1713,9 @@ unsafe extern "C" fn read_stream(context: *mut c_void, buf: *mut u8, len: usize)
     unsafe { (entry!(table, GetByteArrayRegion))(env, stream.buffer, 0, got, buf as *mut jbyte) };
     if unsafe { pending(env) } {
         stream.failed = true;
+        if held.detach {
+            unsafe { (entry!(table, ExceptionClear))(env) };
+        }
         return -1;
     }
     got as isize
@@ -1841,15 +1851,18 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
         return -1;
     };
     let env = held.env;
+    let table = unsafe { table(env) };
     // SAFETY: `env` is the valid environment the sink was made with.
     //
     // Same rule as the reader: a pending exception from the other half of this connection
     // would turn the first `SetByteArrayRegion` below into a process abort.
     if unsafe { pending(env) } {
         sink.failed = true;
+        if held.detach {
+            unsafe { (entry!(table, ExceptionClear))(env) };
+        }
         return -1;
     }
-    let table = unsafe { table(env) };
 
     let mut written = 0;
     while written < len {
@@ -1868,6 +1881,9 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
         // SAFETY: `env` is valid.
         if unsafe { pending(env) } {
             sink.failed = true;
+            if held.detach {
+                unsafe { (entry!(table, ExceptionClear))(env) };
+            }
             return -1;
         }
         // SAFETY: `sink.write` is `OutputStream.write([BII)V` on `sink.stream`, and the
@@ -1884,8 +1900,13 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
         };
         // SAFETY: `env` is valid.
         if unsafe { pending(env) } {
-            // The Java exception is the one the caller should see, so it is left pending.
+            // The Java exception is the one the caller should see, so it is left pending —
+            // unless this thread was freshly attached (`held.detach`), where detaching with
+            // a pending exception aborts under CheckJNI.
             sink.failed = true;
+            if held.detach {
+                unsafe { (entry!(table, ExceptionClear))(env) };
+            }
             return -1;
         }
         written += take;

@@ -111,6 +111,15 @@ public final class Toggle extends View {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        if (slide != null) {
+            slide.cancel();
+            slide = null;
+        }
+        super.onDetachedFromWindow();
+    }
+
+    @Override
     public boolean performClick() {
         if (!isEnabled()) {
             return false;

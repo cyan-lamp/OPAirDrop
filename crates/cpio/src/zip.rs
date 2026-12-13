@@ -33,6 +33,12 @@ const VERSION_MADE_BY_UNIX_ZIP64: u16 = (3 << 8) | VERSION_ZIP64;
 const EXTRA_ZIP64: u16 = 0x0001;
 const COPY_BUF: usize = 256 * 1024;
 
+/// Cumulative uncompressed byte ceiling across an entire ZIP archive (64 GiB).
+///
+/// Large enough for multi-gigabyte AirDrop ZIP64 transfers (>8 GiB), while bounding
+/// zip-bomb CPU/disk exhaustion even when members are skipped (`target` is `None`).
+pub const MAX_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
 /// Returns `true` when `head` starts with a ZIP local file header (`PK\x03\x04`).
 pub fn looks_like_zip(head: &[u8]) -> bool {
     head.len() >= 4 && head[..4] == SIG_LOCAL
@@ -45,8 +51,17 @@ pub fn looks_like_zip(head: &[u8]) -> bool {
 /// (`flags & 0x0008`) and ZIP64 64-bit sizes. Stops cleanly once the Central Directory or
 /// EOCD record is reached.
 pub fn extract<R: Read>(raw: R, sink: &mut dyn Sink) -> Result<u64, Error> {
+    extract_with_limit(raw, sink, MAX_UNCOMPRESSED_BYTES)
+}
+
+fn extract_with_limit<R: Read>(
+    raw: R,
+    sink: &mut dyn Sink,
+    max_uncompressed: u64,
+) -> Result<u64, Error> {
     let mut reader = BufReader::with_capacity(COPY_BUF, raw);
     let mut stored = 0u64;
+    let mut total_uncomp = 0u64;
     let mut copy_buf = vec![0u8; COPY_BUF];
 
     loop {
@@ -121,16 +136,24 @@ pub fn extract<R: Read>(raw: R, sink: &mut dyn Sink) -> Result<u64, Error> {
                 METHOD_STORE => {
                     let mut left = comp_size;
                     while left > 0 {
-                        let want = (left as usize).min(copy_buf.len());
+                        let want = left.min(copy_buf.len() as u64) as usize;
                         let got = read_some(&mut reader, &mut copy_buf[..want])?;
                         if got == 0 {
                             return Err(Error::Truncated);
+                        }
+                        actual_uncomp = actual_uncomp
+                            .checked_add(got as u64)
+                            .ok_or(Error::OversizedMember)?;
+                        total_uncomp = total_uncomp
+                            .checked_add(got as u64)
+                            .ok_or(Error::OversizedMember)?;
+                        if total_uncomp > max_uncompressed {
+                            return Err(Error::OversizedMember);
                         }
                         crc.update(&copy_buf[..got]);
                         if let Some(writer) = target.as_deref_mut() {
                             writer.write_all(&copy_buf[..got])?;
                         }
-                        actual_uncomp += got as u64;
                         left -= got as u64;
                     }
                 }
@@ -141,11 +164,19 @@ pub fn extract<R: Read>(raw: R, sink: &mut dyn Sink) -> Result<u64, Error> {
                         if got == 0 {
                             break;
                         }
+                        actual_uncomp = actual_uncomp
+                            .checked_add(got as u64)
+                            .ok_or(Error::OversizedMember)?;
+                        total_uncomp = total_uncomp
+                            .checked_add(got as u64)
+                            .ok_or(Error::OversizedMember)?;
+                        if total_uncomp > max_uncompressed {
+                            return Err(Error::OversizedMember);
+                        }
                         crc.update(&copy_buf[..got]);
                         if let Some(writer) = target.as_deref_mut() {
                             writer.write_all(&copy_buf[..got])?;
                         }
-                        actual_uncomp += got as u64;
                     }
                 }
                 other => {
@@ -658,5 +689,40 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "bigfile.zip");
         assert_eq!(entries[0].data, payload);
+    }
+
+    #[test]
+    fn skipped_deflate_member_hits_uncompressed_limit() {
+        // Traversal name `../bomb.bin` makes `safe_name` return `None` (`target` is `None`),
+        // yet the cumulative uncompressed cap must still abort before inflating unboundedly.
+        let payload = vec![b'A'; 16 * 1024];
+        let mut crc = Crc::new();
+        crc.update(&payload);
+        let checksum = crc.sum();
+
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&payload).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let name = b"../bomb.bin";
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&SIG_LOCAL);
+        wire.extend_from_slice(&20u16.to_le_bytes()); // version_needed
+        wire.extend_from_slice(&0u16.to_le_bytes()); // flags
+        wire.extend_from_slice(&METHOD_DEFLATE.to_le_bytes());
+        wire.extend_from_slice(&0u16.to_le_bytes());
+        wire.extend_from_slice(&0u16.to_le_bytes());
+        wire.extend_from_slice(&checksum.to_le_bytes());
+        wire.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        wire.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        wire.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        wire.extend_from_slice(&0u16.to_le_bytes()); // extra_len
+        wire.extend_from_slice(name);
+        wire.extend_from_slice(&compressed);
+        wire.extend_from_slice(&SIG_CENTRAL);
+
+        let mut sink = MemorySink::default();
+        let err = extract_with_limit(wire.as_slice(), &mut sink, 4096).unwrap_err();
+        assert!(matches!(err, Error::OversizedMember), "got {err:?}");
     }
 }

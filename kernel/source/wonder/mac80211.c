@@ -139,8 +139,6 @@ static rx_handler_result_t wonder_rx_80211_frame(struct wonder_data *wonder, str
 	if (wonder->data_version == WONDER_DATA_80211 ||
 		wonder->data_version == WONDER_DATA_80211_RADIOTAP) {
 		dev_sw_netstats_rx_add(vdev, skb->len);
-		vdev->stats.rx_packets++;
-		vdev->stats.rx_bytes += skb->len;
 	}
 	/* Pass the raw 802.11 frame into the mac80211 processing pipeline. */
 	/* mac80211 now handles de-AMSDU, 802.11 -> 802.3 conversion, and netif_rx(). */
@@ -672,8 +670,6 @@ static void wonder_tx(struct ieee80211_hw *hw,
 		goto drop;
 	} else {
 		dev_sw_netstats_tx_add(vdev, 1, skb->len);
-		vdev->stats.tx_packets++;
-		vdev->stats.tx_bytes += skb->len;
 		/* Call the physical device's transmit handler */
 		dev_queue_xmit(skb);
 	}
@@ -1006,16 +1002,21 @@ static void wonder_sta_rate_tbl_update(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif,
 				struct ieee80211_sta *sta)
 {
-	struct ieee80211_sta_rates *sta_rates = rcu_dereference(sta->rates);
+	struct ieee80211_sta_rates *sta_rates;
 	int i;
 
-	if (!sta_rates)
+	rcu_read_lock();
+	sta_rates = rcu_dereference(sta->rates);
+	if (!sta_rates) {
+		rcu_read_unlock();
 		return;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(sta_rates->rate); i++) {
 		if (sta_rates->rate[i].idx < 0 || !sta_rates->rate[i].count)
 			break;
 	}
+	rcu_read_unlock();
 }
 
 static void wonder_sta_statistics(struct ieee80211_hw *hw,
@@ -1092,7 +1093,12 @@ int wonder_features_init(struct wonder_data *wonder)
 
 	wonder_get_regulator_domain(hw);
 	/* Initial tx status queue */
-	wonder_txs_queue_init();
+	ret = wonder_txs_queue_init();
+	if (ret) {
+		wonder_error("Failed to initialize tx status queue: %d\n", ret);
+		ieee80211_unregister_hw(hw);
+		return ret;
+	}
 	/* Prepare wondertap structure */
 	wondertap_prep(&wonder->wondertap_data);
 	wonder_info("Wonder Virtual Soft-MAC Driver loaded successfully.\n");
@@ -1190,7 +1196,7 @@ void wonder_mac80211_exit(void)
 {
 	struct wonder_data *wonder = g_wonder;
 
-	if (!unlikely(wonder)) {
+	if (unlikely(!wonder)) {
 		return;
 	}
 	wonder_ssr_exit(wonder);

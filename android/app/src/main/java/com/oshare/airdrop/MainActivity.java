@@ -190,6 +190,7 @@ public final class MainActivity extends Activity {
     private boolean returningFromVisualSettings;
 
     private final Runnable noticeHide = this::hideNotice;
+    private final Runnable coldStartCheck = () -> AppUpdater.checkOnColdStart(this, chrome);
 
     @Override
     protected void onCreate(Bundle state) {
@@ -239,7 +240,7 @@ public final class MainActivity extends Activity {
         if (state == null) {
             SplashOverlay.attach(this);
             // 冷启动 1.5s 后自动后台检查新版本，避开开屏动画。
-            root.postDelayed(() -> AppUpdater.checkOnColdStart(this, chrome), 1500);
+            root.postDelayed(coldStartCheck, 1500);
         }
         // 深色/浅色切换会让这个 Activity 整个重建（uiMode 不在 configChanges 里，也不该在：
         // 颜色、模糊配方、启动资源全都要跟着换）。不记住停在哪一页，人一换主题就被弹回首页。
@@ -456,20 +457,22 @@ public final class MainActivity extends Activity {
      * 的错误方向必须偏保守——少救一次是「设备看不见」，多救一次只是几毫秒 CPU。
      */
     private void markForeground(boolean front) {
-        File flag = new File(getFilesDir(), FOREGROUND_FLAG);
-        if (front) {
-            try {
-                if (!flag.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    flag.createNewFile();
+        File flag = new File(getApplicationContext().getFilesDir(), FOREGROUND_FLAG);
+        AppExecutors.io().execute(() -> {
+            if (front) {
+                try {
+                    if (!flag.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        flag.createNewFile();
+                    }
+                } catch (IOException tooBusy) {
+                    android.util.Log.w("OPAirDrop", "前台标记写不进去：" + tooBusy);
                 }
-            } catch (IOException tooBusy) {
-                android.util.Log.w("OPAirDrop", "前台标记写不进去：" + tooBusy);
+                return;
             }
-            return;
-        }
-        //noinspection ResultOfMethodCallIgnored
-        flag.delete();
+            //noinspection ResultOfMethodCallIgnored
+            flag.delete();
+        });
     }
 
     /**
@@ -524,11 +527,26 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (navMorph != null) {
+            navMorph.cancel();
+            navMorph = null;
+        }
+        if (navBar != null) {
+            navBar.animate().cancel();
+        }
+        if (noticeWrap != null) {
+            noticeWrap.removeCallbacks(noticeHide);
+            noticeWrap.animate().cancel();
+        }
+        if (root != null) {
+            root.removeCallbacks(coldStartCheck);
+        }
         if (visualDialog != null) {
-            if (visualDialog.isShowing()) {
-                visualDialog.dismiss();
-            }
+            GlassDialog.dismissImmediately(visualDialog);
             visualDialog = null;
+        }
+        if (chrome != null) {
+            chrome.dismissTrackedDialogs();
         }
         // 走的是这一页，不是接收端。人按下返回就停掉的接收端，会在离开屏幕的那一刻丢下一次
         // 传输，而 AirDrop 的全部意义就是没人看着它也在应答。解挂只是不再重画这一页。
@@ -876,15 +894,16 @@ public final class MainActivity extends Activity {
         navBlur.setGlowParticles(true);
         // 深色下只要跟着手指的那团光，不要卫星火花和白热引燃
         navBlur.setGlowPlain(!lightMode);
-        // 边界由上方 navEdgeOverlay 原生 OplusMaterialUtil（应用商店同款 TYPE_FRAMEWORK_CAPSULE_3）绘制，不再叠加手动描边。
-        navBlur.setRim(false, 0, 0, 0);
         navBar.addView(navBlur, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View navEdgeOverlay = new View(this);
         navEdgeOverlay.setClickable(false);
         navEdgeOverlay.setFocusable(false);
-        GlassDialog.applyNavBarMaterial(navEdgeOverlay, lightMode);
+        // 边界由上方 navEdgeOverlay 原生 OplusMaterialUtil（应用商店同款 TYPE_FRAMEWORK_CAPSULE_3）绘制；仅在原生材质生效时关闭手动描边。
+        if (GlassDialog.applyNavBarMaterial(navEdgeOverlay, lightMode)) {
+            navBlur.setRim(false, 0, 0, 0);
+        }
         navBar.addView(navEdgeOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
