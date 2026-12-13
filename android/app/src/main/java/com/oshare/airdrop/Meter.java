@@ -20,8 +20,8 @@ public final class Meter implements Native.Landing {
 
     private static final String TAG = "OPAirDrop";
 
-        /** 两次投递之间的最小间隔。 */
-        private static final long INTERVAL_MS = 200;
+        /** 两次投递之间的最小间隔（50 ms ≈ 20 Hz 实时刷新，配合系统层限频豁免与 0 ms 渲染）。 */
+        private static final long INTERVAL_MS = 50;
 
         /**
          * 这一次接收的落点：流体云那张卡（{@link ReceiveHost}）。

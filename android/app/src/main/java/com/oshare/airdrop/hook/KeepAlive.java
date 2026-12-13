@@ -240,6 +240,7 @@ public final class KeepAlive {
         // 名字以 cancelAll 开头的方法：参数里认出我们的包就跳过这次清理。应用自己很少
         // cancelAll（单条用 notify/cancel），跳过的代价只是「通知没清掉」，方向安全。
         hookNotificationSweeper(module, loader);
+        hookNotificationRateLimit(module, loader);
 
         // 第四刀：拦 ColorOS HANS 严格冻结与强拆 socket（2026-12-04）。
         // 真机实测后台接收慢机视频 20 秒（R stay=17 + M stay=3）时，OplusHansManager 仍会
@@ -289,6 +290,41 @@ public final class KeepAlive {
             }
         }
         info("划掉不清通知：钩住 " + hooked + " 个 cancelAll*");
+    }
+
+    /**
+     * 豁免本应用的系统通知入队限频（Android 默认 {@code mMaxPackageEnqueueRate = 5.0/s}）。
+     *
+     * <p>不豁免时，流体云进度条超过 5 Hz 就会被 {@code NotificationManagerService} 静默丢帧，
+     * 导致进度条卡顿在 200 ms 步进。这里仅对 {@value #PKG} 在
+     * {@code NotificationUsageStats#getAppEnqueueRate(String)} 返回 {@code 0f}，
+     * 其它所有应用保持原有限频不受任何影响。
+     */
+    private static void hookNotificationRateLimit(XposedModule module, ClassLoader loader) {
+        final String STATS = "com.android.server.notification.NotificationUsageStats";
+        Class<?> stats;
+        try {
+            stats = Class.forName(STATS, false, loader);
+        } catch (Throwable t) {
+            info("找不到 " + STATS + "，跳过通知入队限频豁免");
+            return;
+        }
+        try {
+            Method target = stats.getDeclaredMethod("getAppEnqueueRate", String.class);
+            module.hook(target)
+                    .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                    .setId("opairdrop-noti-rate-exempt")
+                    .intercept(chain -> {
+                        if (enabled() && PKG.equals(chain.getArg(0))) {
+                            return 0.0f;
+                        }
+                        return chain.proceed();
+                    });
+            info("通知实时入队豁免：已钩住 NotificationUsageStats.getAppEnqueueRate → 仅本应用返 0f");
+        } catch (Throwable t) {
+            warn("钩不上 NotificationUsageStats.getAppEnqueueRate，本应用继续受 5/s 限频", t);
+        }
     }
 
     /**

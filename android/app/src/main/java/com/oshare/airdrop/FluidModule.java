@@ -242,21 +242,21 @@ public final class FluidModule extends XposedModule {
         }
     }
 
-    /** 流体云确定态进度条补间监听器所在包前缀（不确定态在 seedling.util 下，不会被误伤）。 */
+    /** 流体云确定态进度条补间监听器所在包前缀（不确定态在 seedling.util 下，光效在 view.coniclight 下，均不被误伤）。 */
     private static final String PROGRESS_LISTENER_PKG =
             "com.oplus.systemui.plugins.shared.template.component.view.";
-    /** 仅当本应用流体云通知在该时间窗口内刚刷新过时才加速进度条动画（毫秒）。 */
-    private static final long OWN_NOTIFY_WINDOW_MS = 3000L;
-    /** 加速后的补间时长（毫秒）：在 60–120 Hz 下保持丝滑过渡，同时完全跟上小文件进度文字。 */
-    private static final long PROGRESS_ANIM_MS = 80L;
+    /** 仅当本应用流体云通知在该时间窗口内刚刷新过时才接管进度条绘制（毫秒）。 */
+    private static final long OWN_NOTIFY_WINDOW_MS = 5000L;
+    /** 实时绘制目标时长（毫秒）：0 ms 直接落到目标值，完全消除 ColorOS 补间滞后。 */
+    private static final long PROGRESS_ANIM_MS = 0L;
 
     private static volatile long sLastOwnNotifyAt;
     private static int sProgressSpeedups;
 
     /**
      * 静态钩住 {@link ValueAnimator#addUpdateListener}：拦截 ColorOS 流体云进度条
-     * （{@code NotificationProgressBarView}）默认约 30%/s 的超慢补间，将其时长压到
-     * {@link #PROGRESS_ANIM_MS} ms。
+     * （{@code NotificationProgressBarView}）默认约 20–30%/s 的补间动画，仅针对本应用
+     * 将其时长归零（{@code 0 ms} + 线性插值），使进度条在 {@code start()} 当帧立即画到真实进度。
      *
      * <p>为什么钩 {@code ValueAnimator} 而不是插件类：{@code ValueAnimator} 位于系统 boot
      * classpath，可在 {@code onPackageReady} 中直接完成 hook，不依赖 {@code ClassLoader#loadClass}
@@ -270,8 +270,7 @@ public final class FluidModule extends XposedModule {
                 .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                 .setId("opairdrop-fluid-progress-speed")
                 .intercept(this::speedUpProgressAnimator);
-        log(Log.INFO, TAG, "已钩住 ValueAnimator.addUpdateListener → 本应用流体云进度条补间加速至 "
-                + PROGRESS_ANIM_MS + " ms");
+        log(Log.INFO, TAG, "已钩住 ValueAnimator.addUpdateListener → 本应用流体云进度条实时绘制（0 ms）");
     }
 
     private Object speedUpProgressAnimator(XposedInterface.Chain chain) throws Throwable {
@@ -280,7 +279,10 @@ public final class FluidModule extends XposedModule {
         if (listener == null) {
             return result;
         }
-        if (!listener.getClass().getName().startsWith(PROGRESS_LISTENER_PKG)) {
+        String listenerName = listener.getClass().getName();
+        // 只匹配 view 包直属监听器（如 ...component.view.h），排除子包（如 view.coniclight.e）。
+        if (!listenerName.startsWith(PROGRESS_LISTENER_PKG)
+                || listenerName.indexOf('.', PROGRESS_LISTENER_PKG.length()) >= 0) {
             return result;
         }
         if (SystemClock.uptimeMillis() - sLastOwnNotifyAt > OWN_NOTIFY_WINDOW_MS) {
@@ -291,10 +293,11 @@ public final class FluidModule extends XposedModule {
             long orig = anim.getDuration();
             if (orig > PROGRESS_ANIM_MS) {
                 anim.setDuration(PROGRESS_ANIM_MS);
+                anim.setInterpolator(null);
                 int hits = ++sProgressSpeedups;
-                if (hits == 1 || hits % 25 == 0) {
-                    log(Log.INFO, TAG, "流体云进度条动画加速：" + orig + " ms → "
-                            + PROGRESS_ANIM_MS + " ms (第 " + hits + " 次)");
+                if (hits == 1 || hits % 50 == 0) {
+                    log(Log.INFO, TAG, "流体云进度条实时绘制：跳过 " + orig + " ms 补间 → 0 ms (第 "
+                            + hits + " 次)");
                 }
             }
         }

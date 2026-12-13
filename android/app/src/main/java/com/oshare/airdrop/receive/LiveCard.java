@@ -427,9 +427,18 @@ public final class LiveCard {
      *                  {@link SendHost#label} 与 {@link ReceiveHost} 各自的调用点
      * @param stop      {@code null} 时不挂这颗按钮
      */
+    /** 进度轨道千分比满值（0–1000，0.1% 精度，大文件下进度条逐像素实时推进）。 */
+    public static final int PROGRESS_MAX = 1000;
+
     public static void progress(Context context, String title, String headline, String detail,
                          int percent, String stopLabel, PendingIntent stop) {
-        postInner(context, title, headline, detail, percent, false, false, null, null, null,
+        progress(context, title, headline, detail, percent,
+                percent < 0 ? -1 : Math.min(PROGRESS_MAX, percent * 10), stopLabel, stop);
+    }
+
+    public static void progress(Context context, String title, String headline, String detail,
+                         int percent, int permille, String stopLabel, PendingIntent stop) {
+        postInner(context, title, headline, detail, percent, permille, false, false, null, null, null,
                 stopLabel, stop);
     }
 
@@ -451,10 +460,22 @@ public final class LiveCard {
                 L10n.tr("取消接收", "取消接收", "Cancel receiving", "受信をキャンセル", "수신 취소"), cancel);
     }
 
+    public static void progressReceiving(Context context, String title, String headline, String detail,
+                                  int percent, int permille, PendingIntent cancel) {
+        progress(context, title, headline, detail, percent, permille,
+                L10n.tr("取消接收", "取消接收", "Cancel receiving", "受信をキャンセル", "수신 취소"), cancel);
+    }
+
     /** 发送侧的进度卡：自动带上「取消发送」。 */
     public static void progressSending(Context context, String title, String headline, String detail,
                                 int percent, PendingIntent cancel) {
         progress(context, title, headline, detail, percent,
+                L10n.tr("取消发送", "取消傳送", "Cancel sending", "送信をキャンセル", "전송 취소"), cancel);
+    }
+
+    public static void progressSending(Context context, String title, String headline, String detail,
+                                int percent, int permille, PendingIntent cancel) {
+        progress(context, title, headline, detail, percent, permille,
                 L10n.tr("取消发送", "取消傳送", "Cancel sending", "送信をキャンセル", "전송 취소"), cancel);
     }
 
@@ -1062,6 +1083,15 @@ public final class LiveCard {
                                   int percent, boolean alert, boolean terminal, PendingIntent open,
                                   String openLabel, PendingIntent retry, String stopLabel,
                                   PendingIntent stop) {
+        postInner(context, title, shortText, detail, percent,
+                percent < 0 ? -1 : Math.min(PROGRESS_MAX, percent * 10),
+                alert, terminal, open, openLabel, retry, stopLabel, stop);
+    }
+
+    private static void postInner(Context context, String title, String shortText, String detail,
+                                  int percent, int permille, boolean alert, boolean terminal,
+                                  PendingIntent open, String openLabel, PendingIntent retry,
+                                  String stopLabel, PendingIntent stop) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             return;
         }
@@ -1073,57 +1103,14 @@ public final class LiveCard {
 
         // 完成卡（终态且 100%）**不撤卡**，就地改成终态——见下面 notify 前那段。
         boolean complete = terminal && percent >= 100;
-        // 进度轨道的写法，2026-11-29 定版，**不要再动这三样**。
-        //
-        // # 为什么是这三样
-        //
-        // `styledByProgress(true)` + `setProgress(...)` + 一个 `Segment(100).setColor(...)`：
-        //
-        // · `styledByProgress` 为真时，系统才把轨道分成「已走过」与「未走过」两截——
-        //   关掉它（`cf2252c` 之后试过）轨道变成一条静止的装饰，走过与没走过**颜色一样**，
-        //   进度就只剩填充宽度这一个线索。用户 2026-11-29 明确要求恢复颜色差别。
-        // · `Segment` 是公开 API 里唯一的上色入口（`setColor`）。段长给 100 表示「整条轨道
-        //   按这一个颜色模板画」，系统再按 `progress` 决定哪一截算走过。
-        //
-        // # 这两天为它做过哪些实验（结论都是「不要动」）
-        //
-        // 2026-11-28~29 为了「条落后于文字」连做了四个单变量实验，全部证否：
-        //
-        // | 变量 | 值 | 结果 |
-        // | --- | --- | --- |
-        // | `CARD_EVERY_MS` | 300 / 1200 / 1600 | 无关 |
-        // | `addProgressSegment` | 有 / 无 | 无关（系统自己会建一个段） |
-        // | `setStyledByProgress` | true / false | 无关（插值仍在，且丢了颜色差别） |
-        // | 钩 `setCanStartAnimation` / `setProgressFraction` | — | 0 命中 |
-        //
-        // 真机取证（挂观察钩打到插件里）给出的是这个：
-        //
-        // <pre>
-        // 333 次/秒  NotificationProgressBarView.setProgressFromModel(…Model(progress=87,…))
-        //            每 83ms 抬 1–3 点：87 → 89 → 91 → 92 → 93 …
-        // </pre>
-        //
-        // 也就是说**系统拿到我们投的值之后自己生成一条约 8 秒的补间**。6 MiB 的照片传 1.9 秒、
-        // 10 MiB 的实况传 5 秒，条却要爬 3–8 秒——两个时间尺度差三倍以上，任何节拍都改变不了。
-        //
-        // 所以这一版把颜色放回去：反正条的位置追不上，至少让人能一眼看出「走过多少」。
-        // 更彻底的方案（流体云意图共享 `shareIntent`，`secondaryData.progress` 直接给值、
-        // 不经通知那层补间）已实测过：接口通，但返回 `10101001 应用无该意图共享权限`，
-        // 需要走 OPPO 开放平台申请。用户 2026-11-29 决定先保持现状。
+        // 进度轨道采用千分比（0–1000），配合 FluidModule 0 ms 实时绘制与 KeepAlive 入队限频豁免，
+        // 大文件下也能随字节实时逐像素推进；styledByProgress + 白色 Segment(1000) 保留已走/未走对比。
         Notification.ProgressStyle style = new Notification.ProgressStyle()
                 .setStyledByProgress(true)
-                .setProgressIndeterminate(percent < 0);
-        if (percent >= 0) {
-            style.setProgress(Math.min(100, percent));
-            // 走过的部分上色（2026-11-27 `cf2252c` 引入，用户要的就是这个观感）。
-            //
-            // 2026-11-29 由蓝色 `0xFF2196F3` 改为**白色** `0xFFFFFFFF`：用户在真机上看到蓝色
-            // 之后要求改白。白色在这张卡上的对比度也更稳——流体云底色会随壁纸变，蓝在深色
-            // 底上偏暗、在浅色底上又发灰，白则两种底色都清楚。
-            //
-            // 这一行是整条轨道的颜色模板（段长 100 = 整条），系统再按 `progress` 决定哪一截
-            // 算「走过」。系统不支持时它只是不画，不影响进度本身。
-            style.addProgressSegment(new Notification.ProgressStyle.Segment(100)
+                .setProgressIndeterminate(permille < 0);
+        if (permille >= 0) {
+            style.setProgress(Math.min(PROGRESS_MAX, permille));
+            style.addProgressSegment(new Notification.ProgressStyle.Segment(PROGRESS_MAX)
                     .setColor(0xFFFFFFFF));
         }
         // 2026-11-28：卡片不缩回的最终解法——给通知挂一个非空 fullScreenIntent。

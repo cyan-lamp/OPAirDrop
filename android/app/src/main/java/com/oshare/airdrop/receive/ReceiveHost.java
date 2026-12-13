@@ -581,24 +581,23 @@ public final class ReceiveHost {
         private int membersDone;
         private int membersTotal;
 
-        /** 卡片进度刷新最小节拍（毫秒）：异步投递到主线程，兼顾跟手与低 Binder 开销。 */
-        private static final long CARD_EVERY_MS = 150;
+        /** 卡片进度实时刷新最小节拍（50 ms ≈ 20 Hz），配合系统层限频豁免与 0 ms 渲染。 */
+        private static final long CARD_EVERY_MS = 50;
 
-        /** 中间帧触发刷新的最小百分比增量；慢速传输超过 {@link #STALE_REFRESH_MS} 也会保底刷新文字。 */
-        private static final int MIN_PERCENT_DELTA = 2;
-        private static final long STALE_REFRESH_MS = 500;
+        /** 中间帧触发刷新的最小千分比增量（0.1%）；慢速传输超过 {@link #STALE_REFRESH_MS} 保底刷新文字。 */
+        private static final int MIN_PERMILLE_DELTA = 1;
+        private static final long STALE_REFRESH_MS = 300;
 
         /**
          * 收完后切到终态完成卡前的短收尾窗口（保留进度卡与完成卡分离，避免不同高度卡片重叠）。
          *
-         * <p>小文件（总耗时低于 {@link #FAST_TRANSFER_MS} 或尚未绘制中间帧）直接走短窗口
-         * {@link #FAST_SETTLE_MS}，避免传输早已完成却长时间卡在进度条上；中大文件按剩余缺口
-         * 线性缩放，封顶 {@link #SETTLE_CEILING_MS}。与 {@code SendHost} 保持同源同值。
+         * <p>配合 FluidModule 0 ms 实时渲染，轨道在 100% 帧即刻拉满，收尾仅保留极短视觉停留。
+         * 与 {@code SendHost} 保持同源同值。
          */
         private static final long FAST_TRANSFER_MS = 450;
-        private static final long FAST_SETTLE_MS = 220;
-        private static final long SETTLE_FLOOR_MS = 180;
-        private static final long SETTLE_CEILING_MS = 550;
+        private static final long FAST_SETTLE_MS = 120;
+        private static final long SETTLE_FLOOR_MS = 100;
+        private static final long SETTLE_CEILING_MS = 220;
 
         /**
          * 最后一帧投出去之后等多久再换成独立的终态完成卡。
@@ -619,6 +618,7 @@ public final class ReceiveHost {
         private long lastCardAt;
         private long transferStartedAt;
         private int shownPercent = -1;
+        private int shownPermille = -1;
 
         public void progress(long done, long total) {
             progress(done, total, membersDone, membersTotal);
@@ -684,43 +684,33 @@ public final class ReceiveHost {
                             ? (int) Math.min(100, Math.max(1, Math.round(done * 100.0 / total)))
                             : (decision.answered() ? 0 : -1))
                     : (done > 0 ? -1 : (decision.answered() ? 0 : -1));
+            int permille = total > 0
+                    ? (done > 0
+                            ? (int) Math.min(LiveCard.PROGRESS_MAX, Math.max(1, Math.round(done * 1000.0 / total)))
+                            : (decision.answered() ? 0 : -1))
+                    : (done > 0 ? -1 : (decision.answered() ? 0 : -1));
             BUSY.set(true);
             if (cloud) {
-                // 同一个 id，同一朵云：邀请那张卡在这里变成进度，不需要先撤再发。
-                //
-                // 进度卡上带【取消接收】：点了「接收」之后，人在系统这一侧唯一的出口就是它。
-                // 不发这一颗，一张传到 30% 的卡上就一个按钮也没有——人只能等，或者去杀进程。
-                // 投卡是 Binder 到 system_server，再让 SystemUI 重建流体云卡片（本机还挂着
-                // LSPosed 那个「每个 notify 都把卡展开一次」的钩子）。这件事**不能**在接收
-                // 线程上做：一条通知慢 100ms，接收线程就少读 100ms；几秒下来 TCP 窗口填满，
-                // 对端重传几次就把连接 abort 掉——2026-11-27 00:16 那次 58 MB 在 76% 断掉
-                // （Software caused connection abort）就是这个形状。
-                //
-                // 所以：按 400ms 节拍、扔回主线程投；接收线程只管读字节。
                 LiveCard.useCard(inviteId());
                 long now = SystemClock.uptimeMillis();
                 if (transferStartedAt == 0 && percent >= 0) {
                     transferStartedAt = now;
                 }
-                if (percent >= 0 && percent < 100 && shownPercent >= 0) {
+                if (permille >= 0 && permille < LiveCard.PROGRESS_MAX && shownPermille >= 0) {
                     long since = now - lastCardAt;
                     if (since < CARD_EVERY_MS) {
                         return;
                     }
-                    if (percent - shownPercent < MIN_PERCENT_DELTA && since < STALE_REFRESH_MS) {
+                    if (permille - shownPermille < MIN_PERMILLE_DELTA && since < STALE_REFRESH_MS) {
                         return;
                     }
                 }
                 lastCardAt = now;
                 shownPercent = percent;
-                // 2026-11-29：percentage 不再自己拼进 detail。
-                //
-                // 系统的进度卡会把百分比**画在轨道右侧**（那是 `ProgressStyle` 的一部分），
-                // 我们在文字里再写一遍，屏幕上就成了「60% · 3 MiB / 5 MiB · 60%」——
-                // 同一件事在一个位置出现两次，而且两处更新时机不同，早晚对不上。
-                // 文字只留「几件多大」，位置交给系统那一个。
+                shownPermille = permille;
                 String detail = line(done, total);
                 int shown = percent;
+                int shownPm = permille;
                 int card = inviteId();
                 final PendingIntent cancel = cancelAction();
                 main.post(() -> {
@@ -731,7 +721,7 @@ public final class ReceiveHost {
                     LiveCard.progressReceiving(context,
                             L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"),
                             L10n.fmt("正在接收「%s」共享的", "正在接收「%s」分享的", "Receiving from %s", "「%s」から受信中", "'%s'(으)로부터 수신 중", sender),
-                            detail, shown, cancel);
+                            detail, shown, shownPm, cancel);
                 });
             }
         }

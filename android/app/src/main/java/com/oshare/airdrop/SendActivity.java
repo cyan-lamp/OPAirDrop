@@ -2387,8 +2387,12 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     // 真的投出去那一帧才同步文字，两个数字永远一致。
                                     // 胶囊标题用真名（/Discover 带回的那个），不是 hash。
                                     String fileCount = L10n.fmt("%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", files.size());
+                                    int permilleVal = allWhole == 0 ? -1
+                                            : (int) Math.min(com.oshare.airdrop.receive.LiveCard.PROGRESS_MAX,
+                                                    Math.round(allDone * 1000.0 / allWhole));
                                     if (SendHost.progress(sendSession, label(peer),
                                             allWhole == 0 ? -1 : (int) (allDone * 100 / allWhole),
+                                            permilleVal,
                                             fileCount + (whole == 0 ? ""
                                                     : " · " + size(allDone) + " / " + size(allWhole)))) {
                                         status(peer, count);

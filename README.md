@@ -27,7 +27,7 @@
 | 处理器平台 | 高通骁龙 8 至尊版（`SM8750` / `sun`） |
 | Wi-Fi 芯片 | **高通 WCN7851**（FastConnect 7900，PCI ID `17cb:110e`，原厂 `qca_cld3_peach_v2.ko`）；暂不支持 WCN7850（`kiwi_v2`，`17cb:1107`）等其他芯片 |
 | 内核版本 | Android 15 GKI `6.6.x-android15-8-o-4k`（模块基线 `6.6.118-android15-8-o-4k`，同 KMI 跨小版本兼容） |
-| 已验证机型 | 一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110）、OPPO Find N5（PKH110）、真我 GT7 Pro（RMX5010） |
+| 已验证机型 | 一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110）、OPPO Find X8 Ultra 卫星通信版（PKU110）、OPPO Find N5（PKH110）、真我 GT7 Pro（RMX5010） |
 | 理论支持机型 | 一加 Ace 5 Pro（PKR110）、一加 13s、一加平板 2 Pro / OnePlus Pad 3（已核对官方设备树同属 `SM8750` + `WCN7851`；同属 SM8750 的一加 Ace 6 与真我 GT8 实为 WCN7850，不支持） |
 | 适配系统 | ColorOS 17、ColorOS 16（可自行验证） |
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37` |

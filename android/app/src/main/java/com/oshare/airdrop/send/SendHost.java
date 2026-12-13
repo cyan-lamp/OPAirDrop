@@ -90,9 +90,9 @@ public final class SendHost {
      * 线性缩放，封顶 {@link #SETTLE_CEILING_MS}。与 {@code ReceiveHost} 保持同源同值。
      */
     private static final long FAST_TRANSFER_MS = 450;
-    private static final long FAST_SETTLE_MS = 220;
-    private static final long SETTLE_FLOOR_MS = 180;
-    private static final long SETTLE_CEILING_MS = 550;
+    private static final long FAST_SETTLE_MS = 120;
+    private static final long SETTLE_FLOOR_MS = 100;
+    private static final long SETTLE_CEILING_MS = 220;
 
     /**
      * 最后一帧投出去之后，等多久再换成独立的终态完成卡。
@@ -159,6 +159,7 @@ public final class SendHost {
      * 半路就被终态卡抹掉了。要等的是「屏上那条画到哪了」，所以只能记真正投出去的那一帧。
      */
     private static int shownPercent = -1;
+    private static int shownPermille = -1;
 
     /**
      * 最后一次说出去的百分比。{@link #restate} 用它把一张已经结束的卡按原样再摆一遍。
@@ -168,10 +169,10 @@ public final class SendHost {
      */
     private static int lastPercent = -1;
 
-    /** 进度卡刷新最小节拍（毫秒）与最小百分比增量，兼顾跟手与低 Binder 开销。 */
-    private static final long CARD_EVERY_MS = 150;
-    private static final int MIN_PERCENT_DELTA = 2;
-    private static final long STALE_REFRESH_MS = 500;
+    /** 进度卡实时刷新节拍（50 ms ≈ 20 Hz）与千分比增量（0.1% 即刷），配合 0 ms 渲染实现实时进度条。 */
+    private static final long CARD_EVERY_MS = 50;
+    private static final int MIN_PERMILLE_DELTA = 1;
+    private static final long STALE_REFRESH_MS = 300;
 
     /** 上一次把进度投到卡上的时刻（{@link SystemClock#uptimeMillis}）。 */
     private static long lastCardAt;
@@ -326,6 +327,7 @@ public final class SendHost {
     public static void begin(String session, String peer, String contents) {
         lastPercent = -1;
         shownPercent = -1;
+        shownPermille = -1;
         lastCardAt = 0;
         transferStartedAt = 0;
         Log.i(TAG, "begin: " + peer + " · " + contents);
@@ -347,19 +349,24 @@ public final class SendHost {
      * 卡片是节流的、列表原来不节流，同一时刻于是显示两个数（39% vs 59%，2026-11-27 真机）。
      */
     public static boolean progress(String session, String peer, int percent, String line) {
+        int permille = percent < 0 ? -1 : Math.min(LiveCard.PROGRESS_MAX, percent * 10);
+        return progress(session, peer, percent, permille, line);
+    }
+
+    public static boolean progress(String session, String peer, int percent, int permille, String line) {
         // 真话先记下来：失败卡要停在断开那一刻，与卡片投了几帧无关。
         lastPercent = percent;
         long now = SystemClock.uptimeMillis();
         if (transferStartedAt == 0 && percent >= 0) {
             transferStartedAt = now;
         }
-        // 不确定态、首帧以及 100% 那一帧立刻投；中间帧按节拍 + 百分比增量自适应节流。
-        if (percent >= 0 && percent < 100 && shownPercent >= 0) {
+        // 不确定态、首帧以及 100% 那一帧立刻投；中间帧按 50 ms 节拍 + 0.1% 千分比增量实时刷新。
+        if (permille >= 0 && permille < LiveCard.PROGRESS_MAX && shownPermille >= 0) {
             long since = now - lastCardAt;
             if (since < CARD_EVERY_MS) {
                 return false;
             }
-            if (percent - shownPercent < MIN_PERCENT_DELTA && since < STALE_REFRESH_MS) {
+            if (permille - shownPermille < MIN_PERMILLE_DELTA && since < STALE_REFRESH_MS) {
                 return false;
             }
         }
@@ -368,7 +375,7 @@ public final class SendHost {
         // 「3 张照片」还是「1 个文件」），这里只负责把它与百分比摆到该在的位置。
         show(session, title(),
                 L10n.fmt("正在发送到「%s」", "正在傳送至「%s」", "Sending to %s", "「%s」に送信中", "'%s'(으)로 전송 중", peer),
-                percent, line);
+                percent, permille, line);
         return true;
     }
 
@@ -528,6 +535,12 @@ public final class SendHost {
      */
     private static void show(String session, String title, String headline, int percent,
                              String detail) {
+        show(session, title, headline, percent,
+                percent < 0 ? -1 : Math.min(LiveCard.PROGRESS_MAX, percent * 10), detail);
+    }
+
+    private static void show(String session, String title, String headline, int percent,
+                             int permille, String detail) {
         Context context = context();
         if (context == null || !LiveCard.allowed(context)) {
             return;
@@ -535,13 +548,14 @@ public final class SendHost {
         lastPercent = percent;
         // 这一帧真的投出去了（能走到这里说明没有被节流挡掉）：记下来，收尾的等待按它算缺口。
         shownPercent = percent;
+        shownPermille = permille;
         // 进度卡一律投到进度卡自己的 id 上。少了这一句，游标还停在上一趟完成卡的 id 上，
         // 这一帧进度就把那张卡覆盖成「正在发送 0%」，收尾再按同一个 id 撤一次——真机表现
         // 正是「发送完成卡只留最新那个」（2026-11-30）。
         LiveCard.useProgressCard();
         // 2026-11-29 恢复【取消发送】：面板收起之后卡片是唯一能按到的地方。
         // 面板上那个入口（点同一台设备第二次）继续保留，两者并存。
-        LiveCard.progressSending(context, title, headline, meta(percent, detail), percent,
+        LiveCard.progressSending(context, title, headline, meta(percent, detail), percent, permille,
                 stop(context, session));
     }
 
