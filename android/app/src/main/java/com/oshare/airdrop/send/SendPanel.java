@@ -530,7 +530,7 @@ public final class SendPanel {
         if (limit <= 0f || pullPx <= 0f) {
             return 0f;
         }
-        return (float) (limit * (1.0 - Math.exp(-pullPx / (limit * 2.2f + 1f))));
+        return (float) (limit * (1.0 - Math.exp(-pullPx / (limit * 8.5f + 1f))));
     }
 
     /** 指定拖动期间提升为硬件层的子视图（避开挂有实时背景模糊的返回按钮）。 */
@@ -909,7 +909,7 @@ public final class SendPanel {
 
     /** 刚性上滑后的干脆回弹（无过冲、无畸变）。 */
     private void springBackRigid() {
-        slideTo(offset(), 0f, 220, new DecelerateInterpolator(2.2f),
+        slideTo(offset(), 0f, 200, new DecelerateInterpolator(2.5f),
                 () -> layer(false));
     }
 

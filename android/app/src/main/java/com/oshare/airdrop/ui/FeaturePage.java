@@ -449,8 +449,8 @@ public final class FeaturePage {
 
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
-                L10n.tr("传大文件时临时断开冲突 5G Wi-Fi", "傳大檔案時暫時中斷衝突 5G Wi-Fi", "Pause conflicting 5 GHz Wi-Fi for large files", "大容量転送時に競合する 5GHz Wi-Fi を一時切断", "대용량 전송 시 충돌하는 5GHz Wi-Fi 일시 해제"),
-                L10n.tr("避免异频或窄频宽 5G Wi-Fi 拖慢速度，传完自动恢复", "避免異頻或窄頻寬 5G Wi-Fi 拖慢速度，傳完自動恢復", "Prevents off-channel or narrow 5 GHz Wi-Fi slowdown; reconnects automatically", "異チャネル・狭帯域 5GHz Wi-Fi による速度低下を防ぎ、完了後に自動復帰", "다른 채널·협대역 5GHz Wi-Fi 속도 저하를 방지하고 완료 후 자동 복구"),
+                L10n.tr("大文件临时断开 5G Wi-Fi", "大檔案暫時中斷 5G Wi-Fi", "Pause 5 GHz Wi-Fi for large files", "大容量転送時に 5GHz を一時切断", "대용량 전송 시 5GHz 일시 해제"),
+                L10n.tr("避免冲突 5G 降速，传完自动重连", "避免衝突 5G 降速，傳完自動重連", "Avoid 5 GHz slowdown; auto-reconnects", "5GHz の速度低下を防ぎ自動復帰", "5GHz 속도 저하 방지 및 자동 재연결"),
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
@@ -486,7 +486,7 @@ public final class FeaturePage {
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 L10n.tr("BLE 按需唤醒（省电）", "BLE 按需喚醒（省電）", "BLE wake-on-demand (power saving)", "BLE オンデマンド起動（省電力）", "BLE 온디맨드 깨우기(절전)"),
-                L10n.tr("亮屏待机休眠 AWDL，检测到 Apple 设备分享时秒级唤醒", "亮屏待機休眠 AWDL，偵測到 Apple 裝置分享時秒級喚醒", "Sleeps AWDL while idle and wakes instantly when a nearby Apple device shares", "待機中は AWDL をスリープし、Apple デバイスの共有を検知すると瞬時に起動", "대기 중 AWDL을 절전하고 Apple 기기 공유 감지 시 즉시 깨우기"),
+                L10n.tr("待机休眠 AWDL，检测到分享时唤醒", "待機休眠 AWDL，偵測到分享時喚醒", "Sleep AWDL when idle, wake on share", "待機中は休止し、共有検知で起動", "대기 시 절전, 공유 감지 시 깨우기"),
                 trailing);
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showToggleOptionDropdown(
@@ -1081,12 +1081,7 @@ public final class FeaturePage {
         SettingsScreen.Setting setting = resolved == null ? null : resolved.setting("receive.directory");
         String value = setting == null ? "" : setting.value().trim();
         return value.isEmpty()
-                ? L10n.tr(
-                        "DCIM/AirDrop（媒体）· Download/AirDrop（其他）",
-                        "DCIM/AirDrop（媒體）· Download/AirDrop（其他）",
-                        "DCIM/AirDrop (media) · Download/AirDrop (other)",
-                        "DCIM/AirDrop（メディア）· Download/AirDrop（その他）",
-                        "DCIM/AirDrop(미디어) · Download/AirDrop(기타)")
+                ? "DCIM/AirDrop · Download/AirDrop"
                 : value;
     }
 
