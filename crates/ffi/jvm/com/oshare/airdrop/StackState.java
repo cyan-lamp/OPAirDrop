@@ -257,10 +257,294 @@ public final class StackState {
                 case PARTIAL:
                     return "只成功了一半：" + missingInWords() + "（回执：" + line + "）";
                 case FAILED:
+                    if ("preflight".equals(stage())) {
+                        String reason = preflightSubtitle();
+                        return "没装成：" + reason + (rc() > 0 ? "（rc=" + rc() + "）" : "");
+                    }
                     return "没装成：" + stageInWords() + "（rc=" + rc() + "）";
                 default:
                     return "回执看不懂：「" + line + "」";
             }
+        }
+
+        /**
+         * A short, human-readable failure or partial reason for the in-app floating notice pill.
+         *
+         * <p>Returns empty when the stack is up, stale, or absent (caller falls back to a generic
+         * message when needed). Preflight failures parse the hardware/kernel details emitted by
+         * {@code awdl-stack.sh} into direct Chinese reasons such as unsupported SoC or Wi-Fi chip.
+         */
+        public String notice() {
+            if (!present() || stale || up()) {
+                return "";
+            }
+            if (standing == Standing.PARTIAL) {
+                switch (missing()) {
+                    case "link":
+                        return "AWDL 链路未建立";
+                    case "daemon":
+                        return "AWDL 守护进程未启动";
+                    case "tunnel":
+                        return "AWDL 隧道未建立";
+                    default:
+                        return "";
+                }
+            }
+            if (standing != Standing.FAILED) {
+                return "";
+            }
+            int code = rc();
+            String stage = stage();
+            if ("preflight".equals(stage) || code == 20 || code == 21 || code == 22) {
+                return preflightNotice();
+            }
+            switch (stage) {
+                case "wifi":
+                    return "Wi-Fi 状态切换失败";
+                case "precondition":
+                    return "检测到残留驱动，请重启手机后再试";
+                case "driver-swap":
+                    switch (code) {
+                        case 10:
+                            return "卸载原厂 Wi-Fi 驱动失败";
+                        case 11:
+                        case 12:
+                        case 13:
+                        case 14:
+                        case 15:
+                            return "加载 AWDL 驱动模块失败";
+                        case 16:
+                            return "驱动加载后未注册出网卡";
+                        default:
+                            return code > 0 ? "换驱动失败（rc=" + code + "）" : "换驱动失败";
+                    }
+                default:
+                    return "";
+            }
+        }
+
+        private String preflightSubtitle() {
+            switch (rc()) {
+                case 20:
+                    return "驱动文件缺失，请尝试重新安装应用";
+                case 21:
+                    return "暂不支持当前系统内核版本（KMI 不匹配）";
+                case 22:
+                    return preflightNotice() + "，目前仅支持骁龙 8 至尊版 + WCN7851";
+                default:
+                    return stageInWords();
+            }
+        }
+
+        private String preflightNotice() {
+            switch (rc()) {
+                case 20:
+                    return "驱动文件缺失，请重新安装应用";
+                case 21:
+                    return "暂不支持当前系统内核版本";
+                case 22:
+                    return unsupportedHardwareNotice(detail());
+                default:
+                    return "安装前预检未通过";
+            }
+        }
+
+        private static String unsupportedHardwareNotice(String detail) {
+            if (detail == null || detail.isEmpty()) {
+                return "暂不支持当前设备平台或 Wi-Fi 芯片";
+            }
+            String lower = detail.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("unsupported platform")) {
+                String plat = extractPlatform(detail);
+                String friendly = friendlyPlatform(plat);
+                if (!friendly.isEmpty()) {
+                    return "暂不支持该设备处理器（" + friendly + "）";
+                }
+                if (!plat.isEmpty()) {
+                    return "暂不支持该设备处理器（" + plat + "）";
+                }
+                return "暂不支持该设备处理器";
+            }
+            if (lower.contains("unsupported wi-fi chip") || lower.contains("unsupported wi-fi driver")) {
+                String chip = identifyWifiChip(detail);
+                if (!chip.isEmpty()) {
+                    return "暂不支持" + chip + " Wi-Fi 芯片";
+                }
+                String rawPci = extractWifiPciId(detail);
+                if (!rawPci.isEmpty()) {
+                    return "暂不支持当前 Wi-Fi 芯片（" + rawPci + "）";
+                }
+                String loaded = extractDetailField(detail, "loaded");
+                if (!loaded.isEmpty() && !"none".equalsIgnoreCase(loaded)) {
+                    return "暂不支持当前 Wi-Fi 驱动（" + loaded + "）";
+                }
+                return "暂不支持当前 Wi-Fi 芯片";
+            }
+            return "暂不支持当前设备平台或 Wi-Fi 芯片";
+        }
+
+        private static String extractPlatform(String detail) {
+            String prefix = "unsupported platform:";
+            int idx = detail.toLowerCase(java.util.Locale.ROOT).indexOf(prefix);
+            if (idx < 0) {
+                return "";
+            }
+            String rest = detail.substring(idx + prefix.length()).trim();
+            int end = 0;
+            while (end < rest.length() && !Character.isWhitespace(rest.charAt(end))
+                    && rest.charAt(end) != '(') {
+                end++;
+            }
+            return rest.substring(0, end).trim();
+        }
+
+        private static String friendlyPlatform(String plat) {
+            if (plat == null || plat.isEmpty()) {
+                return "";
+            }
+            switch (plat.toLowerCase(java.util.Locale.ROOT)) {
+                case "pineapple":
+                    return "骁龙 8 Gen 3";
+                case "kalama":
+                    return "骁龙 8 Gen 2";
+                case "taro":
+                    return "骁龙 8 Gen 1";
+                case "lahaina":
+                    return "骁龙 888";
+                case "kona":
+                    return "骁龙 865";
+                case "cliffs":
+                    return "骁龙 8s Gen 3";
+                case "tuna":
+                    return "骁龙 8s Gen 4";
+                case "crow":
+                    return "骁龙 7 Gen 3";
+                case "mt6991":
+                    return "天玑 9400";
+                case "mt6989":
+                    return "天玑 9300";
+                case "mt6985":
+                    return "天玑 9200";
+                case "mt6983":
+                    return "天玑 9000";
+                case "mt6899":
+                    return "天玑 8400";
+                case "mt6897":
+                    return "天玑 8300";
+                default:
+                    return "";
+            }
+        }
+
+        private static String identifyWifiChip(String detail) {
+            String pciId = extractWifiPciId(detail);
+            String mapped = friendlyWifiPci(pciId);
+            if (!mapped.isEmpty()) {
+                return mapped;
+            }
+            String loaded = extractDetailField(detail, "loaded").toLowerCase(java.util.Locale.ROOT);
+            if (loaded.contains("qca_cld3_kiwi")) {
+                return "高通 WCN7850";
+            }
+            if (loaded.equals("qca_cld3_peach") || loaded.contains("qca_cld3_peach,")
+                    || loaded.endsWith(",qca_cld3_peach")) {
+                return "高通 WCN7851 (v1)";
+            }
+            if (loaded.contains("qca_cld3_qca6490") || loaded.contains("qca_cld3_hsp")) {
+                return "高通 WCN6855";
+            }
+            if (loaded.contains("qca_cld3_qca6750")) {
+                return "高通 WCN6750";
+            }
+            return "";
+        }
+
+        private static String friendlyWifiPci(String pciId) {
+            if (pciId == null || pciId.isEmpty()) {
+                return "";
+            }
+            String id = pciId.toLowerCase(java.util.Locale.ROOT);
+            switch (id) {
+                case "17cb:1107":
+                    return "高通 WCN7850";
+                case "17cb:110c":
+                    return "高通 WCN7851 (v1)";
+                case "17cb:1103":
+                    return "高通 WCN6855";
+                case "17cb:1101":
+                    return "高通 WCN6850";
+                case "17cb:1104":
+                    return "高通 WCN6750";
+                default:
+                    if (id.startsWith("14c3:")) {
+                        return "联发科";
+                    }
+                    if (id.startsWith("14e4:")) {
+                        return "博通";
+                    }
+                    return "";
+            }
+        }
+
+        private static String extractWifiPciId(String detail) {
+            String pci = extractDetailField(detail, "pci");
+            if (pci.isEmpty() || "none".equalsIgnoreCase(pci)) {
+                return "";
+            }
+            String fallback = "";
+            String[] items = pci.split(",");
+            for (String raw : items) {
+                String item = raw.trim();
+                if (item.isEmpty()) {
+                    continue;
+                }
+                String cls = "";
+                int paren = item.indexOf('(');
+                String id = item;
+                if (paren >= 0) {
+                    id = item.substring(0, paren).trim();
+                    int close = item.indexOf(')', paren);
+                    cls = (close > paren ? item.substring(paren + 1, close) : item.substring(paren + 1))
+                            .trim().toLowerCase(java.util.Locale.ROOT);
+                }
+                // 0x06xxxx are PCIe root ports / bridges, never Wi-Fi endpoints.
+                if (cls.startsWith("06") || cls.startsWith("0x06")) {
+                    continue;
+                }
+                if (cls.startsWith("02") || cls.startsWith("0x02")) {
+                    return id.toLowerCase(java.util.Locale.ROOT);
+                }
+                if (fallback.isEmpty()) {
+                    fallback = id.toLowerCase(java.util.Locale.ROOT);
+                }
+            }
+            return fallback;
+        }
+
+        private static String extractDetailField(String detail, String key) {
+            String needle = key + "=";
+            int at = detail.indexOf(needle);
+            if (at < 0) {
+                return "";
+            }
+            int start = at + needle.length();
+            int end = start;
+            int depth = 0;
+            while (end < detail.length()) {
+                char c = detail.charAt(end);
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    if (depth == 0) {
+                        break;
+                    }
+                    depth--;
+                } else if (c == ';' || Character.isWhitespace(c)) {
+                    break;
+                }
+                end++;
+            }
+            return detail.substring(start, end).trim();
         }
 
         /** Whether the row should be drawn as a failure. */

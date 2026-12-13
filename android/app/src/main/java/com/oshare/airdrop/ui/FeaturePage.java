@@ -849,7 +849,8 @@ public final class FeaturePage {
         // 有 problem 时回执是上一轮的（例如另一个驱动操作正在跑、这次被拒），哪怕它写着 up
         // 也不是这一次装成的，不能报「已就绪」。
         if (!state.up() || !result.problem().isEmpty()) {
-            chrome.say(result.problem().isEmpty() ? "没装成，原因在卡片上" : result.problem());
+            String notice = !result.problem().isEmpty() ? result.problem() : state.notice();
+            chrome.say(notice.isEmpty() ? "没装成，原因在卡片上" : notice);
             return;
         }
         // 装成功，清掉「已卸载」标记：下一次重画才会按新回执显示「已就绪」。

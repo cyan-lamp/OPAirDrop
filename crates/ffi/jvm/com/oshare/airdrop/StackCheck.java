@@ -49,6 +49,7 @@ public final class StackCheck {
         anUnknownLineIsNeitherSuccessNorFailure();
         detailWithSpacesIsKeptWhole();
         paddingAndBlankLinesAreTolerated(dir);
+        preflightFailuresGiveHumanNotices();
 
         System.out.println();
         if (!failures.isEmpty()) {
@@ -283,6 +284,90 @@ public final class StackCheck {
 
         blank = StackState.parse(null, "");
         check("null is not present", !blank.present(), blank.line());
+    }
+
+    /** Preflight failures turn raw PCI/platform receipts into direct Chinese notices. */
+    private static void preflightFailuresGiveHumanNotices() {
+        StackState.State gt8 = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e;"
+                        + " pci=17cb:011c(060400),17cb:1107(028000);"
+                        + " loaded=qca_cld3_kiwi_v2; stock=qca_cld3_kiwi_v2.ko,qca_cld3_peach_v2.ko)",
+                "a1b2c3d4");
+        check("GT8 WCN7850 notice names the chip",
+                "暂不支持高通 WCN7850 Wi-Fi 芯片".equals(gt8.notice()), gt8.notice());
+        check("GT8 subtitle does not duplicate rc=22",
+                gt8.subtitle().contains("暂不支持高通 WCN7850 Wi-Fi 芯片")
+                        && gt8.subtitle().indexOf("rc=22") == gt8.subtitle().lastIndexOf("rc=22"),
+                gt8.subtitle());
+
+        StackState.State gt8PciOnly = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e;"
+                        + " pci=17cb:011c(060400),17cb:1107(028000); loaded=none; stock=none)",
+                "a1b2c3d4");
+        check("GT8 PCI-only path skips bridge and maps 17cb:1107 to WCN7850",
+                "暂不支持高通 WCN7850 Wi-Fi 芯片".equals(gt8PciOnly.notice()),
+                gt8PciOnly.notice());
+
+        StackState.State loadedOnly = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported Wi-Fi driver loaded (expected qca_cld3_peach_v2;"
+                        + " pci=17cb:011c(060400); loaded=qca_cld3_peach; stock=qca_cld3_peach.ko)",
+                "a1b2c3d4");
+        check("loaded-only peach driver maps to WCN7851 (v1)",
+                "暂不支持高通 WCN7851 (v1) Wi-Fi 芯片".equals(loadedOnly.notice()),
+                loadedOnly.notice());
+
+        StackState.State unknownPci = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e;"
+                        + " pci=17cb:011c(060400),17cb:1199(028000); loaded=none; stock=none)",
+                "a1b2c3d4");
+        check("unknown PCI Wi-Fi ID is preserved in notice",
+                "暂不支持当前 Wi-Fi 芯片（17cb:1199）".equals(unknownPci.notice()),
+                unknownPci.notice());
+
+        StackState.State legacyChip = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e)",
+                "a1b2c3d4");
+        check("legacy Wi-Fi receipt falls back cleanly",
+                "暂不支持当前 Wi-Fi 芯片".equals(legacyChip.notice()), legacyChip.notice());
+
+        StackState.State socKnown = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported platform: pineapple (expected sun / SM8750)",
+                "a1b2c3d4");
+        check("known platform codename maps to friendly SoC name",
+                "暂不支持该设备处理器（骁龙 8 Gen 3）".equals(socKnown.notice()), socKnown.notice());
+
+        StackState.State socUnknown = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
+                        + " detail=unsupported platform: exynos2500 (expected sun / SM8750)",
+                "a1b2c3d4");
+        check("unknown platform keeps raw codename",
+                "暂不支持该设备处理器（exynos2500）".equals(socUnknown.notice()),
+                socUnknown.notice());
+
+        StackState.State kernel = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=21 stage=preflight"
+                        + " detail=kernel mismatch: device=6.1.75 module=6.6.118",
+                "a1b2c3d4");
+        check("rc=21 notice names kernel version",
+                "暂不支持当前系统内核版本".equals(kernel.notice()), kernel.notice());
+
+        StackState.State missingKo = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=20 stage=preflight"
+                        + " detail=missing kernel module: wonder.ko",
+                "a1b2c3d4");
+        check("rc=20 notice names missing driver files",
+                "驱动文件缺失，请重新安装应用".equals(missingKo.notice()), missingKo.notice());
+
+        StackState.State up = StackState.parse(
+                "stack up boot=a1b2c3d4 iface=wonder0 freq=5745 ll=fe80::1 wifi=0 daemon=12 tun=up",
+                "a1b2c3d4");
+        check("up state returns empty failure notice", up.notice().isEmpty(), up.notice());
     }
 
     private static void clear(File dir) {
