@@ -24,4 +24,18 @@
     <color name="peer_shadow">#2C0F172A</color>
     <color name="peer_person_top">#FFB2BAC8</color>
     <color name="peer_person_bottom">#FF7E889B</color>
+
+    <!-- 首页各行简约双色矢量图标主色（浅色模式）：按分组与语义区分，相邻行互不撞色。 -->
+    <color name="home_icon_send">#FF2563EB</color>
+    <color name="home_icon_receive">#FF10B981</color>
+    <color name="home_icon_bell">#FFF59E0B</color>
+    <color name="home_icon_lsp">#FF7C3AED</color>
+    <color name="home_icon_root">#FFE11D48</color>
+    <color name="home_icon_phone">#FF0284C7</color>
+    <color name="home_icon_build">#FF0D9488</color>
+    <color name="home_icon_kernel">#FFEA580C</color>
+    <color name="home_icon_coloros">#FF4F46E5</color>
+    <color name="home_icon_android">#FF16A34A</color>
+    <color name="home_icon_patch">#FF0891B2</color>
+    <color name="home_icon_update">#FFC026D3</color>
 </resources>

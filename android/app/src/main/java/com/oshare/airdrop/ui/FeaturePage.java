@@ -213,7 +213,7 @@ public final class FeaturePage {
         LinearLayout head = chrome.row();
         head.addView(chrome.text(L10n.tr("内核驱动", "核心驅動", "Kernel driver", "カーネルドライバ", "커널 드라이버"), 16, true, S.text),
                 chrome.mm(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        driverPill = chrome.statusPill(
+        driverPill = chrome.statusLabel(
                 driverBusy ? L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중")
                         : uninstallBusy ? L10n.tr("正在卸", "卸載中", "Uninstalling", "削除中", "제거 중")
                         : uninstalled ? L10n.tr("未安装", "未安裝", "Not installed", "未インストール", "미설치")
@@ -341,7 +341,7 @@ public final class FeaturePage {
         driverButton.setAlpha(0.5f);
         driverButton.setText(L10n.tr("正在装…", "安裝中…", "Installing…", "インストール中…", "설치 중…"));
         if (driverPill != null) {
-            chrome.setPill(driverPill, L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중"), S.accent);
+            chrome.setStatusLabel(driverPill, L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중"), S.accent);
         }
         driverNote.setTextColor(S.textDim);
         driverNote.setText(runningLine());
@@ -370,7 +370,7 @@ public final class FeaturePage {
         driverButton.setEnabled(false);
         driverButton.setAlpha(0.5f);
         if (driverPill != null) {
-            chrome.setPill(driverPill, L10n.tr("正在卸", "卸載中", "Uninstalling", "削除中", "제거 중"), S.accent);
+            chrome.setStatusLabel(driverPill, L10n.tr("正在卸", "卸載中", "Uninstalling", "削除中", "제거 중"), S.accent);
         }
         driverNote.setTextColor(S.textDim);
         driverNote.setText(L10n.tr(
@@ -865,7 +865,7 @@ public final class FeaturePage {
             driverButton.setText(buttonLabel(state));
         }
         if (driverPill != null) {
-            chrome.setPill(driverPill, standingLabel(state), standingColor(state));
+            chrome.setStatusLabel(driverPill, standingLabel(state), standingColor(state));
         }
         if (driverNote != null) {
             driverNote.setText(result.subtitle());

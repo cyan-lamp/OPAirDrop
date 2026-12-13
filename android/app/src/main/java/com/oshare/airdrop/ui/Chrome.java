@@ -1,5 +1,7 @@
 package com.oshare.airdrop.ui;
 
+import com.oshare.airdrop.R;
+
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
@@ -13,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -345,6 +348,19 @@ public final class Chrome {
         paintPill(view, color);
     }
 
+    /** 无胶囊底色的状态文字：仅以语义色呈现状态，保持卡片右侧留白清爽。 */
+    public TextView statusLabel(String label, int color) {
+        TextView view = text(label, 13.5f, true, color);
+        view.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        view.setPadding(dp(6), dp(4), dp(2), dp(4));
+        return view;
+    }
+
+    public void setStatusLabel(TextView view, String label, int color) {
+        view.setText(label);
+        view.setTextColor(color);
+    }
+
     private void paintPill(TextView view, int color) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor((color & 0x00FFFFFF) | 0x2E000000);
@@ -457,18 +473,99 @@ public final class Chrome {
 
     // -------------------------------------------------------------- 行
 
-    /** 圆角图标砖：主色 12% 的底，中间一个同色图标。 */
+    /**
+     * 首页各行左侧的圆角图标砖（44dp 柔彩底 + 22dp 简约双色 XML 矢量图标）。
+     *
+     * <p>保持与原版完全一致的 44dp 砖体、14dp 圆角与 22dp 居中图形比例，仅按每行语义赋予
+     * 独立浅/深色自适应主题色，使首页色彩层次丰富而不失简约通透。
+     */
     public View iconTile(int iconType) {
         FrameLayout tile = new FrameLayout(host);
+        int resId = homeIconRes(iconType);
+        int colorRes = homeIconColorRes(iconType);
+        int tint = colorRes != 0 ? host.getColor(colorRes) : scheme.accent;
+        int bgAlpha = scheme.light ? 0x1F000000 : 0x2B000000;
+
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor((scheme.accent & 0x00FFFFFF) | 0x1F000000);
+        bg.setColor((tint & 0x00FFFFFF) | bgAlpha);
         bg.setCornerRadius(dp(14));
         tile.setBackground(bg);
-        IconView icon = new IconView(host, iconType);
-        icon.setColor(scheme.accent);
-        tile.addView(icon, new FrameLayout.LayoutParams(
-                dp(22), dp(22), Gravity.CENTER));
+
+        if (resId != 0) {
+            ImageView image = new ImageView(host);
+            image.setImageResource(resId);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            tile.addView(image, new FrameLayout.LayoutParams(
+                    dp(22), dp(22), Gravity.CENTER));
+        } else {
+            IconView icon = new IconView(host, iconType);
+            icon.setColor(tint);
+            tile.addView(icon, new FrameLayout.LayoutParams(
+                    dp(22), dp(22), Gravity.CENTER));
+        }
         return tile;
+    }
+
+    private static int homeIconRes(int iconType) {
+        switch (iconType) {
+            case IconView.SEND:
+                return R.drawable.ic_home_send;
+            case IconView.RECEIVE:
+                return R.drawable.ic_home_receive;
+            case IconView.BELL:
+                return R.drawable.ic_home_bell;
+            case IconView.SHIELD:
+                return R.drawable.ic_home_lsp;
+            case IconView.TERMINAL:
+                return R.drawable.ic_home_root;
+            case IconView.PHONE:
+                return R.drawable.ic_home_phone;
+            case IconView.CARD:
+                return R.drawable.ic_home_build;
+            case IconView.KERNEL:
+                return R.drawable.ic_home_kernel;
+            case IconView.CHIP:
+                return R.drawable.ic_home_coloros;
+            case IconView.ANDROID:
+                return R.drawable.ic_home_android;
+            case IconView.PATCH:
+                return R.drawable.ic_home_patch;
+            case IconView.UPDATE:
+                return R.drawable.ic_home_update;
+            default:
+                return 0;
+        }
+    }
+
+    private static int homeIconColorRes(int iconType) {
+        switch (iconType) {
+            case IconView.SEND:
+                return R.color.home_icon_send;
+            case IconView.RECEIVE:
+                return R.color.home_icon_receive;
+            case IconView.BELL:
+                return R.color.home_icon_bell;
+            case IconView.SHIELD:
+                return R.color.home_icon_lsp;
+            case IconView.TERMINAL:
+                return R.color.home_icon_root;
+            case IconView.PHONE:
+                return R.color.home_icon_phone;
+            case IconView.CARD:
+                return R.color.home_icon_build;
+            case IconView.KERNEL:
+                return R.color.home_icon_kernel;
+            case IconView.CHIP:
+                return R.color.home_icon_coloros;
+            case IconView.ANDROID:
+                return R.color.home_icon_android;
+            case IconView.PATCH:
+                return R.color.home_icon_patch;
+            case IconView.UPDATE:
+                return R.color.home_icon_update;
+            default:
+                return 0;
+        }
     }
 
     public LinearLayout featureRow(int iconType, String title, String subtitle, View right) {

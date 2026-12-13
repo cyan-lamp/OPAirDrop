@@ -106,7 +106,7 @@ public final class HomePage {
         LinearLayout card = chrome.rowCard();
         TextView pill = chrome.statusPill(L10n.tr("去更新", "去更新", "Update", "更新", "업데이트"), S.accent);
         LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON,
+                IconView.UPDATE,
                 L10n.tr("检测到新版内核驱动", "偵測到新版核心驅動", "New Kernel Driver Available", "新しいカーネルドライバを検出", "새 커널 드라이버 감지됨"),
                 L10n.tr(
                         "点击前往功能页一键更新（自动卸旧装新）",
@@ -547,34 +547,59 @@ public final class HomePage {
             visualPillText = L10n.tr("未开启", "未開啟", "Off", "オフ", "꺼짐");
             visualPillColor = S.orange;
             visualSub = L10n.tr(
-                    "通知总权限未开启，点此前往开启",
-                    "通知總權限未開啟，點此前去開啟",
-                    "Notifications are disabled; tap to enable",
-                    "通知権限がオフです。タップして有効化",
-                    "알림 권한이 꺼져 있습니다. 탭하여 켜기");
+                    "点此开启通知权限",
+                    "點此開啟通知權限",
+                    "Tap to allow notifications",
+                    "タップして通知を許可",
+                    "탭하여 알림 허용");
         } else if (!visualReady) {
+            boolean hasPromoted = Notices.promoted(host);
+            boolean hasBanner = Notices.banner(host);
             String shortGap = Notices.shortVisualGap(host);
-            String fullGap = Notices.visualGap(host);
             visualPillText = shortGap == null ? L10n.tr("未开启", "未開啟", "Off", "オフ", "꺼짐") : shortGap;
             visualPillColor = S.orange;
-            visualSub = fullGap == null
-                    ? L10n.tr("建议开启流体云与横幅通知，点此开启", "建議開啟流體雲與橫幅通知，點此開啟", "Enable Live Alerts & banners; tap to configure", "Live Alerts とバナー通知をオンにしてください", "Live Alerts 및 배너 알림을 켜세요")
-                    : L10n.fmt("%s，点此开启", "%s，點此開啟", "%s; tap to enable", "%s（タップして有効化）", "%s, 탭하여 켜기", fullGap);
+            if (!hasPromoted && !hasBanner) {
+                visualSub = L10n.tr(
+                        "点此开启流体云与横幅",
+                        "點此開啟流體雲與橫幅",
+                        "Tap to enable alerts",
+                        "タップして表示をオン",
+                        "탭하여 알림 표시 켜기");
+            } else if (!hasPromoted) {
+                visualSub = L10n.tr(
+                        "点此开启实时活动",
+                        "點此開啟即時活動",
+                        "Tap to enable Live Alerts",
+                        "リアルタイム表示をオン",
+                        "실시간 활동 켜기");
+            } else {
+                visualSub = L10n.tr(
+                        "点此开启横幅通知",
+                        "點此開啟橫幅通知",
+                        "Tap to enable banners",
+                        "バナー通知をオン",
+                        "배너 알림 켜기");
+            }
         } else {
             visualPillText = L10n.tr("已开启", "已開啟", "On", "オン", "켜짐");
             visualPillColor = S.green;
             visualSub = L10n.tr(
-                    "流体云实时活动与横幅通知已开启",
-                    "流體雲即時活動與橫幅通知已開啟",
-                    "Live Alerts and banner notifications enabled",
-                    "Live Alerts とバナー通知は有効です",
-                    "Live Alerts 및 배너 알림 켜짐");
+                    "流体云与横幅已开启",
+                    "流體雲與橫幅已開啟",
+                    "Live Alerts & banners on",
+                    "Live Alerts・バナー有効",
+                    "실시간·배너 알림 켜짐");
         }
-        TextView visualPill = chrome.statusPill(visualPillText, visualPillColor);
+        TextView visualStatus = chrome.statusLabel(visualPillText, visualPillColor);
+        TextView[] visualSubOut = new TextView[1];
         LinearLayout visualRow = chrome.featureRow(
                 IconView.BELL,
                 L10n.tr("通知与流体云", "通知與流體雲", "Notifications & Live Alerts", "通知と Live Alerts", "알림 및 Live Alerts"),
-                visualSub, visualPill);
+                visualSub, visualStatus, visualSubOut);
+        if (visualSubOut[0] != null) {
+            visualSubOut[0].setMaxLines(1);
+            visualSubOut[0].setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
         chrome.addRow(card, visualRow, chrome.rowHeight());
         chrome.setRowAction(visualRow, true, Scheme.CORNERS_TOP, () -> {
             if (host instanceof MainActivity) {
@@ -609,29 +634,29 @@ public final class HomePage {
             pillColor = S.red;
             subtitle = L10n.tr("请在管理器授予 root 权限", "請在管理器授予 root 權限", "Grant root access in your root manager", "マネージャーで root 権限を許可してください", "관리자 앱에서 root 권한을 허용하세요");
         }
-        TextView rootPill = chrome.statusPill(pill, pillColor);
+        TextView rootStatus = chrome.statusLabel(pill, pillColor);
         TextView[] rootSubOut = new TextView[1];
         LinearLayout rootRow = chrome.featureRow(
                 IconView.TERMINAL,
                 L10n.tr("root 权限", "root 權限", "Root Access", "root 権限", "root 권한"),
-                subtitle, rootPill, rootSubOut);
+                subtitle, rootStatus, rootSubOut);
         chrome.addRow(card, rootRow, chrome.rowHeight());
         Runnable applyRootInPlace = () -> {
             RootInfo.Snapshot latest = RootInfo.get();
             if (!latest.checked) {
-                chrome.setPill(rootPill, L10n.tr("检测中", "偵測中", "Checking", "確認中", "확인 중"), S.gray);
+                chrome.setStatusLabel(rootStatus, L10n.tr("检测中", "偵測中", "Checking", "確認中", "확인 중"), S.gray);
                 if (rootSubOut[0] != null) {
                     rootSubOut[0].setText(L10n.tr("正在读取 root 授权状态", "正在讀取 root 授權狀態", "Checking root access status", "root 権限の状態を確認中", "root 권한 상태 확인 중"));
                 }
             } else if (latest.granted) {
-                chrome.setPill(rootPill, L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨"), S.green);
+                chrome.setStatusLabel(rootStatus, L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨"), S.green);
                 if (rootSubOut[0] != null) {
                     rootSubOut[0].setText(latest.manager.isEmpty()
                             ? L10n.tr("已获得 root 授权", "已取得 root 授權", "Root access granted", "root 権限を取得済み", "root 권한을 얻었습니다")
                             : latest.manager + (latest.version.isEmpty() ? "" : " · " + latest.version));
                 }
             } else {
-                chrome.setPill(rootPill, L10n.tr("未获取", "未取得", "Denied", "未許可", "미허용"), S.red);
+                chrome.setStatusLabel(rootStatus, L10n.tr("未获取", "未取得", "Denied", "未許可", "미허용"), S.red);
                 if (rootSubOut[0] != null) {
                     rootSubOut[0].setText(L10n.tr("请在管理器授予 root 权限", "請在管理器授予 root 權限", "Grant root access in your root manager", "マネージャーで root 権限を許可してください", "관리자 앱에서 root 권한을 허용하세요"));
                 }
@@ -682,11 +707,11 @@ public final class HomePage {
             subtitle = L10n.tr("未检测到 LSPosed 框架，或模块尚未启用", "未偵測到 LSPosed 框架，或模組尚未啟用", "LSPosed framework not detected or module disabled", "LSPosed 未検出、またはモジュールが無効です", "LSPosed 프레임워크가 감지되지 않았거나 모듈이 꺼져 있습니다");
         }
 
-        TextView lspPill = chrome.statusPill(pill, pillColor);
+        TextView lspStatus = chrome.statusLabel(pill, pillColor);
         LinearLayout row = chrome.featureRow(
-                IconView.CARD,
+                IconView.SHIELD,
                 L10n.tr("LSPosed 框架", "LSPosed 框架", "LSPosed Framework", "LSPosed フレームワーク", "LSPosed 프레임워크"),
-                subtitle, lspPill);
+                subtitle, lspStatus);
         chrome.setRowAction(row, true, top ? Scheme.CORNERS_TOP : null, () -> {
             if (Lsp.framework()) {
                 if (Lsp.scoped()) {

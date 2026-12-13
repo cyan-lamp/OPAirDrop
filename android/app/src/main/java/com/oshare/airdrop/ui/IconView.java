@@ -51,6 +51,8 @@ public final class IconView extends View {
     public static final int RECEIVE = 15;
     /** 首页「通知与流体云」：圆润铃铛加顶部提示点。 */
     public static final int BELL = 16;
+    /** 首页「检测到新版内核驱动」：环形更新箭头与星芒。 */
+    public static final int UPDATE = 17;
     /** 哨兵：这一行不要图标砖，文字从卡片左缘起笔（见 Chrome.featureRow）。 */
     public static final int NO_ICON = -1;
 

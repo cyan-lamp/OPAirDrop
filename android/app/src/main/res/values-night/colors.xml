@@ -22,4 +22,18 @@
     <color name="peer_shadow">#54000000</color>
     <color name="peer_person_top">#FFC8D0DC</color>
     <color name="peer_person_bottom">#FF858FA1</color>
+
+    <!-- 首页各行简约双色矢量图标主色（深色模式）：提高明度与通透感，在 #303030 卡片上清澈醒目。 -->
+    <color name="home_icon_send">#FF5CA4FF</color>
+    <color name="home_icon_receive">#FF34D399</color>
+    <color name="home_icon_bell">#FFFBBF24</color>
+    <color name="home_icon_lsp">#FFA78BFA</color>
+    <color name="home_icon_root">#FFFB7185</color>
+    <color name="home_icon_phone">#FF38BDF8</color>
+    <color name="home_icon_build">#FF2DD4BF</color>
+    <color name="home_icon_kernel">#FFFB923C</color>
+    <color name="home_icon_coloros">#FF818CF8</color>
+    <color name="home_icon_android">#FF4ADE80</color>
+    <color name="home_icon_patch">#FF22D3EE</color>
+    <color name="home_icon_update">#FFE879F9</color>
 </resources>
