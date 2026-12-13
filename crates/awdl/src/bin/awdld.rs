@@ -831,8 +831,7 @@ mod device {
                     rx_wd_last_rx_us = now;
                 } else if rx_wd_had_peer && rx_wd_last_rx_us > 0 {
                     let silent_us = now.saturating_sub(rx_wd_last_rx_us);
-                    if silent_us >= 3_000_000
-                        && silent_us <= 60_000_000
+                    if (3_000_000..=60_000_000).contains(&silent_us)
                         && now.saturating_sub(rx_wd_last_kick_us) >= 8_000_000
                     {
                         rx_wd_last_kick_us = now;
