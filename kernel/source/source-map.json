@@ -162,7 +162,7 @@
   },
   "kernel/driver/wma_opairshare_awdl_ba.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_ba.h",
-    "sha256": "071018e8126eeb95d9f0bb281cfd287488b4d9b7f3e04964e0d5491ac9894122"
+    "sha256": "dd4b7f630c2b0a3ac98e67a40dd5aa752e4896cce8e1799895c39c4c288d479a"
   },
   "kernel/driver/wma_opairshare_awdl_rx_mac_filter.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_rx_mac_filter.h",

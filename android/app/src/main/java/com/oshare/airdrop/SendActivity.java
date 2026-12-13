@@ -789,6 +789,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 return;
             }
             if (phase == SendPhase.IDLE
+                    && !RadioSession.isTransferring()
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
                             == PackageManager.PERMISSION_GRANTED
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -809,7 +810,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
     @Override
     public void onPortRefused() {
-        if (!started || hotspotBlocked || isFinishing() || isDestroyed() || phase != SendPhase.IDLE) {
+        if (!started || hotspotBlocked || isFinishing() || isDestroyed()
+                || phase != SendPhase.IDLE || RadioSession.isTransferring()) {
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();

@@ -140,6 +140,11 @@ static void opairshare_ba_worker(struct work_struct *work)
 	u16 param, window, ssn, timeout, code;
 	qdf_nbuf_t buf;
 	int rc;
+	static u8 last_peer[ETH_ALEN];
+	static u8 last_tid;
+	static u8 last_token;
+	static unsigned long last_jiffies;
+	static bool last_valid;
 
 	if (!READ_ONCE(opairshare_bridge_accepting) || !wma || !soc ||
 	    !READ_ONCE(passthru_awdl_addba))
@@ -147,6 +152,7 @@ static void opairshare_ba_worker(struct work_struct *work)
 	if (f[25] == 2) {
 		param = f[26] | (f[27] << 8);
 		e->tid = param >> 12;
+		last_valid = false;
 		/* Initiator=1: the sender is tearing down our receive agreement. */
 		if ((param & BIT(11)) && opairshare_awdl_target_match(id, f + 10)) {
 			if (e->tid == 0)
@@ -160,6 +166,13 @@ static void opairshare_ba_worker(struct work_struct *work)
 	}
 	param = f[27] | (f[28] << 8);
 	e->tid = (param >> 2) & 15;
+	/* WMI RX and native monitor RX can both deliver the same ADDBA Request;
+	 * skip duplicate (peer, tid, token) within 500 ms so it cannot race
+	 * against the in-flight ADDBA Response TX completion. */
+	if (last_valid && e->tid == last_tid && f[26] == last_token &&
+	    ether_addr_equal(f + 10, last_peer) &&
+	    time_before(jiffies, last_jiffies + msecs_to_jiffies(500)))
+		goto out;
 	opairshare_target_reserve(wma, e->vdev, id, f + 10);
 	rc = -ENOENT;
 	if (!opairshare_awdl_target_match(id, f + 10))
@@ -174,10 +187,19 @@ static void opairshare_ba_worker(struct work_struct *work)
 		window = min_t(u16, window, param >> 6);
 	ssn = (f[31] | (f[32] << 8)) >> 4;
 	timeout = f[29] | (f[30] << 8);
+	/* Tear down any active BA session on this TID before re-setup so REO
+	 * always transitions cleanly from INACTIVE -> IN_PROGRESS -> ACTIVE
+	 * (no-op if already INACTIVE or IN_PROGRESS). */
+	cdp_delba_process(soc, f + 10, id, e->tid, 0);
 	rc = cdp_addba_requestprocess(soc, f + 10, id, f[26], e->tid,
 		timeout, window, ssn);
 	if (rc)
 		goto failed;
+	memcpy(last_peer, f + 10, ETH_ALEN);
+	last_tid = e->tid;
+	last_token = f[26];
+	last_jiffies = jiffies;
+	last_valid = true;
 	e->prepared = true;
 	rc = cdp_addba_responsesetup(soc, f + 10, id, e->tid, &token,
 		&code, &window, &timeout);

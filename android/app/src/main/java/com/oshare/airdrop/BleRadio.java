@@ -1,6 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.receive.Listener;
+import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.net.StackKeeper;
 import com.oshare.airdrop.send.SendSession;
 
@@ -78,6 +79,10 @@ public final class BleRadio {
      */
     private static BluetoothLeAdvertiser advertiser;
     private static AdvertiseCallback listener;
+    private static AdvertiseData activeAdvert;
+    private static boolean activeConnectable;
+    private static int activeTimeoutMs;
+    private static boolean transferQuiet;
     /** 方案 E：接收待机态 BLE 广播 5 秒后自动退避到 BALANCED/MEDIUM 省电档。 */
     private static final long STEP_DOWN_DELAY_MS = 5_000L;
     private static Runnable pendingStepDown;
@@ -172,9 +177,13 @@ public final class BleRadio {
             return;
         }
 
+        final int effectiveMode = RadioSession.isTransferring()
+                ? AdvertiseSettings.ADVERTISE_MODE_LOW_POWER : mode;
+        final int effectiveTxPower = RadioSession.isTransferring()
+                ? AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW : txPower;
         final AdvertiseSettings settings = new AdvertiseSettings.Builder()
-                .setAdvertiseMode(mode)
-                .setTxPowerLevel(txPower)
+                .setAdvertiseMode(effectiveMode)
+                .setTxPowerLevel(effectiveTxPower)
                 .setConnectable(connectable)
                 .setTimeout(timeoutMs)
                 .build();
@@ -201,13 +210,21 @@ public final class BleRadio {
                     settle(NO_ADVERTISER);
                     return;
                 }
+                activeAdvert = advert;
+                activeConnectable = connectable;
+                activeTimeoutMs = timeoutMs;
+                transferQuiet = RadioSession.isTransferring();
                 listener = new AdvertiseCallback() {
                     @Override
                     public void onStartSuccess(AdvertiseSettings inEffect) {
                         Log.i(TAG, "radio| start: " + hex(data) + " mode=" + inEffect.getMode()
                                 + " tx=" + inEffect.getTxPowerLevel());
                         settle(0);
-                        if (mode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+                        if (RadioSession.isTransferring()) {
+                            if (inEffect.getMode() != AdvertiseSettings.ADVERTISE_MODE_LOW_POWER) {
+                                enterTransferPowerSave();
+                            }
+                        } else if (effectiveMode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
                                 && !SendSession.active()) {
                             scheduleStepDown(advert, connectable, timeoutMs);
                         }
@@ -220,6 +237,8 @@ public final class BleRadio {
                                 if (listener == this) {
                                     advertiser = null;
                                     listener = null;
+                                    activeAdvert = null;
+                                    transferQuiet = false;
                                 }
                             }
                         }
@@ -232,6 +251,8 @@ public final class BleRadio {
                     // 调用线程没有 looper，或者权限在上面那次检查之后被撤了，都会变成这个。
                     advertiser = null;
                     listener = null;
+                    activeAdvert = null;
+                    transferQuiet = false;
                     settle(NO_ADVERTISER);
                 }
             }
@@ -259,6 +280,8 @@ public final class BleRadio {
                 }
                 advertiser = null;
                 listener = null;
+                activeAdvert = null;
+                transferQuiet = false;
             }
         };
         Handler handler = dispatcher();
@@ -266,6 +289,85 @@ public final class BleRadio {
             end.run();
         } else {
             handler.post(end);
+        }
+    }
+
+    /**
+     * 传输开始时将活跃 BLE 广播立即降至最低频/最低功率档（LOW_POWER + ULTRA_LOW），
+     * 避免 WCN7851 共用芯片上的高功率 BLE 广播与 AWDL 高吞吐数据面抢占射频。
+     */
+    public static void enterTransferPowerSave() {
+        Handler handler = dispatcher();
+        Runnable task = () -> {
+            synchronized (LOCK) {
+                cancelStepDownLocked();
+                if (advertiser == null || listener == null || activeAdvert == null || transferQuiet) {
+                    return;
+                }
+                transferQuiet = true;
+                switchAdvertiseProfileLocked(
+                        AdvertiseSettings.ADVERTISE_MODE_LOW_POWER,
+                        AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW,
+                        "transfer-quiet");
+            }
+        };
+        if (Looper.myLooper() == handler.getLooper()) {
+            task.run();
+        } else {
+            handler.post(task);
+        }
+    }
+
+    /** 传输全部结束后将 BLE 广播恢复到待机均衡档（BALANCED + MEDIUM）。 */
+    public static void leaveTransferPowerSave() {
+        Handler handler = dispatcher();
+        Runnable task = () -> {
+            synchronized (LOCK) {
+                if (advertiser == null || listener == null || activeAdvert == null
+                        || !transferQuiet || RadioSession.isTransferring()) {
+                    return;
+                }
+                transferQuiet = false;
+                switchAdvertiseProfileLocked(
+                        AdvertiseSettings.ADVERTISE_MODE_BALANCED,
+                        AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM,
+                        "transfer-restore");
+            }
+        };
+        if (Looper.myLooper() == handler.getLooper()) {
+            task.run();
+        } else {
+            handler.post(task);
+        }
+    }
+
+    private static void switchAdvertiseProfileLocked(int targetMode, int targetTx, String label) {
+        BluetoothLeAdvertiser adv = advertiser;
+        AdvertiseCallback oldCb = listener;
+        AdvertiseData advert = activeAdvert;
+        AdvertiseSettings next = new AdvertiseSettings.Builder()
+                .setAdvertiseMode(targetMode)
+                .setTxPowerLevel(targetTx)
+                .setConnectable(activeConnectable)
+                .setTimeout(activeTimeoutMs)
+                .build();
+        AdvertiseCallback nextCb = new AdvertiseCallback() {
+            @Override
+            public void onStartSuccess(AdvertiseSettings inEffect) {
+                Log.i(TAG, "radio| " + label + ": mode=" + inEffect.getMode()
+                        + " tx=" + inEffect.getTxPowerLevel());
+            }
+
+            @Override
+            public void onStartFailure(int errorCode) {
+                Log.w(TAG, "radio| " + label + " failed code=" + errorCode);
+            }
+        };
+        try {
+            adv.stopAdvertising(oldCb);
+            listener = nextCb;
+            adv.startAdvertising(next, advert, nextCb);
+        } catch (RuntimeException ignored) {
         }
     }
 

@@ -2,6 +2,7 @@ package com.oshare.airdrop.net;
 
 import com.oshare.airdrop.RadioShare;
 
+import com.oshare.airdrop.BleRadio;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.ReceiveService;
 import com.oshare.airdrop.SendActivity;
@@ -225,6 +226,9 @@ public final class RadioSession {
         appContext = app;
         int count = ACTIVE_TRANSFERS.incrementAndGet();
         Log.i("OPAirDrop", "射频共存：enterTransfer active=" + count + " bytes=" + totalBytes);
+        if (count == 1) {
+            BleRadio.enterTransferPowerSave();
+        }
         if (!transferExclusive5gEnabled(app)) {
             return;
         }
@@ -247,6 +251,7 @@ public final class RadioSession {
         if (count > 0) {
             return;
         }
+        BleRadio.leaveTransferPowerSave();
         submit(() -> {
             if (ACTIVE_TRANSFERS.get() > 0) {
                 return;
