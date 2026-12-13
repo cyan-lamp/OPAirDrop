@@ -3,37 +3,23 @@
 ## 1.0.4（2026-12-13）
 
 ### 吞吐与无线稳定性
-- **HE80 256 帧 TX BA 与零拷贝批量 DP TX（`qca_cld3_peach_v2.ko.gz`、`awdld`、`awdl-stack.sh`）**：驱动侧 HE80 对端启用 `passthru_awdl_tx_ampdu_size=256`、`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量原地零拷贝直投 `dp_tx_send_passthru`（11ac 老机型按 `he_active=false` 严格保持 VHT80 + 64 帧 BA 兼容）；`crates/awdl` 调优 HE80 虚拟 airtime 与批量上限（`WINDOW_FRAMES=512`、`SEND_BATCH_MAX=128`、`SO_SNDBUFFORCE=8 MiB`），`awdl-stack.sh` 调优 `tcp_cubic beta=870`（退出自动还原）。实机稳态 **L3 69.8 MB/s / 纯 TCP goodput 66.3 MB/s**（平均 131.8 MPDU/PPDU，`DP_TX drop=0`、`TCP retrans=0`）；A/B 实测确认 `TID 5` 触及同等物理天花板但 PPDU 频次翻倍，故保持默认 `TID 0`。
-- **窄频 5G Wi-Fi（20 MHz ch 149）接收降速根治（`RadioSession`、`Listener`、`FeaturePage`、`qca_cld3_peach_v2.ko.gz`）**：`RadioSession` 恢复窄频 5G（`widthMhz > 0 && widthMhz < 80`）冲突检测并默认开启「传大文件时临时断开冲突 5G Wi-Fi」；`Listener` 收到 `POST /Ask`（`bytes >= 50 MiB`）即提前断开冲突 Wi-Fi（拒绝/超时自动恢复），断开后经新增驱动参数 `opairshare_aux_resync` 强制重同步 AUX 信道。实机连接 20 MHz ch 149 AP 接收 8.7 GiB 稳态达 **68.1–71.6 MB/s**（`TCPOFOQueue delta=0`），传完 200 ms 自动重连。
-- **接收期 6–20 MB/s 周期性锯齿根治（`SendActivity`、`BleRadio`、`RadioSession`、`wma_opairshare_awdl_ba.h`）**：`SendActivity` 的 2 秒周期 `bleRefresh` 与 `onPortRefused()` 补齐 `!RadioSession.isTransferring()` 闸门，消除发送页驻留期间在收发大文件时高频重启高功率 BLE 广播导致的 BT/Wi-Fi 共存丢包；`BleRadio` 新增 `enterTransferPowerSave()` / `leaveTransferPowerSave()`，传输期自动降档至 `LOW_POWER + ULTRA_LOW`（`radio| transfer-quiet`）并在结束后恢复 `BALANCED + MEDIUM`；驱动侧 `wma_opairshare_awdl_ba.h` 新增 500 ms 内 `(peer, tid, token)` 去重并在 `cdp_addba_requestprocess()` 前先执行 `cdp_delba_process()` 清理旧 REO 状态，避免无 DELBA 重建 `TID 0` 报 `dp=16`。实机复测 8.7 GiB 接收由 6–20 MB/s 锯齿恢复至 **70–80.8 MB/s** 满血稳态（`ble: starting=0`、`awdld drop=0`）。
+- **HE80 256 帧聚合与零拷贝批量直投**：Wi-Fi 6 对端升级 256 帧 TX BA 与高优先级批量零拷贝发送路径（11ac 老机型自动保持 VHT80 + 64 帧兼容），实机稳态 **L3 69.8 MB/s / 纯 TCP 66.3 MB/s**，零丢包零重传。
+- **窄频 5G Wi-Fi（20 MHz）接收提速**：恢复窄频 5G 冲突检测并默认开启「大文件临时断开 5G Wi-Fi」，收到 ≥50 MiB 文件请求即提前避让并重同步信道，20 MHz 5G Wi-Fi 环境下接收大文件稳态达 **68–71 MB/s**，传完自动重连。
+- **根治接收期 6–20 MB/s 周期锯齿**：收发大文件期间自动暂停高频 BLE 刷新并将 BLE 广播降档至低功耗模式，驱动层补齐 ADDBA 去重与旧 REO 状态清理，8.7 GiB 连续接收恢复 **70–80.8 MB/s** 满速稳态。
 
-### 界面材质与交互动效
-- **流体云传输进度条零延迟实时绘制（`FluidModule`、`KeepAlive`、`LiveCard`、`Meter`、`SendHost`、`SendActivity`、`ReceiveHost`）**：在 `com.android.systemui` 作用域内仅针对 OPAirDrop 通知窗口中的流体云进度条组件（`com.oplus.systemui.plugins.shared.template.component.view.*`，避开 `coniclight` 子包）将 `ValueAnimator` 时长归零并移除插值器，消除系统按 `Δfraction × 5000 ms` 强制缓动造成的进度滞后；`KeepAlive` 在 `system_server` 内为 `com.oshare.airdrop` 豁免 `NotificationUsageStats.getAppEnqueueRate` 的 5 Hz 通知入队限频（纯静态 Hook，兼容 LSPosed 默认 Xposed API 调用保护）；通知进度精度提升至千分位（`PROGRESS_MAX = 1000`），`Meter` / `SendHost` / `ReceiveHost` 采样与刷新周期提速至 `50 ms`（`20 Hz`），传输期间流体云进度条紧贴实时字节流推进。
-- **全应用 5 语种多国语言适配（`L10n`、`locales_config.xml`、`res/values*`、全量 UI / 通知 / 流体云 / 磁贴 / Xposed Hook / 共享 JVM 层）**：支持 **English（默认兜底）**、**简体中文（`zh-CN`）**、**繁體中文（`zh-TW`/`zh-HK`）**、**日本語（`ja`）**、**한국어（`ko`）**，自动跟随系统语言并支持 Android 13+ 系统「应用语言」单独切换；覆盖主界面、功能页、设置页（含全部 16 项 Rust 设置目录文案）、发送面板、关于/开源许可页、通知/流体云卡片、控制中心磁贴、系统级仲裁浮窗 Hook（`CoexDialogHook` / `TileUiHook`）、驱动安装失败原因提示及日志截断提示。
-- **采用 ColorOS 17 返回按钮全套原生材质与发送面板顶部透明 GPU 模糊 / 双态上滑回弹（`GlassDialog`、`AboutActivity`、`LicenseActivity`、`SendActivity`、`SendPanel`）**：
-  - 采用 ColorOS 17 `COUIToolbar` 返回按钮全套参数并封装为 `GlassDialog.applyGalleryBackButton()`：实时背景模糊与双层混合（`TYPE_FRAMEWORK_TOP_BAR_BLUR`，`blur=20`，浅色 `#66333333 COLOR_DODGE + #99F5F5F5 LUMINOSITY` / 深色 `#CC262626 SRC_OVER + #B37F7F7F OVERLAY`）、圆形权重 `OplusMaterialCornerParams(r, 2.0f)`、`TYPE_FRAMEWORK_CIRCLE_1` 边光内阴影（`strokeType=2, width=1.9dp`）以及 `SHADOW_CAUSTIC_UPPER` 焦散外阴影与光源几何，同步应用至关于页、开源许可页和发送面板；`SendPanel` 拖动硬件层改为按 `setLayerTargets` 避开返回按钮，彻底修复下滑面板时返回按钮变灰；
-  - 发送面板分隔线上方新增透明全分辨率 GPU 模糊层（`ClipStageLayout` + `TopDeviceBlurView`，基于 `RenderNode` + `RenderEffect.createBlurEffect(..., DECAL)`），底缘与分隔线严丝合缝，平时全透明零灰底/黑影，仅在显示设备且上滑设备区时平滑淡入模糊穿入顶栏的设备图标与文字、回弹归位时淡出，且零文字抖动；
-  - 新增双态上滑手势：显示设备时上滑设备区走 `RubberScrollView` 的 iOS 柔性阻尼无畸变回弹；上滑非设备区或雷达空态任意区域则触发发送面板刚性无畸变上滑回弹，以提示卡片顶部（设备显示区底部）为静止轴、顶缘严格限高至圆形前置摄像头底部。
-- **系统级仲裁浮窗与全应用浮窗/卡片按钮统一采用 ColorOS 17 原生材质（`CoexDialogHook`、`GlassDialog`、`FeaturePage`、`SettingsPage`、`AppUpdater`、`NotificationGuideDialog`）**：仲裁浮窗卡片圆角对齐实机文件管理浮窗 `45dp` 超椭圆（`OplusBlurParam` + `SystemDialogEdgeDrawable`），左右按钮采用 ColorOS 17 `COUIButton` 全胶囊轮廓、实时背景模糊（`OplusViewBackgroundRenderEffect`）、原生 `OplusMaterialUtil` 边光/内阴影（`TYPE_CONTENT_CAPSULE_1/2`，同步修正深色主按钮 `OplusMaterialShadowParams` 构造参数顺序）以及 `COUITouchMotionAnimator` 按压缩放 + 橡皮筋跟手位移 + 面积守恒拉伸形变弹簧动效，并推广至全部 6 个应用内 `GlassDialog` 浮窗及「内核驱动」「运行日志」卡片按钮（浅色次级按钮底色加灰为 `#E6E6E9EF`，按下时请求父滚动容器不拦截以防拖动变滑页）。
-- **底部导航栏采用原生描边（`MainActivity`、`GlassDialog`）**：移除选中胶囊背景，保留左右拖动跟手高亮（滑动中不切页、松手切页、跨项微震动）；底距对齐实机 `insetBottom + 8dp`（`24dp`）；在 `navBlur` 之上与 `tabsRow` 之下新增 `navEdgeOverlay`，绑定 `OplusViewBackgroundRenderEffect` 激活 `TYPE_FRAMEWORK_CAPSULE_3` 原生边光与内阴影。
-- **选项浮窗、发送面板与关于/许可页动效补齐（`GlassDialog`、`HomePage`、`FeaturePage`、`SettingsPage`、`SendActivity`、`DeviceGrid`、`SendPanel`、`AboutActivity`）**：
-  - 选项浮窗采用 `COUIPopupTouchMotionAnimator` + `COUIMaskEffectDrawable`，补齐跟手拖动橡胶位移与微形变、选项胶囊弹簧追踪及跨项微震动（`performHapticFeedback(302)`）；
-  - 发送面板顶部返回按钮（浅色连同 `BevelHalo` 柔护阴影一体）与设备列表各设备格接入 `GlassDialog.attachTouchMotion` 拖动形变弹簧动效并放开父容器裁剪；
-  - 关于页与开源许可页返回按钮补齐四周均匀 `0.85dp` 高光描边、对称 `10dp` 柔化外阴影、原生边光材质与拖动形变动效。
-- **设置页「运行日志」卡片精简与新增「群聊」入口（`SettingsPage`、`CoexDialogHook`）**：移除原未脱敏「导出日志」，将一键导出脱敏诊断包移至原位并重命名为「导出日志」，卡片标题与副标题同步精简为「运行日志」；新增「群聊」入口卡片（支持 5 语种，优先拉起 QQ / TIM 并回退系统浏览器）；系统级仲裁浮窗同步调整为 `36dp` 通透玻璃模糊材质。
+### 界面材质、多语言与交互
+- **全应用 5 语种适配**：支持 **简体中文、繁體中文、English（默认兜底）、日本語、한국어**，自动跟随系统语言并支持 Android 13+ 单应用语言切换，覆盖全部页面、通知、流体云、磁贴与系统级仲裁浮窗。
+- **流体云进度条零延迟实时绘制**：移除系统流体云进度条 5 秒缓动动画并为应用豁免通知限频，刷新率提至 `20 Hz`、精度提升至千分位，进度条紧贴实时传输推进。
+- **ColorOS 17 原生材质与动效统一**：
+  - 关于页、开源许可页、发送面板返回按钮、系统级仲裁浮窗、应用内浮窗及卡片按钮全面采用 ColorOS 17 原生模糊、边光/内阴影与按压形变弹簧动效；
+  - 底部导航栏采用原生描边与滑动跟手高亮；选项浮窗补齐橡胶跟手位移、胶囊追踪与跨项微震动；
+  - 发送面板新增顶部透明 GPU 模糊层与双态上滑回弹（设备区柔性回弹、整面板高阻尼刚性上滑回弹）。
+- **页面精简与新入口**：设置页「运行日志」一键导出脱敏诊断包，新增「群聊」入口；功能页精简「无线共存」「省电策略」「保存位置」单行文案。
 
-### 诊断、兼容预检与可靠性
-- **全盘安全、稳定性、内存泄漏与包体瘦身加固（内核驱动 / Rust / Shell / Android 核心与 UI）**：
-  - **内核驱动与载荷瘦身**：`wlan_hdd_opairshare_rx_order.h` 将 `netif_rx()` 移出关中断自旋锁并改为 O(1) 队列计数；`wma_opairshare_awdl_target.h` 先清 `armed` 再 `cancel_work_sync` 防 `ba_reneg_work` 卸载 UAF，补齐新 16 槽位 LRU 的 RX/WMI 续期、失败清 `deleting`、`evict=` 诊断计数与 TLV 12 限频；`wma_opairshare_pas_mgmt.h` 去重每包双次 `dp_ready()` 锁扫描；`dp_tx.c` 补齐 `pskb_may_pull()` 与写保护校验；`wlan_hdd_opairshare_aux_rx.h` 在 RTNL 外同步取消 `aux_dbs_work`；`wonder.ko` 补齐 `wondertap_ops` `rw_semaphore`、netlink policy、`strscpy`、`rcu_read_lock` 与 `wonder_probe` 错误回滚；`mac80211.ko` 执行 `llvm-strip --strip-debug`，APK 内核载荷压缩体积直降 **5.37 MB**（解压体积由 38.76 MB 降至 23.10 MB）。
-  - **Rust 协议栈、JNI 与脚本**：`bplist` 解码校验预算并封顶初始预分配、拒绝越界 64 位引用；`zip` 解压增加全局未压缩字节上限防跳过/拒绝成员 Zip Bomb；`jni.rs` 在工作线程 `DetachCurrentThread` 前补齐 `ExceptionClear`；`awdld` 将 `ENOBUFS` 按背压处理、背压期 1 ms 退避防 100% CPU 空转、唤醒后重置 RX 看门狗与频道并按需延迟格式化；`awdl-stack.sh` 改为原子 `mv` 回收过期 `STACK_LOCK`、补齐 `load_stack` 失败恢复 Wi-Fi 与信号清理。
-  - **Android 核心、Hook 与 UI 生命周期**：`CoexDialogHook` 广播新增 `PendingIntent` 调用方令牌鉴权；`HotspotState` / `CoexArbiter` 消除主线程同步 `su -c "iw dev"` 并加 `STATUS_BAR_SERVICE` 接收权限与 60 s 超时清理；`ReceiveHost` / `Listener` 邀请看门狗改走共享 `PushbackInputStream` 防吞字节；`AwdlPower` 补齐 `doWake()` 异常防锁死与进程重启 5 s BLE 交接窗（避免划卡重建后 300 ms 误睡导致对端 iPhone 闪掉）；`KeepAlive` / `FluidModule` 热路径前置包名与时间窗判断并加 `volatile` 缓存；根治 `RealtimeBlurView` `WeakHashMap` 视图树泄漏、`SendPanel`/`GlassDialog` 窗口泄漏与 `VelocityTracker`/`RenderNode`/`Bitmap` 释放，缓存 ColorOS 反射并修复两处硬编码中文及 `L10n.fmt()` 区域设置。
-- **非前台 `ReceiveService` 后台保活加固、手动装驱动自动休眠与内核 TDLS 槽位 LRU 淘汰（`KeepAlive`、`DriverSetup`、`wma_opairshare_awdl_target.h`、`qca_cld3_peach_v2.ko.gz`）**：
-  - `KeepAlive` 在 `system_server` 内新增 `ActiveServices.stopInBackgroundLocked(int)` 空闲停服务拦截与 `OomAdjuster.applyOomAdjLSP` 保护，当 `ReceiveService` 作为无常驻通知的普通启动服务在后台运行时将进程 OOM adj 上限抬升至 `PERCEPTIBLE_APP_ADJ (200)`（关闭接收时保持原状不干预），防止后台空闲停服与 LMK 误杀；
-  - `DriverSetup` 在手动安装驱动建链成功后补调 `AwdlPower.evaluate(context)`，对齐 `BootDriverJob` 行为，亮屏空闲状态下自动回落休眠；
-  - 内核 `wma_opairshare_awdl_target.h` 为 16 个 AWDL TDLS 对端槽位新增 30 秒空闲 LRU 淘汰机制，槽位写满时通过 `opairshare_target_stop_peer()` 干净释放最久未活跃（`>= 30s`）的对端槽位后再复用，避免多台 Apple 设备长会话频繁轮换 MAC 时退回无目标直发路径。
-- **修复冷启动「root 权限」偶发一直显示「检测中」（`RootInfo`）**：将 `AtomicBoolean probing` 改为锁保护等待队列，并发调用 `RootInfo.probe()` 时后续 UI 回调统一入队并在探测完成后回到主线程唤醒，杜绝回调被静默丢弃。
-- **诊断包补齐 `pstore` 上次崩溃日志与预检防误判（`DiagBundle`、`awdl-stack.sh`）**：导出脱敏诊断包时自动采集 `/sys/fs/pstore/*` 内核崩溃日志写入 `pstore.log` 并在 `snapshot.txt` 汇总；`awdl-stack.sh` 硬件预检改为仅按 `0x02*` 网络类 PCIe 端点识别 Wi-Fi 芯片，规避关闭 Wi-Fi 仅剩 PCIe 根桥（`0x06*`）时误报 `rc=22`，同时在 `rc=22` 日志中记录实际扫到的 PCI ID、已加载与原厂 `qca_cld3_*.ko` 模块名。
-- **驱动安装失败应用内 notice 精准中文提示（`StackState`、`FeaturePage`、`StackCheck`）**：`StackState.State` 新增 `notice()` 并优化 `preflight` 副标题，安装预检失败时应用内底部胶囊直接提示具体硬件或内核原因（如「暂不支持该设备处理器（骁龙 8 Gen 3）」「暂不支持高通 WCN7850 Wi-Fi 芯片」「暂不支持当前系统内核版本」「驱动文件缺失，请重新安装应用」等），同时修正卡片红色副标题中 `rc=22` 重复显示的问题。
+### 包体瘦身、后台保活与可靠性
+- **APK 体积直降 5.37 MB**：剥离 `mac80211.ko` 冗余调试符号（驱动压缩包体积从 5.93 MB 降至 0.56 MB），内核驱动同时完成多处无锁化、防卸载竞态与 16 槽位 TDLS 30 秒空闲 LRU 淘汰加固。
+- **后台保活与唤醒体验优化**：`KeepAlive` 拦截非前台 `ReceiveService` 空闲停服并保护进程优先级；手动装驱动完成后自动按需休眠；进程重建时保留 5 秒 BLE 交接窗避免对端 iPhone 闪掉；修复冷启动「root 权限」偶发卡在「检测中」的问题。
+- **全栈安全与诊断增强**：加固 `bplist` / `zip` 解码边界、JNI 异常清理、系统级广播调用方鉴权及脚本原子锁回滚；脱敏诊断包新增 `pstore` 上次崩溃日志采集，优化硬件预检防误判与应用内中文失败提示。
 
 ## 1.0.3（2026-12-12）
 
