@@ -667,23 +667,51 @@ preflight_check() {
         say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
         return 22
     fi
-    _pci_seen=0
+    _pci_wifi_seen=0
     _pci_match=0
+    _pci_list=
     for _pdev in /sys/bus/pci/devices/*; do
         [ -r "$_pdev/vendor" ] && [ -r "$_pdev/device" ] || continue
-        _pci_seen=1
         _pv=$(cat "$_pdev/vendor" 2>/dev/null || true)
         _pd=$(cat "$_pdev/device" 2>/dev/null || true)
+        _pc=$(cat "$_pdev/class" 2>/dev/null || true)
+        _pitem="${_pv#0x}:${_pd#0x}(${_pc#0x})"
+        _pci_list="${_pci_list:+$_pci_list,}$_pitem"
         if [ "$_pv" = 0x17cb ] && [ "$_pd" = 0x110e ]; then
+            _pci_wifi_seen=1
             _pci_match=1
             break
         fi
+        # Only network-class PCIe endpoints (0x02xxxx) identify the Wi-Fi chip;
+        # ignore PCIe root ports / bridges (0x06xxxx) which remain visible when Wi-Fi is off.
+        case "$_pc" in
+            0x02*) _pci_wifi_seen=1 ;;
+        esac
     done
-    if [ "$_pci_seen" = 1 ] && [ "$_pci_match" = 0 ]; then
-        PREFLIGHT_RC=22
-        PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7851 17cb:110e)"
-        say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
-        return 22
+    if [ "$_pci_match" = 0 ]; then
+        _loaded_qca=$(awk '$1 ~ /^qca_cld3_/ {print $1}' /proc/modules 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+        _stock_qca=
+        for _sf in /vendor_dlkm/lib/modules/qca_cld3*.ko /vendor/lib/modules/qca_cld3*.ko; do
+            [ -e "$_sf" ] || continue
+            _bn=$(basename "$_sf")
+            case ",$_stock_qca," in
+                *",$_bn,"*) ;;
+                *) _stock_qca="${_stock_qca:+$_stock_qca,}$_bn" ;;
+            esac
+        done
+        if [ "$_pci_wifi_seen" = 1 ]; then
+            PREFLIGHT_RC=22
+            PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7851 17cb:110e; pci=${_pci_list:-none}; loaded=${_loaded_qca:-none}; stock=${_stock_qca:-none})"
+            say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
+            return 22
+        elif [ -n "$_loaded_qca" ] && [ "$_loaded_qca" != qca_cld3_peach_v2 ]; then
+            PREFLIGHT_RC=22
+            PREFLIGHT_DETAIL="unsupported Wi-Fi driver loaded (expected qca_cld3_peach_v2; pci=${_pci_list:-none}; loaded=${_loaded_qca}; stock=${_stock_qca:-none})"
+            say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
+            return 22
+        elif [ -n "$_pci_list" ]; then
+            say "PREFLIGHT_WARN no active Wi-Fi PCIe endpoint (pci=${_pci_list}; Wi-Fi may be off); proceeding"
+        fi
     fi
     for _ko in opairshare_wonder_provider.ko qca_cld3_peach_v2.ko mac80211.ko wonder.ko; do
         if [ ! -s "$BASE/$_ko" ]; then

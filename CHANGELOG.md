@@ -13,6 +13,7 @@
   - **选项浮窗交互采用 ColorOS 17 设置下拉**：采用 `COUIPopupTouchMotionAnimator` + `COUIMaskEffectDrawable`，为首页/功能页/设置页全部选项浮窗补齐跟手拖动橡胶位移与微形变、选项胶囊背景与弹簧跟手移动动画及跨项微震动（`performHapticFeedback(302)`）。
   - **底部导航栏复刻应用商店原生描边与底距**：移除选中胶囊背景，保留左右拖动跟手高亮（滑动中不切页、松手后切页、跨项微震动）；底距对齐应用商店实机 `insetBottom + 8dp`（`24dp`）；在 `navBlur` 之上与 `tabsRow` 之下新增透明覆盖层 `navEdgeOverlay`，绑定 `OplusViewBackgroundRenderEffect` 激活应用商店同款 `TYPE_FRAMEWORK_CAPSULE_3` 原生边光与内阴影。
   - **发送面板返回按钮与设备图标拖动动效（`SendActivity`、`DeviceGrid`、`SendPanel`）**：为发送面板顶部返回按钮（浅色连同 `BevelHalo` 柔护阴影一体）与设备列表各设备格挂接同款 `GlassDialog.attachTouchMotion` 按压缩放、橡皮筋跟手位移与面积守恒形变弹簧动效，并放开 `content`/`stage`/`scroller`/`rows`/`row`/`cell` 裁剪防止拖动边界截断。
+  - **诊断包补齐 `pstore` 上次崩溃日志与预检防误判（`DiagBundle`、`awdl-stack.sh`）**：导出脱敏诊断包时自动采集 `/sys/fs/pstore/*` 内核崩溃日志写入 `pstore.log` 并在 `snapshot.txt` 汇总；`awdl-stack.sh` 硬件预检改为仅按 `0x02*` 网络类 PCIe 端点识别 Wi-Fi 芯片，规避关闭 Wi-Fi 仅剩 PCIe 根桥（`0x06*`）时误报 `rc=22`，同时在 `rc=22` 日志中输出实际扫到的 PCI ID、已加载与原厂 `qca_cld3_*.ko` 模块名。
   - **设置页「运行日志」卡片合并**：剔除原未脱敏「导出日志」，将一键导出脱敏诊断包移至原位并重命名为「导出日志」，卡片标题与副标题同步精简为「运行日志」。
 
 ## 1.0.3（2026-12-12）

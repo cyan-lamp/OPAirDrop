@@ -32,6 +32,7 @@ import java.util.zip.ZipOutputStream;
  * <ul>
  *   <li>{@code snapshot.txt}：脱敏设备/ROM/内核/Root/LSPosed/射频拓扑/驱动参数与模块状态</li>
  *   <li>{@code dmesg.log}：过滤并脱敏后的无线/驱动内核日志（无 Root 时记录明确提示，不阻断导出）</li>
+ *   <li>{@code pstore.log}：上次异常重启的 {@code /sys/fs/pstore/} 内核崩溃日志（存在时自动附带，已脱敏）</li>
  *   <li>{@code daemon/awdld.log}、{@code daemon/guard.log}（及可选 {@code hans.log}/{@code netfix.log}）：脱敏后的守护与保活日志</li>
  *   <li>{@code settings.conf}：脱敏后的应用配置文件</li>
  *   <li>{@code logs/airdrop-YYYY-MM-DD.log}：全部留存运行日志（纯 {@code .log} 后缀，已脱敏）</li>
@@ -45,6 +46,7 @@ public final class DiagBundle {
     private static final String MARKER_GUARD = "===OPAIRDROP_GUARD_LOG_BEGIN===";
     private static final String MARKER_HANS = "===OPAIRDROP_HANS_LOG_BEGIN===";
     private static final String MARKER_NETFIX = "===OPAIRDROP_NETFIX_LOG_BEGIN===";
+    private static final String MARKER_PSTORE = "===OPAIRDROP_PSTORE_BEGIN===";
 
     /** 单份待打包日志。 */
     public static final class LogEntry {
@@ -167,7 +169,8 @@ public final class DiagBundle {
                 probe.dmesgSection,
                 settingsText,
                 logs,
-                probe.daemonLogs);
+                probe.daemonLogs,
+                probe.pstoreSection);
 
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         String fileName = "opairdrop-diag-" + stamp + ".zip";
@@ -217,6 +220,16 @@ public final class DiagBundle {
         return buildZipBytes(snapshotText, dmesgText, settingsText, logs, Collections.emptyMap());
     }
 
+    /** 兼容五参重载（无 pstore 崩溃日志）。 */
+    public static byte[] buildZipBytes(
+            String snapshotText,
+            String dmesgText,
+            String settingsText,
+            List<LogEntry> logs,
+            Map<String, String> daemonLogs) throws IOException {
+        return buildZipBytes(snapshotText, dmesgText, settingsText, logs, daemonLogs, "");
+    }
+
     /**
      * 纯内存组装脱敏诊断 ZIP（无 Android 依赖，供单测直接验证结构与脱敏效果）。
      */
@@ -225,7 +238,8 @@ public final class DiagBundle {
             String dmesgText,
             String settingsText,
             List<LogEntry> logs,
-            Map<String, String> daemonLogs) throws IOException {
+            Map<String, String> daemonLogs,
+            String pstoreText) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(32 * 1024);
         Set<String> usedNames = new LinkedHashSet<>();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
@@ -233,6 +247,9 @@ public final class DiagBundle {
                     DiagSanitizer.sanitizeText(snapshotText != null ? snapshotText : ""));
             writeUtf8Entry(zos, "dmesg.log",
                     DiagSanitizer.sanitizeText(dmesgText != null ? dmesgText : ""));
+            if (pstoreText != null && !pstoreText.isEmpty()) {
+                writeUtf8Entry(zos, "pstore.log", DiagSanitizer.sanitizeText(pstoreText));
+            }
             if (settingsText != null && !settingsText.isEmpty()) {
                 writeUtf8Entry(zos, "settings.conf",
                         DiagSanitizer.sanitizeSettingsConf(settingsText));
@@ -295,14 +312,16 @@ public final class DiagBundle {
         final String snapshotSection;
         final String dmesgSection;
         final Map<String, String> daemonLogs;
+        final String pstoreSection;
 
         RootProbe(boolean rootOk, boolean hasDmesg, String snapshotSection,
-                  String dmesgSection, Map<String, String> daemonLogs) {
+                  String dmesgSection, Map<String, String> daemonLogs, String pstoreSection) {
             this.rootOk = rootOk;
             this.hasDmesg = hasDmesg;
             this.snapshotSection = snapshotSection;
             this.dmesgSection = dmesgSection;
             this.daemonLogs = daemonLogs;
+            this.pstoreSection = pstoreSection != null ? pstoreSection : "";
         }
     }
 
@@ -346,6 +365,8 @@ public final class DiagBundle {
                 + "echo \"awdld_pid=$APID power_state=[$PSTATE] stack_state=[$SSTATE] rule_1087=$T1087 awdltun0_v6=$TUN\"; "
                 + "echo -n '原厂模块: '; "
                 + "ls /vendor/lib/modules/qca_cld3*.ko /vendor_dlkm/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''; "
+                + "echo -n '上次崩溃日志(pstore): '; "
+                + "PSLIST=$(ls /sys/fs/pstore 2>/dev/null | tr '\\n' ' '); echo \"${PSLIST:-none}\"; "
                 + "echo '" + MARKER_DMESG + "'; "
                 + "dmesg 2>/dev/null | grep -E 'OPAIRSHARE|wonder_probe|wonder:|wondertap|qca_cld3_peach|cnss' "
                 + "  | grep -vE 'OPAIRSHAREBRIDGE(SEND|COMP)' | tail -n 400; "
@@ -356,16 +377,23 @@ public final class DiagBundle {
                 + "echo ''; echo '" + MARKER_HANS + "'; "
                 + "tail -c 131072 /data/local/tmp/opairdrop-hans.log 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_NETFIX + "'; "
-                + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null; true";
+                + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null; "
+                + "echo ''; echo '" + MARKER_PSTORE + "'; "
+                + "for f in /sys/fs/pstore/*; do "
+                + "  [ -f \"$f\" ] && [ -r \"$f\" ] || continue; "
+                + "  echo \"===== $(basename \"$f\") =====\"; "
+                + "  tail -c 262144 \"$f\" 2>/dev/null; "
+                + "  echo ''; "
+                + "done; true";
 
-        Su.Result r = Su.sh(cmd, 5_000);
+        Su.Result r = Su.sh(cmd, 8_000);
         if (!r.ok()) {
             String reason = "Root 探测: 失败 (su=" + Su.suBinary()
                     + ", started=" + r.started + ", timedOut=" + r.timedOut
                     + ", exit=" + r.exit
                     + (r.error.isEmpty() ? "" : ", err=" + r.error) + ")\n";
             String noDmesg = "# Root 不可用，未能采集内核 dmesg 与守护日志（awdld.log / guard.log）\n# " + reason;
-            return new RootProbe(false, false, reason, noDmesg, Collections.emptyMap());
+            return new RootProbe(false, false, reason, noDmesg, Collections.emptyMap(), "");
         }
 
         String out = r.output;
@@ -374,7 +402,8 @@ public final class DiagBundle {
         String awdldPart = sliceBetween(out, MARKER_AWDLD, MARKER_GUARD).trim();
         String guardPart = sliceBetween(out, MARKER_GUARD, MARKER_HANS).trim();
         String hansPart = sliceBetween(out, MARKER_HANS, MARKER_NETFIX).trim();
-        String netfixPart = sliceAfter(out, MARKER_NETFIX).trim();
+        String netfixPart = sliceBetween(out, MARKER_NETFIX, MARKER_PSTORE).trim();
+        String pstorePart = sliceAfter(out, MARKER_PSTORE).trim();
 
         boolean hasDmesg = !dmesgPart.isEmpty();
         dmesgPart = hasDmesg ? (dmesgPart + "\n") : "# dmesg 中暂无 OPAirDrop / 驱动相关记录\n";
@@ -385,7 +414,8 @@ public final class DiagBundle {
         if (!hansPart.isEmpty()) daemonLogs.put("hans.log", hansPart + "\n");
         if (!netfixPart.isEmpty()) daemonLogs.put("netfix.log", netfixPart + "\n");
 
-        return new RootProbe(true, hasDmesg, snapPart, dmesgPart, daemonLogs);
+        return new RootProbe(true, hasDmesg, snapPart, dmesgPart, daemonLogs,
+                pstorePart.isEmpty() ? "" : (pstorePart + "\n"));
     }
 
     private static String sliceBefore(String text, String marker) {

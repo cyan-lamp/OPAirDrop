@@ -191,4 +191,26 @@ public class DiagBundleTest {
         assertEquals("day1\n", entries.get("airdrop-2026-12-10.log"));
         assertEquals("day2\n", entries.get("airdrop-2026-12-11.log"));
     }
+
+    @Test
+    public void buildZipBytes_includesSanitizedPstoreLogWhenPresent() throws Exception {
+        byte[] zip = DiagBundle.buildZipBytes(
+                "应用版本: 1.0.4\n",
+                "# dmesg\n",
+                "",
+                Arrays.asList(),
+                new LinkedHashMap<>(),
+                "===== console-ramoops-0 =====\nKernel panic peer=aa:bb:cc:dd:ee:ff\n");
+
+        Map<String, String> entries = new LinkedHashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zip))) {
+            ZipEntry e;
+            while ((e = zis.getNextEntry()) != null) {
+                entries.put(e.getName(), new String(zis.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+
+        assertTrue(entries.containsKey("pstore.log"));
+        assertTrue(entries.get("pstore.log").contains("Kernel panic peer=aa:bb:cc:**:**:**"));
+    }
 }
