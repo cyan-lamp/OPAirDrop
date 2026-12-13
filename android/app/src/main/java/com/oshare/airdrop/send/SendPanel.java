@@ -129,6 +129,13 @@ public final class SendPanel {
     private final Sheet sheet;
     /** 内容容器。Activity 的 {@code rebuild} 清空它再填。 */
     private FrameLayout content;
+    /**
+     * 拖动期间需要提升为 {@link View#LAYER_TYPE_HARDWARE} 的子视图列表。
+     * <p>用于避开顶部使用 {@code OplusViewBackgroundRenderEffect} 的原生玻璃返回按钮：
+     * 若把整个 {@code content} 放进离屏硬件层，返回按钮的背景渲染效果会脱离实时背景通道，
+     * 导致下滑拖动期间按钮变灰。
+     */
+    private final java.util.List<View> layerTargets = new java.util.ArrayList<>();
     /** 面板的窗口。它不参与任务栈，也就不会被系统摆成小窗、不会在最近任务里留一张卡。 */
     private Dialog dialog;
     /** 正在跑的那段位移（上滑、回弹、滑出）。按下时要能把它停掉。 */
@@ -157,6 +164,12 @@ public final class SendPanel {
     private boolean closing;
     /** 正在拖动 / 正在做位移动画。它决定雷达要不要每 32ms invalidate 一次。 */
     private boolean dragging;
+    /** 圆形前置摄像头底缘距屏幕顶部的像素坐标，用于限制面板刚性上滑顶部不超过摄像头底部。 */
+    private int cameraBottomPx;
+    /** 设备列表滚动区（仅在显示设备态非空）：手指落在此区域上滑时由设备区做柔性回弹，面板不拦截。 */
+    private View deviceScrollView;
+    /** 底部提示卡片：面板上滑时以卡片顶部（即设备显示区底部）为轴保持卡片静止不跟随上浮。 */
+    private View fixedBottomCard;
 
     public SendPanel(Context context, Host host) {
         this.context = context;
@@ -298,11 +311,27 @@ public final class SendPanel {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 面板顶部已距屏幕顶 40dp（对齐 IOSShareActivity coui_panel_min_padding_top），
-        // 内部顶部留白 10dp（合计 50dp = 200px，对齐 IOSShareActivity panel_content），底部避开导航栏。
+        // 内部顶部留白 10dp（合计 50dp = 200px，对齐 IOSShareActivity panel_content），
+        // 底部多延伸 baseTopPx 的余量（sheetLp.bottomMargin = -baseTopPx）并在 content.paddingBottom 补齐，
+        // 这样面板刚性上滑时底部紧贴屏幕底缘绝不露缝（以面板底部为轴）。
         sheet.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            android.view.DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null && !cutout.getBoundingRectTop().isEmpty()) {
+                android.graphics.Rect r = cutout.getBoundingRectTop();
+                if (r.bottom > 0 && r.bottom < bars.top) {
+                    cameraBottomPx = r.bottom;
+                } else if (r.width() > 0 && r.width() < bars.top) {
+                    // ColorOS 上 boundingRectTop.bottom 常与状态栏等高，圆形挖孔直径为 r.width() 且垂直居中于状态栏
+                    cameraBottomPx = Math.round(bars.top * 0.5f + r.width() * 0.5f);
+                } else {
+                    cameraBottomPx = Math.round(bars.top * 0.72f);
+                }
+            } else {
+                cameraBottomPx = Math.round(bars.top * 0.72f);
+            }
             int topPad = Math.max(dp(10), bars.top - baseTopPx);
-            content.setPadding(0, topPad, 0, bars.bottom);
+            content.setPadding(0, topPad, 0, bars.bottom + baseTopPx);
             return insets;
         });
 
@@ -318,6 +347,7 @@ public final class SendPanel {
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         sheetLp.topMargin = baseTopPx;
+        sheetLp.bottomMargin = -baseTopPx;
         backdrop.addView(sheet, sheetLp);
 
         host.onShellReady();
@@ -440,12 +470,62 @@ public final class SendPanel {
      * 十毫秒就变成了「手指先动了、面板没跟上」。按下到开始移动之间通常有几十毫秒的空档，正好
      * 用掉它：那一刻画面还没位移，慢一点也看不出来。
      */
+    /** 注册当前显示的设备列表滚动区（雷达空态传 {@code null}）。 */
+    public void setDeviceScrollView(View scrollView) {
+        this.deviceScrollView = scrollView;
+    }
+
+    /** 注册底部提示卡片：面板上滑时以卡片顶部（设备显示区底部）为轴保持卡片原位不动。 */
+    public void setFixedBottomCard(View bottomCard) {
+        this.fixedBottomCard = bottomCard;
+        if (fixedBottomCard != null) {
+            fixedBottomCard.setTranslationY(placed < 0f ? -placed : 0f);
+        }
+    }
+
+    /** 面板刚性上滑允许的最大位移（保证面板顶缘绝不超过圆形前置摄像头底部）。 */
+    private float maxUpwardPullPx() {
+        float minTop = cameraBottomPx > 0 ? cameraBottomPx : dp(29);
+        return Math.max(0f, baseTopPx - minTop);
+    }
+
+    /** 刚性上滑阻尼曲线：无畸变纯位移，渐近上限 {@link #maxUpwardPullPx()}。 */
+    private float rigidUpwardOffset(float pullPx) {
+        float limit = maxUpwardPullPx();
+        if (limit <= 0f || pullPx <= 0f) {
+            return 0f;
+        }
+        return (float) (limit * (1.0 - Math.exp(-pullPx / (limit * 2.2f + 1f))));
+    }
+
+    /** 指定拖动期间提升为硬件层的子视图（避开挂有实时背景模糊的返回按钮）。 */
+    public void setLayerTargets(View... views) {
+        layerTargets.clear();
+        if (views != null) {
+            for (View v : views) {
+                if (v != null) {
+                    layerTargets.add(v);
+                }
+            }
+        }
+        if (dragging) {
+            for (View v : layerTargets) {
+                v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            }
+        }
+    }
+
     private void layer(boolean on) {
-        // 只把内容子树（content）提升为硬件层，不提升挂着 BackgroundBlurDrawable 的 sheet 本身：
-        // 把 sheet 放进 LAYER_TYPE_HARDWARE 会让 ColorOS 原生 OplusBlurParam 脱离 SurfaceFlinger
-        // 实时模糊通道，导致上滑/下滑拖动过程中整块玻璃变成纯灰色。
-        if (content != null) {
-            content.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        // 只把内容子树（或指定的 layerTargets）提升为硬件层，不提升挂着 BackgroundBlurDrawable 的
+        // sheet 本身，也不提升挂着 OplusViewBackgroundRenderEffect 的返回按钮祖先：
+        // 把带实时背景模糊的视图放进 LAYER_TYPE_HARDWARE 会脱离实时模糊通道，导致拖动期间变灰。
+        int type = on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE;
+        if (!layerTargets.isEmpty()) {
+            for (View target : layerTargets) {
+                target.setLayerType(type, null);
+            }
+        } else if (content != null) {
+            content.setLayerType(type, null);
         }
         // 2026-12-08 起拖动期间雷达照常转（用户要求）：层里雷达的 invalidate 只让 HWUI 重绘
         // 那一块脏区，不会重新栅格化文字，所以不会带来「字在抖」。
@@ -456,7 +536,11 @@ public final class SendPanel {
             // 只 invalidate 面板不够：层里的子 View 各自有一份已经录好的显示列表，父容器重放
             // 一遍并不会重新调它们的 onDraw，于是雷达那个「画完再排下一帧」的自我续命就没被
             // 挂回去——手指抬起来了，环却停在上一次画到的那一圈。见 {@link SendViews.Radar#wake}。
-            if (content != null) {
+            if (!layerTargets.isEmpty()) {
+                for (View target : layerTargets) {
+                    target.invalidate();
+                }
+            } else if (content != null) {
                 content.invalidate();
             }
             // Radar.wake 内部统一走带去重的 schedule()：只有一条心跳，叫几次都不会加速。
@@ -608,11 +692,14 @@ public final class SendPanel {
                 case MotionEvent.ACTION_MOVE -> {
                     float dy = event.getRawY() - downRawY;
                     float dx = Math.abs(event.getRawX() - downRawX);
-                    // 只接管「明显向下、且比横向更竖、且手指下方可滚容器已经滚到顶」的移动。
-                    // 如果设备列表 ScrollView 已经往下滚过，下拉优先滚回顶部，不误关面板。
-                    if (dy > slop && dy > dx && !canChildScrollUp(this, downRawX, downRawY)) {
+                    boolean pullDown = dy > slop && dy > dx
+                            && !canChildScrollUp(this, downRawX, downRawY);
+                    boolean pullUp = dy < -slop && (-dy) > dx
+                            && maxUpwardPullPx() > 0f
+                            && !isPointInView(deviceScrollView, downRawX, downRawY);
+                    if (pullDown || pullUp) {
                         track(event);
-                        // 一旦确认是要拖，就把面板提升成硬件层：见 {@link SendPanel#layer}。
+                        // 一旦确认是要拖，就把面板内容提升成硬件层：见 {@link SendPanel#layer}。
                         if (!moving) {
                             moving = true;
                             dragging = true;
@@ -661,7 +748,11 @@ public final class SendPanel {
                     // 雷达停转，直到抬手才恢复。用户看到的就是「碰哪哪停、手走了才转」。
                     float rawDy = event.getRawY() - downRawY;
                     float rawDx = Math.abs(event.getRawX() - downRawX);
-                    if (!moving && !(rawDy > slop && rawDy > rawDx)) {
+                    boolean pullDown = rawDy > slop && rawDy > rawDx;
+                    boolean pullUp = rawDy < -slop && (-rawDy) > rawDx
+                            && maxUpwardPullPx() > 0f
+                            && !isPointInView(deviceScrollView, downRawX, downRawY);
+                    if (!moving && !(pullDown || pullUp)) {
                         // 还没确认是要拖：不建层、不停雷达，位置也不跟手。
                         return true;
                     }
@@ -670,26 +761,22 @@ public final class SendPanel {
                         dragging = true;
                         layer(true);
                     }
-                    // 只往下拖。往上推没有对应语义（这一页已经在最上面了）。
-                    //
-                    // 坐标必须是屏幕坐标：见 {@link #downRawY}。
-                    //
-                    // 这里曾经有一个「小幅回退不跟」的死区，本意是滤掉手指的几像素回跳。它带来
-                    // 两个问题：手指慢慢往回走时面板先纹丝不动、攒够了再一下跳过去（读起来就是
-                    // 「慢慢滑会跳变」）；而且这个跳跃在换向时最明显。放弃死区，改用阻尼——阻尼
-                    // 是连续的，任何输入都对应一个连续的位置，不存在「攒着」这回事。
-                    float dy = Math.max(0f, event.getRawY() - downRawY);
-                    float target = startTop + dy;
+                    float rawTarget = startTop + rawDy;
+                    float target;
+                    if (rawTarget >= 0f) {
+                        target = rawTarget;
+                    } else if (!isPointInView(deviceScrollView, downRawX, downRawY)) {
+                        target = -rigidUpwardOffset(-rawTarget);
+                    } else {
+                        target = 0f;
+                    }
                     shown += (target - shown) * FOLLOW;
                     if (Math.abs(target - shown) < 0.35f) {
                         shown = target;
                     }
                     place(shown);
-                    // 常开的调试钩子：跟手这类东西只能靠数字判断（手指走了多少、面板走了多少、
-                    // 有没有反向）。release 里默认不输出，需要时 `adb shell setprop
-                    // log.tag.OPAirDrop DEBUG` 打开。
                     if (android.util.Log.isLoggable("OPAirDrop", android.util.Log.DEBUG)) {
-                        Log.d("OPAirDrop", "drag finger=" + dy
+                        Log.d("OPAirDrop", "drag finger=" + rawDy
                                 + " panel=" + (shown - startTop) + " top=" + getTop()
                                 + " frac=" + getTranslationY());
                     }
@@ -702,6 +789,10 @@ public final class SendPanel {
                         // 只是点了一下：层是按下时建的。还层这件事统一在
                         // {@link #dispatchTouchEvent} 里做——那里连「被子 view 接住的点击」
                         // 也收得到，而这里收不到。所以这一支什么也不做，只把手势状态清掉。
+                        return true;
+                    }
+                    if (offset() < 0f) {
+                        springBackRigid();
                         return true;
                     }
                     tracker.computeCurrentVelocity(1000);
@@ -719,6 +810,19 @@ public final class SendPanel {
                 }
             }
         }
+        private static boolean isPointInView(View view, float rawX, float rawY) {
+            if (view == null || view.getVisibility() != View.VISIBLE || !view.isAttachedToWindow()) {
+                return false;
+            }
+            int[] loc = new int[2];
+            view.getLocationOnScreen(loc);
+            // 排除顶部为顶栏预留的 paddingTop（设备滚动区向上延伸至顶栏后方以实现模糊穿越，
+            // 但顶栏本身属于「非设备显示区」，手指落在顶栏上滑应触发面板刚性上滑）。
+            int activeTop = loc[1] + view.getPaddingTop();
+            return rawX >= loc[0] && rawX < loc[0] + view.getWidth()
+                    && rawY >= activeTop && rawY < loc[1] + view.getHeight();
+        }
+
         private static boolean canChildScrollUp(View view, float rawX, float rawY) {
             if (view.getVisibility() != View.VISIBLE) {
                 return false;
@@ -742,6 +846,12 @@ public final class SendPanel {
 
     private void springBack() {
         slideTo(offset(), 0f, SPRING_MS, new DecelerateInterpolator(1.6f),
+                () -> layer(false));
+    }
+
+    /** 刚性上滑后的干脆回弹（无过冲、无畸变）。 */
+    private void springBackRigid() {
+        slideTo(offset(), 0f, 220, new DecelerateInterpolator(2.2f),
                 () -> layer(false));
     }
 
@@ -795,6 +905,11 @@ public final class SendPanel {
         float sub = (float) (placed - floor);
         sheet.setTranslationY(sub);
         edgeShadow.setTranslationY(sub);
+        // 上滑（placed < 0）时以提示卡片顶部（设备显示区底部）为轴：卡片反向抵消面板上移，保持静止；
+        // 下滑关闭（placed >= 0）时卡片随面板整体滑出。
+        if (fixedBottomCard != null) {
+            fixedBottomCard.setTranslationY(placed < 0f ? -placed : 0f);
+        }
     }
 
     /**

@@ -192,64 +192,18 @@ public final class AboutActivity extends Activity {
         row.setClipChildren(false);
         row.setClipToPadding(false);
 
-        ViewOutlineProvider circleOutline = new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                int w = view.getWidth();
-                int h = view.getHeight();
-                outline.setRoundRect(0, 0, w, h, Math.min(w, h) / 2f);
-            }
-        };
-
-        int padX = chrome.dp(10);
-        int padY = padX;
-        float density = host.getResources().getDisplayMetrics().density;
-
-        FrameLayout backWrap = new FrameLayout(host);
-        backWrap.setClipChildren(false);
-        backWrap.setClipToPadding(false);
-
-        View outerShadow = com.oshare.airdrop.ui.GlassDialog.newPopupOuterShadow(
-                host, diameter / 2f, padX, padY, lightMode);
-        FrameLayout.LayoutParams shadowLp = new FrameLayout.LayoutParams(
-                diameter + padX * 2, diameter + padY * 2);
-        shadowLp.setMargins(-padX, -padY, -padX, -padY);
-        backWrap.addView(outerShadow, shadowLp);
-
         FrameLayout backBtn = new FrameLayout(host);
-        backBtn.setBackground(null);
-        backBtn.setForeground(com.oshare.airdrop.ui.GlassDialog.circleButtonEdgeForeground(
-                diameter / 2f, density, lightMode));
-        backBtn.setOutlineProvider(circleOutline);
-        backBtn.setClipToOutline(true);
-        com.oshare.airdrop.ui.GlassDialog.applyCircleButtonMaterial(backBtn, diameter / 2f, lightMode);
-
-        RealtimeBlurView backBlur = new RealtimeBlurView(host);
-        backBlur.setCaptureRoot(captureRoot);
-        backBlur.setFill(S.bg);
-        backBlur.setLiquidGlass(true);
-        backBlur.setBlurRadius(RealtimeBlurView.RADIUS_70PX);
-        backBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
-        backBlur.setGlassLift(lightMode ? 8 : 0);
-        backBlur.setOpacity(245);
-        backBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        backBlur.setCornerRadius(diameter / 2f);
-        // 硬件圆角轮廓裁剪（setRoundRect r=w/2 保证 canClip()=true，彻底杜绝浅色模式下模糊方角溢出）
-        backBlur.setOutlineProvider(circleOutline);
-        backBlur.setClipToOutline(true);
-        backBtn.addView(backBlur, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        com.oshare.airdrop.ui.GlassDialog.applyGalleryBackButton(backBtn, diameter / 2f, lightMode);
 
         BackArrowView arrow = new BackArrowView(host, S.text);
         int arrowSize = Math.round(diameter * 0.50f);
         backBtn.addView(arrow, new FrameLayout.LayoutParams(arrowSize, arrowSize, Gravity.CENTER));
 
-        backWrap.addView(backBtn, new FrameLayout.LayoutParams(diameter, diameter));
-        backWrap.setClickable(true);
-        backWrap.setFocusable(true);
-        backWrap.setOnClickListener(view -> host.finish());
-        com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backWrap);
-        row.addView(backWrap, new LinearLayout.LayoutParams(diameter, diameter));
+        backBtn.setClickable(true);
+        backBtn.setFocusable(true);
+        backBtn.setOnClickListener(view -> host.finish());
+        com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backBtn);
+        row.addView(backBtn, new LinearLayout.LayoutParams(diameter, diameter));
 
         TextView title = chrome.text(titleText, 20, true, S.text);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(

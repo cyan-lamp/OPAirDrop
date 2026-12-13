@@ -236,8 +236,159 @@ public final class GlassDialog {
 
     /** 为圆形玻璃按钮（如关于页/开源许可页返回键）补齐 ColorOS 17 原生边光/内阴影与全圆平滑圆角材质。 */
     public static void applyCircleButtonMaterial(View view, float radiusPx, boolean light) {
+        applyGalleryBackButton(view, radiusPx, light);
+    }
+
+    /**
+     * 完整复刻 ColorOS 17 相册（{@code com.coloros.gallery3d} / {@code COUIToolbar} →
+     * {@code ToolbarMaterialEffectDelegate}）圆形返回按钮的全部原生材质、光效、描边与焦散阴影参数：
+     * <ul>
+     *   <li>背景实时模糊与双层混合（{@code TYPE_FRAMEWORK_TOP_BAR_BLUR}）：
+     *       {@code blurRadius=20}；浅色 {@code #66333333 (COLOR_DODGE)} + {@code #99F5F5F5 (LUMINOSITY)}；
+     *       深色 {@code #CC262626 (SRC_OVER)} + {@code #B37F7F7F (OVERLAY)}。</li>
+     *   <li>圆形轮廓与原生圆角权重：{@code OplusMaterialCornerParams(radiusPx, 2.0f)} + {@code setClipToOutline(true)}。</li>
+     *   <li>原生边光与内阴影（{@code TYPE_FRAMEWORK_CIRCLE_1}, {@code strokeType=2}）：
+     *       浅色 {@code edgeAlpha=0.20, edgeWidth=1.9dp, fadeIn=0.15, fadeOut=1.0, scale=1.0}；
+     *       深色 {@code edgeAlpha=0.60, edgeWidth=1.9dp, fadeIn=0.10, fadeOut=1.0, scale=1.0}。</li>
+     *   <li>原生焦散外阴影与上方光源几何（{@code SHADOW_CAUSTIC_UPPER} + {@code COUICausticShadowEffect} level2）：
+     *       {@code elevation=16dp, shadowAlpha=30/255, lightY=-160dp, lightZ=0, lightR=800dp, blurR=0}；
+     *       {@code causticColor=#2EFFFFFF/#33FFFFFF, layout=(0,0,0,4.9dp), sdf=9.23dp, (0.6,0.6,18.0,0.45,0.6)}。</li>
+     * </ul>
+     * 在非 ColorOS 或低版本系统上自动回退为半透明圆形底色 + 细边光描边 + 轻度 elevation 阴影。
+     */
+    public static void applyGalleryBackButton(View view, float radiusPx, boolean light) {
+        if (view == null) {
+            return;
+        }
         float density = view.getResources().getDisplayMetrics().density;
-        applyNativeCapsuleMaterial(view, density, light, false, radiusPx);
+        float defaultRadius = radiusPx > 0f ? radiusPx : 20.0f * density;
+        int rippleColor = light ? 0x14000000 : 0x22FFFFFF;
+
+        boolean bgBlurApplied = applyGalleryBackdropBlur(view, light);
+        GradientDrawable maskOrFill = new GradientDrawable();
+        maskOrFill.setShape(GradientDrawable.OVAL);
+        if (bgBlurApplied) {
+            maskOrFill.setColor(Color.WHITE);
+            view.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, maskOrFill));
+            view.setForeground(null);
+        } else {
+            maskOrFill.setColor(light ? 0xD9F5F5F5 : 0xCC2E2E2E);
+            view.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), maskOrFill, null));
+            view.setForeground(circleButtonEdgeForeground(defaultRadius, density, light));
+        }
+
+        view.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline outline) {
+                int w = v.getWidth();
+                int h = v.getHeight();
+                outline.setRoundRect(0, 0, w, h, Math.min(w, h) * 0.5f);
+            }
+        });
+        view.setClipToOutline(true);
+
+        applyGalleryCircleStroke(view, density, light, defaultRadius);
+        applyGalleryCausticShadow(view, density, light);
+
+        view.addOnLayoutChangeListener((v, left, top, right, bottom, ol, ot, or, ob) -> {
+            int w = right - left;
+            int h = bottom - top;
+            if (w > 0 && h > 0 && (w != (or - ol) || h != (ob - ot))) {
+                applyNativeCornerParams(v, Math.min(w, h) * 0.5f, 2.0f);
+            }
+        });
+    }
+
+    private static boolean applyGalleryBackdropBlur(View view, boolean light) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return false;
+        }
+        try {
+            RenderEffect blur = RenderEffect.createBlurEffect(20.0f, 20.0f, Shader.TileMode.MIRROR);
+            RenderEffect c1;
+            RenderEffect c2;
+            if (light) {
+                c1 = RenderEffect.createColorFilterEffect(
+                        new BlendModeColorFilter(0x66333333, BlendMode.COLOR_DODGE), blur);
+                c2 = RenderEffect.createColorFilterEffect(
+                        new BlendModeColorFilter(0x99F5F5F5, BlendMode.LUMINOSITY), c1);
+            } else {
+                c1 = RenderEffect.createColorFilterEffect(
+                        new BlendModeColorFilter(0xCC262626, BlendMode.SRC_OVER), blur);
+                c2 = RenderEffect.createColorFilterEffect(
+                        new BlendModeColorFilter(0xB37F7F7F, BlendMode.OVERLAY), c1);
+            }
+            Class<?> cls = Class.forName("com.oplus.view.OplusViewBackgroundRenderEffect");
+            cls.getMethod("setBackgroundRenderEffect", RenderEffect.class, View.class)
+                    .invoke(null, c2, view);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void applyGalleryCircleStroke(View view, float density, boolean light, float radiusPx) {
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            Class<?> edgeCls = Class.forName("com.oplus.view.material.OplusMaterialEdgeParams");
+            Class<?> shadowCls = Class.forName("com.oplus.view.material.OplusMaterialShadowParams");
+            float edgeAlpha = light ? 0.20f : 0.60f;
+            float shadowFadeIn = light ? 0.15f : 0.10f;
+            // TYPE_FRAMEWORK_CIRCLE_1: strokeType=2 (circle), edgeWidth=1.9dp, edgeAngle=0.0f
+            Object edge = edgeCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(2, 1.9f * density, edgeAlpha, 0.0f);
+            Object shadow = shadowCls.getConstructor(int.class, float.class, float.class, float.class)
+                    .newInstance(2, 1.0f, shadowFadeIn, 1.0f);
+            utilCls.getMethod("setEdgeParams", View.class, edgeCls).invoke(null, view, edge);
+            utilCls.getMethod("setShadowParams", View.class, shadowCls).invoke(null, view, shadow);
+            applyNativeCornerParams(view, radiusPx, 2.0f);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyGalleryCausticShadow(View view, float density, boolean light) {
+        // SHADOW_CAUSTIC_UPPER (6): elevation=16dp, shadowAlpha=30/255 (#1E000000)
+        int shadowColor = Color.argb(30, 0, 0, 0);
+        if (Build.VERSION.SDK_INT >= 28) {
+            view.setOutlineAmbientShadowColor(shadowColor);
+            view.setOutlineSpotShadowColor(shadowColor);
+        }
+        view.setElevation(16.0f * density);
+
+        try {
+            Class<?> oplusViewCls = Class.forName("com.oplus.view.OplusView");
+            Object oplusView = oplusViewCls.getConstructor(View.class).newInstance(view);
+            float lightY = -160.0f * density;
+            float lightZ = 0.0f;
+            float lightR = 800.0f * density;
+            float blurR = 0.0f;
+            try {
+                oplusViewCls.getMethod("setOverrideLightSourceGeometry",
+                                float.class, float.class, float.class, float.class, float.class)
+                        .invoke(oplusView, -1.0f, lightY, lightZ, lightR, blurR);
+            } catch (NoSuchMethodException e) {
+                oplusViewCls.getMethod("setOverrideLightSourceGeometry",
+                                float.class, int.class, int.class, int.class, int.class)
+                        .invoke(oplusView, -1.0f, Math.round(lightY), Math.round(lightZ),
+                                Math.round(lightR), Math.round(blurR));
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
+            int causticColor = light ? 0x2EFFFFFF : 0x33FFFFFF;
+            utilCls.getMethod("setOutlineCausticShadowColor", View.class, int.class)
+                    .invoke(null, view, causticColor);
+            utilCls.getMethod("setOutlineCausticShadowLayout",
+                            View.class, int.class, int.class, int.class, int.class)
+                    .invoke(null, view, 0, 0, 0, Math.round(4.9f * density));
+            utilCls.getMethod("setOutlineCausticShadowParams",
+                            View.class, float.class, float.class, float.class,
+                            float.class, float.class, float.class)
+                    .invoke(null, view, 9.23f * density, 0.6f, 0.6f, 18.0f, 0.45f, 0.6f);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void applyDialogCapsuleButton(TextView button, boolean light,
@@ -462,11 +613,15 @@ public final class GlassDialog {
     }
 
     private static void applyNativeCornerParams(View view, float radiusPx) {
+        applyNativeCornerParams(view, radiusPx, CAPSULE_CORNER_WEIGHT);
+    }
+
+    private static void applyNativeCornerParams(View view, float radiusPx, float weight) {
         try {
             Class<?> utilCls = Class.forName("com.oplus.view.material.OplusMaterialUtil");
             Class<?> cornerCls = Class.forName("com.oplus.view.material.OplusMaterialCornerParams");
             Object corner = cornerCls.getConstructor(float.class, float.class)
-                    .newInstance(radiusPx, CAPSULE_CORNER_WEIGHT);
+                    .newInstance(radiusPx, weight);
             utilCls.getMethod("setCornerParams", View.class, cornerCls).invoke(null, view, corner);
         } catch (Throwable ignored) {
         }

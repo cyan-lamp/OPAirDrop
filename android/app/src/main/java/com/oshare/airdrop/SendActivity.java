@@ -240,7 +240,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      */
     private static final int ASK_BLE = 0x0B1E;
 
-    private LinearLayout stage;
+    private ClipStageLayout stage;
     private TextView subtitle;
 
     /** 标题下一行说发了什么。重建时从它重放。 */
@@ -1010,32 +1010,104 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         content.removeAllViews();
         grid.clearViews();
 
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(20), 0, dp(20), 0);
-        column.setClipChildren(false);
-        column.setClipToPadding(false);
-        content.addView(column, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 底层：设备显示区（向上延伸至顶栏后方，clipToPadding=false）+ 底部说明卡
+        LinearLayout bodyCol = new LinearLayout(this);
+        bodyCol.setOrientation(LinearLayout.VERTICAL);
+        bodyCol.setPadding(dp(20), 0, dp(20), 0);
+        bodyCol.setClipChildren(false);
+        bodyCol.setClipToPadding(false);
 
-        column.addView(topBar());
-        column.addView(headerDivider());
-
-        stage = new LinearLayout(this);
+        stage = new ClipStageLayout(this);
         stage.setOrientation(LinearLayout.VERTICAL);
         // 设备列表从左上角排起，所以这一层不能被居中；空态的雷达自己带居中。
         stage.setGravity(Gravity.TOP);
         stage.setClipChildren(false);
         stage.setClipToPadding(false);
-        column.addView(stage, new LinearLayout.LayoutParams(
+        bodyCol.addView(stage, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        column.addView(bottomCard());
+        View bottom = bottomCard();
+        bodyCol.addView(bottom);
+
+        content.addView(bodyCol, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 中层：分隔线上方的透明 GPU 实时模糊层（RenderNode + TileMode.DECAL）。
+        // 平时完全透明不绘制任何底色/矩形阴影；仅在显示设备且上滑设备显示区时，
+        // 对穿入分隔线上方的设备图标与文字单独做同帧全分辨率 GPU 高斯模糊并平滑淡入/淡出。
+        TopDeviceBlurView veil = new TopDeviceBlurView(this, stage, dp(20));
+        topFrostVeil = veil;
+        content.addView(veil, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+
+        // 顶层：返回按钮 + 标题文字（隔空投送 / 本设备）+ 分隔线，始终保持清晰不被遮罩模糊
+        LinearLayout headerOverlay = new LinearLayout(this);
+        headerOverlay.setOrientation(LinearLayout.VERTICAL);
+        headerOverlay.setPadding(dp(20), 0, dp(20), 0);
+        headerOverlay.setClipChildren(false);
+        headerOverlay.setClipToPadding(false);
+        headerOverlay.addView(topBar());
+        View divider = headerDivider();
+        headerOverlay.addView(divider);
+        content.addView(headerOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+
+        Runnable syncHeaderMetrics = () -> {
+            int headerH = headerOverlay.getHeight();
+            int dividerBottom = divider.getBottom();
+            if (headerH <= 0 || dividerBottom <= 0) {
+                return;
+            }
+            headerHeightPx = headerH;
+            applyStageHeaderInset();
+            // 遮罩底缘严格对齐分隔线底部（不含 divider.bottomMargin），绝不向下溢出。
+            syncSendTopFrostVeil(content, dividerBottom);
+        };
+        headerOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncHeaderMetrics.run());
+        content.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncHeaderMetrics.run());
+
+        // 拖动面板时只将文字/分隔线/舞台/底部卡片提升为硬件层，保持返回按钮与顶部模糊遮罩在主渲染通道中，
+        // 避免 OplusViewBackgroundRenderEffect 进入离屏 FBO 后在下滑过程中变灰。
+        panel.setLayerTargets(topTitles, divider, stage, bottom);
+        panel.setFixedBottomCard(bottom);
 
         renderStage();
         // 上面换了 stage，旧 stage 上排着的那次「等名字到期」跟着一起没了（回调挂在视图上），
         // 不在这儿重排，那几台正在等名字的设备就要等到下一条 mDNS 才知道该上屏了。
         armSettle(System.currentTimeMillis());
+    }
+
+    private void syncSendTopFrostVeil(FrameLayout content, int dividerBottom) {
+        if (topFrostVeil == null || dividerBottom <= 0) {
+            return;
+        }
+        int padTop = content.getPaddingTop();
+        // 严格覆盖面板顶部到分隔线底缘，下缘与分隔线完全一致不向下溢出；
+        // 同时让 stage 清晰层在分隔线处裁剪，避免未模糊文字穿透到遮罩区。
+        int veilH = padTop + dividerBottom;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) topFrostVeil.getLayoutParams();
+        if (lp.height != veilH || lp.topMargin != -padTop) {
+            lp.height = veilH;
+            lp.topMargin = -padTop;
+            topFrostVeil.setLayoutParams(lp);
+        }
+        topFrostVeil.setSourceOffsetY(padTop);
+        if (stage != null) {
+            stage.setTopClipY(dividerBottom);
+        }
+    }
+
+    private void updateTopFrostVeil(float travelPx) {
+        if (topFrostVeil == null) {
+            return;
+        }
+        if (found.isEmpty() || travelPx <= 0.5f) {
+            topFrostVeil.setStrength(0f);
+            return;
+        }
+        float fadeSpan = Math.max(1f, dp(20));
+        float strength = Math.min(1f, Math.max(0f, travelPx / fadeSpan));
+        topFrostVeil.setStrength(strength);
     }
 
 
@@ -1048,6 +1120,28 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private SendViews.Radar radarView;
     /** 标题下方「本设备：……」那一行，异步拿到一加互传账号昵称后原位刷新。 */
     private TextView selfLine;
+    /** 顶栏标题容器（拖动时单独提升为硬件层，避开左侧原生玻璃返回键）。 */
+    private View topTitles;
+    /** 分隔线上方的透明 GPU 实时模糊层（仅对穿入顶栏的设备图标/文字做模糊，无底色无矩形阴影）。 */
+    private TopDeviceBlurView topFrostVeil;
+    /** 顶栏 + 分隔线实测高度，用于给设备滚动区与雷达区设置顶部内边距。 */
+    private int headerHeightPx;
+
+    private void applyStageHeaderInset() {
+        if (stage == null || stage.getChildCount() == 0) {
+            return;
+        }
+        View child = stage.getChildAt(0);
+        int topInset = headerHeightPx;
+        if (child instanceof RubberScrollView) {
+            int targetTop = topInset + dp(8);
+            if (child.getPaddingTop() != targetTop) {
+                child.setPadding(0, targetTop, 0, dp(8));
+            }
+        } else if (child.getPaddingTop() != topInset) {
+            child.setPadding(0, topInset, 0, 0);
+        }
+    }
     /** 进程内缓存的一加互传账号展示名（与 OShare share_config.xml key_account 一致）。 */
     private static volatile String cachedOshareAccount;
     private static final java.util.concurrent.atomic.AtomicBoolean loadingOshareAccount =
@@ -1063,44 +1157,27 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         bar.setClipChildren(false);
         bar.setClipToPadding(false);
 
-        // 返回键：圆底 + 正中央的箭头。用图片而不是「‹」字形——字形在不同字体里重心偏上偏左，
-        // 看着总不像居中；矢量箭头几何重心就在视口中心，配 Gravity.CENTER 才是真的居中。
-        // 圆底 75% 透明：和下面那张说明卡同一档透度，页面是一整块玻璃而不是几块实心补丁。
-        // 圆底上加上下两弯极细高光（左右淡出）和极轻的上亮下暗，让它略微鼓起来（BevelCircle）。
+        // 返回键：完整复刻 ColorOS 17 相册 COUIToolbar 圆形返回按钮的原生背景模糊、双层混合、
+        // TYPE_FRAMEWORK_CIRCLE_1 边光内阴影、焦散外阴影与光源几何。
+        int backSize = dp(44);
         FrameLayout back = new FrameLayout(this);
-        back.setBackground(new SendViews.BevelCircle(alpha(S.card, 0.75f), S.light, density));
+        com.oshare.airdrop.ui.GlassDialog.applyGalleryBackButton(back, backSize / 2f, S.light);
         android.widget.ImageView arrow = new android.widget.ImageView(this);
         arrow.setImageResource(R.drawable.ic_back);
         // 用文字色给箭头上色，深浅色主题都跟得上；写死白色在浅色下会看不见。
         arrow.setColorFilter(S.text);
         arrow.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
         back.addView(arrow, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        if (S.light) {
-            // 浅色模式下在返回键底层挂一层跟随 BevelCircle 光效淡化的单层柔护阴影；
-            // 外层槽位仍保持 44×44dp，不改变标题和分隔线的对齐位置。
-            FrameLayout backSlot = new FrameLayout(this);
-            backSlot.setClipChildren(false);
-            backSlot.setClipToPadding(false);
-            int haloSize = dp(44) + SendViews.BevelHalo.padPx(density) * 2;
-            backSlot.addView(new SendViews.BevelHalo(this, density),
-                    new FrameLayout.LayoutParams(haloSize, haloSize, Gravity.CENTER));
-            backSlot.addView(back, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
-            backSlot.setClickable(true);
-            backSlot.setFocusable(true);
-            backSlot.setOnClickListener(view -> panel.close());
-            com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backSlot);
-            bar.addView(backSlot, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        } else {
-            back.setClickable(true);
-            back.setFocusable(true);
-            back.setOnClickListener(view -> panel.close());
-            com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(back);
-            bar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        }
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setOnClickListener(view -> panel.close());
+        com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(back);
+        bar.addView(back, new LinearLayout.LayoutParams(backSize, backSize));
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(14), 0, 0, 0);
+        topTitles = titles;
 
         TextView title = new TextView(this);
         title.setText(L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"));
@@ -1152,6 +1229,8 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         grid.clearViews();
 
         if (found.isEmpty()) {
+            panel.setDeviceScrollView(null);
+            updateTopFrostVeil(0f);
             // 空态自己居中：外面这一层已经改成顶部对齐，留给设备列表从左上角排。
             LinearLayout middle = new LinearLayout(this);
             middle.setOrientation(LinearLayout.VERTICAL);
@@ -1175,6 +1254,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
 
             stage.addView(middle, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+            applyStageHeaderInset();
             return;
         }
 
@@ -1212,21 +1292,303 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     cellW, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
 
-        // 设备可能比这一屏多（一间办公室里同时开着十几台）。能上下滚动，且列表刷新时保留滚动位置。
-        ScrollView scroller = new ScrollView(this);
+        // 设备可能比这一屏多（一间办公室里同时开着十几台）。支持正常滚动与 iOS 柔性无畸变上拉回弹，
+        // 列表刷新时保留滚动位置，并将有效上滑位移实时同步给顶部渐隐模糊遮罩。
+        RubberScrollView scroller = new RubberScrollView(this, rows, this::updateTopFrostVeil);
         scroller.setVerticalScrollBarEnabled(true);
         scroller.setScrollbarFadingEnabled(true);
+        scroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroller.setClipChildren(false);
         scroller.setClipToPadding(false);
-        // 顶部留白 8dp：配合分隔线 bottomMargin 4dp 与头像 4dp 内缩，视觉间距由 8dp 增至 16dp（原距离的 2 倍）。
-        scroller.setPadding(0, dp(8), 0, dp(8));
+        // 顶部留白 = 顶栏高度 + 8dp：保持与分隔线视觉间距不变，且滚动/弹性上拉时图标能穿过分隔线滑入模糊遮罩下方。
+        scroller.setPadding(0, headerHeightPx + dp(8), 0, dp(8));
         scroller.addView(rows, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         stage.addView(scroller, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        applyStageHeaderInset();
+        panel.setDeviceScrollView(scroller);
         if (prevScrollY > 0) {
             final int restoreY = prevScrollY;
-            scroller.post(() -> scroller.scrollTo(0, restoreY));
+            scroller.post(() -> {
+                scroller.scrollTo(0, restoreY);
+                updateTopFrostVeil(restoreY);
+            });
+        } else {
+            updateTopFrostVeil(0f);
+        }
+    }
+
+    /**
+     * 可在分隔线处裁剪清晰绘制的舞台容器：正常绘制时只显示分隔线以下清晰内容；
+     * 当 {@link TopDeviceBlurView} 录制顶部模糊层时临时放开裁剪，让穿入分隔线上方的设备被 GPU 模糊。
+     */
+    private static final class ClipStageLayout extends LinearLayout {
+        private int topClipY;
+        boolean bypassTopClip;
+
+        ClipStageLayout(android.content.Context context) {
+            super(context);
+        }
+
+        void setTopClipY(int y) {
+            if (topClipY != y) {
+                topClipY = y;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void dispatchDraw(android.graphics.Canvas canvas) {
+            if (!bypassTopClip && topClipY > 0) {
+                int save = canvas.save();
+                canvas.clipRect(0, topClipY, getWidth(), getHeight());
+                super.dispatchDraw(canvas);
+                canvas.restoreToCount(save);
+                return;
+            }
+            super.dispatchDraw(canvas);
+        }
+    }
+
+    /**
+     * 分隔线上方的透明 GPU 模糊遮罩：使用全分辨率 {@link android.graphics.RenderNode} +
+     * {@code RenderEffect.createBlurEffect(..., Shader.TileMode.DECAL)} 仅模糊进入顶栏的设备元素，
+     * 空白区域完全透明（零灰底、零黑影、零文字抖动），随设备区上滑淡入、回弹归位淡出。
+     */
+    private static final class TopDeviceBlurView extends View {
+        private final ClipStageLayout source;
+        private final int sourceOffsetX;
+        private int sourceOffsetY;
+        private float strength;
+        private float lastRadius = -1f;
+        private final android.graphics.RenderNode blurNode =
+                new android.graphics.RenderNode("SendTopDeviceBlur");
+
+        TopDeviceBlurView(android.content.Context context, ClipStageLayout source, int sourceOffsetX) {
+            super(context);
+            this.source = source;
+            this.sourceOffsetX = sourceOffsetX;
+            setWillNotDraw(false);
+        }
+
+        void setSourceOffsetY(int offsetY) {
+            if (sourceOffsetY != offsetY) {
+                sourceOffsetY = offsetY;
+                invalidate();
+            }
+        }
+
+        void setStrength(float value) {
+            float clamped = Math.min(1f, Math.max(0f, value));
+            boolean changed = Math.abs(clamped - strength) > 0.002f;
+            strength = clamped;
+            if (changed || strength > 0f) {
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            if (strength <= 0.005f || source == null || !canvas.isHardwareAccelerated()) {
+                return;
+            }
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float density = getResources().getDisplayMetrics().density;
+            float radius = Math.max(1f, (8.0f * density) * strength);
+            if (android.os.Build.VERSION.SDK_INT >= 31 && Math.abs(radius - lastRadius) >= 0.4f) {
+                lastRadius = radius;
+                blurNode.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                        radius, radius, android.graphics.Shader.TileMode.DECAL));
+            }
+            blurNode.setPosition(0, 0, w, h);
+            blurNode.setAlpha(strength * 0.88f);
+            android.graphics.RecordingCanvas rc = blurNode.beginRecording(w, h);
+            rc.save();
+            rc.translate(sourceOffsetX, sourceOffsetY);
+            source.bypassTopClip = true;
+            try {
+                source.draw(rc);
+            } finally {
+                source.bypassTopClip = false;
+            }
+            rc.restore();
+            blurNode.endRecording();
+
+            int save = canvas.save();
+            canvas.clipRect(0, 0, w, h);
+            canvas.drawRenderNode(blurNode);
+            canvas.restoreToCount(save);
+        }
+    }
+
+    /**
+     * 设备显示区滚动容器：禁用 Android 拉伸畸变，在内容未满屏或滚至底部继续上滑时
+     * 以底部为锚点执行 iOS 风格柔性阻尼上移（纯平移、无畸变）与平滑弹簧回弹。
+     */
+    private static final class RubberScrollView extends ScrollView {
+        interface TravelListener {
+            void onTravel(float totalUpwardPx);
+        }
+
+        private final View innerContent;
+        private final TravelListener listener;
+        private final int slop;
+        private float downRawX;
+        private float downRawY;
+        private float pullStartRawY;
+        private boolean pulling;
+        private float overscrollPx;
+        private boolean hardwareLayer;
+        private android.animation.ValueAnimator springAnim;
+
+        RubberScrollView(android.content.Context context, View innerContent, TravelListener listener) {
+            super(context);
+            this.innerContent = innerContent;
+            this.listener = listener;
+            this.slop = android.view.ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        @Override
+        protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+            super.onScrollChanged(l, t, oldl, oldt);
+            notifyTravel();
+        }
+
+        private void setContentHardwareLayer(boolean on) {
+            if (hardwareLayer == on) {
+                return;
+            }
+            hardwareLayer = on;
+            innerContent.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        }
+
+        private void cancelSpring() {
+            if (springAnim != null) {
+                springAnim.cancel();
+                springAnim = null;
+            }
+        }
+
+        private void setOverscroll(float px) {
+            overscrollPx = Math.max(0f, px);
+            if (overscrollPx > 0f) {
+                setContentHardwareLayer(true);
+            }
+            // 硬件层纹理平滑平移，配合同帧 RealtimeBlurView 抓取，避免文字穿过遮罩时的抖动。
+            innerContent.setTranslationY(-overscrollPx);
+            if (overscrollPx == 0f && !pulling && springAnim == null) {
+                setContentHardwareLayer(false);
+            }
+            notifyTravel();
+        }
+
+        private void notifyTravel() {
+            if (listener != null) {
+                listener.onTravel(getScrollY() + overscrollPx);
+            }
+        }
+
+        private float iOsRubberBand(float pullPx) {
+            if (pullPx <= 0f) {
+                return 0f;
+            }
+            float d = getResources().getDisplayMetrics().density;
+            float dim = Math.min(Math.max(getHeight(), d * 180f), d * 240f);
+            float c = 0.28f;
+            return (pullPx * dim * c) / (dim + pullPx * c);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                pulling = false;
+                cancelSpring();
+            } else if (action == android.view.MotionEvent.ACTION_MOVE) {
+                float dy = ev.getRawY() - downRawY;
+                float dx = Math.abs(ev.getRawX() - downRawX);
+                if (dy < -slop && (-dy) > dx && !canScrollVertically(1)) {
+                    pulling = true;
+                    pullStartRawY = ev.getRawY();
+                    android.view.ViewParent p = getParent();
+                    if (p != null) {
+                        p.requestDisallowInterceptTouchEvent(true);
+                    }
+                    return true;
+                }
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                downRawX = ev.getRawX();
+                downRawY = ev.getRawY();
+                pulling = false;
+                cancelSpring();
+                super.onTouchEvent(ev);
+                return true;
+            }
+            if (action == android.view.MotionEvent.ACTION_MOVE) {
+                float dy = ev.getRawY() - downRawY;
+                float dx = Math.abs(ev.getRawX() - downRawX);
+                if (!pulling && dy < -slop && (-dy) > dx && !canScrollVertically(1)) {
+                    pulling = true;
+                    pullStartRawY = ev.getRawY();
+                    android.view.ViewParent p = getParent();
+                    if (p != null) {
+                        p.requestDisallowInterceptTouchEvent(true);
+                    }
+                }
+                if (pulling) {
+                    float pull = pullStartRawY - ev.getRawY();
+                    if (pull >= 0f) {
+                        setOverscroll(iOsRubberBand(pull));
+                        return true;
+                    }
+                    setOverscroll(0f);
+                    pulling = false;
+                }
+                return super.onTouchEvent(ev);
+            }
+            if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                boolean wasPulling = pulling;
+                pulling = false;
+                if (overscrollPx > 0.5f) {
+                    cancelSpring();
+                    springAnim = android.animation.ValueAnimator.ofFloat(overscrollPx, 0f);
+                    springAnim.setDuration(320);
+                    springAnim.setInterpolator(new android.view.animation.DecelerateInterpolator(2.0f));
+                    springAnim.addUpdateListener(a -> setOverscroll((Float) a.getAnimatedValue()));
+                    springAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(android.animation.Animator animation) {
+                            springAnim = null;
+                            if (overscrollPx == 0f && !pulling) {
+                                setContentHardwareLayer(false);
+                            }
+                        }
+                    });
+                    springAnim.start();
+                    if (wasPulling) {
+                        return true;
+                    }
+                } else {
+                    setOverscroll(0f);
+                    setContentHardwareLayer(false);
+                }
+            }
+            return super.onTouchEvent(ev);
         }
     }
 
