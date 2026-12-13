@@ -24,7 +24,7 @@
 
 | 项目 | 当前配置 |
 | --- | --- |
-| 验证机型 | 一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110）、Realme GT7 Pro（RMX5010） |
+| 验证机型 | 一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110）、OPPO Find N5（PKH110）、Realme GT7 Pro（RMX5010） |
 | 适配系统 | ColorOS 17、ColorOS 16（可自行验证） |
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37`   |
 | 架构     | `arm64-v8a`                                                  |
