@@ -240,6 +240,40 @@ public final class BounceScrollView extends ScrollView {
                 + getPaddingTop() + getPaddingBottom());
     }
 
+    /**
+     * 视口实际可滚动高度（扣除上下内边距）。
+     *
+     * <p>本容器使用 {@code clipToPadding=false} 配合较大的顶部/底部内边距承托悬浮顶栏与底栏。
+     * AOSP {@link ScrollView#computeVerticalScrollRange()} 返回 {@code child.getBottom()} 而忽略
+     * {@code paddingBottom}，{@link View#computeVerticalScrollExtent()} 返回整视图高度而忽略上下
+     * 内边距；当内容超出可视区但 {@code scrollRange <= paddingBottom} 时，默认
+     * {@link #canScrollVertically(int)} 会误判为 {@code false}，导致 {@code ScrollView} 在可点击
+     * 卡片行上拒绝拦截纵向拖动手势。按 {@link #scrollRange()} 统一三者口径即可彻底修复。
+     */
+    @Override
+    protected int computeVerticalScrollExtent() {
+        return Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom());
+    }
+
+    @Override
+    protected int computeVerticalScrollRange() {
+        int extent = computeVerticalScrollExtent();
+        View content = getChildAt(0);
+        if (content == null) {
+            return extent;
+        }
+        return Math.max(extent, content.getHeight());
+    }
+
+    @Override
+    public boolean canScrollVertically(int direction) {
+        int range = scrollRange();
+        if (range <= 0) {
+            return false;
+        }
+        return direction < 0 ? getScrollY() > 0 : getScrollY() < range;
+    }
+
     @Override
     public void fling(int velocityY) {
         View content = getChildAt(0);

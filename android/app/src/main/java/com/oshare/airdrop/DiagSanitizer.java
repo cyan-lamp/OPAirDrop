@@ -10,6 +10,9 @@ import java.util.regex.Pattern;
  * <p>目标：去除个人标识（设备 MAC、IPv4/IPv6、Wi-Fi SSID/BSSID、邮箱、序列号、自定义设备名/路径），
  * 同时保留排错必需的协议常量（AWDL BSSID {@code 00:25:00:ff:94:73}、mDNS 组播 {@code ff02::fb}、
  * 网卡 OUI 前 3 字节、接口作用域 {@code %awdltun0}、时间戳与版本号）。
+ *
+ * <p>性能策略：对多 MB 日志按行做一次线性字符预筛，仅对命中的行触发对应正则；无匹配行零拷贝跳过，
+ * 避免对海量时间戳行执行回溯正则（如 IPv6/Email/KV）。
  */
 public final class DiagSanitizer {
 
@@ -40,19 +43,11 @@ public final class DiagSanitizer {
     private static final Pattern CONNECTED_TO_PATTERN = Pattern.compile(
             "(?i)(\\bconnected to\\s+)(\"[^\"]*\")");
 
-    /**
-     * 一行里的引号串，按出现顺序成对取。用来认网络的 config key：带引号的 SSID 后面直接接安全
-     * 类型，没有任何分隔，例如 WifiInfo 末尾的 {@code Requesting package name: <none>"<SSID>"wpa2-psk}
-     * （OnePlus 13 实测）。引号串紧跟字母在普通日志里几乎不会出现，所以按这个形状打码，不去枚举
-     * 安全类型的写法。
-     *
-     * <p>必须成对地顺序匹配，不能用「引号串 + 后面是字母」的前瞻：那样会从上一个引号串的右引号
-     * 匹配到 SSID 的左引号，把中间一段当成引号串抹掉，反而把 SSID 本身露出来。
-     */
-    private static final Pattern QUOTED_PATTERN = Pattern.compile("\"[^\"\\r\\n]*\"");
-
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?![A-Za-z0-9.-])");
+
+    private static final Pattern MAC_EXACT_PATTERN = Pattern.compile(
+            "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$");
 
     private DiagSanitizer() {}
 
@@ -61,12 +56,98 @@ public final class DiagSanitizer {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String s = maskKeyValues(raw);
-        s = maskEmails(s);
-        s = maskMacs(s);
-        s = maskIpv6(s);
-        s = maskIpv4(s);
-        return s;
+        int len = raw.length();
+        StringBuilder out = null;
+        int unchangedStart = 0;
+        int lineStart = 0;
+
+        while (lineStart < len) {
+            int nl = raw.indexOf('\n', lineStart);
+            int lineEnd = (nl >= 0) ? nl : len;
+
+            int colonCount = 0;
+            boolean hasDoubleColon = false;
+            int dotCount = 0;
+            boolean hasAt = false;
+            int quoteCount = 0;
+            boolean hasEq = false;
+            int digitCount = 0;
+            char prev = 0;
+
+            for (int i = lineStart; i < lineEnd; i++) {
+                char c = raw.charAt(i);
+                if (c == ':') {
+                    colonCount++;
+                    if (prev == ':') {
+                        hasDoubleColon = true;
+                    }
+                } else if (c == '.') {
+                    dotCount++;
+                } else if (c == '@') {
+                    hasAt = true;
+                } else if (c == '"') {
+                    quoteCount++;
+                } else if (c == '=') {
+                    hasEq = true;
+                } else if (c >= '0' && c <= '9') {
+                    digitCount++;
+                }
+                prev = c;
+            }
+
+            boolean needKv = (hasEq || colonCount > 0) && hasKvSecretKeyword(raw, lineStart, lineEnd);
+            boolean needConnectedTo = quoteCount >= 2 && containsIgnoreCase(raw, lineStart, lineEnd, "connected to");
+            boolean needConfigKey = quoteCount >= 2;
+            boolean needEmail = hasAt && dotCount > 0;
+            boolean needMac = colonCount >= 5;
+            boolean needIpv6 = hasDoubleColon || colonCount >= 4;
+            boolean needIpv4 = dotCount >= 3 && digitCount >= 4;
+
+            if (needKv || needConnectedTo || needConfigKey
+                    || needEmail || needMac || needIpv6 || needIpv4) {
+                String origLine = raw.substring(lineStart, lineEnd);
+                String s = origLine;
+                if (needKv) {
+                    s = maskKvSecrets(s);
+                }
+                if (needConnectedTo) {
+                    s = maskConnectedTo(s);
+                }
+                if (needConfigKey) {
+                    s = maskConfigKeys(s);
+                }
+                if (needEmail) {
+                    s = maskEmails(s);
+                }
+                if (needMac) {
+                    s = maskMacs(s);
+                }
+                if (needIpv6) {
+                    s = maskIpv6(s);
+                }
+                if (needIpv4) {
+                    s = maskIpv4(s);
+                }
+                if (s != origLine) {
+                    if (out == null) {
+                        out = new StringBuilder(len);
+                    }
+                    out.append(raw, unchangedStart, lineStart);
+                    out.append(s);
+                    unchangedStart = lineEnd;
+                }
+            }
+
+            lineStart = (nl >= 0) ? (nl + 1) : len;
+        }
+
+        if (out == null) {
+            return raw;
+        }
+        if (unchangedStart < len) {
+            out.append(raw, unchangedStart, len);
+        }
+        return out.toString();
     }
 
     /**
@@ -136,42 +217,110 @@ public final class DiagSanitizer {
                 || k.contains("cert");
     }
 
-    private static String maskKeyValues(String input) {
-        Matcher m = KV_SECRET_PATTERN.matcher(input);
-        String out = input;
-        if (m.find()) {
-            StringBuffer sb = new StringBuffer(input.length());
-            do {
-                m.appendReplacement(sb,
-                        Matcher.quoteReplacement(m.group(1) + m.group(2) + "<REDACTED>"));
-            } while (m.find());
-            m.appendTail(sb);
-            out = sb.toString();
-        }
-        Matcher c = CONNECTED_TO_PATTERN.matcher(out);
-        if (c.find()) {
-            out = c.replaceAll("$1\"<REDACTED>\"");
-        }
-        return maskConfigKeys(out);
+    private static boolean hasKvSecretKeyword(String s, int start, int end) {
+        return containsIgnoreCase(s, start, end, "ssid")
+                || containsIgnoreCase(s, start, end, "serialno")
+                || containsIgnoreCase(s, start, end, "imei")
+                || containsIgnoreCase(s, start, end, "imsi")
+                || containsIgnoreCase(s, start, end, "iccid");
     }
 
-    /** 把紧跟字母的引号串（config key 里的 SSID）换成 {@code "<REDACTED>"}，见 {@link #QUOTED_PATTERN}。 */
-    private static String maskConfigKeys(String input) {
-        Matcher q = QUOTED_PATTERN.matcher(input);
-        StringBuffer sb = null;
-        while (q.find()) {
-            int end = q.end();
-            if (end < input.length() && isAsciiLetter(input.charAt(end))) {
-                if (sb == null) {
-                    sb = new StringBuffer(input.length());
+    /** ASCII 大小写不敏感子串检查（零分配，{@code needleLower} 必须为小写 ASCII）。 */
+    private static boolean containsIgnoreCase(String s, int start, int end, String needleLower) {
+        int nLen = needleLower.length();
+        int limit = end - nLen;
+        if (limit < start) {
+            return false;
+        }
+        char firstLower = needleLower.charAt(0);
+        char firstUpper = (firstLower >= 'a' && firstLower <= 'z')
+                ? (char) (firstLower - 32) : firstLower;
+        for (int i = start; i <= limit; i++) {
+            char c = s.charAt(i);
+            if (c == firstLower || c == firstUpper) {
+                int j = 1;
+                while (j < nLen) {
+                    char sc = s.charAt(i + j);
+                    if (sc >= 'A' && sc <= 'Z') {
+                        sc = (char) (sc + 32);
+                    }
+                    if (sc != needleLower.charAt(j)) {
+                        break;
+                    }
+                    j++;
                 }
-                q.appendReplacement(sb, Matcher.quoteReplacement("\"<REDACTED>\""));
+                if (j == nLen) {
+                    return true;
+                }
             }
+        }
+        return false;
+    }
+
+    private static String maskKvSecrets(String input) {
+        Matcher m = KV_SECRET_PATTERN.matcher(input);
+        if (!m.find()) {
+            return input;
+        }
+        StringBuilder sb = new StringBuilder(input.length());
+        int last = 0;
+        do {
+            sb.append(input, last, m.start());
+            sb.append(m.group(1)).append(m.group(2)).append("<REDACTED>");
+            last = m.end();
+        } while (m.find());
+        sb.append(input, last, input.length());
+        return sb.toString();
+    }
+
+    private static String maskConnectedTo(String input) {
+        Matcher c = CONNECTED_TO_PATTERN.matcher(input);
+        if (!c.find()) {
+            return input;
+        }
+        StringBuilder sb = new StringBuilder(input.length());
+        int last = 0;
+        do {
+            sb.append(input, last, c.start());
+            sb.append(c.group(1)).append("\"<REDACTED>\"");
+            last = c.end();
+        } while (c.find());
+        sb.append(input, last, input.length());
+        return sb.toString();
+    }
+
+    /**
+     * 把紧跟字母的引号串（config key 里的 SSID）换成 {@code "<REDACTED>"}。
+     * 按出现顺序成对扫描（同原 {@code QUOTED_PATTERN}），避免错配引号。
+     */
+    private static String maskConfigKeys(String input) {
+        int len = input.length();
+        int open = input.indexOf('"');
+        if (open < 0) {
+            return input;
+        }
+        StringBuilder sb = null;
+        int last = 0;
+        while (open >= 0) {
+            int close = input.indexOf('"', open + 1);
+            if (close < 0) {
+                break;
+            }
+            int end = close + 1;
+            if (end < len && isAsciiLetter(input.charAt(end))) {
+                if (sb == null) {
+                    sb = new StringBuilder(len);
+                }
+                sb.append(input, last, open);
+                sb.append("\"<REDACTED>\"");
+                last = end;
+            }
+            open = input.indexOf('"', end);
         }
         if (sb == null) {
             return input;
         }
-        q.appendTail(sb);
+        sb.append(input, last, len);
         return sb.toString();
     }
 
@@ -181,7 +330,18 @@ public final class DiagSanitizer {
 
     private static String maskEmails(String input) {
         Matcher m = EMAIL_PATTERN.matcher(input);
-        return m.find() ? m.replaceAll("<EMAIL>") : input;
+        if (!m.find()) {
+            return input;
+        }
+        StringBuilder sb = new StringBuilder(input.length());
+        int last = 0;
+        do {
+            sb.append(input, last, m.start());
+            sb.append("<EMAIL>");
+            last = m.end();
+        } while (m.find());
+        sb.append(input, last, input.length());
+        return sb.toString();
     }
 
     private static String maskMacs(String input) {
@@ -189,47 +349,64 @@ public final class DiagSanitizer {
         if (!m.find()) {
             return input;
         }
-        StringBuffer sb = new StringBuffer(input.length());
+        StringBuilder sb = null;
+        int last = 0;
         do {
             String full = m.group(0);
-            String lower = full.toLowerCase(Locale.US);
-            if ("00:25:00:ff:94:73".equals(lower)
-                    || "00:00:00:00:00:00".equals(lower)
-                    || "ff:ff:ff:ff:ff:ff".equals(lower)) {
-                m.appendReplacement(sb, Matcher.quoteReplacement(full));
-            } else {
-                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + ":**:**:**"));
+            if (isPreservedMac(full)) {
+                continue;
             }
+            if (sb == null) {
+                sb = new StringBuilder(input.length());
+            }
+            sb.append(input, last, m.start());
+            sb.append(m.group(1)).append(":**:**:**");
+            last = m.end();
         } while (m.find());
-        m.appendTail(sb);
+        if (sb == null) {
+            return input;
+        }
+        sb.append(input, last, input.length());
         return sb.toString();
     }
 
-    private static final Pattern MAC_EXACT_PATTERN = Pattern.compile(
-            "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$");
+    private static boolean isPreservedMac(String mac) {
+        return "00:25:00:ff:94:73".equalsIgnoreCase(mac)
+                || "00:00:00:00:00:00".equals(mac)
+                || "ff:ff:ff:ff:ff:ff".equalsIgnoreCase(mac);
+    }
 
     private static String maskIpv6(String input) {
         Matcher m = IPV6_PATTERN.matcher(input);
         if (!m.find()) {
             return input;
         }
-        StringBuffer sb = new StringBuffer(input.length());
+        StringBuilder sb = null;
+        int last = 0;
         do {
             String addr = m.group(1);
             String zone = m.group(2) != null ? m.group(2) : "";
-            String lower = addr.toLowerCase(Locale.US);
             if (MAC_EXACT_PATTERN.matcher(addr).matches()
-                    || "ff02::fb".equals(lower)
-                    || "::1".equals(lower)
-                    || "::".equals(lower)) {
-                m.appendReplacement(sb, Matcher.quoteReplacement(addr + zone));
-            } else if (lower.startsWith("fe80:")) {
-                m.appendReplacement(sb, Matcher.quoteReplacement("fe80::****" + zone));
-            } else {
-                m.appendReplacement(sb, Matcher.quoteReplacement("<IPv6>" + zone));
+                    || "ff02::fb".equalsIgnoreCase(addr)
+                    || "::1".equals(addr)
+                    || "::".equals(addr)) {
+                continue;
             }
+            if (sb == null) {
+                sb = new StringBuilder(input.length());
+            }
+            sb.append(input, last, m.start());
+            if (addr.length() >= 5 && addr.regionMatches(true, 0, "fe80:", 0, 5)) {
+                sb.append("fe80::****").append(zone);
+            } else {
+                sb.append("<IPv6>").append(zone);
+            }
+            last = m.end();
         } while (m.find());
-        m.appendTail(sb);
+        if (sb == null) {
+            return input;
+        }
+        sb.append(input, last, input.length());
         return sb.toString();
     }
 
@@ -238,43 +415,56 @@ public final class DiagSanitizer {
         if (!m.find()) {
             return input;
         }
-        StringBuffer sb = new StringBuffer(input.length());
+        StringBuilder sb = null;
+        int last = 0;
         do {
             int a = parseOctet(m.group(1));
             int b = parseOctet(m.group(2));
             int c = parseOctet(m.group(3));
             int d = parseOctet(m.group(4));
             if (a < 0 || b < 0 || c < 0 || d < 0) {
-                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
                 continue;
             }
             if ((a == 127 && b == 0 && c == 0 && d == 1)
                     || (a == 0 && b == 0 && c == 0 && d == 0)
                     || (a == 224 && b == 0 && c == 0 && d == 251)) {
-                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
-            } else if (a == 192 && b == 168) {
-                m.appendReplacement(sb, "192.168.*.*");
-            } else if (a == 10) {
-                m.appendReplacement(sb, "10.*.*.*");
-            } else if (a == 172 && b >= 16 && b <= 31) {
-                m.appendReplacement(sb, "172." + b + ".*.*");
-            } else {
-                m.appendReplacement(sb, "<IPv4>");
+                continue;
             }
+            if (sb == null) {
+                sb = new StringBuilder(input.length());
+            }
+            sb.append(input, last, m.start());
+            if (a == 192 && b == 168) {
+                sb.append("192.168.*.*");
+            } else if (a == 10) {
+                sb.append("10.*.*.*");
+            } else if (a == 172 && b >= 16 && b <= 31) {
+                sb.append("172.").append(b).append(".*.*");
+            } else {
+                sb.append("<IPv4>");
+            }
+            last = m.end();
         } while (m.find());
-        m.appendTail(sb);
+        if (sb == null) {
+            return input;
+        }
+        sb.append(input, last, input.length());
         return sb.toString();
     }
 
     private static int parseOctet(String s) {
-        if (s.length() > 3) {
+        int len = s.length();
+        if (len == 0 || len > 3) {
             return -1;
         }
-        try {
-            int v = Integer.parseInt(s);
-            return (v >= 0 && v <= 255) ? v : -1;
-        } catch (NumberFormatException ignored) {
-            return -1;
+        int v = 0;
+        for (int i = 0; i < len; i++) {
+            char ch = s.charAt(i);
+            if (ch < '0' || ch > '9') {
+                return -1;
+            }
+            v = v * 10 + (ch - '0');
         }
+        return (v >= 0 && v <= 255) ? v : -1;
     }
 }

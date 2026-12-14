@@ -1,6 +1,8 @@
-# OPAirDrop
+# OPAirDrop（`feat/sm8850-wcn7851` 双平台分支）
 
-为「骁龙8E ColorOS」设备接入 Apple AirDrop 的独立应用服务。以普通 APK 安装，不改系统分区：需要的只有 root、一次驱动安装，以及随包 LSPosed 模块所要求的框架环境。
+为「骁龙 8 至尊版（`SM8750`）与第五代骁龙 8 至尊版（`SM8850` / `canoe`，众测适配中）+ WCN7851 ColorOS」设备接入 Apple AirDrop 的独立应用服务。以普通 APK 安装，不改系统分区：需要的只有 root、一次驱动安装，以及随包 LSPosed 模块所要求的框架环境。
+
+> **分支说明**：本分支（`feat/sm8850-wcn7851`）在完整保留 `main` 分支 `SM8750`（Linux 6.6）能力的基础上，新增 `kernel/sm8850/` 双平台内核载荷与一加 15（`PLK110`，`SM8850` / Linux 6.12 / `WCN7851`）运行时自动识别与众测适配；仅使用 `SM8750` 稳定版请以 `main` 分支为准。
 
 协议栈自行实现：mDNS 发现、BLE 广播唤起与硬件过滤按需唤醒、TLS 1.3 握手与证书指纹钉住、`/Discover` `/Ask` `/Upload` 三个端点、cpio/DVZip 分块与 >8 GiB 双向流式 ZIP64 归档，全部在手机本地完成，不经过一加互传、Quick Share、Mosey，也不依赖任何 Google 服务。
 
@@ -15,8 +17,8 @@
 - **接收文件与空间预检**：打开后前台常驻，8770 端口在听、mDNS 与 BLE 广播同时在场，不必停在任一页面（单次接收上限默认 `1 TiB`）。iPhone 发起时通知上给「接受 / 拒绝」两个键，60 秒无人应答按放弃处理（`files/settings.conf` 的 `receive.decision_timeout_ms` 可改，5 秒到 5 分钟）；接受之后在 `/Upload` 拿到对端文件总大小即先按一加互传口径（`statvfs` 可用空间 `<` 总大小）预检本机剩余存储，空间不足立刻中止传输并弹出「隔空投送失败」流体云卡（附原因「本机存储空间不足，无法接收」），避免白传写爆存储；正常接收时进度卡提供【取消接收】（点击即时降级前台并销卡，零残留），且传输期由 `awdld` 自动将接收进程提权至 `top-app` 与多核 RPS，切后台仍可维持 65+ MB/s 高速接收。
 - **控制中心磁贴与全栈省电**：磁贴上的【隔空投送】就是接收开关，与首页「接收文件」同一份状态（切换广播只认 SystemUI 发出，其他 App 无法代开接收），且支持在 ColorOS 17 控制中心直接展开切换接收模式（关闭 / 所有人 10 分钟，字号、配色与单选圆环样式对齐一加互传磁贴），默认开启 **10 分钟自动关闭**（到期时若有活跃传输会顺延至传完再关），不占用通知栏常驻通知；2×1 / 2×2 磁贴副标题由 LSPosed `TileUiHook` 放行并改用 `setCurrentText()` + 等宽数字（`tnum`）原地无闪烁刷新实时 `mm:ss`（仅在控制中心展开时按秒跳动，收起即停）。关闭接收时通过二层 DMS 单播投递 `ff02::fb` `TTL=0` 撤回包，Apple 设备分享面板瞬间清除本机。功能页「传输与设备」默认启用 **「BLE 按需唤醒」**：息屏立即休眠、亮屏/解锁预热 8 秒（关闭发送面板保留 5 秒 BLE 交接窗防对端闪掉、收发传完各保留 15 秒暖窗）后自动零 `su` 轻量 `sleep` 释放 `wlan_passthrough` 与 `monitor_mode_wakelock` 唤醒锁（驱动 RX 热路径同时消除逐包 `qcom_rx_wakelock` 争用，`AwdlPower` 休眠态自动对账链路防空转），仅由蓝牙控制器硬件过滤扫描近距离（RSSI ≥ -78 dBm）Apple `0x004c / 0x05` 敲门广播（前 15 秒低延迟加速，随后自动降档平衡扫描；监听蓝牙开关自动恢复），检测到附近 Apple 设备打开分享面板或本机打开发送面板时极速无感恢复 AWDL 链路。
 - **实时通知**：Android 16 起引入的实时通知跟着真实字节走（150 ms 自适应节流 + 流体云进度条 80 ms 动画提速，小文件秒传 220 ms 后直接切完成态），ColorOS 把它画在流体云的位置——形态是胶囊，点开是通知栏里那张卡。收完切成结果卡（可直接打开落盘目录；功能页「传输与设备 → 流体云自动关闭」开启后发送/接收完成卡 5 秒自动收起），失败时切「隔空投送失败」简要原因卡（5 秒自动销卡），邀请给「接受 / 拒绝」两键。卡片走 `live_card_2` 渠道并申请提升为常驻，应用退到后台或划掉任务卡片也不会消失。
-- **内核驱动随包、覆盖升级与开机自动加载**：APK 自带四个内核模块、`wonder-ven` 与拉起脚本，直接在应用私有目录 `files/kernel/` 校验 SHA-256 并运行（卸载零残留）；覆盖安装新版后首页与功能页自动比对 `.ko` 指纹并提示「更新驱动」，一键卸旧装新并清理旧版残留目录。功能页「驱动」板块集成内核驱动安装/卸载与「开机自动加载驱动」：开启前强制校验处理器（`SM8750`/`sun`）+ 内核（`6.6.x-android15`）+ Wi-Fi 芯片（`WCN7851`），检测到持久化 Root 管理器（Magisk / KernelSU / APatch）时自动部署零挂载点标准模块 `/data/adb/modules/opairdrop_boot/`（无任何分区挂载点，不干扰手动装卸，支持 OTA 换内核自动自禁、卸载 App 自动清理、覆盖升级自动同步载荷），无管理器/临时 Root 时自动降级为应用广播兜底，加载完成后由 `AwdlPower` 按需休眠省电。
-- **版本更新、个性化、诊断与界面体验**：设置页集成「个性化」（支持**璃光 / COUI / Material 3** 三套界面风格、颜色模式、默认悬浮/固定底栏模式、全局实时模糊、Material 3 动态取色与主题色板，以及跟随系统主题的适配图标）、语言切换（默认跟随系统）、「诊断」（日志级别、查看日志、一键导出脱敏诊断包 ZIP）与「版本更新 / 群聊 / 关于」（关于页合并「开源项目」入口并重排多协议开源许可阅读页）；支持开屏放大过程同步绘制双环、全子页左右回弹与抛物线选项浮窗动效，以及统一圆角箭头与行内垂直居中排版。
+- **内核驱动随包、覆盖升级与开机自动加载**：APK 随包内置双平台内核载荷（`assets/kernel/` 对应 `SM8750` / Linux 6.6，`assets/kernel/sm8850/` 对应 `SM8850` / Linux 6.12）、`wonder-ven` 与拉起脚本，运行时按 `ro.board.platform` 与 `uname -r` 自动选择对应平台载荷，在应用私有目录 `files/kernel/` 校验 SHA-256 并运行（卸载零残留）；覆盖安装新版后首页与功能页自动比对 `.ko` 指纹并提示「更新驱动」，一键卸旧装新并清理旧版残留目录。功能页「驱动」板块集成内核驱动安装/卸载与「开机自动加载驱动」：开启前强制校验处理器（`SM8750`/`sun` 或 `SM8850`/`canoe`）+ 内核（`6.6.x-android15` 或 `6.12.x-android16`）+ Wi-Fi 芯片（`WCN7851`），检测到持久化 Root 管理器（Magisk / KernelSU / APatch）时自动部署零挂载点标准模块 `/data/adb/modules/opairdrop_boot/`（无任何分区挂载点，不干扰手动装卸，支持开机状态自动接管、OTA 换内核自动自禁、卸载 App 自动清理、覆盖升级自动同步载荷），无管理器/临时 Root 时自动降级为应用广播兜底，加载完成后由 `AwdlPower` 按需休眠省电。
+- **版本更新、个性化、诊断与界面体验**：设置页集成「个性化」（支持**璃光 / COUI / Material 3** 三套界面风格、颜色模式、默认悬浮/固定底栏模式、全局实时模糊、Material 3 动态取色与主题色板，以及跟随系统主题的适配图标）、语言切换（默认跟随系统）、「诊断」（日志级别、查看日志、并行脱敏加速的一键导出诊断包 ZIP，10+ MB 多日日志约 1–2 秒完成打包）与「版本更新 / 群聊 / 关于」（关于页合并「开源项目」入口并重排多协议开源许可阅读页）；支持开屏放大过程同步绘制双环、全子页左右回弹与抛物线选项浮窗动效，以及统一圆角箭头与行内垂直居中排版。
 - **按类型落盘**：照片与视频进 `DCIM/AirDrop`（相册直接扫得到），其余进 `Download/AirDrop`；也可指定单一目录。同名不覆盖，默认加编号另存（32 次编号耗尽后自动追加短时间戳兜底）。
 - **失败有话说**：对方拒绝、邀请过期、身份指纹不符、本机存储空间不足，各是一句话，而不是笼统的「传输失败」。
 
@@ -24,10 +26,10 @@
 
 | 项目 | 当前配置 |
 | --- | --- |
-| 处理器平台 | 高通骁龙 8 至尊版（`SM8750` / `sun`） |
+| 处理器平台 | 高通骁龙 8 至尊版（`SM8750` / `sun`）与第五代骁龙 8 至尊版（`SM8850` / `canoe`，本分支新增双平台支持） |
 | Wi-Fi 芯片 | **高通 WCN7851**（FastConnect 7900，PCI ID `17cb:110e`，原厂 `qca_cld3_peach_v2.ko`）；暂不支持 WCN7850（`kiwi_v2`，`17cb:1107`）等其他芯片 |
-| 内核版本 | Android 15 GKI `6.6.x-android15-8-o-4k`（模块基线 `6.6.118-android15-8-o-4k`，同 KMI 跨小版本兼容） |
-| 已验证机型 | 一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110）、OPPO Find X8 Ultra 卫星通信版（PKU110）、OPPO Find N5（PKH110）、真我 GT7 Pro（RMX5010） |
+| 内核版本 | `SM8750`：Android 15 GKI `6.6.x-android15-8-o-4k`（基线 `6.6.118`）；`SM8850`：Android 16 GKI `6.12.x-android16-6-o-4k`（基线 `6.12.69-android16-6-o-ge45e65e309c0-4k`） |
+| 已验证机型 | `SM8750`：一加 13（PJZ110）、一加 13T（PKX110）、OPPO Find X8 Ultra（PKJ110）、OPPO Find X8 Ultra 卫星通信版（PKU110）、OPPO Find N5（PKH110）、真我 GT7 Pro（RMX5010）；`SM8850`：一加 15（PLK110，众测适配中） |
 | 理论支持机型 | 一加 Ace 5 Pro（PKR110）、一加 13s、一加平板 2 Pro / OnePlus Pad 3（已核对官方设备树同属 `SM8750` + `WCN7851`；同属 SM8750 的一加 Ace 6 与真我 GT8 实为 WCN7850，不支持） |
 | 适配系统 | ColorOS 17、ColorOS 16（可自行验证） |
 | Android  | 17（API 37）；`minSdk 35`、`targetSdk 37`、`compileSdk 37` |
@@ -57,9 +59,9 @@
 | `wonder` | 新模块，`wonder0` 的驱动 | 装载后创建 IBSS `wonder0`：ch149 / 80 MHz（`11BE_EHT80`，center1 `5775 MHz`，BSSID `00:25:00:ff:94:73`） |
 | `opairshare_wonder_provider` | 新模块，把 qca 导出的两个符号接到 wonder 上 | 缺它 `wonder_probe` 找不到 wiphy，`insmod wonder` 报「registered no wiphy」 |
 
-四颗的 `vermagic` 与原厂逐字符相同（`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`）。顶掉原厂而**不是**替换文件，靠 `insmod` 加符号 CRC 一致：`/vendor` 分毫未动，`rmmod` 或重启即回原厂，这是这条路线唯一的回滚保证。
+`SM8750` 四颗的 `vermagic` 与原厂逐字符相同（`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`）；`SM8850`（`kernel/sm8850/`）四颗对齐 `6.12.69-android16-6-o-ge45e65e309c0-4k SMP preempt mod_unload modversions aarch64`，并同步修补 `__version_ext_crcs`（`cfg80211_inform_bss_frame_data`）、`PASSTHRU+STA` 预建 fake BSS peer 与 `opairshare_aux_stop()` `rtnl_lock` 死锁修复。顶掉原厂而**不是**替换文件，靠 `insmod` 加符号 CRC 一致：`/vendor` 与 `/vendor_dlkm` 分毫未动，`rmmod` 或重启即回原厂，这是这条路线唯一的回滚保证。
 
-驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（51 个文件，`source-map.json` 逐条给出平台树落点）、11 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 11 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
+驱动字节的源码就在本仓库 `kernel/source/`：上游覆盖层（51 个文件，`source-map.json` 逐条给出平台树落点）、12 个编号补丁，以及构建脚本。载荷清单、每个文件的 sha256、重建进度写在 [kernel/README.md](kernel/README.md)。现状一句话：**未打补丁的基线已从官方源码复现**（1359/1359 actions 全绿，`__versions` 588/588 与原厂一致，真机上 `rmmod` 原厂 → `insmod` 自建零报错）；**打过补丁的这一颗也已逐字节复现**——`pristine HEAD + 覆盖层 + 12 个补丁` 与实际构建树的 115 个改动文件比，113 个逐字节相同、0 个不同，余下 2 个是归档为「预期不复现」的死文件。判据命令是 `bash tools/kernel/verify-reproduce.sh`。
 
 吞吐与共存参数跟着脚本走，不留在手输历史里。`tools/awdl-stack.sh` 默认拉起安全真 EHT80（`passthru_ht=0`、`passthru_chan_11ac=1`、`freq 5745 2`、`80MHz`、`capacity=512 / lowmark=256`、`tid=0`、`awdld --he80`）、**STA+TDLS `NATIVE_WIFI` 硬件 TX A-MPDU 与满血 Wi-Fi 6 HE80**（`passthru_fwtype=2`、`passthru_sta_action_rx=0`、`passthru_tx_encap=1`、`passthru_awdl_dp_tx=2`、`passthru_awdl_collect_us=0`、`passthru_awdl_ackfilter=1`、`passthru_awdl_fw_addba=1`、`passthru_awdl_target_assoc=1`、`passthru_awdl_tx_he=3`、`passthru_awdl_tx_ampdu_size=256` 按对端 AWDL TLV 12 动态偏移嗅探自动为 Wi-Fi 6+ 机型启用 HE80 + 256 帧 BA、11ac 老机型自动回退 VHT80 + 64 帧 BA、`passthru_awdl_ba_auto_reneg=Y` 仅对 `>= 1024 B` 数据帧触发掉聚合自愈、`passthru_awdl_auto_rate=Y`，配合 `WMI_MGMT_RX` 转发 AWDL Vendor Action 帧实现固件 BA 协商与发现双通）、`awdld` 二层 DMS 组播转单播与全场景共存（`passthru_sta_coexist=5`、`passthru_coex_modem_mode=1`，含 2.4G DBS 共享 `rxdma_err_dst_ring[0]` `src_link_id` 放行、动态 LMAC 重调、`opairshare_aux_resync` 窄频断网重同步、2.4G SAP 并发与 5G 蜂窝 WCI-2 传输期抑制，并在功能页「传输与设备」默认开启「大文件独占 5G」，对非 149 / DFS 或窄频（`<80 MHz`）5G Wi-Fi 在 ≥50 MB 大文件收发期按需临时断网、传完自动重连）；发现期保持 20 MHz + `auto_rate`，传输期由 `awdld` 进程内 `RateController`（配合 `inotify` 零轮询）自动切 80 MHz 2SS + WCN7851 硬件原生 Smart RC（`WMI_FIXED_RATE_NONE=0xff`），隧道拥塞控制采用 `cubic`（`hystart=0` + `beta=870` + `tcp_mtu_probing=0` + `fq flow_limit 1000` + `wmem_max=16 MiB` + `tcp_wmem="524288 2097152 16777216"` + `awdltun0 txqueuelen 1000`），App 发送端 `SO_SNDBUF` 提升至 `1 MiB`、`awdld` 放开 8 MiB `SO_SNDBUFFORCE` 与跨槽位尾保护修复。链路起来后再写一遍并逐项读回，读回不符打印 `TUNING_MISMATCH`。实机验证 **一加 13 → iPhone 15 Pro 发送稳态 L3 69.8 MB/s / 纯 TCP goodput 66.3 MB/s（峰值 `delivery_rate` 88.2 MB/s，平均 131.8 MPDU/PPDU，`DP_TX drop=0`；→ iPhone XS Max 11ac 稳定 36.3–45 MB/s）**，**iPhone → 一加 13 接收稳态 68.1–71.6 MB/s（窄频 20 MHz ch 149 AP）/ 74.7–78.0 MB/s（关 Wi-Fi，`TCPOFOQueue delta=0`、`OPAIRSHARERAWDROP=0`）**。
 
@@ -67,7 +69,7 @@
 
 1. 安装 APK 并打开，一次问全常规权限（通知、附近的设备、允许后台运行），随后按引导弹窗点「前往开启」打开系统「通知管理 → OPAirDrop」中的**「流体云显示实时活动」**与**「横幅通知」**。
 2. 看首页「环境 → root 权限」：显示「已获取」，副标题是授权管理器与版本；显示「未获取」则先去管理器授权。
-3. 进功能页 → 驱动 →【安装】。约 15 秒，中途 Wi-Fi 会断一下（驱动不能在 Wi-Fi 活着时替换）；装好右边胶囊变「已就绪」。如需重启后免手动重装，可顺手打开下方「开机自动加载驱动」开关（需通过 `SM8750`/`sun` + `6.6.x-android15` + `WCN7851` 校验；有 Root 管理器时自动部署零挂载点开机模块，无管理器时允许自启动走应用广播兜底）。
+3. 进功能页 → 驱动 →【安装】。约 15 秒，中途 Wi-Fi 会断一下（驱动不能在 Wi-Fi 活着时替换）；装好右边胶囊变「已就绪」。如需重启后免手动重装，可顺手打开下方「开机自动加载驱动」开关（需通过 `SM8750`/`sun` + `6.6.x-android15` 或 `SM8850`/`canoe` + `6.12.x-android16` + `WCN7851` 校验；有 Root 管理器时自动部署零挂载点开机模块，无管理器时允许自启动走应用广播兜底）。
 4. 在 LSPosed 里启用本应用模块，作用域勾选「系统界面」与「系统」；回首页确认「环境 → 框架」报出 LSPosed 版本且作用域齐全，缺失时点那一行按提示申请。
 5. 在控制中心编辑页把【隔空投送】拖进快捷开关并点亮（控制中心展开后，2×1 / 2×2 磁贴可实时显示 `mm:ss` 倒计时并支持直接展开切换接收模式），或回首页点「接收文件」那一行的胶囊。
 6. iPhone 侧把 AirDrop 设为「所有人」（控制中心里那项，10 分钟有效），屏幕保持解锁亮着；从相册或文件分享，在列表里选本机，本机通知上按「接受」。
@@ -144,7 +146,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 JDK、SDK 与 Gradle 放在 `tools/` 下，脚本按名字取而不查 `PATH`，可用 `JAVA_HOME`、`GRADLE_BIN`、`CARGO_BIN` 覆盖。产品脚本在 `tools/`（`awdl-stack.sh`、`make-kernel-assets.sh`、`verify-payload.sh`、`tools/kernel/`）；真机抓包与调试脚本已归整至 `tools/dev/`（`capture.sh`、`tap.sh`、`awdld-probe.sh`、`hans_guard.sh`、`hans_netfix.sh` 及 `tools/dev/pcap/` 读包分析脚本）。
 
-日志默认按 `debug` 记（可在设置页调整 `log.level`），不做单日体积封顶并自动保留最近 7 天，落在应用私有日志目录，可在设置页「运行日志」查看、复制脱敏诊断或一键导出脱敏诊断包。
+日志默认按 `debug` 记（可在设置页调整 `log.level`），不做单日体积封顶并自动保留最近 7 天，落在应用私有日志目录，可在设置页「诊断」查看日志或一键导出脱敏诊断包。
 
 ## 文档
 
