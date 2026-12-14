@@ -487,16 +487,14 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 	ret = opairshare_aux_restore_flags(hdd_ctx);
 	opairshare_coexist_reset_rxdma(cds_get_context(QDF_MODULE_ID_SOC));
 drain_dbs:
-	/* Drain any in-flight DBS resync worker outside RTNL so it cannot
-	 * deadlock or trigger lockdep against rtnl_trylock() in the worker.
+	/* Never drop RTNL inside ndo_stop/dev_close: releasing RTNL while
+	 * __dev_close_many() is iterating dev->close_list lets linkwatch_event
+	 * call dev_deactivate() on wonder0, turning close_list into a self-loop
+	 * that spins forever with RTNL held. opairshare_aux_dbs_resync_fn()
+	 * checks opairshare_aux_forward_enabled (already false) and uses
+	 * non-blocking rtnl_trylock(), so cancelling under RTNL cannot deadlock.
 	 */
-	if (rtnl_is_locked()) {
-		rtnl_unlock();
-		cancel_delayed_work_sync(&opairshare_aux_dbs_work);
-		rtnl_lock();
-	} else {
-		cancel_delayed_work_sync(&opairshare_aux_dbs_work);
-	}
+	cancel_delayed_work_sync(&opairshare_aux_dbs_work);
 	return ret;
 }
 

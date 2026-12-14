@@ -2343,8 +2343,13 @@ cmd_watch() {
 # line is worse than the previous answer.
 publish() {
     PUBLISH_LINE=$1
+    if [ -n "${STATE:-}" ] && [ -d "$STATE" ]; then
+        printf '%s\n' "$PUBLISH_LINE" > "$STATE/stack-state.new" 2>/dev/null \
+            && chmod 0644 "$STATE/stack-state.new" 2>/dev/null \
+            && mv -f "$STATE/stack-state.new" "$STATE/stack-state" 2>/dev/null || true
+    fi
     dir=$(app_dir)
-    [ -d "$dir" ] || { say "PUBLISH $PUBLISH_LINE (no $dir to write into)"; return 1; }
+    [ -d "$dir" ] || { say "PUBLISH $PUBLISH_LINE (no $dir to write into; saved to $STATE/stack-state)"; return 1; }
     printf '%s\n' "$PUBLISH_LINE" > "$dir/stack-state.new" \
         || { say "PUBLISH $PUBLISH_LINE (cannot write $dir/stack-state.new)"; return 1; }
     uid=$(app_uid)
@@ -2455,6 +2460,18 @@ cmd_boot() {
     trap 'rm -f "$STATE/boot-running"; stack_unlock; exit 130' INT
     trap 'rm -f "$STATE/boot-running"; stack_unlock; exit 143' TERM
     RECOVER_WIFI=
+    # If early-boot module `service.sh` already swapped the driver stack in this boot
+    # (recording markers under `/data/adb/modules/opairdrop_boot/payload/state`), adopt
+    # those markers into the current `$STATE` so the post-unlock app boot takes the fast
+    # already-swapped path instead of misidentifying live modules as LEGACY_STACK_DETECTED.
+    _mod_state='/data/adb/modules/opairdrop_boot/payload/state'
+    if ! same_boot "$STATE/stack-boot" && [ "$STATE" != "$_mod_state" ] \
+        && same_boot "$_mod_state/stack-boot"; then
+        for _mf in stack-boot mac-swapped qca-swapped provider-added stock-mac-path stock-qca-path stack-ko-sha wifi-before; do
+            [ -f "$_mod_state/$_mf" ] && cp -f "$_mod_state/$_mf" "$STATE/$_mf" 2>/dev/null || true
+        done
+        say "ADOPTED_BOOT_MODULE_STATE from=$_mod_state"
+    fi
     if same_boot "$STATE/stack-boot"; then
         _cur_fp=$(cat "$STATE/stack-ko-sha" 2>/dev/null || cat "$(app_dir)/stack-ko-sha" 2>/dev/null || true)
         _new_fp=$(ko_fingerprint || true)
@@ -2462,8 +2479,15 @@ cmd_boot() {
             RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
             say "DRIVER_UPDATE_DETECTED loaded=${_cur_fp:-legacy} target=$_new_fp; swapping to new kernel modules (wifi=$RECOVER_WIFI)"
             stop_daemon || true
-            iw dev "$AWDL_IF" del 2>/dev/null || true
-            iw dev opairsharerx0 del 2>/dev/null || true
+            if [ -e "$PCI/$AWDL_IF" ]; then
+                iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
+                ip link set "$AWDL_IF" down 2>/dev/null || true
+                iw dev "$AWDL_IF" del 2>/dev/null || true
+            fi
+            if [ -e "$PCI/opairsharerx0" ]; then
+                ip link set opairsharerx0 down 2>/dev/null || true
+                iw dev opairsharerx0 del 2>/dev/null || true
+            fi
             echo 0 > "$STATE/wifi-before"
             restore_drivers || true
             rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
@@ -2496,8 +2520,15 @@ cmd_boot() {
                     RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
                     say "link_up failed (${LINK_UP_ERR:-unknown}); rebinding full driver stack (wifi=$RECOVER_WIFI)"
                     stop_daemon || true
-                    iw dev "$AWDL_IF" del 2>/dev/null || true
-                    iw dev opairsharerx0 del 2>/dev/null || true
+                    if [ -e "$PCI/$AWDL_IF" ]; then
+                        iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
+                        ip link set "$AWDL_IF" down 2>/dev/null || true
+                        iw dev "$AWDL_IF" del 2>/dev/null || true
+                    fi
+                    if [ -e "$PCI/opairsharerx0" ]; then
+                        ip link set opairsharerx0 down 2>/dev/null || true
+                        iw dev opairsharerx0 del 2>/dev/null || true
+                    fi
                     echo 0 > "$STATE/wifi-before"
                     restore_drivers || true
                     rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
@@ -2528,8 +2559,15 @@ cmd_boot() {
         say "LEGACY_STACK_DETECTED live modules without current-dir marker; unloading before swap (wifi=$RECOVER_WIFI)"
         stop_daemon || true
         pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
-        iw dev "$AWDL_IF" del 2>/dev/null || true
-        iw dev opairsharerx0 del 2>/dev/null || true
+        if [ -e "$PCI/$AWDL_IF" ]; then
+            iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
+            ip link set "$AWDL_IF" down 2>/dev/null || true
+            iw dev "$AWDL_IF" del 2>/dev/null || true
+        fi
+        if [ -e "$PCI/opairsharerx0" ]; then
+            ip link set opairsharerx0 down 2>/dev/null || true
+            iw dev opairsharerx0 del 2>/dev/null || true
+        fi
         echo 0 > "$STATE/wifi-before"
         restore_drivers || true
         rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
