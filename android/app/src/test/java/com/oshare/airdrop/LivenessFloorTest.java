@@ -211,4 +211,25 @@ public class LivenessFloorTest {
         p.gone = true;
         assertFalse(p.serviceAlive(start + 1_200));
     }
+
+    @Test
+    public void listed_freezes_service_window_while_transferring() {
+        long start = 100_000;
+        Peers.Peer active = peer("iphone", "fe80::10");
+        active.seenAt = start;
+        active.readyAt = start;
+        long later = start + 20_000;
+
+        // 空闲时超过 4 秒未刷新必须下屏；传输期（含后台接收）冻结 4 秒窗口，避免发送面板误清在线设备。
+        assertFalse(SendActivity.listed(active, "卷心菜", later, false));
+        assertTrue(SendActivity.listed(active, "卷心菜", later, true));
+
+        // 传输前已被确认 gone 或从未存活过的条目，即使传输中也不得误显示。
+        active.gone = true;
+        assertFalse(SendActivity.listed(active, "卷心菜", later, true));
+
+        Peers.Peer neverSeen = peer("ghost", "fe80::11");
+        neverSeen.readyAt = start;
+        assertFalse(SendActivity.listed(neverSeen, "幽灵", later, true));
+    }
 }

@@ -202,9 +202,22 @@ public final class RadioSession {
         return mhz != 5745 || (widthMhz > 0 && widthMhz < 80);
     }
 
+    /** 传输结束后给 {@code Peers.expire()} 刷宽限期的短交接窗（浏览线程 250 ms 一轮，1 s 留足余量）。 */
+    private static final long TRANSFER_SETTLE_GRACE_MS = 1_000L;
+    private static volatile long lastTransferEndedAt;
+
     /** 当前是否存在活跃的发送或接收传输会话。 */
     public static boolean isTransferring() {
         return ACTIVE_TRANSFERS.get() > 0;
+    }
+
+    /** 当前处于活跃传输期，或传输刚结束不到 1 秒（等待浏览线程刷新 peer liveness grace）。 */
+    public static boolean isTransferringOrJustEnded(long now) {
+        if (ACTIVE_TRANSFERS.get() > 0) {
+            return true;
+        }
+        long ended = lastTransferEndedAt;
+        return ended > 0 && now >= ended && now - ended < TRANSFER_SETTLE_GRACE_MS;
     }
 
     /** 收发传输开始时调用（未知大小时默认按需判定），必须与 {@link #leaveTransfer} 成对调用。 */
@@ -251,6 +264,7 @@ public final class RadioSession {
         if (count > 0) {
             return;
         }
+        lastTransferEndedAt = System.currentTimeMillis();
         BleRadio.leaveTransferPowerSave();
         submit(() -> {
             if (ACTIVE_TRANSFERS.get() > 0) {
