@@ -669,9 +669,9 @@ preflight_check() {
     PREFLIGHT_RC=0
     PREFLIGHT_DETAIL=
     _plat=$(getprop ro.board.platform 2>/dev/null || true)
-    if [ -n "$_plat" ] && [ "$_plat" != sun ]; then
+    if [ -n "$_plat" ] && [ "$_plat" != sun ] && [ "$_plat" != canoe ]; then
         PREFLIGHT_RC=22
-        PREFLIGHT_DETAIL="unsupported platform: $_plat (expected sun / SM8750)"
+        PREFLIGHT_DETAIL="unsupported platform: $_plat (expected sun / SM8750 or canoe / SM8850)"
         say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
         return 22
     fi
@@ -838,6 +838,12 @@ restore_drivers() {
 # The qca passthru arguments. Copied verbatim from control.sh (the values were
 # tuned on this phone; every one of them is read by the patched driver).
 load_stack() {
+    # Some platforms (e.g. SM8850 / OnePlus 15) ship a stock wonder.ko that may
+    # already be loaded at boot; unload it first so mac80211 and wonder can be swapped cleanly.
+    if loaded wonder; then
+        say 'unloading preloaded stock wonder module before swap'
+        rmmod wonder 2>/dev/null || true
+    fi
     if ! rmmod qca_cld3_peach_v2; then
         # The gate. Everything the swap needs is "the factory module is gone", and
         # that is asked directly instead of being arranged for ahead of time --
@@ -848,8 +854,14 @@ load_stack() {
         rmmod qca_cld3_peach_v2 || { say 'cannot unload the factory qca driver'; return 10; }
     fi
     mark qca-swapped
-    insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
-    mark provider-added
+    # On SM8850 (OnePlus 15), stock cnss2.ko already exports cnss_set_vendor_wonder_priv_data;
+    # loading opairshare_wonder_provider.ko on top would fail with -EEXIST (duplicate symbol).
+    if grep -qw cnss_set_vendor_wonder_priv_data /proc/kallsyms 2>/dev/null; then
+        say 'cnss2 already exports cnss_set_vendor_wonder_priv_data; skipping opairshare_wonder_provider.ko'
+    else
+        insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
+        mark provider-added
+    fi
     # --- the throughput tuning set, 2026-11-18 -----------------------------------
     #
     # This block is the measured best, not a guess. Same 24.7 MB video, same phone,
@@ -960,9 +972,24 @@ load_stack() {
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
-    rmmod mac80211 || return 13
-    mark mac-swapped
-    insmod_safe "$BASE/mac80211.ko" || return 14
+    if rmmod mac80211; then
+        mark mac-swapped
+        insmod_safe "$BASE/mac80211.ko" || return 14
+    else
+        case "$(uname -r 2>/dev/null || true)" in
+            6.12.*)
+                # Kernel 6.12 stock mac80211.ko already includes upstream kvcalloc + minstrel_ht.
+                if loaded mac80211; then
+                    say 'mac80211 busy on 6.12; keeping stock mac80211.ko (already has kvcalloc + minstrel_ht)'
+                else
+                    insmod_safe "$BASE/mac80211.ko" || return 14
+                fi
+                ;;
+            *)
+                return 13
+                ;;
+        esac
+    fi
     # The one step that needs the HAL gone. `wonder_probe` binds to the provider
     # and then fails to register its mac80211 hardware (`Ret: -12`) while the HAL
     # holds the master device -- and `insmod` still exits 0, so the failure would
