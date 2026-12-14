@@ -582,7 +582,7 @@ public final class HomePage {
             }
         } else {
             visualPillText = L10n.tr("已开启", "已開啟", "On", "オン", "켜짐");
-            visualPillColor = S.green;
+            visualPillColor = S.accent;
             visualSub = L10n.tr(
                     "流体云与横幅已开启",
                     "流體雲與橫幅已開啟",
@@ -625,7 +625,7 @@ public final class HomePage {
             subtitle = L10n.tr("正在读取 root 授权状态", "正在讀取 root 授權狀態", "Checking root access status", "root 権限の状態を確認中", "root 권한 상태 확인 중");
         } else if (root.granted) {
             pill = L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨");
-            pillColor = S.green;
+            pillColor = S.accent;
             subtitle = root.manager.isEmpty()
                     ? L10n.tr("已获得 root 授权", "已取得 root 授權", "Root access granted", "root 権限を取得済み", "root 권한을 얻었습니다")
                     : root.manager + (root.version.isEmpty() ? "" : " · " + root.version);
@@ -649,7 +649,7 @@ public final class HomePage {
                     rootSubOut[0].setText(L10n.tr("正在读取 root 授权状态", "正在讀取 root 授權狀態", "Checking root access status", "root 権限の状態を確認中", "root 권한 상태 확인 중"));
                 }
             } else if (latest.granted) {
-                chrome.setStatusLabel(rootStatus, L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨"), S.green);
+                chrome.setStatusLabel(rootStatus, L10n.tr("已获取", "已取得", "Granted", "許可済み", "허용됨"), S.accent);
                 if (rootSubOut[0] != null) {
                     rootSubOut[0].setText(latest.manager.isEmpty()
                             ? L10n.tr("已获得 root 授权", "已取得 root 授權", "Root access granted", "root 権限を取得済み", "root 권한을 얻었습니다")
@@ -694,7 +694,7 @@ public final class HomePage {
         if (Lsp.framework()) {
             if (Lsp.scoped()) {
                 pill = L10n.tr("已生效", "已生效", "Active", "有効", "활성");
-                pillColor = S.green;
+                pillColor = S.accent;
                 subtitle = Lsp.versionLine();
             } else {
                 pill = L10n.tr("作用域未齐", "作用域未齊", "Scope Incomplete", "スコープ不足", "범위 미완료");

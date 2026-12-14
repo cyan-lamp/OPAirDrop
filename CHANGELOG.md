@@ -1,5 +1,17 @@
 # OPAirDrop 更新日志
 
+## 未发布（2026-12-14）
+
+### 内核唤醒与无线链路稳定性
+- **根治 RX 热路径 `qcom_rx_wakelock` 异常唤醒**：`kernel/source/driver/wlan_dp_txrx.c` 移除 `dp_rx_packet_cbk_passthru()` 中冗余的逐包 `cds_host_diag_log_work()` 与 `qcom_rx_wakelock` 持锁（`wlan_passthrough` 已在 `wonder0` 存活期全程持锁），消除百万级热路径 PM 锁争用与耗电（实机 >4.6 GiB 接收期间 `qcom_rx_wakelock` 计数归零）。
+- **修复 RX BA `rc=16` 竞态**：`wma_mgmt.c`、`wma_opairshare_awdl_ba.h` 与 `wlan_hdd_opairshare_aux_rx.h` 拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧，避免原生 `mgmt_txrx_rx_handler` 重复消费导致 `dp_rx_tid.ba_status` 竞态与 `OPAIRSHAREBA: setup_failed rc=16`。
+- **后台接收多核与 cgroup 保护**：`awdld` 升级 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期自动将接收进程提权至 `top-app`（含大核/超大核）与根 `blkio` 并在每次唤醒后重设 `rps_cpus=fe`；`tools/awdl-stack.sh` 同步放宽 `awdld` 与软中断至 CPU 1–7，切后台接收稳定保持 **65–67.5 MB/s**。
+
+### 发现速度、功耗状态机与接收卡片体验
+- **发送面板秒级发现与防异常常醒**：发送结束后新增 15 秒暖窗（`SendSession` → `AwdlPower.onSendTransferEnded()`），`Peers` 对 `rebind()` 与 `wakeNudged` 去重消除并发双 600 ms recall 超时（冷唤醒实测 **1.4 秒**显示对端）；`AwdlPower` 在 `SLEEPING` 态自动核对 `awdltun0` 存活并纠偏休眠，避免外部拉起后守护进程长时间空转。
+- **修复取消接收后进度卡不自动消失**：`ReceiveService` 追踪前台通知 ID 并在取消/销卡前执行 `STOP_FOREGROUND_REMOVE` 降级，`DecisionReceiver` 与 `ReceiveHost` 补齐按卡 ID 兜底清理与传完电源通知，点击「取消接收」即时销卡零残留。
+- **划卡保活与界面细节加固**：`KeepAlive` 拦截 ColorOS Athena 划卡清理；优化首页、功能页与顶部栏细节。
+
 ## 1.0.4（2026-12-13）
 
 ### 吞吐与无线稳定性

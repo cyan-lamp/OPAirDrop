@@ -389,10 +389,32 @@ public final class AwdlPower {
             return;
         }
         State cur = state;
-        if (cur == State.SLEEPING || cur == State.SLEEPING_OUT || !driverReadyThisBoot(app)) {
+        if (cur == State.SLEEPING_OUT || !driverReadyThisBoot(app)) {
             return;
         }
+        if (cur == State.SLEEPING) {
+            if (!StackKeeper.link()) {
+                return;
+            }
+            // 底层 awdltun0 实际在线（例如外部 boot 或看护进程拉起），与内存态 SLEEPING 失步：
+            // 对齐回 AWAKE 后走正常休眠调度，避免 awdld 空转数小时持续触发 mgmt_txrx 内核唤醒。
+            synchronized (STATE_LOCK) {
+                if (state == State.SLEEPING) {
+                    state = State.AWAKE;
+                }
+            }
+            Log.i(TAG, "power| reconciled stale SLEEPING state with live awdltun0 -> scheduling sleep");
+        }
         scheduleSleep(app);
+    }
+
+    /** 发送传输结束时调用：保留 15 秒热身窗，避免刚发完 0.3s 就休眠导致连续发送被迫冷唤醒。 */
+    public static void onSendTransferEnded() {
+        Context app = appContext;
+        if (app == null) {
+            return;
+        }
+        onTransferEnded(app);
     }
 
     /** 发送面板关闭时：若亮屏且接收开着，给 BLE 扫描 5 秒交接窗口，无缝承接附近仍在发送的 iPhone，避免先睡再醒导致对端闪掉。 */

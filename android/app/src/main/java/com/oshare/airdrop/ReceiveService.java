@@ -10,12 +10,14 @@ import com.oshare.airdrop.receive.LiveCard;
 import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.net.StackKeeper;
 
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.IBinder;
 
@@ -66,9 +68,96 @@ public final class ReceiveService extends Service {
     /** 这个进程里真的有接收端在跑。 */
     private static volatile boolean running;
 
+    /** 当前存活的 ReceiveService 实例，仅在活跃传输期间借用传输卡片临时升级为前台服务。 */
+    private static volatile ReceiveService instance;
+
+    /** 是否已通过活跃传输卡片挂载为前台服务（空闲时始终为 false，不产生常驻通知）。 */
+    private static volatile boolean foregroundAttached;
+
+    /** 当前挂载在前台服务上的通知 ID（仅在 {@link #FG_LOCK} 下读写）。 */
+    private static int foregroundId;
+
+    private static final Object FG_LOCK = new Object();
+
     /** 服务此刻在不在跑。给磁贴与看护共用的活判据。 */
     public static boolean running() {
         return running;
+    }
+
+    /**
+     * 传输进行中时，复用正在展示的流体云/进度通知将 ReceiveService 临时提升为前台服务，
+     * 防止划掉任务卡片时 ColorOS Athena 以 o-kill(40) 杀进程；空闲态不调用，保持零常驻通知。
+     */
+    public static void promoteForeground(int notificationId, Notification notification) {
+        if (notification == null) {
+            return;
+        }
+        synchronized (FG_LOCK) {
+            if (foregroundAttached && foregroundId == notificationId) {
+                return;
+            }
+            ReceiveService svc = instance;
+            if (svc == null) {
+                return;
+            }
+            try {
+                svc.startForeground(notificationId, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                boolean first = !foregroundAttached || foregroundId != notificationId;
+                foregroundAttached = true;
+                foregroundId = notificationId;
+                if (first) {
+                    Log.i(TAG, "ReceiveService 已借用传输卡片临时升级前台服务 id=" + notificationId);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "ReceiveService 临时升级前台服务失败（继续后台传输）：" + t);
+            }
+        }
+    }
+
+    /**
+     * 传输结束或卡片重建前解除临时前台服务，保留通知本身（STOP_FOREGROUND_DETACH）。
+     */
+    public static void demoteForeground() {
+        demoteForeground(false);
+    }
+
+    /**
+     * 解除临时前台服务。{@code remove=true} 时同时移除前台绑定通知（STOP_FOREGROUND_REMOVE），
+     * 避免 Android NMS 因 FLAG_FOREGROUND_SERVICE 静默忽略随后的 manager.cancel(id)。
+     */
+    public static void demoteForeground(boolean remove) {
+        synchronized (FG_LOCK) {
+            if (!foregroundAttached) {
+                return;
+            }
+            ReceiveService svc = instance;
+            foregroundAttached = false;
+            foregroundId = 0;
+            if (svc == null) {
+                return;
+            }
+            try {
+                svc.stopForeground(remove ? Service.STOP_FOREGROUND_REMOVE : Service.STOP_FOREGROUND_DETACH);
+                Log.i(TAG, "ReceiveService 已解除传输期前台服务"
+                        + (remove ? "并移除绑定通知" : "，回到零常驻通知"));
+            } catch (Throwable t) {
+                Log.w(TAG, "ReceiveService 解除前台服务失败：" + t);
+            }
+        }
+    }
+
+    /**
+     * 若当前前台服务正绑定在指定通知 ID 上，则先解除前台绑定（按需移除通知），
+     * 确保随后的 {@code NotificationManager.cancel(id)} 不会被系统忽略。
+     */
+    public static void demoteForegroundIfMatching(int notificationId, boolean remove) {
+        synchronized (FG_LOCK) {
+            if (!foregroundAttached || foregroundId != notificationId) {
+                return;
+            }
+        }
+        demoteForeground(remove);
     }
 
     /** {@link #onBind} 交出去的那张空位。没有方法，也没有状态：它只证明「实例建出来了」。 */
@@ -116,6 +205,9 @@ public final class ReceiveService extends Service {
      */
     public static void onTransferEnded(Context context) {
         Context app = context.getApplicationContext();
+        if (!Listener.busy()) {
+            demoteForeground();
+        }
         if (manual(app)) {
             long until = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                     .getLong(UNTIL, 0);
@@ -126,7 +218,7 @@ public final class ReceiveService extends Service {
                 AirdropTile.refresh(app);
             }
         }
-        AwdlPower.evaluate(app);
+        AwdlPower.onTransferEnded(app);
     }
 
     /**
@@ -377,6 +469,10 @@ public final class ReceiveService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        synchronized (FG_LOCK) {
+            instance = this;
+            foregroundAttached = false;
+        }
         App.syncLocale(this);
         clearLegacyNotification();
         // hans 豁免自检：APatch 上 /data/adb/service.d 的守护从未被执行，改成服务内每 30 秒查一次
@@ -453,6 +549,12 @@ public final class ReceiveService extends Service {
 
     @Override
     public void onDestroy() {
+        synchronized (FG_LOCK) {
+            if (instance == this) {
+                instance = null;
+                foregroundAttached = false;
+            }
+        }
         running = false;
         RadioSession.setListening(this, false);
         AwdlPower.evaluate(this);

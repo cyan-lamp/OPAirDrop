@@ -289,7 +289,7 @@ module_param_cb(opairshare_aux_dropped, &opairshare_aux_count_ops, &opairshare_a
 #include "wlan_hdd_opairshare_awdl_rx_dedup.h"
 #include "wlan_hdd_opairshare_rx_order.h"
 
-void opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen);
+bool opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen);
 
 static int opairshare_aux_receive(struct sk_buff *skb, struct net_device *dev,
 			    struct packet_type *pt, struct net_device *original)

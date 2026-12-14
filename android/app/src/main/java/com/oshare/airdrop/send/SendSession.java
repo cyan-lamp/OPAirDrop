@@ -43,10 +43,10 @@ public final class SendSession {
         AwdlPower.evaluate();
     }
 
-    /** 一个传输结束了，无论成败。 */
+    /** 一个传输结束了，无论成败。保留 15 秒热身窗，避免连续发文件触发冷唤醒。 */
     public static void ended() {
         busy = false;
-        AwdlPower.evaluate();
+        AwdlPower.onSendTransferEnded();
     }
 
     public static boolean active() {

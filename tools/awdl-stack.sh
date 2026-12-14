@@ -1295,7 +1295,17 @@ tune_tcp() {
             ;;
     esac
     ip link set dev "$dev" txqueuelen 2500 2>/dev/null || true
-    say "TCP_TUNING cc=$cc qdisc=$(printf '%s' "$have" | cut -d' ' -f2) dev=$dev"
+    # Offload softirq / TCP stack processing off CPU 0 (100% WLAN DP IRQ) onto CPUs 1-7 (including Prime cores 6-7).
+    for rps_if in wondertap0 "$dev"; do
+        for rps_f in /sys/class/net/"$rps_if"/queues/rx-*/rps_cpus; do
+            [ -w "$rps_f" ] && printf 'fe' > "$rps_f" 2>/dev/null || true
+        done
+    done
+    # Keep awdld off CPU 0 so it does not compete with WLAN DP IRQ / softirq.
+    for dpid in $(pidof awdld 2>/dev/null); do
+        taskset -p fe "$dpid" >/dev/null 2>&1 || true
+    done
+    say "TCP_TUNING cc=$cc qdisc=$(printf '%s' "$have" | cut -d' ' -f2) dev=$dev rps=fe"
 }
 
 # Hand the congestion control back.
@@ -1926,6 +1936,7 @@ start_daemon() {
         say "awdld did not stay up: ${DAEMON_WHY:-no output}"
         return 1
     fi
+    taskset -p fe "$DAEMON_PID" >/dev/null 2>&1 || true
     say "DAEMON_STARTED pid=$DAEMON_PID"
 
     # `TUN_READY` is the daemon's own word for "the tunnel has an address", which
@@ -2022,9 +2033,12 @@ listening() {
     return 1
 }
 
-# Move every pid of the app out of the frozen subtree, and say how many moved.
+# Move every pid of the app out of the frozen subtree AND out of throttled background
+# cpuset/cpuctl/blkio cgroups (background strips Prime cores 6-7, cuts cpu.shares 5x,
+# and throttles UFS disk writes, collapsing background RX from 70+ MB/s to ~22 MB/s).
 keep_unfrozen() {
     moved=0
+    boosted=0
     for p in $(pidof "$APP" 2>/dev/null); do
         where=$(sed -n 's/^0:://p' "/proc/$p/cgroup" 2>/dev/null)
         case "$where" in
@@ -2032,8 +2046,17 @@ keep_unfrozen() {
                 echo "$p" > "$UNFROZEN_GROUP/cgroup.procs" 2>/dev/null && moved=$((moved + 1))
                 ;;
         esac
+        cset=$(sed -n 's/^[0-9]*:cpuset://p' "/proc/$p/cgroup" 2>/dev/null)
+        case "$cset" in
+            *background*)
+                echo "$p" > /dev/cpuset/foreground/cgroup.procs 2>/dev/null && boosted=$((boosted + 1))
+                echo "$p" > /dev/cpuctl/foreground/cgroup.procs 2>/dev/null || true
+                echo "$p" > /dev/blkio/cgroup.procs 2>/dev/null || true
+                ;;
+        esac
     done
     [ "$moved" -gt 0 ] && echo "UNFROZEN pids=$moved at $(date +%H:%M:%S)"
+    [ "$boosted" -gt 0 ] && echo "CGROUP_BOOSTED pids=$boosted to foreground at $(date +%H:%M:%S)"
     return 0
 }
 

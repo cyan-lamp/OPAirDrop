@@ -43,12 +43,12 @@ import java.util.WeakHashMap;
 public final class Chrome {
     /** 卡片圆角。行内的按下高亮要跟它对齐，所以是公用的。 */
     private static final float CARD_RADIUS = 22f;
-    /** 图标砖的边长，也是行高的主要成分。 */
-    private static final int TILE = 44;
+    /** 左侧图标边长（无方形底块，直接左对齐 ROW_PAD）。 */
+    private static final int TILE = 24;
     /** 行内左右内边距。卡片自己是 0 内边距，全部下放到行上，按下高亮才能满幅。 */
     private static final int ROW_PAD = 18;
-    /** 砖与文字之间的间隙。分隔线从「18 + 44 + 12」处起笔，与文字左缘对齐。 */
-    private static final int GAP = 12;
+    /** 图标与文字之间的间隙。 */
+    private static final int GAP = 14;
     /** 设备信息类的行高。 */
     private static final int ROW_HEIGHT = 66;
 
@@ -278,10 +278,11 @@ public final class Chrome {
         return lp;
     }
 
-    /** 卡片内的分隔线，左端与文字左缘（18 + 44 + 12）对齐。 */
+    /** 卡片内的分隔线：左端与左侧图标左缘（ROW_PAD）对齐，右侧等距留白，左右中心对称。 */
     public LinearLayout.LayoutParams insetDivider() {
         LinearLayout.LayoutParams lp = mm(ViewGroup.LayoutParams.MATCH_PARENT, dp(1), 0f);
-        lp.leftMargin = dp(ROW_PAD + TILE + GAP);
+        lp.leftMargin = dp(ROW_PAD);
+        lp.rightMargin = dp(ROW_PAD);
         return lp;
     }
 
@@ -474,34 +475,25 @@ public final class Chrome {
     // -------------------------------------------------------------- 行
 
     /**
-     * 首页各行左侧的圆角图标砖（44dp 柔彩底 + 22dp 简约双色 XML 矢量图标）。
-     *
-     * <p>保持与原版完全一致的 44dp 砖体、14dp 圆角与 22dp 居中图形比例，仅按每行语义赋予
-     * 独立浅/深色自适应主题色，使首页色彩层次丰富而不失简约通透。
+     * 首页各行左侧的简约双色 XML 矢量图标（无方形底块，直接左对齐 ROW_PAD）。
      */
     public View iconTile(int iconType) {
         FrameLayout tile = new FrameLayout(host);
         int resId = homeIconRes(iconType);
         int colorRes = homeIconColorRes(iconType);
         int tint = colorRes != 0 ? host.getColor(colorRes) : scheme.accent;
-        int bgAlpha = scheme.light ? 0x1F000000 : 0x2B000000;
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor((tint & 0x00FFFFFF) | bgAlpha);
-        bg.setCornerRadius(dp(14));
-        tile.setBackground(bg);
 
         if (resId != 0) {
             ImageView image = new ImageView(host);
             image.setImageResource(resId);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             tile.addView(image, new FrameLayout.LayoutParams(
-                    dp(22), dp(22), Gravity.CENTER));
+                    dp(TILE), dp(TILE), Gravity.CENTER));
         } else {
             IconView icon = new IconView(host, iconType);
             icon.setColor(tint);
             tile.addView(icon, new FrameLayout.LayoutParams(
-                    dp(22), dp(22), Gravity.CENTER));
+                    dp(TILE), dp(TILE), Gravity.CENTER));
         }
         return tile;
     }

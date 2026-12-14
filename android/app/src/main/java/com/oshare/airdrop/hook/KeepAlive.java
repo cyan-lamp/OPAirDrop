@@ -117,6 +117,9 @@ public final class KeepAlive {
     /** OomAdjuster 抬升 OOM adj 计数。 */
     private static volatile int adjClamped;
 
+    /** Athena o-kill(40) 杀进程拦截计数。 */
+    private static volatile int killBlocked;
+
     /** ReceiveService 运行期间的 OOM adj 上限（与前台感知服务同级，防 LMKD 回收）。 */
     private static final int PERCEPTIBLE_APP_ADJ = 200;
 
@@ -282,9 +285,11 @@ public final class KeepAlive {
 
         // 第六刀：ReceiveService 去掉常驻通知改走普通 startService/bindService 后，补齐非前台保活：
         // 1) 拦截 ActiveServices.stopInBackgroundLocked(uid)，防止 AMS 以 "Stopping service due to app idle" 停掉 ReceiveService；
-        // 2) 拦截 OomAdjuster.applyOomAdjLSP，在 ReceiveService 运行期间将本进程 OOM adj 钳制在 PERCEPTIBLE_APP_ADJ (200)，防止后台内存紧张时被 LMKD 回收。
+        // 2) 拦截 OomAdjuster.applyOomAdjLSP，在 ReceiveService 运行期间将本进程 OOM adj 钳制在 PERCEPTIBLE_APP_ADJ (200)，防止后台内存紧张时被 LMKD 回收；
+        // 3) 拦截 ProcessRecord.killLocked / ProcessList.killPackageProcessesLSP，防止 ColorOS Athena 划掉任务卡片时以 o-kill(40) (subreason=2040) 绕过 forceStop 直接杀进程。
         hookActiveServicesIdle(module, loader);
         hookOomAdjuster(module, loader);
+        hookProcessKill(module, loader);
     }
 
     /**
@@ -1185,5 +1190,165 @@ public final class KeepAlive {
         } catch (Throwable t) {
             info("OOM adj 保护未挂上：" + t.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * 拦截 ColorOS Athena 划掉后台卡片时绕过 {@code forceStopPackage} 的直接杀进程路径：
+     * {@code ProcessRecord.killLocked(..., reason="o-kill(40)", reasonCode=13, subReason=2040, ...)}
+     * 以及 {@code ProcessList.killPackageProcessesLSP}。
+     *
+     * <p>只拦 Athena 后台清理（reason 含 {@code o-kill} 或 {@code subReason == 2040}），
+     * 绝不拦崩溃、ANR、应用更新或用户在设置里手动点的「强制停止」。
+     */
+    private static void hookProcessKill(XposedModule module, ClassLoader loader) {
+        int hooked = 0;
+        int index = 0;
+        try {
+            Class<?> prCls = Class.forName("com.android.server.am.ProcessRecord", false, loader);
+            java.lang.reflect.Field procNameField = findField(prCls, "processName");
+            java.lang.reflect.Field infoField = findField(prCls, "info");
+            for (Method method : prCls.getDeclaredMethods()) {
+                if (!"killLocked".equals(method.getName())) {
+                    continue;
+                }
+                final Method target = method;
+                try {
+                    module.hook(target)
+                            .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                            .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                            .setId("opairdrop-keepalive-kill-" + (index++))
+                            .intercept(chain -> {
+                                try {
+                                    if (enabled() && isOwnProcessRecord(chain.getThisObject(), procNameField, infoField)) {
+                                        String reason = matchAthenaSoftKill(chain, target);
+                                        if (reason != null) {
+                                            int n = ++killBlocked;
+                                            info("拦截 Athena 杀进程 " + PKG + "（" + reason + "），第 " + n + " 次");
+                                            return null;
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                    // 兜底放行原方法，绝不拖垮 system_server
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                } catch (Throwable t) {
+                    warn("钩不上 ProcessRecord." + target.getName(), t);
+                }
+            }
+        } catch (Throwable t) {
+            info("ProcessRecord.killLocked 未挂上：" + t.getClass().getSimpleName());
+        }
+
+        try {
+            Class<?> plCls = Class.forName("com.android.server.am.ProcessList", false, loader);
+            for (Method method : plCls.getDeclaredMethods()) {
+                if (!"killPackageProcessesLSP".equals(method.getName())) {
+                    continue;
+                }
+                final Method target = method;
+                final boolean returnsBoolean = target.getReturnType() == boolean.class
+                        || target.getReturnType() == Boolean.class;
+                try {
+                    module.hook(target)
+                            .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                            .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                            .setId("opairdrop-keepalive-plkill-" + (index++))
+                            .intercept(chain -> {
+                                try {
+                                    if (enabled() && indexOfPkg(chain, target) >= 0) {
+                                        String reason = matchAthenaSoftKill(chain, target);
+                                        if (reason != null) {
+                                            int n = ++killBlocked;
+                                            info("拦截 ProcessList 杀包 " + PKG + "（" + reason + "），第 " + n + " 次");
+                                            return returnsBoolean ? Boolean.FALSE : null;
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                } catch (Throwable t) {
+                    warn("钩不上 ProcessList." + target.getName(), t);
+                }
+            }
+        } catch (Throwable t) {
+            info("ProcessList.killPackageProcessesLSP 未挂上：" + t.getClass().getSimpleName());
+        }
+        info("Athena o-kill 保护：已钩住 " + hooked + " 个杀进程入口");
+    }
+
+    private static java.lang.reflect.Field findField(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static boolean isOwnProcessRecord(
+            Object pr,
+            java.lang.reflect.Field procNameField,
+            java.lang.reflect.Field infoField) {
+        if (pr == null) {
+            return false;
+        }
+        try {
+            if (procNameField != null) {
+                Object name = procNameField.get(pr);
+                if (PKG.equals(name)) {
+                    return true;
+                }
+            }
+            if (infoField != null) {
+                Object ai = infoField.get(pr);
+                if (ai instanceof android.content.pm.ApplicationInfo
+                        && PKG.equals(((android.content.pm.ApplicationInfo) ai).packageName)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 识别 ColorOS Athena 后台清理触发的软杀（如 {@code o-kill(40)} / {@code subReason=2040}）。
+     * 返回命中原因文本，否则返回 {@code null}（放行原方法）。
+     */
+    private static String matchAthenaSoftKill(XposedInterface.Chain chain, Method target) {
+        int count = target.getParameterCount();
+        String matched = null;
+        boolean hasSubreason2040 = false;
+        for (int i = 0; i < count; i++) {
+            Object arg = chain.getArg(i);
+            if (arg instanceof String s) {
+                String lower = s.toLowerCase(java.util.Locale.ROOT);
+                // 绝不拦截崩溃、ANR、安装更新或设置页手动强停
+                if (lower.contains("crash") || lower.contains("anr")
+                        || lower.contains("install") || lower.contains("uninstall")
+                        || lower.contains("user request") || lower.startsWith("stop ")) {
+                    return null;
+                }
+                if (lower.contains("o-kill") || lower.contains("remove task")) {
+                    matched = s;
+                }
+            } else if (arg instanceof Integer n && n == 2040) {
+                hasSubreason2040 = true;
+            }
+        }
+        if (matched != null) {
+            return matched;
+        }
+        if (hasSubreason2040) {
+            return "subReason=2040";
+        }
+        return null;
     }
 }

@@ -132,7 +132,7 @@ public final class RadioSession {
     private static final Pattern IW_FREQ_PATTERN = Pattern.compile("\\((\\d{4})\\s*MHz\\)");
     private static final Pattern IW_WIDTH_PATTERN = Pattern.compile("width:\\s*(\\d+)\\s*MHz");
 
-    private static final class StaRadio {
+    static final class StaRadio {
         final int mhz;
         final int widthMhz;
 
@@ -284,12 +284,12 @@ public final class RadioSession {
         startWatchdog();
     }
 
-    /** 优先实时读取 iw dev wlan0 info 的当前关联频率与频宽，拿不到时回退磁盘回执。 */
-    private static StaRadio readLiveStaRadio(Context app) {
-        // 旧写法先读到 EOF 再 waitFor(2000)：su 卡住时读那一步无限阻塞，而这条线程是
-        // opairdrop-radio 唯一的工作线程（纪律 1），会把整条 STA 共存控制链一起挂死。
-        Su.Result result = Su.shStdout("iw dev " + STA_IF + " info", 2_000);
-        for (String line : result.output.split("\n")) {
+    /** 从 {@code iw dev wlan0 info} 输出中解析当前关联频率与频宽；未关联返回 0 MHz，输出异常返回 null。 */
+    static StaRadio parseIwStaRadio(String output) {
+        if (output == null || output.isEmpty()) {
+            return null;
+        }
+        for (String line : output.split("\n")) {
             if (line.contains("channel")) {
                 Matcher fm = IW_FREQ_PATTERN.matcher(line);
                 if (fm.find()) {
@@ -307,7 +307,25 @@ public final class RadioSession {
                 }
             }
         }
-        if (!result.ok()) {
+        // iw 成功返回了 wlan0 接口信息但没有 channel 行，说明当前未关联（Wi-Fi 关闭或断开）；
+        // 直接判为 0 MHz，绝不能穿透去读磁盘上陈旧的 radio-state。
+        if (output.contains("Interface " + STA_IF)) {
+            return new StaRadio(0, 0);
+        }
+        return null;
+    }
+
+    /** 优先实时读取 iw dev wlan0 info 的当前关联频率与频宽，拿不到时回退磁盘回执。 */
+    private static StaRadio readLiveStaRadio(Context app) {
+        // 旧写法先读到 EOF 再 waitFor(2000)：su 卡住时读那一步无限阻塞，而这条线程是
+        // opairdrop-radio 唯一的工作线程（纪律 1），会把整条 STA 共存控制链一起挂死。
+        Su.Result result = Su.shStdout("iw dev " + STA_IF + " info", 2_000);
+        if (result.ok()) {
+            StaRadio parsed = parseIwStaRadio(result.output);
+            if (parsed != null) {
+                return parsed;
+            }
+        } else {
             Log.w("OPAirDrop", "实时读取 wlan0 频率失败（started=" + result.started
                     + " timedOut=" + result.timedOut + " exit=" + result.exit + "），回退回执");
         }

@@ -27,11 +27,20 @@ use std::os::raw::c_void;
 
 use crate::link::Radio;
 
+/// Number of raw 802.11 frames pulled per `recvmmsg` syscall.
+const RX_BATCH: usize = 64;
+/// Per-slot receive buffer size (radiotap + 802.11 + A-MSDU <= 4096 bytes).
+const RX_SLOT_CAP: usize = 4096;
+
 /// A raw 802.11 socket bound to one interface.
 pub struct RawSocket {
     fd: OwnedFd,
     ifname: String,
     ifindex: u32,
+    rx_bufs: Vec<Vec<u8>>,
+    rx_lens: [usize; RX_BATCH],
+    rx_head: usize,
+    rx_tail: usize,
 }
 
 impl RawSocket {
@@ -145,6 +154,10 @@ impl RawSocket {
             fd,
             ifname: ifname.to_string(),
             ifindex,
+            rx_bufs: (0..RX_BATCH).map(|_| vec![0u8; RX_SLOT_CAP]).collect(),
+            rx_lens: [0; RX_BATCH],
+            rx_head: 0,
+            rx_tail: 0,
         })
     }
 
@@ -168,25 +181,54 @@ impl AsRawFd for RawSocket {
 }
 
 impl Radio for RawSocket {
+    fn has_buffered_rx(&self) -> bool {
+        self.rx_head < self.rx_tail
+    }
+
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
-        // SAFETY: `buf` is a live mutable slice and the length passed is its own.
-        let n = unsafe {
-            libc::recv(
-                self.fd.as_raw_fd(),
-                buf.as_mut_ptr() as *mut c_void,
-                buf.len(),
-                0,
-            )
-        };
-        if n < 0 {
-            let err = io::Error::last_os_error();
-            return match err.kind() {
-                io::ErrorKind::WouldBlock => Ok(None),
-                io::ErrorKind::Interrupted => Ok(None),
-                _ => Err(err),
+        if self.rx_head >= self.rx_tail {
+            let mut iovs: [libc::iovec; RX_BATCH] = unsafe { std::mem::zeroed() };
+            let mut msgs: [libc::mmsghdr; RX_BATCH] = unsafe { std::mem::zeroed() };
+            for i in 0..RX_BATCH {
+                iovs[i].iov_base = self.rx_bufs[i].as_mut_ptr() as *mut c_void;
+                iovs[i].iov_len = self.rx_bufs[i].len();
+                msgs[i].msg_hdr.msg_iov = &mut iovs[i] as *mut libc::iovec;
+                msgs[i].msg_hdr.msg_iovlen = 1;
+            }
+            // SAFETY: `fd` is a live non-blocking AF_PACKET socket; `msgs` and `iovs` point
+            // exclusively into `self.rx_bufs` for the duration of this syscall.
+            let n = unsafe {
+                libc::recvmmsg(
+                    self.fd.as_raw_fd(),
+                    msgs.as_mut_ptr(),
+                    RX_BATCH as _,
+                    libc::MSG_DONTWAIT,
+                    std::ptr::null_mut(),
+                )
             };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                return match err.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
+                    _ => Err(err),
+                };
+            }
+            if n == 0 {
+                return Ok(None);
+            }
+            let count = (n as usize).min(RX_BATCH);
+            for i in 0..count {
+                self.rx_lens[i] = (msgs[i].msg_len as usize).min(self.rx_bufs[i].len());
+            }
+            self.rx_head = 0;
+            self.rx_tail = count;
         }
-        Ok(Some(n as usize))
+
+        let idx = self.rx_head;
+        self.rx_head += 1;
+        let len = self.rx_lens[idx].min(buf.len());
+        buf[..len].copy_from_slice(&self.rx_bufs[idx][..len]);
+        Ok(Some(len))
     }
 
     fn send(&mut self, frame: &[u8]) -> io::Result<()> {

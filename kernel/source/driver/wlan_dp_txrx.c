@@ -2151,11 +2151,13 @@ QDF_STATUS dp_rx_packet_cbk_passthru(void *dp_link_context, qdf_nbuf_t rx_nbuf)
 		qdf_net_stats_add_rx_bytes(&dp_intf->stats,
 					   qdf_nbuf_len(nbuf));
 
-		cds_host_diag_log_work(&dp_ctx->rx_wake_lock,
-				       dp_ctx->dp_cfg.rx_wakelock_timeout,
-				       WIFI_POWER_EVENT_WAKELOCK_HOLD_RX);
-		qdf_wake_lock_timeout_acquire(&dp_ctx->rx_wake_lock,
-					dp_ctx->dp_cfg.rx_wakelock_timeout);
+		/*
+		 * PASSTHRU mode already holds wt_ctx->wondertap_wakelock
+		 * ("wlan_passthrough") + runtime PM lock for the entire
+		 * lifetime of wonder0. Acquiring dp_ctx->rx_wake_lock per
+		 * packet here causes >1M wakeup events + PM spinlock/timer
+		 * contention in the NAPI RX hot path with zero benefit.
+		 */
 
 		/* Remove SKB from internal tracking table before submitting
 		 * it to stack

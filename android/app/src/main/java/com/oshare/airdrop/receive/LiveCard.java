@@ -552,6 +552,7 @@ public final class LiveCard {
         //
         // 顺序不能反：先撤后投，屏上始终有一张；反过来会有一瞬两张并排，而流体云只有一张
         // 位置，那一瞬的表现是系统自己挑一张显示，挑哪个不确定。
+        com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(cancelId, true);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             // 撤的是**这一趟**的进度卡（调用方排程时捕获的 id），不是此刻的全局 sCardId：
@@ -646,6 +647,7 @@ public final class LiveCard {
         channel(manager);
         // 与取消卡同一条理由：进度卡带着轨道，同 id 改内容会把那条 60% 的轨道留在屏上，
         // 而「失败」这两个字和一条走了大半的轨道摆在一起，读起来像「还在传」。
+        com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(sCardId, true);
         manager.cancel(sCardId);
         String failedTitle = L10n.tr("隔空投送失败", "AirDrop 失敗", "AirDrop failed", "AirDrop 失敗", "AirDrop 실패");
         Notification card = new Notification.Builder(context, CHANNEL)
@@ -712,6 +714,7 @@ public final class LiveCard {
     /** 按指定 id 撤卡（【完成】广播用）。 */
     public static void dropById(Context context, int id) {
         cancelAutoClose(id);
+        com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(id, true);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             manager.cancel(id);
@@ -720,6 +723,7 @@ public final class LiveCard {
 
     public static void dropInvite(Context context, int id) {
         cancelAutoClose(id);
+        com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(id, true);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
             manager.cancel(id);
@@ -866,10 +870,12 @@ public final class LiveCard {
 
     public static void drop(Context context) {
         sInviteId = 0;
-        cancelAutoClose(sCardId);
+        int id = sCardId;
+        cancelAutoClose(id);
+        com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(id, true);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) {
-            manager.cancel(sCardId);
+            manager.cancel(id);
         }
     }
 
@@ -918,6 +924,7 @@ public final class LiveCard {
         // 与还没撤掉的这张取消卡互相覆盖。撤卡要撤的是**当前的那张**，用局部变量存住即可。
         int current = sCardId;
         sCardId = current;
+        com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(current, true);
         NotificationManager manager0 = context.getSystemService(NotificationManager.class);
         if (manager0 != null) {
             manager0.cancel(current);
@@ -1193,11 +1200,17 @@ public final class LiveCard {
         // SendHost.settleCard 认得「已经结束的那一趟」，会把终态卡按原样再摆一遍。
         boolean rebuilt = !shape.equals(lastShape) && !complete;
         if (rebuilt) {
+            com.oshare.airdrop.ReceiveService.demoteForegroundIfMatching(sCardId, true);
             manager.cancel(sCardId);
         }
         lastShape = shape;
         cancelAutoClose(sCardId);
         manager.notify(sCardId, card);
+        if (terminal) {
+            com.oshare.airdrop.ReceiveService.demoteForeground();
+        } else {
+            com.oshare.airdrop.ReceiveService.promoteForeground(sCardId, card);
+        }
         Log.i(TAG, "live card: " + title + " · " + shortText + " · " + percent + "%"
                 + (rebuilt ? " (rebuilt " + shape + ")" : "")
                 + (alert ? " (heads-up)" : "")

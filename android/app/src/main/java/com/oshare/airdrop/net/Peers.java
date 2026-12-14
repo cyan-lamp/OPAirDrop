@@ -1056,11 +1056,14 @@ private Thread thread;
                     wakeNudged = false;
                 }
                 if (nudged || now >= nextRebind) {
-                    boolean onAwdl = MdnsLink.AWDL_TUN.equals(channel.bound());
-                    nextRebind = now + (onAwdl ? REBIND_CHECK_MS : REBIND_WAIT_AWDL_MS);
-                    if (rebind() || nudged) {
+                    boolean wasAwdl = MdnsLink.AWDL_TUN.equals(channel.bound());
+                    nextRebind = now + (wasAwdl ? REBIND_CHECK_MS : REBIND_WAIT_AWDL_MS);
+                    boolean rebound = rebind();
+                    if (rebound || nudged) {
                         nextAsk = 0;
-                        if (MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                        // 仅在刚切到 awdltun0（或原本不在 awdltun0 经唤醒刚就绪）时触发一次 BLE 补敲 + recall，
+                        // 避免 rebind 刚建好 awdltun0 后 70ms 收到 wakeNudged 又把 recall 重复打一倍。
+                        if ((rebound || !wasAwdl) && MdnsLink.AWDL_TUN.equals(channel.bound())) {
                             // 网卡刚唤醒就绪：立即补发一次新 tag BLE 敲门（避免唤醒前发出的敲门被对端白答到空网卡），
                             // 同时清除 recall 冷却并立即 + 600ms 后各试连一次历史设备，加速解锁后秒显。
                             watcher.onPortRefused();

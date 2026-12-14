@@ -79,6 +79,9 @@ public final class ReceiveHost {
      */
     public static final String CANCEL = "com.oshare.airdrop.RECEIVE_CANCEL";
 
+    /** 取消广播附带的通知卡片 ID，用于会话已结束时的兜底销卡。 */
+    public static final String EXTRA_CARD_ID = "card_id";
+
     /** 保护下面这份表。{@link Attempt} 自己的字段不归它管。 */
     private static final Object LOCK = new Object();
 
@@ -128,11 +131,23 @@ public final class ReceiveHost {
 
     /** 人按了取消。传到正在读字节的那条线程上，是关掉连接。 */
     public static boolean cancel(String session) {
+        return cancel(null, session, 0);
+    }
+
+    /** 带上下文与卡 ID 的取消入口：即使会话已退表，也兜底撤掉对应进度卡，避免死卡残留。 */
+    public static boolean cancel(Context context, String session, int cardId) {
         Attempt attempt = find(session);
         // 这一行是为了分开两种「按了取消没反应」：广播没到这里（卡片那颗按钮带的是旧
         // session），还是到了但表里已经没有这条连接。两者修法完全不同。
         Log.i(TAG, "cancel(" + session + ") -> " + (attempt != null ? "found" : "no such session"));
         if (attempt == null) {
+            if (context != null) {
+                if (cardId > 0) {
+                    LiveCard.dropById(context, cardId);
+                } else {
+                    LiveCard.drop(context);
+                }
+            }
             return false;
         }
         attempt.cancel();
@@ -747,7 +762,8 @@ public final class ReceiveHost {
             if (cancelling == null) {
                 Intent intent = new Intent(context, DecisionReceiver.class)
                         .setAction(CANCEL)
-                        .putExtra(Confirmation.EXTRA_ID, session);
+                        .putExtra(Confirmation.EXTRA_ID, session)
+                        .putExtra(EXTRA_CARD_ID, inviteId());
                 cancelling = PendingIntent.getBroadcast(context,
                         0x0C00 + (int) (id & 0x3FF), intent,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -1211,7 +1227,8 @@ public final class ReceiveHost {
             if (cloud) {
                 // 没有收成就没有可留的东西：一张停在中间态、也没人能再点的常驻卡，比没有更糟。
                 // 失败是唯一的例外，它走 {@link #failed}——那一句解释值得留在屏幕上几秒。
-                LiveCard.drop(context);
+                LiveCard.releaseInvite();
+                LiveCard.dropById(context, inviteId());
                 cloud = false;
             }
             settle();

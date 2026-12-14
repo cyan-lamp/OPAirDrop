@@ -268,8 +268,10 @@ out:
 }
 
 /* IRQ-safe, borrowed skb. Native monitor and WMI RX may both observe an
- * action; CDP serializes requests while the response is in progress. */
-void opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen)
+ * action; return true when this frame is a PASSTHRU AWDL ADDBA/DELBA that we
+ * claimed and queued so WMI MGMT RX does not also hand it to native PE/LIM
+ * (which otherwise races with opairshare_ba_worker on dp_rx_tid.ba_status). */
+bool opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen)
 {
 	struct opairshare_ba_event *e;
 	tp_wma_handle wma;
@@ -280,22 +282,22 @@ void opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen)
 	unsigned int len = skb->len - rtlen;
 	if (!READ_ONCE(passthru_awdl_addba) || len < 30 ||
 	    skb_copy_bits(skb, rtlen, f, min_t(unsigned int, len, sizeof(f))))
-		return;
+		return false;
 	fc = f[0] | (f[1] << 8);
 	if ((fc & ~IEEE80211_FCTL_RETRY) != IEEE80211_STYPE_ACTION || f[24] != 3 ||
 	    (f[25] != 0 && f[25] != 2) || (f[4] & 1) || !is_valid_ether_addr(f + 10))
-		return;
+		return false;
 	if (f[25] == 0) {
 		param = f[27] | (f[28] << 8);
 		if (len < 33 || !(param & BIT(1)) || ((param >> 2) & 15) > 7)
-			return;
+			return false;
 	}
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!wma)
-		return;
+		return false;
 	e = kzalloc(sizeof(*e), GFP_ATOMIC);
 	if (!e)
-		return;
+		return false;
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	id = opairshare_bridge_id;
 	if (!opairshare_bridge_accepting || !opairshare_bridge_wq || id >= wma->max_bssid ||
@@ -318,8 +320,9 @@ void opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen)
 		atomic64_inc(&opairshare_ba_requests);
 	queue_work(opairshare_bridge_wq, &e->work);
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
-	return;
+	return true;
 unlock:
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
 	kfree(e);
+	return false;
 }

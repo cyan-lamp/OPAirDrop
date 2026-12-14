@@ -445,7 +445,11 @@ mod device {
     /// to exhaustion, so a busy direction cannot starve the presence timer.
     /// 2026-11-26：64 → 256。每帧 1398 字节，64 帧只有 89 KiB，一轮唤醒搬不完内核里
     /// 已经排好的数据就回去 poll 一次；接收侧实测 340 帧/秒，多出来的往返全落在吞吐上。
+    /// How many TX packets to move per wakeup before returning to the poll.
     const DRAIN: usize = 512;
+    /// Cap RX drain per turn so TCP ACKs generated on `awdltun0` are flushed back over the
+    /// air every ~1-2 ms instead of starving for ~20 ms behind 512 serial RX frames.
+    const RX_DRAIN: usize = 48;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 
@@ -670,7 +674,9 @@ mod device {
             // When `inotify` is watching `--ctl`, remove the 50 ms idle cap and sleep up
             // to the real schedule/rate timer (<= 1000 ms).
             let max_sleep_us = if ctl_fd >= 0 { 1_000_000 } else { 200_000 };
-            let wait = if due == 0 {
+            let wait = if active_link.has_buffered_rx() {
+                0
+            } else if due == 0 {
                 if active_link.tx_backpressured() {
                     1
                 } else {
@@ -700,15 +706,18 @@ mod device {
                 }
             };
 
-            if ready[0] {
+            let mut rx_moved = 0usize;
+            if ready[0] || active_link.has_buffered_rx() {
                 // One instant for the whole drain: a frame's phase is measured against
                 // the boundary that was current when it was read, and re-reading the
                 // clock per frame would stamp the later ones against a boundary they
                 // arrived before.
                 let stamp = now_us();
-                for _ in 0..DRAIN {
+                for _ in 0..RX_DRAIN {
                     match active_link.down_step(&mut frame_buf, stamp) {
-                        Ok(Step::Forwarded | Step::Discarded) => {}
+                        Ok(Step::Forwarded | Step::Discarded) => {
+                            rx_moved += 1;
+                        }
                         Ok(Step::Empty) => break,
                         Err(err) => {
                             if survivable(&err) {
@@ -730,7 +739,9 @@ mod device {
                     }
                 }
             }
-            if ready[1] {
+            // Also drain `awdltun0` immediately after an RX burst even if `ready[1]` was
+            // false at poll time, so freshly generated TCP ACKs leave the host right away.
+            if ready[1] || rx_moved > 0 {
                 // One instant for the whole drain, for the reason the radio drain gives:
                 // every packet read here was waiting at the same moment, and stamping them
                 // one at a time would charge the later ones for the earlier ones' copies.
@@ -1165,6 +1176,45 @@ mod device {
             cmd.status().map(|s| s.success()).unwrap_or(false)
         }
 
+        /// Promote the OPAirDrop app process out of `/background` cpuset/cpuctl/blkio
+        /// into `top-app` + root `blkio` during active high-speed transfers so swiping
+        /// the app away never strips Prime cores (6-7) or throttles UFS disk writes.
+        fn boost_app_cgroups() {
+            let Ok(entries) = std::fs::read_dir("/proc") else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(pid_str) = name.to_str() else {
+                    continue;
+                };
+                if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let cmdline_path = format!("/proc/{pid_str}/cmdline");
+                let Ok(cmdline) = std::fs::read(&cmdline_path) else {
+                    continue;
+                };
+                if !cmdline.starts_with(b"com.oshare.airdrop\0") {
+                    continue;
+                }
+                let cgroup_path = format!("/proc/{pid_str}/cgroup");
+                let cgroup = std::fs::read_to_string(&cgroup_path).unwrap_or_default();
+                if cgroup.contains(":/apps/") {
+                    let _ = std::fs::write("/sys/fs/cgroup/system/cgroup.procs", pid_str);
+                }
+                if !cgroup.contains(":cpuset:/top-app") {
+                    let _ = std::fs::write("/dev/cpuset/top-app/cgroup.procs", pid_str);
+                }
+                if !cgroup.contains(":cpu:/top-app") {
+                    let _ = std::fs::write("/dev/cpuctl/top-app/cgroup.procs", pid_str);
+                }
+                if cgroup.contains(":blkio:/background") {
+                    let _ = std::fs::write("/dev/blkio/cgroup.procs", pid_str);
+                }
+            }
+        }
+
         fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, peer_map: F) {
             if now_us.saturating_sub(self.last_tick_us) < Self::TICK_US {
                 return;
@@ -1191,6 +1241,7 @@ mod device {
                     self.quiet_ticks = 0;
                     let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+                    Self::boost_app_cgroups();
                 }
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
                 let _ = io::stdout().flush();
@@ -1199,6 +1250,7 @@ mod device {
                     self.quiet_ticks += 1;
                 } else {
                     self.quiet_ticks = 0;
+                    Self::boost_app_cgroups();
                 }
                 if self.quiet_ticks == 2 && slots_149 >= 10 {
                     let _ = self.apply_rate(&self.narrow_args);
@@ -1392,6 +1444,12 @@ mod device {
             "ip",
             &["link", "set", name, "up", "mtu", &mtu, "txqueuelen", "2500"],
         )?;
+        // Keep RPS on CPUs 1-7 across BLE sleep/wake cycles (which recreate the TUN iface).
+        let _ = std::fs::write(
+            format!("/sys/class/net/{name}/queues/rx-0/rps_cpus"),
+            b"fe\n",
+        );
+        let _ = std::fs::write("/sys/class/net/wondertap0/queues/rx-0/rps_cpus", b"fe\n");
         // DAD holds the address tentative for a second, and a listener that starts in that
         // second finds no address to bind.
         let dad = format!("/proc/sys/net/ipv6/conf/{name}/accept_dad");

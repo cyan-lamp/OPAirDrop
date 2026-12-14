@@ -4259,7 +4259,7 @@ static void wma_mem_endianness_based_copy(
 #endif
 
 #ifdef DRIVER_PASSTHRU_MODE
-void opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen);
+bool opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen);
 void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len);
 void opairshare_aux_inject_mgmt(const uint8_t *frame, uint32_t len,
 				uint16_t freq, int8_t rssi);
@@ -4362,13 +4362,21 @@ static int wma_mgmt_rx_process(void *handle, uint8_t *data,
 			bufp, mgmt_rx_params->buf_len);
 
 #ifdef DRIVER_PASSTHRU_MODE
-	opairshare_pas_ba_rx(wbuf, 0);
-	opairshare_awdl_sniff_peer_he(qdf_nbuf_data(wbuf),
-				      mgmt_rx_params->buf_len);
-	opairshare_aux_inject_mgmt(qdf_nbuf_data(wbuf),
-				   mgmt_rx_params->buf_len,
-				   (uint16_t)mgmt_rx_params->chan_freq,
-				   (int8_t)mgmt_rx_params->rssi);
+	{
+		bool opairshare_ba_claimed = opairshare_pas_ba_rx(wbuf, 0);
+
+		opairshare_awdl_sniff_peer_he(qdf_nbuf_data(wbuf),
+					      mgmt_rx_params->buf_len);
+		opairshare_aux_inject_mgmt(qdf_nbuf_data(wbuf),
+					   mgmt_rx_params->buf_len,
+					   (uint16_t)mgmt_rx_params->chan_freq,
+					   (int8_t)mgmt_rx_params->rssi);
+		if (opairshare_ba_claimed) {
+			qdf_nbuf_free(wbuf);
+			qdf_mem_free(mgmt_rx_params);
+			return 0;
+		}
+	}
 #endif
 
 	psoc = (struct wlan_objmgr_psoc *)

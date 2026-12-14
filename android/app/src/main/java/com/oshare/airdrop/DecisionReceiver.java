@@ -34,7 +34,8 @@ public final class DecisionReceiver extends BroadcastReceiver {
         // ——那时对面还在问，还有一个 401 可以回；现在对面已经在传，能给的只有关连接。
         Log.i("OPAirDrop", "decision receiver: action=" + intent.getAction() + " id=" + id);
         if (ReceiveHost.CANCEL.equals(intent.getAction())) {
-            ReceiveHost.cancel(id);
+            int cardId = intent.getIntExtra(ReceiveHost.EXTRA_CARD_ID, 0);
+            ReceiveHost.cancel(context, id, cardId);
             return;
         }
         boolean accepted = Confirmation.ACCEPT.equals(intent.getAction());

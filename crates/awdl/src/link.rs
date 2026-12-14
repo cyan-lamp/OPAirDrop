@@ -59,6 +59,12 @@ pub trait Radio {
     /// One frame, or `None` when nothing is waiting.
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>>;
 
+    /// Whether the radio has frames already buffered in userspace (e.g., from a prior
+    /// `recvmmsg` batch) that should be drained before blocking in `poll`.
+    fn has_buffered_rx(&self) -> bool {
+        false
+    }
+
     /// Hand one frame to the driver. A frame that is refused is not an error worth
     /// stopping for: the next presence frame will be along in 110 time units.
     fn send(&mut self, frame: &[u8]) -> io::Result<()>;
@@ -758,6 +764,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// (`WouldBlock` or `ENOBUFS`).
     pub fn tx_backpressured(&self) -> bool {
         self.tx_backpressured
+    }
+
+    /// Whether the underlying radio still holds buffered RX frames from a batched receive.
+    pub fn has_buffered_rx(&self) -> bool {
+        self.radio.has_buffered_rx()
     }
 
     /// Enable or disable Layer-2 Directed Multicast (wrapping `ff02::` packets in unicast

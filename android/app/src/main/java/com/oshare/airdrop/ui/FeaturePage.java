@@ -924,7 +924,7 @@ public final class FeaturePage {
         }
         switch (state.standing()) {
             case UP:
-                return S.green;
+                return S.accent;
             case PARTIAL:
                 // 一半不是坏：链路在，守护进程没起。用橙色是因为它既不该被读成成功，也还没到
                 // 「重装驱动」那一步——该做的是看回执里缺的那一样。
