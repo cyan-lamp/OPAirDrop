@@ -1688,6 +1688,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
     private void settle(long now) {
         List<Peers.Peer> usable = new ArrayList<>();
         boolean activePresent = false;
+        boolean transferBusy = RadioSession.isTransferringOrJustEnded(now);
         for (Peers.Peer peer : reachable) {
             boolean activeSend = phase != SendPhase.IDLE
                     && ((peer.name != null && peer.name.equals(liveSendPeer))
@@ -1697,7 +1698,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                 activePresent = true;
                 liveSendSnapshot = peer;
             }
-            if (activeSend || listed(peer, known(peer), now)) {
+            if (activeSend || listed(peer, known(peer), now, transferBusy)) {
                 usable.add(peer);
             }
         }
@@ -1750,12 +1751,21 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 「屏幕上出现什么」的唯一来源，值得有测试。
      */
     public static boolean listed(Peers.Peer peer, String known, long now) {
+        return listed(peer, known, now, false);
+    }
+
+    public static boolean listed(Peers.Peer peer, String known, long now, boolean transferBusy) {
         if (!peer.connectable()) {
             return false;
         }
-        // 它的服务这一刻开着吗：`/Discover` 被拒 = 立刻不在；mDNS 应答/端口接通 = 在。
-        // 判据放在这一层（而不是数据层过滤），探测才能继续轮到被隐藏的那台。
-        if (!peer.serviceAlive(now)) {
+        // 传输期（含后台接收）内，Peers.isBusy() 主动暂停了 8770 探活与 BLE 唤醒，对端也在专心发流，
+        // seenAt/portAt 超过 4 秒不刷新属正常现象；只要对端传输前曾存活且未被明确标 gone，
+        // 就冻结 4 秒过期判定，避免发送面板在接收文件时把在线设备误清。
+        if (transferBusy) {
+            if (peer.gone || Math.max(peer.seenAt, peer.portAt) == 0) {
+                return false;
+            }
+        } else if (!peer.serviceAlive(now)) {
             return false;
         }
         if (known != null) {
