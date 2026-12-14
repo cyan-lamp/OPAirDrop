@@ -1,17 +1,21 @@
 # OPAirDrop 更新日志
 
-## 未发布（2026-12-14）
+## 1.0.5（2026-12-14）
 
-### 内核唤醒与无线链路稳定性
-- **根治 RX 热路径 `qcom_rx_wakelock` 异常唤醒**：`kernel/source/driver/wlan_dp_txrx.c` 移除 `dp_rx_packet_cbk_passthru()` 中冗余的逐包 `cds_host_diag_log_work()` 与 `qcom_rx_wakelock` 持锁（`wlan_passthrough` 已在 `wonder0` 存活期全程持锁），消除百万级热路径 PM 锁争用与耗电（实机 >4.6 GiB 接收期间 `qcom_rx_wakelock` 计数归零）。
-- **修复 RX BA `rc=16` 竞态**：`wma_mgmt.c`、`wma_opairshare_awdl_ba.h` 与 `wlan_hdd_opairshare_aux_rx.h` 拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧，避免原生 `mgmt_txrx_rx_handler` 重复消费导致 `dp_rx_tid.ba_status` 竞态与 `OPAIRSHAREBA: setup_failed rc=16`。
-- **后台接收多核与 cgroup 保护**：`awdld` 升级 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期自动将接收进程提权至 `top-app`（含大核/超大核）与根 `blkio` 并在每次唤醒后重设 `rps_cpus=fe`；`tools/awdl-stack.sh` 同步放宽 `awdld` 与软中断至 CPU 1–7，切后台接收稳定保持 **65–67.5 MB/s**。
+### 内核驱动、唤醒与无线稳定性
+- **根治 RX 热路径 `qcom_rx_wakelock` 异常唤醒**：移除 `dp_rx_packet_cbk_passthru()` 中冗余的逐包 `cds_host_diag_log_work()` 与 `qcom_rx_wakelock` 持锁（`wlan_passthrough` 已在 `wonder0` 存活期全程持锁），消除百万级热路径 PM 锁争用与耗电（实机 >4.6 GiB 接收期间 `qcom_rx_wakelock` 计数归零，息屏 10 秒后唤醒锁完整归零释放）。
+- **修复 RX BA `rc=16` 竞态与长开机碎片化装驱动失败**：拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧避免 `dp_rx_tid.ba_status` 竞态；`mac80211.ko` 将 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`），消除长开机内存碎片化导致的 `wonder.ko` 注册 `-ENOMEM`（`rc=16`）；`wonder` 修正 `configure_filter` 掩码；`awdl-stack.sh` 在拆除 `wonder0` 前先优雅退出 IBSS。
+- **双 LMAC RXDMA 恢复与保守 5G 失明自愈守卫**：驱动在 `opairshare_aux_stop()` 恢复后无条件重建双 LMAC 常规 STA RXDMA 环并补齐 `powersave` 恢复；新增低开销保守 `heal-5g` 留证自愈守卫与 `5g-blind.log` 诊断采集。
+- **后台接收多核与 cgroup 保护**：`awdld` 升级 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期自动将接收进程提权至 `top-app` 与根 `blkio` 并在唤醒后重设 `rps_cpus=fe`，切后台接收稳定保持 **65–67.5 MB/s**。
 
-### 发现速度、功耗状态机与接收卡片体验
-- **发送面板秒级发现与防异常常醒**：发送结束后新增 15 秒暖窗（`SendSession` → `AwdlPower.onSendTransferEnded()`），`Peers` 对 `rebind()` 与 `wakeNudged` 去重消除并发双 600 ms recall 超时（冷唤醒实测 **1.4 秒**显示对端）；`AwdlPower` 在 `SLEEPING` 态自动核对 `awdltun0` 存活并纠偏休眠，避免外部拉起后守护进程长时间空转。
-- **修复取消接收后进度卡不自动消失**：`ReceiveService` 追踪前台通知 ID 并在取消/销卡前执行 `STOP_FOREGROUND_REMOVE` 降级，`DecisionReceiver` 与 `ReceiveHost` 补齐按卡 ID 兜底清理与传完电源通知，点击「取消接收」即时销卡零残留。
-- **划卡保活与界面细节加固**：`KeepAlive` 拦截 ColorOS Athena 划卡清理；优化首页、功能页与顶部栏细节。
-- **修复长开机内存碎片化装驱动 `rc=16` 与解包报错明细**：`mac80211.ko` 将 `ieee80211_txq_setup_flows()` 的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（`0012-mac80211-kvcalloc-cvars.patch`），消除长时间开机后物理连续页不足导致的 `wonder.ko` 注册 `Ret: -12` 失败；`DriverSetup.unpack()` 异常日志补全失败文件名、异常类型与剩余空间，并在写入失败时清理残缺文件。
+### 开机自动加载驱动与后台保活
+- **零挂载点开机自动加载模块 + 三重硬件/内核安全校验**：新增 `BootModuleManager`，开启前强制校验处理器（`SM8750`/`sun`）+ 内核（`6.6.x-android15`）+ Wi-Fi 芯片（`WCN7851`）。检测到持久化 Root 管理器（Magisk / KernelSU / APatch）时自动部署零挂载点标准模块 `/data/adb/modules/opairdrop_boot/`（无任何分区挂载点，不干扰手动装卸，支持 OTA 换内核自动自禁、卸载 App 自动自清、覆盖升级自动增量同步载荷）；无管理器或临时 Root 自动降级为 `BootDriverJob` 广播兜底；修复休眠态误醒问题。
+- **划掉任务卡片收发不断传**：`KeepAlive` 新增 `OplusAthenaAmManager.notifyAppKillReason`、`Process.killProcess` 与 `Process.killProcessGroup` 钩子，拦截 ColorOS 17 划卡触发的 `o-kill(40)` 软杀，传输途中划掉后台任务卡片不再中断传输。
+- **发送面板秒级发现、取消即时销卡与流体云计数修复**：发送结束新增 15 秒暖窗并去重并发 recall（冷唤醒实测 **1.4 秒**显示对端）；`AwdlPower` 休眠态自动对账链路防空转；点击「取消接收」先降级前台再移除通知实现即时销卡零残留；修复传输中途关闭发送页导致流体云卡显示「0 个文件」的问题；`DriverSetup.unpack()` 报错补全文件名、异常类型与剩余空间。
+
+### 多风格个性化与界面体验
+- **三套界面风格与深度个性化**：设置页新增「个性化」，支持 **璃光 / COUI / Material 3** 三套界面风格、深浅色与颜色模式、悬浮/固定底栏切换、全局实时模糊、Material 3 动态取色与主题色板，以及跟随系统主题的适配桌面图标。
+- **开屏与交互细节精修**：冷启动在窗口放大进场过程中即刻同步起绘双环；重构功能页「驱动」「传输与设备」与关于页「开源项目」合并卡片，重排开源许可阅读页；统一全页圆角箭头、行内垂直居中与弹窗/行按压圆角高亮。
 
 ## 1.0.4（2026-12-13）
 
