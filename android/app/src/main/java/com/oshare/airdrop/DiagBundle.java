@@ -22,6 +22,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -151,8 +156,9 @@ public final class DiagBundle {
         }
         snapshot.append(" | su=").append(Su.suBinary()).append('\n');
 
-        RootProbe probe = probeRootDetails(app);
-        snapshot.append(probe.snapshotSection);
+        // Root 探测（Su.sh）与本地日志读取互相独立，并行执行以缩短总导出耗时。
+        ExecutorService probePool = Executors.newSingleThreadExecutor();
+        Future<RootProbe> probeFuture = probePool.submit(() -> probeRootDetails(app));
 
         String settingsText = readTextIfExists(SettingsFile.of(app));
 
@@ -164,6 +170,21 @@ public final class DiagBundle {
                 logs.add(new LogEntry(file.getName(), data));
             }
         }
+
+        RootProbe probe;
+        try {
+            probe = probeFuture.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            probe = new RootProbe(false, false, "Root 探测: 已中断\n",
+                    "# Root 探测被中断\n", Collections.emptyMap(), "");
+        } catch (ExecutionException e) {
+            probe = new RootProbe(false, false, "Root 探测: 异常 (" + e.getCause() + ")\n",
+                    "# Root 探测异常\n", Collections.emptyMap(), "");
+        } finally {
+            probePool.shutdown();
+        }
+        snapshot.append(probe.snapshotSection);
 
         byte[] zipBytes = buildZipBytes(
                 snapshot.toString(),
@@ -190,9 +211,19 @@ public final class DiagBundle {
 
     /** 纯内存将多日运行日志压缩为 ZIP（保留纯 {@code .log} 后缀，不做脱敏）。 */
     public static byte[] buildRawLogsZipBytes(List<LogEntry> logs) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(32 * 1024);
+        int estRaw = 0;
+        if (logs != null) {
+            for (LogEntry entry : logs) {
+                if (entry != null) {
+                    estRaw += entry.content.length;
+                }
+            }
+        }
+        int initCap = Math.min(4 * 1024 * 1024, Math.max(64 * 1024, estRaw / 4));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(initCap);
         Set<String> usedNames = new LinkedHashSet<>();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            zos.setLevel(Deflater.BEST_SPEED);
             if (logs != null) {
                 for (LogEntry entry : logs) {
                     if (entry == null || entry.content.length == 0) {
@@ -241,9 +272,33 @@ public final class DiagBundle {
             List<LogEntry> logs,
             Map<String, String> daemonLogs,
             String pstoreText) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(32 * 1024);
+        // 预先过滤并去重待脱敏的运行日志，多文件时并行脱敏以充分利用多核 CPU
+        List<String> logPaths = new ArrayList<>();
+        List<byte[]> logRawContents = new ArrayList<>();
         Set<String> usedNames = new LinkedHashSet<>();
+        int totalLogBytes = 0;
+        if (logs != null) {
+            for (LogEntry entry : logs) {
+                if (entry == null || entry.content.length == 0) {
+                    continue;
+                }
+                String normalized = DiagSanitizer.normalizeLogFileName(entry.name);
+                String path = "logs/" + normalized;
+                if (!usedNames.add(path)) {
+                    continue;
+                }
+                logPaths.add(path);
+                logRawContents.add(entry.content);
+                totalLogBytes += entry.content.length;
+            }
+        }
+
+        byte[][] sanitizedLogBytes = sanitizeLogsParallel(logRawContents, totalLogBytes);
+
+        int initCap = Math.min(4 * 1024 * 1024, Math.max(64 * 1024, totalLogBytes / 4));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(initCap);
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            zos.setLevel(Deflater.BEST_SPEED);
             writeUtf8Entry(zos, "snapshot.txt",
                     DiagSanitizer.sanitizeText(snapshotText != null ? snapshotText : ""));
             writeUtf8Entry(zos, "dmesg.log",
@@ -269,22 +324,58 @@ public final class DiagBundle {
                     writeUtf8Entry(zos, path, DiagSanitizer.sanitizeText(content));
                 }
             }
-            if (logs != null) {
-                for (LogEntry entry : logs) {
-                    if (entry == null || entry.content.length == 0) {
-                        continue;
-                    }
-                    String normalized = DiagSanitizer.normalizeLogFileName(entry.name);
-                    String path = "logs/" + normalized;
-                    if (!usedNames.add(path)) {
-                        continue;
-                    }
-                    String rawLog = new String(entry.content, StandardCharsets.UTF_8);
-                    writeUtf8Entry(zos, path, DiagSanitizer.sanitizeText(rawLog));
-                }
+            for (int i = 0; i < logPaths.size(); i++) {
+                ZipEntry ze = new ZipEntry(logPaths.get(i));
+                zos.putNextEntry(ze);
+                zos.write(sanitizedLogBytes[i]);
+                zos.closeEntry();
             }
         }
         return baos.toByteArray();
+    }
+
+    private static byte[][] sanitizeLogsParallel(List<byte[]> rawContents, int totalBytes) {
+        int n = rawContents.size();
+        byte[][] out = new byte[n][];
+        if (n == 0) {
+            return out;
+        }
+        int threads = (n >= 2 && totalBytes >= 64 * 1024)
+                ? Math.min(n, Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors())))
+                : 1;
+        if (threads <= 1) {
+            for (int i = 0; i < n; i++) {
+                String raw = new String(rawContents.get(i), StandardCharsets.UTF_8);
+                out[i] = DiagSanitizer.sanitizeText(raw).getBytes(StandardCharsets.UTF_8);
+            }
+            return out;
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<byte[]>> futures = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            final byte[] rawBytes = rawContents.get(i);
+            futures.add(pool.submit(() -> {
+                String raw = new String(rawBytes, StandardCharsets.UTF_8);
+                return DiagSanitizer.sanitizeText(raw).getBytes(StandardCharsets.UTF_8);
+            }));
+        }
+        try {
+            for (int i = 0; i < n; i++) {
+                try {
+                    out[i] = futures.get(i).get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    String raw = new String(rawContents.get(i), StandardCharsets.UTF_8);
+                    out[i] = DiagSanitizer.sanitizeText(raw).getBytes(StandardCharsets.UTF_8);
+                } catch (ExecutionException e) {
+                    String raw = new String(rawContents.get(i), StandardCharsets.UTF_8);
+                    out[i] = DiagSanitizer.sanitizeText(raw).getBytes(StandardCharsets.UTF_8);
+                }
+            }
+        } finally {
+            pool.shutdown();
+        }
+        return out;
     }
 
     private static void writeUtf8Entry(ZipOutputStream zos, String entryName, String content)
