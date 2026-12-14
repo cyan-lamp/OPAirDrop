@@ -59,6 +59,10 @@ public final class BounceScrollView extends ScrollView {
     private static final int H_AXIS_HORIZONTAL = 1;
     private static final int H_AXIS_VERTICAL = 2;
     private ValueAnimator hBounce;
+    /** 内容不足一屏（scrollRange == 0）时，从可点击行发起的纵向橡皮筋拖动状态。 */
+    private float vDownX;
+    private float vDownY;
+    private boolean vRubberDragging;
 
     public BounceScrollView(Context context) {
         super(context);
@@ -157,8 +161,14 @@ public final class BounceScrollView extends ScrollView {
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            vRubberDragging = false;
+            vDownX = event.getX();
+            vDownY = event.getY();
+        }
         if (horizontalBounceEnabled) {
-            switch (event.getActionMasked()) {
+            switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     hAxis = H_AXIS_NONE;
                     hDownX = event.getX();
@@ -190,6 +200,36 @@ public final class BounceScrollView extends ScrollView {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     hAxis = H_AXIS_NONE;
+                    break;
+                default:
+                    break;
+            }
+        }
+        // 内容不足一屏（scrollRange == 0）时，AOSP ScrollView.onInterceptTouchEvent() 会在入口
+        // 直接因 !canScrollVertically(1) 返回 false，导致从可点击行（如关于页各行）发起的
+        // 上下拖动无法触发橡皮筋回弹。这里在确认纵向拖动超过 touchSlop 后主动接管。
+        if (scrollRange() == 0) {
+            switch (action) {
+                case MotionEvent.ACTION_MOVE:
+                    if (vRubberDragging) {
+                        return true;
+                    }
+                    float vdx = event.getX() - vDownX;
+                    float vdy = event.getY() - vDownY;
+                    if (Math.abs(vdy) > touchSlop && Math.abs(vdy) >= Math.abs(vdx)) {
+                        vRubberDragging = true;
+                        vDownY = event.getY();
+                        dragging = true;
+                        stopRubberAnims();
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    vRubberDragging = false;
                     break;
                 default:
                     break;
@@ -412,6 +452,21 @@ public final class BounceScrollView extends ScrollView {
                     }
                     hAxis = H_AXIS_NONE;
                     break;
+                default:
+                    break;
+            }
+        }
+        if (vRubberDragging) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE:
+                    setRubberY(vDownY - event.getY());
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    vRubberDragging = false;
+                    dragging = false;
+                    bounceBack();
+                    return true;
                 default:
                     break;
             }
