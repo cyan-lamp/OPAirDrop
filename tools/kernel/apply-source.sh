@@ -135,8 +135,8 @@ if [ "$OVERLAY_ONLY" = 0 ]; then
         fi
 
         case $base in
-            0004-*) root=$TREE/kernel_platform/msm-kernel ;;
-            *)      root=$TREE ;;
+            0004-*|0012-*) root=$TREE/kernel_platform/msm-kernel ;;
+            *)             root=$TREE ;;
         esac
 
         if apply_one "$patch" "$root"; then

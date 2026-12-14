@@ -11,6 +11,7 @@
 - **发送面板秒级发现与防异常常醒**：发送结束后新增 15 秒暖窗（`SendSession` → `AwdlPower.onSendTransferEnded()`），`Peers` 对 `rebind()` 与 `wakeNudged` 去重消除并发双 600 ms recall 超时（冷唤醒实测 **1.4 秒**显示对端）；`AwdlPower` 在 `SLEEPING` 态自动核对 `awdltun0` 存活并纠偏休眠，避免外部拉起后守护进程长时间空转。
 - **修复取消接收后进度卡不自动消失**：`ReceiveService` 追踪前台通知 ID 并在取消/销卡前执行 `STOP_FOREGROUND_REMOVE` 降级，`DecisionReceiver` 与 `ReceiveHost` 补齐按卡 ID 兜底清理与传完电源通知，点击「取消接收」即时销卡零残留。
 - **划卡保活与界面细节加固**：`KeepAlive` 拦截 ColorOS Athena 划卡清理；优化首页、功能页与顶部栏细节。
+- **修复长开机内存碎片化装驱动 `rc=16` 与解包报错明细**：`mac80211.ko` 将 `ieee80211_txq_setup_flows()` 的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（`0012-mac80211-kvcalloc-cvars.patch`），消除长时间开机后物理连续页不足导致的 `wonder.ko` 注册 `Ret: -12` 失败；`DriverSetup.unpack()` 异常日志补全失败文件名、异常类型与剩余空间，并在写入失败时清理残缺文件。
 
 ## 1.0.4（2026-12-13）
 

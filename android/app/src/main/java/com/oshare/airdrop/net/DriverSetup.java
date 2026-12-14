@@ -261,8 +261,12 @@ public final class DriverSetup {
                 unpack(context, local);
             } catch (IOException e) {
                 answered = true;
+                String detail = e.getMessage();
+                if (detail == null || detail.trim().isEmpty()) {
+                    detail = e.getClass().getSimpleName();
+                }
                 return new Result(-1, new ArrayList<>(), StackState.read(context.getFilesDir()),
-                        L10n.fmt("解包失败：%s", "解壓失敗：%s", "Unpack failed: %s", "展開に失敗しました：%s", "압축 해제 실패: %s", e.getMessage()));
+                        L10n.fmt("解包失败：%s", "解壓失敗：%s", "Unpack failed: %s", "展開に失敗しました：%s", "압축 해제 실패: %s", detail));
             }
             Result result = run("boot " + quote(name), context);
             answered = result.code() != STILL_RUNNING;
@@ -661,8 +665,12 @@ public final class DriverSetup {
         if (!local.isDirectory() && !local.mkdirs()) {
             throw new IOException("建不了目录 " + local.getAbsolutePath());
         }
-        Map<String, String> entries = parseManifest(
-                read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
+        Map<String, String> entries;
+        try {
+            entries = parseManifest(read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
+        } catch (IOException e) {
+            throw describeUnpackError(MANIFEST, local, e);
+        }
         int written = 0;
         for (Map.Entry<String, String> e : entries.entrySet()) {
             String name = e.getKey();
@@ -678,6 +686,9 @@ public final class DriverSetup {
             try (InputStream in = context.getAssets().open(ASSETS + "/" + name);
                  FileOutputStream out = new FileOutputStream(target)) {
                 copy(in, out);
+            } catch (IOException io) {
+                target.delete();
+                throw describeUnpackError(name, local, io);
             }
             written++;
             if (name.equals("awdl-stack.sh") || name.equals("wonder-ven") || name.equals("awdld")) {
@@ -685,6 +696,16 @@ public final class DriverSetup {
             }
         }
         return written;
+    }
+
+    private static IOException describeUnpackError(String name, File local, IOException cause) {
+        String msg = cause.getMessage();
+        String type = cause.getClass().getSimpleName();
+        long freeMb = local.getUsableSpace() / (1024L * 1024L);
+        String detail = (msg == null || msg.trim().isEmpty())
+                ? (name + " (" + type + ", free=" + freeMb + "MB)")
+                : (name + ": " + msg + " (" + type + ", free=" + freeMb + "MB)");
+        return new IOException(detail, cause);
     }
 
     /** Fast check/extract of userspace-only files (`awdld` + `awdl-stack.sh`, ~550 KB total) so
