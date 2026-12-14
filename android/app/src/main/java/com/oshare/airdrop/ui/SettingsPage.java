@@ -1,10 +1,13 @@
 package com.oshare.airdrop.ui;
 
 import com.oshare.airdrop.AboutActivity;
+import com.oshare.airdrop.AppExecutors;
+import com.oshare.airdrop.AppUpdater;
 import com.oshare.airdrop.DiagBundle;
 import com.oshare.airdrop.Diagnostics;
 import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.Log;
+import com.oshare.airdrop.PersonalizationActivity;
 import com.oshare.airdrop.SettingsScreen;
 
 import android.app.Activity;
@@ -12,6 +15,8 @@ import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -56,15 +61,22 @@ public final class SettingsPage {
     private final Exception unreadable;
     private SettingsScreen screen;
 
+    private TextView styleValue;
+    private TextView langValue;
     private TextView logLevelSubtitle;
     private TextView logLevelValue;
     private boolean exporting;
+    private final String currentVersion;
+    private TextView updateLine;
+    private boolean checkingUpdate;
+    private AppUpdater.Release newerRelease;
 
     public SettingsPage(Activity host, Chrome chrome) {
         this.host = host;
         this.chrome = chrome;
         this.S = chrome.scheme();
         this.body = chrome.pageBody();
+        this.currentVersion = versionName();
 
         File file = SettingsFile.of(host);
         Exception failed = null;
@@ -150,44 +162,115 @@ public final class SettingsPage {
             body.addView(recovered);
         }
 
-        body.addView(chrome.sectionTitle(L10n.tr("诊断", "診斷", "Diagnostics", "診断", "진단")), chrome.margins(6, 0));
-        body.addView(logLevelCard(), chrome.margins(0, 12));
-        body.addView(logFileCard(), chrome.margins(0, 16));
+        body.addView(chrome.sectionTitle(L10n.tr(
+                "个性化与语言", "個人化與語言", "Appearance & Language", "外観と言語", "개인화 및 언어")),
+                chrome.margins(6, 0));
+        body.addView(appearanceAndLanguageCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle(L10n.tr("群聊", "群組", "Group Chat", "グループチャット", "그룹 채팅")), chrome.margins(4, 0));
-        body.addView(groupChatCard(), chrome.margins(0, 16));
+        body.addView(chrome.sectionTitle(L10n.tr("诊断", "診斷", "Diagnostics", "診断", "진단")), chrome.margins(4, 0));
+        body.addView(diagnosticsCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle(L10n.tr("关于", "關於", "About", "アプリ情報", "정보")), chrome.margins(4, 0));
-        body.addView(aboutCard(), chrome.margins(0, 16));
+        body.addView(chrome.sectionTitle(L10n.tr("更多", "更多", "More", "その他", "더보기")), chrome.margins(4, 0));
+        body.addView(moreCard(), chrome.margins(0, 16));
     }
 
-    // ------------------------------------------------------------ 日志级别（ColorOS 同款紧凑浮窗）
+    // ------------------------------------------------------------ 个性化与语言
 
-    private View logLevelCard() {
+    private View appearanceAndLanguageCard() {
         LinearLayout card = chrome.rowCard();
-        String current = currentLogLevel();
 
-        LinearLayout trailing = chrome.row();
-        trailing.setGravity(Gravity.CENTER_VERTICAL);
-        logLevelValue = chrome.text(current, 14, false, S.textDim);
-        trailing.addView(logLevelValue);
+        UiStyle currentStyle = UiPrefs.style(host);
+        LinearLayout styleTrailing = chrome.row();
+        styleTrailing.setGravity(Gravity.CENTER_VERTICAL);
+        styleValue = chrome.text(currentStyle.label(), 14, false, S.textDim);
+        styleTrailing.addView(styleValue);
+        LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arrowLp.leftMargin = chrome.dp(4);
+        arrowLp.gravity = Gravity.CENTER_VERTICAL;
+        styleTrailing.addView(chrome.rightChevron(), arrowLp);
 
-        DoubleChevronView chevron = new DoubleChevronView(host, S.textDim);
-        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
-                chrome.dp(14), chrome.dp(18));
-        chevronLp.leftMargin = chrome.dp(6);
-        trailing.addView(chevron, chevronLp);
+        LinearLayout styleRow = chrome.featureRow(
+                IconView.PERSONALIZE,
+                L10n.tr("个性化", "個人化", "Personalization", "パーソナライズ", "개인화"),
+                L10n.tr(
+                        "界面风格与颜色模式",
+                        "介面風格與色彩模式",
+                        "Interface style & color mode",
+                        "UIスタイルとカラーモード",
+                        "인터페이스 스타일 및 색상 모드"),
+                styleTrailing);
+        chrome.addRow(card, styleRow, chrome.rowHeight());
+        chrome.setRowAction(styleRow, true, Scheme.CORNERS_TOP,
+                () -> host.startActivity(new Intent(host, PersonalizationActivity.class)));
 
-        TextView[] subOut = new TextView[1];
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON, L10n.tr("日志级别", "日誌層級", "Log level", "ログレベル", "로그 수준"), describeLevel(current), trailing, subOut);
-        logLevelSubtitle = subOut[0];
-        chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> showLogLevelDropdown(card, row));
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        String currentLang = UiPrefs.languageTag(host);
+        LinearLayout langTrailing = chrome.row();
+        langTrailing.setGravity(Gravity.CENTER_VERTICAL);
+        langValue = chrome.text(UiPrefs.languageLabel(currentLang), 14, false, S.textDim);
+        langTrailing.addView(langValue);
+        LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lcLp.leftMargin = chrome.dp(4);
+        lcLp.gravity = Gravity.CENTER_VERTICAL;
+        langTrailing.addView(chrome.doubleChevron(), lcLp);
+
+        LinearLayout langRow = chrome.featureRow(
+                IconView.LANGUAGE,
+                L10n.tr("语言", "語言", "Language", "言語", "언어"),
+                L10n.tr(
+                        "默认跟随系统",
+                        "預設跟隨系統",
+                        "Follows system by default",
+                        "デフォルトでシステムに従う",
+                        "기본값: 시스템 언어 따름"),
+                langTrailing);
+        chrome.addRow(card, langRow, chrome.rowHeight());
+        chrome.setRowAction(langRow, true, Scheme.CORNERS_BOTTOM, () -> showLanguageDropdown(langRow));
+
         return card;
     }
 
-    private void showLogLevelDropdown(View anchor, View rowView) {
+    private void showLanguageDropdown(View rowView) {
+        String[] tags = UiPrefs.LANG_ORDER;
+        String current = UiPrefs.languageTag(host);
+        String[] labels = new String[tags.length];
+        boolean[] selected = new boolean[tags.length];
+        for (int i = 0; i < tags.length; i++) {
+            labels[i] = UiPrefs.languageLabel(tags[i]);
+            selected[i] = tags[i].equals(current);
+        }
+        showOptionDropdown(rowView, rowView, S.cornersBottom(), 196, labels, selected, idx -> {
+            String chosen = tags[idx];
+            if (chosen.equals(UiPrefs.languageTag(host))) {
+                return;
+            }
+            UiPrefs.setLanguage(host, chosen);
+            if (langValue != null) {
+                langValue.setText(UiPrefs.languageLabel(chosen));
+            }
+            host.getWindow().getDecorView().postDelayed(() -> {
+                if (host.isFinishing() || host.isDestroyed()) {
+                    return;
+                }
+                if (host instanceof com.oshare.airdrop.MainActivity) {
+                    ((com.oshare.airdrop.MainActivity) host).reloadUiSmoothly();
+                } else {
+                    host.recreate();
+                }
+            }, 195);
+        });
+    }
+
+    private interface OptionPick {
+        void onPick(int index);
+    }
+
+    private void showOptionDropdown(
+            View anchor, View rowView, float[] rowCorners, int popupWidthDp,
+            String[] labels, boolean[] selectedFlags, OptionPick onPick) {
         if (host.isFinishing() || host.isDestroyed()) {
             return;
         }
@@ -212,18 +295,19 @@ public final class SettingsPage {
         popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
         popup.setCanceledOnTouchOutside(true);
 
-        int radius = chrome.dp(26);
+        int radius = chrome.dp(S.isMaterial3() ? 16 : (S.isCoui() ? 18 : 26));
         int titleColor = GlassDialog.titleColor(S);
         int dividerColor = S.light ? 0x1A000000 : 0x1AFFFFFF;
-        int popupW = chrome.dp(178);
+        int popupW = chrome.dp(popupWidthDp);
         int shadowPadX = chrome.dp(12);
         int shadowPadY = chrome.dp(6);
 
-        // 日志级别浮窗：上下细高光 + 一层细淡柔边外阴影（外层预留阴影留白，且按 card 高度自适应测量）。
         FrameLayout card = GlassDialog.newBlurCard(host);
         card.setBackground(null);
-        card.setForeground(GlassDialog.popupEdgeForeground(
-                radius, host.getResources().getDisplayMetrics().density, S.light));
+        if (S.useBlur) {
+            card.setForeground(GlassDialog.popupEdgeForeground(
+                    radius, host.getResources().getDisplayMetrics().density, S.light));
+        }
         GlassDialog.pinRoundOutline(card, radius);
 
         View sideShadow = GlassDialog.newPopupOuterShadow(host, radius, shadowPadX, shadowPadY, S.light);
@@ -257,76 +341,77 @@ public final class SettingsPage {
         GlassDialog.OptionPopupList list = GlassDialog.newOptionList(host, S, shadowHost, true);
         list.setPadding(0, chrome.dp(4), 0, chrome.dp(4));
 
-        // 保持「日志级别」整行按压高亮不消失，直到浮窗关闭动画结束时一并淡出。
         GradientDrawable rowHighlight = new GradientDrawable();
-        rowHighlight.setCornerRadius(chrome.dp(22));
+        if (rowCorners != null && rowCorners.length == 4) {
+            rowHighlight.setCornerRadii(new float[] {
+                    chrome.dp(rowCorners[0]), chrome.dp(rowCorners[0]),
+                    chrome.dp(rowCorners[1]), chrome.dp(rowCorners[1]),
+                    chrome.dp(rowCorners[2]), chrome.dp(rowCorners[2]),
+                    chrome.dp(rowCorners[3]), chrome.dp(rowCorners[3])});
+        } else {
+            rowHighlight.setCornerRadius(chrome.dp(S.cardRadiusDp));
+        }
         rowHighlight.setColor(S.ripple);
         rowHighlight.setAlpha(255);
         if (rowView != null) {
             rowView.setForeground(rowHighlight);
         }
 
-        String current = currentLogLevel();
+        int estHeight = chrome.dp(46 * labels.length + 16);
+        boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
+        float density = host.getResources().getDisplayMetrics().density;
+
         Runnable closePopup = () -> {
             if (dismissing[0]) {
                 return;
             }
             dismissing[0] = true;
             list.stopMotion();
-            shadowHost.animate()
-                    .alpha(0f)
-                    .scaleX(0.90f)
-                    .scaleY(0.90f)
-                    .setDuration(140)
-                    .setInterpolator(new AccelerateInterpolator(1.3f))
-                    .setUpdateListener(anim -> {
+            GlassDialog.animateOptionPopupClose(
+                    shadowHost, openUp, density,
+                    anim -> {
                         if (rowView != null) {
                             rowHighlight.setAlpha(Math.round(255f * (1f - anim.getAnimatedFraction())));
                             rowView.invalidateDrawable(rowHighlight);
                         }
-                    })
-                    .withEndAction(() -> {
+                    },
+                    () -> {
                         if (rowView != null) {
                             rowView.setForeground(null);
                         }
                         if (popup.isShowing()) {
                             popup.dismiss();
                         }
-                    })
-                    .start();
+                    });
         };
         closeRef[0] = closePopup;
 
-        for (int i = 0; i < LOG_ORDER.length; i++) {
+        for (int i = 0; i < labels.length; i++) {
             if (i > 0) {
                 View div = new View(host);
                 div.setBackgroundColor(dividerColor);
                 LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, chrome.dp(0.6f)));
-                // 半透明分割线与左侧文字左对齐（18dp）。
                 divLp.leftMargin = chrome.dp(18);
                 divLp.rightMargin = chrome.dp(18);
                 list.addView(div, divLp);
             }
-            String opt = LOG_ORDER[i];
-            boolean selected = opt.equals(current);
+            final int idx = i;
+            boolean selected = selectedFlags[i];
 
             LinearLayout item = chrome.row();
             item.setGravity(Gravity.CENTER_VERTICAL);
             item.setPadding(chrome.dp(18), chrome.dp(12), chrome.dp(16), chrome.dp(12));
 
-            String label = "debug".equals(opt)
-                    ? L10n.tr("debug（默认）", "debug（預設）", "debug (default)", "debug（デフォルト）", "debug(기본값)")
-                    : opt;
-            TextView tv = chrome.text(label, 15f, selected, titleColor);
+            TextView tv = chrome.text(labels[i], 15f, selected, selected && !S.isLiquid() ? S.accent : titleColor);
             item.addView(tv, chrome.mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView check = chrome.text(selected ? "✓" : "", 15.5f, true, titleColor);
+            TextView check = chrome.text(selected ? "✓" : "", 15.5f, true, S.isLiquid() ? titleColor : S.accent);
             item.addView(check);
 
             list.addOption(item, () -> {
-                applyLogLevel(opt);
                 closePopup.run();
+                onPick.onPick(idx);
             });
         }
 
@@ -337,9 +422,6 @@ public final class SettingsPage {
         shadowHost.addView(sideShadow);
         shadowHost.addView(card);
 
-        int estHeight = chrome.dp(196);
-        boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
-
         shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
@@ -347,13 +429,7 @@ public final class SettingsPage {
                 shadowHost.postOnAnimation(() -> {
                     shadowHost.setPivotX(shadowPadX + popupW);
                     shadowHost.setPivotY(openUp ? Math.max(shadowPadY, shadowHost.getHeight() - shadowPadY) : shadowPadY);
-                    shadowHost.animate()
-                            .alpha(1f)
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(170)
-                            .setInterpolator(new DecelerateInterpolator(1.8f))
-                            .start();
+                    GlassDialog.animateOptionPopupOpen(shadowHost, openUp, density);
                 });
             }
 
@@ -361,8 +437,8 @@ public final class SettingsPage {
             public void onViewDetachedFromWindow(View v) {}
         });
 
-        int dragPadX = chrome.dp(20);
-        int dragPadY = chrome.dp(18);
+        int dragPadX = chrome.dp(24);
+        int dragPadY = chrome.dp(22);
         FrameLayout dragHost = GlassDialog.wrapPopupForDrag(host, shadowHost, dragPadX, dragPadY, closePopup);
         popup.setContentView(dragHost, new ViewGroup.LayoutParams(
                 popupW + (shadowPadX + dragPadX) * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -375,7 +451,6 @@ public final class SettingsPage {
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.gravity = Gravity.TOP | Gravity.START;
-            // 右对齐贴着「日志级别」右侧选项区展开（扣除外层阴影与拖动留白，卡片位置不变）。
             lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
@@ -392,6 +467,80 @@ public final class SettingsPage {
         });
         chrome.trackDialog(popup);
         popup.show();
+    }
+
+    // ------------------------------------------------------------ 诊断（合并三行：日志级别、查看日志、导出日志）
+
+    private View diagnosticsCard() {
+        LinearLayout card = chrome.rowCard();
+        String current = currentLogLevel();
+
+        LinearLayout trailing = chrome.row();
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        logLevelValue = chrome.text(current, 14, false, S.textDim);
+        trailing.addView(logLevelValue);
+
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chevronLp.leftMargin = chrome.dp(4);
+        chevronLp.gravity = Gravity.CENTER_VERTICAL;
+        trailing.addView(chrome.doubleChevron(), chevronLp);
+
+        TextView[] subOut = new TextView[1];
+        LinearLayout levelRow = chrome.featureRow(
+                IconView.LOG_LEVEL,
+                L10n.tr("日志级别", "日誌層級", "Log level", "ログレベル", "로그 수준"),
+                describeLevel(current), trailing, subOut);
+        logLevelSubtitle = subOut[0];
+        chrome.addRow(card, levelRow, chrome.rowHeight());
+        chrome.setRowAction(levelRow, true, Scheme.CORNERS_TOP, () -> showLogLevelDropdown(levelRow));
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        LinearLayout viewLogRow = chrome.featureRow(
+                IconView.VIEW_LOG,
+                L10n.tr("查看日志", "檢視日誌", "View logs", "ログを見る", "로그 보기"),
+                L10n.tr(
+                        "查看应用私有目录中的运行日志（保留 7 天）",
+                        "檢視應用私有目錄中的執行日誌（保留 7 天）",
+                        "View runtime logs in app storage (7-day retention)",
+                        "アプリ専用ディレクトリの実行ログを表示（7日間保持）",
+                        "앱 전용 폴더의 실행 로그 보기(7일 보관)"),
+                chrome.rightChevron());
+        chrome.addRow(card, viewLogRow, chrome.rowHeight());
+        chrome.setRowAction(viewLogRow, true, null, this::showLogViewer);
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        LinearLayout exportLogRow = chrome.featureRow(
+                IconView.EXPORT_LOG,
+                L10n.tr("导出日志", "匯出日誌", "Export logs", "ログを出力", "로그 내보내기"),
+                L10n.tr(
+                        "自动脱敏并打包运行、守护与内核日志",
+                        "自動去識別化並打包執行、守護與核心日誌",
+                        "Auto-redact and bundle app, daemon & kernel logs",
+                        "自動マスクして実行・デーモン・カーネルログを出力",
+                        "자동 마스킹 후 실행·데몬·커널 로그 묶어 내보내기"),
+                chrome.rightChevron());
+        chrome.addRow(card, exportLogRow, chrome.rowHeight());
+        chrome.setRowAction(exportLogRow, true, Scheme.CORNERS_BOTTOM, this::exportDiagnosticBundle);
+
+        return card;
+    }
+
+    private void showLogLevelDropdown(View rowView) {
+        String current = currentLogLevel();
+        String[] labels = new String[LOG_ORDER.length];
+        boolean[] selected = new boolean[LOG_ORDER.length];
+        for (int i = 0; i < LOG_ORDER.length; i++) {
+            String opt = LOG_ORDER[i];
+            labels[i] = "debug".equals(opt)
+                    ? L10n.tr("debug（默认）", "debug（預設）", "debug (default)", "debug（デフォルト）", "debug(기본값)")
+                    : opt;
+            selected[i] = opt.equals(current);
+        }
+        showOptionDropdown(rowView, rowView, S.cornersTop(), 178, labels, selected,
+                idx -> applyLogLevel(LOG_ORDER[idx]));
     }
 
     private void applyLogLevel(String chosen) {
@@ -438,79 +587,7 @@ public final class SettingsPage {
         }
     }
 
-    /** 类似 ColorOS 设置项右侧的静态上下双箭头（∧ ∨）。 */
-    static final class DoubleChevronView extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.Path path = new android.graphics.Path();
-
-        DoubleChevronView(Context context, int color) {
-            super(context);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(color);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 0 || h <= 0) {
-                return;
-            }
-            paint.setStrokeWidth(Math.max(2f, w * 0.11f));
-            float cx = w / 2f;
-            // 收窄张开角度、拉大上下两箭头顶点间距
-            float dx = w * 0.22f;
-            float dy = h * 0.19f;
-            float topTip = h * 0.12f;
-            float botTip = h * 0.88f;
-
-            path.reset();
-            path.moveTo(cx - dx, topTip + dy);
-            path.lineTo(cx, topTip);
-            path.lineTo(cx + dx, topTip + dy);
-            path.moveTo(cx - dx, botTip - dy);
-            path.lineTo(cx, botTip);
-            path.lineTo(cx + dx, botTip - dy);
-            canvas.drawPath(path, paint);
-        }
-    }
-
-    // ------------------------------------------------------------ 日志文件（独立成卡，查看/导出）
-
-    private View logFileCard() {
-        LinearLayout card = chrome.card();
-        card.setClipChildren(false);
-        card.setClipToPadding(false);
-        card.addView(chrome.text(L10n.tr("运行日志", "執行日誌", "Runtime logs", "実行ログ", "실행 로그"), 16, true, S.text));
-
-        TextView sub = chrome.caption(L10n.tr(
-                "默认存在应用私有目录（保留 7 天）；导出时自动脱敏个人标识，并打包运行日志、守护与内核信息。",
-                "預設儲存於應用私有目錄（保留 7 天）；匯出時自動去識別化個人資訊，並打包執行日誌、守護與核心資訊。",
-                "Stored in app-private storage (7-day retention). Exports automatically redact personal identifiers and bundle app, daemon, and kernel logs.",
-                "アプリ専用ディレクトリに保存されます（7日間保持）。エクスポート時に個人識別情報を自動マスクし、実行・デーモン・カーネルログをまとめます。",
-                "앱 전용 폴더에 저장됩니다(7일 보관). 내보내기 시 개인 식별 정보를 자동 마스킹하며 실행·데몬·커널 로그를 함께 묶습니다."));
-        sub.setPadding(0, chrome.dp(4), 0, chrome.dp(14));
-        card.addView(sub);
-
-        LinearLayout actions = chrome.row();
-        actions.setClipChildren(false);
-        actions.setClipToPadding(false);
-        TextView viewBtn = chrome.ghostButton(L10n.tr("查看日志", "檢視日誌", "View logs", "ログを見る", "로그 보기"), v -> showLogViewer());
-        TextView exportBtn = chrome.mainButton(L10n.tr("导出日志", "匯出日誌", "Export logs", "ログを出力", "로그 내보내기"), v -> exportDiagnosticBundle());
-        GlassDialog.styleCardSecondary(chrome, S, viewBtn);
-        GlassDialog.styleCardPrimary(chrome, S, exportBtn);
-
-        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
-        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, btnH, 1f);
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, btnH, 1f);
-        right.setMargins(chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP), 0, 0, 0);
-        actions.addView(viewBtn, left);
-        actions.addView(exportBtn, right);
-        card.addView(actions);
-        return card;
-    }
+    // ------------------------------------------------------------ 日志导出与查看
 
     private void exportDiagnosticBundle() {
         if (exporting) {
@@ -927,12 +1004,25 @@ public final class SettingsPage {
         }
     }
 
-    // ------------------------------------------------------------ 群聊
+    // ------------------------------------------------------------ 更多（版本更新 + 加入群聊 + 关于）
 
-    private View groupChatCard() {
+    private View moreCard() {
         LinearLayout card = chrome.rowCard();
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON,
+
+        TextView[] sub = new TextView[1];
+        LinearLayout updateRow = chrome.featureRow(
+                IconView.UPDATE,
+                L10n.tr("版本更新", "版本更新", "Check for Updates", "アップデートを確認", "업데이트 확인"),
+                L10n.fmt("当前 %s", "目前 %s", "Current: %s", "現在：%s", "현재 %s", currentVersion),
+                chrome.rightChevron(), sub);
+        updateLine = sub[0];
+        chrome.addWrappingRow(card, updateRow);
+        chrome.setRowAction(updateRow, true, Scheme.CORNERS_TOP, this::onUpdateRow);
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        LinearLayout groupRow = chrome.featureRow(
+                IconView.GROUP_CHAT,
                 L10n.tr("加入群聊", "加入群組", "Join Group Chat", "グループチャットに参加", "그룹 채팅 참여"),
                 L10n.tr(
                         "欢迎进群测试反馈！",
@@ -940,10 +1030,92 @@ public final class SettingsPage {
                         "Welcome to join for testing & feedback!",
                         "テストとフィードバックのご参加をお待ちしています！",
                         "테스트 및 피드백 참여를 환영합니다!"),
-                chrome.text("›", 20, true, S.textDim));
-        chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, this::openGroupChat);
+                chrome.rightChevron());
+        chrome.addRow(card, groupRow, chrome.rowHeight());
+        chrome.setRowAction(groupRow, true, null, this::openGroupChat);
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        LinearLayout aboutRow = chrome.featureRow(
+                IconView.ABOUT,
+                L10n.tr("关于 OPAirDrop", "關於 OPAirDrop", "About OPAirDrop", "OPAirDrop について", "OPAirDrop 정보"),
+                L10n.tr(
+                        "源代码、开源许可与开发者",
+                        "原始碼、開源授權與開發者",
+                        "Source code, open source licenses & developer",
+                        "ソースコード・オープンソースライセンス・開発者",
+                        "소스 코드, 오픈소스 라이선스 및 개발자"),
+                chrome.rightChevron());
+        chrome.addRow(card, aboutRow, chrome.rowHeight());
+        chrome.setRowAction(aboutRow, true, Scheme.CORNERS_BOTTOM,
+                () -> host.startActivity(new Intent(host, AboutActivity.class)));
+
         return card;
+    }
+
+    private void onUpdateRow() {
+        if (newerRelease != null) {
+            AppUpdater.showUpdateDialog(host, chrome, newerRelease, currentVersion);
+            return;
+        }
+        checkForUpdate();
+    }
+
+    private void checkForUpdate() {
+        if (checkingUpdate) {
+            return;
+        }
+        checkingUpdate = true;
+        newerRelease = null;
+        if (updateLine != null) {
+            updateLine.setText(L10n.tr("正在检查…", "正在檢查…", "Checking…", "確認中…", "확인 중…"));
+        }
+        AppExecutors.net().execute(() -> {
+            AppUpdater.Release result = AppUpdater.fetchLatest(currentVersion);
+            host.runOnUiThread(() -> settleUpdate(result));
+        });
+    }
+
+    private void settleUpdate(AppUpdater.Release result) {
+        checkingUpdate = false;
+        if (host.isFinishing() || host.isDestroyed() || updateLine == null) {
+            return;
+        }
+        if (result.problem != null) {
+            updateLine.setText(L10n.fmt(
+                    "检查失败：%s", "檢查失敗：%s", "Check failed: %s", "確認に失敗：%s", "확인 실패: %s",
+                    result.problem));
+            return;
+        }
+        if (result.tag == null) {
+            updateLine.setText(L10n.tr("暂无新版本", "暫無新版本", "No updates available", "新しいバージョンはありません", "새 버전 없음"));
+            return;
+        }
+        if (AppUpdater.newerThan(result.tag, currentVersion)) {
+            newerRelease = result;
+            updateLine.setText(L10n.fmt(
+                    "发现新版本 %s（当前 %s），点此更新",
+                    "發現新版本 %s（目前 %s），點此更新",
+                    "New version %s available (current %s), tap to update",
+                    "新バージョン %s（現在 %s）があります。タップして更新",
+                    "새 버전 %s(현재 %s) 발견, 탭하여 업데이트",
+                    result.tag, currentVersion));
+            AppUpdater.showUpdateDialog(host, chrome, result, currentVersion);
+            return;
+        }
+        updateLine.setText(L10n.fmt(
+                "已是最新（%s）", "已是最新（%s）", "Up to date (%s)", "最新です（%s）", "최신 버전입니다(%s)",
+                currentVersion));
+    }
+
+    private String versionName() {
+        try {
+            PackageInfo info = host.getPackageManager().getPackageInfo(
+                    host.getPackageName(), PackageManager.PackageInfoFlags.of(0));
+            return info.versionName == null ? "" : info.versionName;
+        } catch (PackageManager.NameNotFoundException impossible) {
+            return "";
+        }
     }
 
     /** 优先带 FLAG_ACTIVITY_NEW_TASK 直接唤起手机 QQ（独立任务栈并交由系统决定跳转确认弹窗）；未安装时回退其他客户端或浏览器短链。 */
@@ -978,20 +1150,5 @@ public final class SettingsPage {
                     "링크를 열 수 있는 앱이 없습니다: %s",
                     GROUP_CHAT_URL));
         }
-    }
-
-    // ------------------------------------------------------------ 关于
-
-    private View aboutCard() {
-        LinearLayout card = chrome.rowCard();
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON,
-                L10n.tr("关于 OPAirDrop", "關於 OPAirDrop", "About OPAirDrop", "OPAirDrop について", "OPAirDrop 정보"),
-                L10n.tr("源代码与许可、开发者、版本更新", "原始碼與授權、開發者、版本更新", "Source code, license, developer & updates", "ソースコード・ライセンス・開発者・アップデート", "소스 코드, 라이선스, 개발자 및 업데이트"),
-                chrome.text("›", 20, true, S.textDim));
-        chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
-                () -> host.startActivity(new Intent(host, AboutActivity.class)));
-        return card;
     }
 }

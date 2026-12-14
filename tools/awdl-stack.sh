@@ -2910,6 +2910,7 @@ cmd_sleep() {
     stop_daemon || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
+        iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
         iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
     fi
@@ -2930,6 +2931,7 @@ cmd_sleep_iface() {
     stop_guard || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
+        iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
         iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
     fi

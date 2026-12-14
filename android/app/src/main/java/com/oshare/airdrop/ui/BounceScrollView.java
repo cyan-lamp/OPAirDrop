@@ -6,6 +6,8 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 import android.widget.OverScroller;
@@ -47,10 +49,26 @@ public final class BounceScrollView extends ScrollView {
     /** 程序恢复滚动位置期间置 true，避免被外层滚动方向钩子误判为用户手动上滑。 */
     private boolean restoring;
 
+    /** 子页启用：与主页 SnapPager 完全一致的左右边缘橡皮筋回弹畸变。 */
+    private boolean horizontalBounceEnabled;
+    private final int touchSlop;
+    private float hDownX;
+    private float hDownY;
+    private int hAxis;
+    private static final int H_AXIS_NONE = 0;
+    private static final int H_AXIS_HORIZONTAL = 1;
+    private static final int H_AXIS_VERTICAL = 2;
+    private ValueAnimator hBounce;
+
     public BounceScrollView(Context context) {
         super(context);
         flingScroller = new OverScroller(context);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         setOverScrollMode(OVER_SCROLL_NEVER);
+    }
+
+    public void setHorizontalBounceEnabled(boolean enabled) {
+        this.horizontalBounceEnabled = enabled;
     }
 
     public boolean isRestoring() {
@@ -73,6 +91,111 @@ public final class BounceScrollView extends ScrollView {
         if (rubberOut != null) {
             rubberOut.cancel();
         }
+        if (hBounce != null) {
+            hBounce.cancel();
+        }
+    }
+
+    /** 与主页 SnapPager 完全一致的横向越界畸变：沿拖动方向平移并绕对应边拉伸。 */
+    private void setRubberX(float shift) {
+        View content = getChildAt(0);
+        if (content == null) {
+            return;
+        }
+        content.setTranslationX(shift);
+        float visible = getWidth();
+        float over = Math.abs(shift);
+        if (over > 0.5f && visible > 0) {
+            content.setPivotX(shift > 0 ? 0f : visible);
+            content.setScaleX((visible + over) / visible);
+        } else {
+            content.setScaleX(1f);
+            content.setPivotX(visible / 2f);
+        }
+    }
+
+    private void bounceBackX() {
+        View content = getChildAt(0);
+        if (content == null) {
+            return;
+        }
+        float shift = content.getTranslationX();
+        if (shift == 0f) {
+            return;
+        }
+        if (hBounce != null) {
+            hBounce.cancel();
+        }
+        hBounce = ValueAnimator.ofFloat(shift, 0f);
+        hBounce.setInterpolator(new LinearInterpolator());
+        hBounce.setDuration(180);
+        hBounce.addUpdateListener(a -> setRubberX((Float) a.getAnimatedValue()));
+        hBounce.start();
+    }
+
+    private boolean canChildScrollHorizontally(View v, int direction, float x, float y) {
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            int sx = v.getScrollX();
+            int sy = v.getScrollY();
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != VISIBLE) {
+                    continue;
+                }
+                float cx = x + sx - child.getLeft();
+                float cy = y + sy - child.getTop();
+                if (cx >= 0 && cx < child.getWidth() && cy >= 0 && cy < child.getHeight()) {
+                    if (canChildScrollHorizontally(child, direction, cx, cy)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return v != this && v.canScrollHorizontally(direction);
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (horizontalBounceEnabled) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    hAxis = H_AXIS_NONE;
+                    hDownX = event.getX();
+                    hDownY = event.getY();
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (hAxis == H_AXIS_HORIZONTAL) {
+                        return true;
+                    }
+                    if (hAxis == H_AXIS_NONE) {
+                        float dx = event.getX() - hDownX;
+                        float dy = event.getY() - hDownY;
+                        if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy)) {
+                            int dir = dx > 0 ? -1 : 1;
+                            if (!canChildScrollHorizontally(this, dir, event.getX(), event.getY())) {
+                                hAxis = H_AXIS_HORIZONTAL;
+                                hDownX = event.getX();
+                                if (hBounce != null) {
+                                    hBounce.cancel();
+                                }
+                                return true;
+                            }
+                            hAxis = H_AXIS_VERTICAL;
+                        } else if (Math.abs(dy) > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                            hAxis = H_AXIS_VERTICAL;
+                        }
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    hAxis = H_AXIS_NONE;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return super.onInterceptTouchEvent(event);
     }
 
     /**
@@ -219,6 +342,46 @@ public final class BounceScrollView extends ScrollView {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (horizontalBounceEnabled) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    hAxis = H_AXIS_NONE;
+                    hDownX = event.getX();
+                    hDownY = event.getY();
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (hAxis == H_AXIS_NONE) {
+                        float dx = event.getX() - hDownX;
+                        float dy = event.getY() - hDownY;
+                        if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy)) {
+                            hAxis = H_AXIS_HORIZONTAL;
+                            hDownX = event.getX();
+                            if (hBounce != null) {
+                                hBounce.cancel();
+                            }
+                        } else if (Math.abs(dy) > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                            hAxis = H_AXIS_VERTICAL;
+                        }
+                    }
+                    if (hAxis == H_AXIS_HORIZONTAL) {
+                        float shift = (event.getX() - hDownX) * RUBBER;
+                        setRubberX(shift);
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (hAxis == H_AXIS_HORIZONTAL) {
+                        hAxis = H_AXIS_NONE;
+                        bounceBackX();
+                        return true;
+                    }
+                    hAxis = H_AXIS_NONE;
+                    break;
+                default:
+                    break;
+            }
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 stopRubberAnims();
@@ -228,6 +391,7 @@ public final class BounceScrollView extends ScrollView {
             case MotionEvent.ACTION_CANCEL:
                 dragging = false;
                 bounceBack();
+                bounceBackX();
                 break;
             default:
                 break;
@@ -318,6 +482,7 @@ public final class BounceScrollView extends ScrollView {
         stopRubberAnims();
         bounce = null;
         rubberOut = null;
+        hBounce = null;
         flingScroller.abortAnimation();
         super.onDetachedFromWindow();
     }

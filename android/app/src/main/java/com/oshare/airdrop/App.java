@@ -4,6 +4,7 @@ import com.oshare.airdrop.net.AwdlPower;
 import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.hook.Lsp;
 import com.oshare.airdrop.receive.Notices;
+import com.oshare.airdrop.ui.UiPrefs;
 
 import android.app.Application;
 import android.content.Context;
@@ -67,10 +68,10 @@ public final class App extends Application {
 
     /** 将 Android 当前语言（含 Android 13+ 单应用语言）同步给纯 Java 的 {@link L10n}。 */
     public static void syncLocale(Context context) {
-        if (context == null || context.getResources() == null) {
+        if (context == null) {
             return;
         }
-        syncLocale(context.getResources().getConfiguration());
+        UiPrefs.syncSystemLocale(context);
     }
 
     public static void syncLocale(Configuration config) {

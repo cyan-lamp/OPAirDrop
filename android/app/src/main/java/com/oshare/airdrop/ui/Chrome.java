@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -151,14 +152,15 @@ public final class Chrome {
         return line;
     }
 
-    /** 一张卡片：圆角白面（深色下是 #303030），18/16 的内边距。 */
+    /** 一张卡片：按当前风格取圆角与表面色（璃光 22dp、COUI 16dp、Material 3 20dp）。 */
     public LinearLayout card() {
         LinearLayout box = column();
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(scheme.card);
-        bg.setCornerRadius(dp(CARD_RADIUS));
+        bg.setCornerRadius(dp(scheme.cardRadiusDp));
         box.setBackground(bg);
-        box.setPadding(dp(ROW_PAD), dp(16), dp(ROW_PAD), dp(16));
+        int hPad = scheme.isLiquid() ? ROW_PAD : 16;
+        box.setPadding(dp(hPad), dp(16), dp(hPad), dp(16));
         return box;
     }
 
@@ -174,12 +176,13 @@ public final class Chrome {
         return box;
     }
 
-    /** 页面正文：左右 18dp，顶部留一点，底部留给浮动底栏。真正的让位在 applyInsets 里改。 */
+    /** 页面正文：按风格取左右留白，底部留给底栏。真正的让位在 applyInsets 里改。 */
     public LinearLayout pageBody() {
         LinearLayout body = column();
         body.setClipChildren(false);
         body.setClipToPadding(false);
-        body.setPadding(dp(18), dp(4), dp(18), dp(28));
+        int side = scheme.isLiquid() ? 18 : 16;
+        body.setPadding(dp(side), dp(4), dp(side), dp(28));
         return body;
     }
 
@@ -241,8 +244,22 @@ public final class Chrome {
         return text(value, 12.5f, false, scheme.textDim);
     }
 
-    /** 分组标题：小号、加粗、全大写、拉开字距。 */
+    /** 分组标题：璃光小号全大写宽字距；COUI 中性灰常规体；Material 3 主色标题。 */
     public TextView sectionTitle(String label) {
+        if (scheme.isMaterial3()) {
+            TextView view = text(label, 14f, true, scheme.accent);
+            view.setAllCaps(false);
+            view.setLetterSpacing(0.01f);
+            view.setPadding(dp(12), dp(2), dp(12), dp(8));
+            return view;
+        }
+        if (scheme.isCoui()) {
+            TextView view = text(label, 13f, false, scheme.textDim);
+            view.setAllCaps(false);
+            view.setLetterSpacing(0.01f);
+            view.setPadding(dp(12), dp(2), dp(12), dp(8));
+            return view;
+        }
         TextView view = text(label, 12.5f, true, scheme.textDim);
         view.setAllCaps(true);
         view.setLetterSpacing(0.08f);
@@ -373,10 +390,10 @@ public final class Chrome {
     // -------------------------------------------------------------- 按钮
 
     public TextView mainButton(String label, View.OnClickListener listener) {
-        TextView button = text(label, 15, true, 0xFFFFFFFF);
+        TextView button = text(label, 15, true, scheme.onAccent);
         button.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(16));
+        bg.setCornerRadius(dp(scheme.isLiquid() ? 16 : 999));
         bg.setColor(scheme.accent);
         button.setBackground(bg);
         button.setPadding(dp(20), dp(13), dp(20), dp(13));
@@ -386,10 +403,10 @@ public final class Chrome {
     }
 
     public TextView ghostButton(String label, View.OnClickListener listener) {
-        TextView button = text(label, 14, false, scheme.text);
+        TextView button = text(label, 14, scheme.isMaterial3(), scheme.text);
         button.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(16));
+        bg.setCornerRadius(dp(scheme.isLiquid() ? 16 : 999));
         bg.setColor(scheme.cardHi);
         button.setBackground(bg);
         button.setPadding(dp(16), dp(11), dp(16), dp(11));
@@ -432,11 +449,15 @@ public final class Chrome {
         // 遮罩只用 alpha：不透明白色，否则涟漪会被整个裁掉
         mask.setColor(0xFFFFFFFF);
         if (cornerDp != null) {
+            float r0 = cornerDp[0] > 0f ? scheme.cardRadiusDp : 0f;
+            float r1 = cornerDp[1] > 0f ? scheme.cardRadiusDp : 0f;
+            float r2 = cornerDp[2] > 0f ? scheme.cardRadiusDp : 0f;
+            float r3 = cornerDp[3] > 0f ? scheme.cardRadiusDp : 0f;
             mask.setCornerRadii(new float[] {
-                    dp(cornerDp[0]), dp(cornerDp[0]),
-                    dp(cornerDp[1]), dp(cornerDp[1]),
-                    dp(cornerDp[2]), dp(cornerDp[2]),
-                    dp(cornerDp[3]), dp(cornerDp[3])});
+                    dp(r0), dp(r0),
+                    dp(r1), dp(r1),
+                    dp(r2), dp(r2),
+                    dp(r3), dp(r3)});
         }
         RippleDrawable ripple = new RippleDrawable(
                 ColorStateList.valueOf(scheme.ripple), null, mask);
@@ -475,18 +496,21 @@ public final class Chrome {
     // -------------------------------------------------------------- 行
 
     /**
-     * 首页各行左侧的简约双色 XML 矢量图标（无方形底块，直接左对齐 ROW_PAD）。
+     * 各行左侧简约双色图标（无方形底块，直接左对齐 ROW_PAD）：
+     * - 璃光模式：彩色图标（按功能语义与深浅色区分）；
+     * - COUI 模式：与行标题颜色保持一致（{@link Scheme#text}）；
+     * - Material 3 模式：统一中性灰白（浅色深灰 #4B5563、深色柔白 #D4D4D8）。
      */
     public View iconTile(int iconType) {
         FrameLayout tile = new FrameLayout(host);
         int resId = homeIconRes(iconType);
-        int colorRes = homeIconColorRes(iconType);
-        int tint = colorRes != 0 ? host.getColor(colorRes) : scheme.accent;
+        int tint = rowIconTint(iconType);
 
         if (resId != 0) {
             ImageView image = new ImageView(host);
             image.setImageResource(resId);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
             tile.addView(image, new FrameLayout.LayoutParams(
                     dp(TILE), dp(TILE), Gravity.CENTER));
         } else {
@@ -496,6 +520,77 @@ public final class Chrome {
                     dp(TILE), dp(TILE), Gravity.CENTER));
         }
         return tile;
+    }
+
+    private int rowIconTint(int iconType) {
+        if (scheme.isCoui()) {
+            return scheme.text;
+        }
+        if (scheme.isMaterial3()) {
+            return scheme.light ? 0xFF4B5563 : 0xFFD4D4D8;
+        }
+        return liquidIconColor(iconType, scheme.light);
+    }
+
+    private int liquidIconColor(int iconType, boolean light) {
+        switch (iconType) {
+            case IconView.SEND:
+                return light ? 0xFF2563EB : 0xFF5CA4FF;
+            case IconView.RECEIVE:
+                return light ? 0xFF10B981 : 0xFF34D399;
+            case IconView.BELL:
+                return light ? 0xFFF59E0B : 0xFFFBBF24;
+            case IconView.SHIELD:
+                return light ? 0xFF7C3AED : 0xFFA78BFA;
+            case IconView.TERMINAL:
+                return light ? 0xFFE11D48 : 0xFFFB7185;
+            case IconView.PHONE:
+                return light ? 0xFF0284C7 : 0xFF38BDF8;
+            case IconView.CARD:
+                return light ? 0xFF0D9488 : 0xFF2DD4BF;
+            case IconView.KERNEL:
+                return light ? 0xFFEA580C : 0xFFFB923C;
+            case IconView.CHIP:
+                return light ? 0xFF4F46E5 : 0xFF818CF8;
+            case IconView.ANDROID:
+                return light ? 0xFF16A34A : 0xFF4ADE80;
+            case IconView.PATCH:
+                return light ? 0xFF0891B2 : 0xFF22D3EE;
+            case IconView.UPDATE:
+                return light ? 0xFFC026D3 : 0xFFE879F9;
+            case IconView.PERSONALIZE:
+                return light ? 0xFF7C3AED : 0xFFA78BFA;
+            case IconView.LANGUAGE:
+                return light ? 0xFF0284C7 : 0xFF38BDF8;
+            case IconView.COLOR_MODE:
+                return light ? 0xFFF59E0B : 0xFFFBBF24;
+            case IconView.UI_STYLE:
+                return light ? 0xFF4F46E5 : 0xFF818CF8;
+            case IconView.NAV_BAR:
+                return light ? 0xFF0D9488 : 0xFF2DD4BF;
+            case IconView.BLUR:
+                return light ? 0xFF0891B2 : 0xFF22D3EE;
+            case IconView.COLOR_STYLE:
+                return light ? 0xFFEC4899 : 0xFFF472B6;
+            case IconView.COLOR_SPEC:
+                return light ? 0xFFEA580C : 0xFFFB923C;
+            case IconView.LOG_LEVEL:
+                return light ? 0xFFEA580C : 0xFFFB923C;
+            case IconView.VIEW_LOG:
+                return light ? 0xFF2563EB : 0xFF5CA4FF;
+            case IconView.EXPORT_LOG:
+                return light ? 0xFF10B981 : 0xFF34D399;
+            case IconView.GROUP_CHAT:
+                return light ? 0xFF0EA5E9 : 0xFF38BDF8;
+            case IconView.ABOUT:
+                return light ? 0xFF6366F1 : 0xFF818CF8;
+            case IconView.REPO:
+                return light ? 0xFF2563EB : 0xFF60A5FA;
+            case IconView.LICENSE:
+                return light ? 0xFF10B981 : 0xFF34D399;
+            default:
+                return scheme.accent;
+        }
     }
 
     private static int homeIconRes(int iconType) {
@@ -594,9 +689,11 @@ public final class Chrome {
         line.addView(mid, mm(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (right != null) {
-            line.addView(right, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rightLp.gravity = Gravity.CENTER_VERTICAL;
+            line.addView(right, rightLp);
         }
         return line;
     }
@@ -657,5 +754,104 @@ public final class Chrome {
         field.setBackground(bg);
         field.setPadding(dp(14), dp(12), dp(14), dp(12));
         return field;
+    }
+
+    /** 统一带圆角顶点的右向指示箭头（主页与子页行尾共用，行内上下居中）。 */
+    public View rightChevron() {
+        return new ChevronView(host, scheme.textDim, false);
+    }
+
+    /** 统一带圆角顶点的上下双箭头（下拉选择项共用，角度与顶点间距协调，行内上下居中）。 */
+    public View doubleChevron() {
+        return new ChevronView(host, scheme.textDim, true);
+    }
+
+    /**
+     * 统一样式的行尾矢量箭头：
+     * <ul>
+     *   <li>单向右箭头（{@code doubleArrow == false}）：圆角顶点 + 圆形端帽，几何垂直居中；</li>
+     *   <li>上下双箭头（{@code doubleArrow == true}）：约 96° 张角、适中顶点间距、圆角顶点。</li>
+     * </ul>
+     */
+    private static final class ChevronView extends View {
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final boolean doubleArrow;
+        private final float density;
+
+        ChevronView(android.content.Context context, int color, boolean doubleArrow) {
+            super(context);
+            this.doubleArrow = doubleArrow;
+            this.density = context.getResources().getDisplayMetrics().density;
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            paint.setColor(color);
+        }
+
+        private float dpF(float v) {
+            return v * density;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int w = Math.round(dpF(doubleArrow ? 16f : 14f));
+            int h = Math.round(dpF(18f));
+            setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(h, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            paint.setStrokeWidth(dpF(1.65f));
+            path.reset();
+
+            if (doubleArrow) {
+                // 张角约 96°，上下两顶点相距 11dp，中间留白约 4.7dp，圆角顶点顺滑过渡
+                float halfW = dpF(3.5f);
+                float legH = dpF(3.15f);
+                float tipOff = dpF(5.5f);
+                float r = dpF(0.95f);
+                float len = (float) Math.hypot(halfW, legH);
+                float rx = halfW * (r / len);
+                float ry = legH * (r / len);
+
+                // 上箭头 ∧
+                float topTipY = cy - tipOff;
+                path.moveTo(cx - halfW, topTipY + legH);
+                path.lineTo(cx - rx, topTipY + ry);
+                path.quadTo(cx, topTipY, cx + rx, topTipY + ry);
+                path.lineTo(cx + halfW, topTipY + legH);
+
+                // 下箭头 ∨
+                float botTipY = cy + tipOff;
+                path.moveTo(cx - halfW, botTipY - legH);
+                path.lineTo(cx - rx, botTipY - ry);
+                path.quadTo(cx, botTipY, cx + rx, botTipY - ry);
+                path.lineTo(cx + halfW, botTipY - legH);
+            } else {
+                // 单向右箭头 ›：与双箭头同族圆角顶点与笔触，严格以 cy 为对称中心
+                float halfH = dpF(4.4f);
+                float depth = dpF(4.0f);
+                float leftX = cx - depth * 0.45f;
+                float tipX = cx + depth * 0.55f;
+                float r = dpF(1.1f);
+                float len = (float) Math.hypot(depth, halfH);
+                float rx = depth * (r / len);
+                float ry = halfH * (r / len);
+
+                path.moveTo(leftX, cy - halfH);
+                path.lineTo(tipX - rx, cy - ry);
+                path.quadTo(tipX, cy, tipX - rx, cy + ry);
+                path.lineTo(leftX, cy + halfH);
+            }
+            canvas.drawPath(path, paint);
+        }
     }
 }

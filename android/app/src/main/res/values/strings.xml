@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OPAirDrop</string>
-    <string name="tile_airdrop">AirDrop</string>
-    <string name="about_title">About</string>
-    <string name="license_title">Open-Source Licenses</string>
-    <string name="send_title">AirDrop</string>
+    <string name="tile_airdrop">隔空投送</string>
+    <string name="about_title">关于</string>
+    <string name="license_title">开源许可</string>
+    <string name="send_title">隔空投送</string>
 </resources>

@@ -46,9 +46,9 @@ public final class L10nTest {
 
         assertEquals(L10n.Lang.EN, L10n.of(Locale.US));
         assertEquals(L10n.Lang.EN, L10n.of(Locale.UK));
-        assertEquals(L10n.Lang.EN, L10n.of(Locale.FRANCE));
-        assertEquals(L10n.Lang.EN, L10n.of(Locale.GERMANY));
-        assertEquals(L10n.Lang.EN, L10n.of(null));
+        assertEquals(L10n.Lang.ZH_CN, L10n.of(Locale.FRANCE));
+        assertEquals(L10n.Lang.ZH_CN, L10n.of(Locale.GERMANY));
+        assertEquals(L10n.Lang.ZH_CN, L10n.of(null));
     }
 
     @Test

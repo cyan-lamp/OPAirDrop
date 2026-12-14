@@ -4,6 +4,7 @@ import com.oshare.airdrop.ui.Chrome;
 import com.oshare.airdrop.ui.IconView;
 import com.oshare.airdrop.ui.RealtimeBlurView;
 import com.oshare.airdrop.ui.Scheme;
+import com.oshare.airdrop.ui.UiPrefs;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -50,32 +51,15 @@ public final class AboutActivity extends Activity {
         return pageScroll;
     }
 
-    /** 本机版本号（只有 {@code versionName}，不带 versionCode），比较版本时用。 */
-    private String currentVersion = "";
-
-    /** 「检测更新」那一行的副标题；检查的过程与结果都写在这上面。 */
-    private TextView updateLine;
-    /** 正在查。<b>不是</b>「查过一次」——连点两下不该发两个请求。 */
-    private boolean checking;
-    /** 查到的、而且比本机新的那个发行版；{@code null} 表示「没有更新的」。 */
-    private AppUpdater.Release newer;
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        AppUpdater.resumePendingInstall(this);
-    }
-
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         App.syncLocale(this);
 
-        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        lightMode = mode != Configuration.UI_MODE_NIGHT_YES;
-        S = Scheme.of(lightMode);
+        lightMode = UiPrefs.isLightMode(this);
+        S = Scheme.of(this, lightMode);
+        UiPrefs.applySystemBars(this, S);
         chrome = new Chrome(this, S);
-        currentVersion = versionName();
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(S.bg);
@@ -83,49 +67,62 @@ public final class AboutActivity extends Activity {
 
         LinearLayout body = chrome.pageBody();
 
-        body.addView(chrome.sectionTitle(L10n.tr("源码", "原始碼", "Source Code", "ソースコード", "소스 코드")), chrome.margins(8, 0));
-        body.addView(sourceCard(), chrome.margins(0, 16));
-
-        body.addView(chrome.sectionTitle(L10n.tr("开源许可", "開源授權", "Open Source Licenses", "オープンソースライセンス", "오픈소스 라이선스")));
-        body.addView(licenseCard(), chrome.margins(0, 16));
+        body.addView(chrome.sectionTitle(L10n.tr("开源项目", "開源專案", "Open Source", "オープンソース", "오픈소스")), chrome.margins(8, 0));
+        body.addView(projectCard(), chrome.margins(0, 16));
 
         body.addView(chrome.sectionTitle(L10n.tr("开发作者", "開發作者", "Developer", "開発者", "개발자")));
         body.addView(authorCard(), chrome.margins(0, 16));
 
-        body.addView(chrome.sectionTitle(L10n.tr("版本更新", "版本更新", "Updates", "アップデート", "업데이트")));
-        body.addView(updateCard(), chrome.margins(0, 16));
-
-        ScrollView scroll = chrome.scroller(body);
+        com.oshare.airdrop.ui.BounceScrollView scroll = chrome.scroller(body);
+        scroll.setHorizontalBounceEnabled(true);
         pageScroll = scroll;
         scroll.setClipToPadding(false);
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         int diameter = measureTopCapsuleHeight(chrome, S);
-        RealtimeBlurView frostVeil = createTopFrostVeil(this, chrome, lightMode, scroll);
-        root.addView(frostVeil, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+        RealtimeBlurView frostVeil = S.useBlur
+                ? createTopFrostVeil(this, chrome, lightMode, scroll) : null;
+        if (frostVeil != null) {
+            root.addView(frostVeil, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+        }
 
-        LinearLayout header = buildGlassHeader(this, chrome, lightMode, scroll,
+        View header = buildGlassHeader(this, chrome, lightMode, scroll,
                 L10n.tr("关于", "關於", "About", "このアプリについて", "정보"), diameter);
-        FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.START);
-        headerLp.leftMargin = chrome.dp(18);
-        root.addView(header, headerLp);
+        if (S.isLiquid()) {
+            FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.START);
+            headerLp.leftMargin = chrome.dp(18);
+            root.addView(header, headerLp);
+        } else {
+            root.addView(header, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP));
+        }
 
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets bars =
                     insets.getInsets(WindowInsets.Type.systemBars()
                             | WindowInsets.Type.displayCutout());
-            int topMargin = Math.max(chrome.dp(8), bars.top);
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) header.getLayoutParams();
-            if (lp.topMargin != topMargin) {
-                lp.topMargin = topMargin;
-                header.setLayoutParams(lp);
+            if (S.isLiquid()) {
+                int topMargin = Math.max(chrome.dp(8), bars.top);
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) header.getLayoutParams();
+                if (lp.topMargin != topMargin) {
+                    lp.topMargin = topMargin;
+                    header.setLayoutParams(lp);
+                }
+                syncTopFrostVeil(frostVeil, topMargin, diameter);
+                scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
+            } else {
+                header.setPadding(0, bars.top, 0, 0);
+                int barH = chrome.dp(S.isMaterial3() ? 64 : 56);
+                if (frostVeil != null) {
+                    syncTopFrostVeil(frostVeil, bars.top, barH);
+                }
+                scroll.setPadding(0, bars.top + barH + chrome.dp(8), 0, bars.bottom + chrome.dp(24));
             }
-            syncTopFrostVeil(frostVeil, topMargin, diameter);
-            scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
             return insets;
         });
         setContentView(root);
@@ -143,10 +140,11 @@ public final class AboutActivity extends Activity {
         veil.setGlassLift(lightMode ? 8 : 0);
         veil.setOpacity(255);
         veil.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        veil.setLiquidGlass(true);
+        veil.setLiquidGlass(S.isLiquid());
         veil.setCornerRadius(0f);
         veil.setBackingEnabled(false);
         veil.setFrostStrength(0f);
+        scroll.setTag(veil);
         float fadeSpan = Math.max(1f, chrome.dp(24));
         scroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
             float t = Math.min(1f, Math.max(0f, sy / fadeSpan));
@@ -186,6 +184,66 @@ public final class AboutActivity extends Activity {
     static LinearLayout buildGlassHeader(Activity host, Chrome chrome, boolean lightMode,
                                          View captureRoot, String titleText, int diameter) {
         Scheme S = chrome.scheme();
+        if (!S.isLiquid()) {
+            LinearLayout bar = chrome.column();
+            bar.setBackgroundColor(S.barBg);
+
+            LinearLayout row = chrome.row();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(chrome.dp(8), 0, chrome.dp(16), 0);
+
+            int btnSize = chrome.dp(44);
+            FrameLayout backBtn = new FrameLayout(host);
+            android.graphics.drawable.GradientDrawable mask = new android.graphics.drawable.GradientDrawable();
+            mask.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            mask.setColor(0xFFFFFFFF);
+            backBtn.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(S.ripple), null, mask));
+            BackArrowView arrow = new BackArrowView(host, S.text);
+            int arrowSize = chrome.dp(20);
+            backBtn.addView(arrow, new FrameLayout.LayoutParams(arrowSize, arrowSize, Gravity.CENTER));
+            backBtn.setClickable(true);
+            backBtn.setFocusable(true);
+            backBtn.setContentDescription(L10n.tr("返回", "返回", "Back", "戻る", "뒤로"));
+            backBtn.setOnClickListener(view -> host.finish());
+            row.addView(backBtn, new LinearLayout.LayoutParams(btnSize, btnSize));
+
+            TextView title = chrome.text(titleText, 20, !S.isMaterial3(), S.text);
+            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            titleLp.leftMargin = chrome.dp(6);
+            row.addView(title, titleLp);
+
+            bar.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(S.isMaterial3() ? 64 : 56)));
+
+            View div = new View(host);
+            div.setBackgroundColor(S.divider);
+            div.setAlpha(0f);
+            bar.addView(div, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, chrome.dp(0.6f))));
+
+            if (captureRoot instanceof ScrollView) {
+                Object tag = captureRoot.getTag();
+                RealtimeBlurView veil = tag instanceof RealtimeBlurView ? (RealtimeBlurView) tag : null;
+                float fadeSpan = Math.max(1f, chrome.dp(24));
+                captureRoot.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+                    float t = Math.min(1f, Math.max(0f, sy / fadeSpan));
+                    if (veil != null) {
+                        veil.setFrostStrength(t);
+                    }
+                    if (S.isCoui()) {
+                        div.setAlpha(t);
+                    }
+                    int a = Math.round(((S.barBg >>> 24) & 0xFF) + (((S.barScrolledBg >>> 24) & 0xFF) - ((S.barBg >>> 24) & 0xFF)) * t);
+                    int r = Math.round(((S.barBg >> 16) & 0xFF) + (((S.barScrolledBg >> 16) & 0xFF) - ((S.barBg >> 16) & 0xFF)) * t);
+                    int g = Math.round(((S.barBg >> 8) & 0xFF) + (((S.barScrolledBg >> 8) & 0xFF) - ((S.barBg >> 8) & 0xFF)) * t);
+                    int b = Math.round((S.barBg & 0xFF) + ((S.barScrolledBg & 0xFF) - (S.barBg & 0xFF)) * t);
+                    bar.setBackgroundColor((a << 24) | (r << 16) | (g << 8) | b);
+                });
+            }
+            return bar;
+        }
         LinearLayout row = chrome.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
         // 关键：关闭父容器子视图裁剪，避免圆形返回按钮的 elevation 投影被矩形边框裁成方角灰块
@@ -249,34 +307,26 @@ public final class AboutActivity extends Activity {
         }
     }
 
-    /** 行尾那颗「›」。三行共用一份，免得三处各写一个字号。 */
-    private TextView chevron() {
-        return chrome.text("›", 20, true, S.textDim);
+    /** 行尾统一圆角右向箭头。 */
+    private View chevron() {
+        return chrome.rightChevron();
     }
 
-    /**
-     * 源码：一行，点开仓库。
-     *
-     * <p>副标题就是地址本身，不是「在浏览器中打开仓库」这种句式。地址是可以被读、被记住、
-     * 被抄走的；一句话不能。而且这一行点下去确实会进浏览器——地址先出现，点开之后看到的是
-     * 同一个地址，这一下就不算意外。
-     */
-    private View sourceCard() {
+    /** 开源项目：合并源代码仓库与开源许可两行。 */
+    private View projectCard() {
         LinearLayout card = chrome.rowCard();
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON,
+
+        LinearLayout repoRow = chrome.featureRow(
+                IconView.REPO,
                 L10n.tr("源代码仓库", "原始碼儲存庫", "Source Repository", "ソースリポジトリ", "소스 저장소"),
                 "github.com/cyan-lamp/OPAirDrop", chevron());
-        chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, () -> open(REPO));
-        return card;
-    }
+        chrome.addRow(card, repoRow, chrome.rowHeight());
+        chrome.setRowAction(repoRow, true, Scheme.CORNERS_TOP, () -> open(REPO));
 
-    /** 开源许可：单行入口，点开查看合并后的 GNU GPL-2.0 与第三方组件许可全文。 */
-    private View licenseCard() {
-        LinearLayout card = chrome.rowCard();
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON,
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        LinearLayout licenseRow = chrome.featureRow(
+                IconView.LICENSE,
                 L10n.tr("开源许可", "開源授權", "Open Source Licenses", "オープンソースライセンス", "오픈소스 라이선스"),
                 L10n.tr(
                         "GNU GPL-2.0 与第三方组件许可",
@@ -285,8 +335,8 @@ public final class AboutActivity extends Activity {
                         "GNU GPL-2.0 およびサードパーティライセンス",
                         "GNU GPL-2.0 및 서드파티 라이선스"),
                 chevron());
-        chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL,
+        chrome.addRow(card, licenseRow, chrome.rowHeight());
+        chrome.setRowAction(licenseRow, true, Scheme.CORNERS_BOTTOM,
                 () -> startActivity(new Intent(this, LicenseActivity.class)));
         return card;
     }
@@ -343,89 +393,6 @@ public final class AboutActivity extends Activity {
         open(AUTHOR_URL);
     }
 
-    /**
-     * 检测更新：一行，副标题写过程和结果。
-     *
-     * <p># 为什么状态写在这一行里，而不是弹一条通知
-     *
-     * <p>这一页的 {@link Chrome} 没有接 {@code Notice}（那是主界面专属的一条管道，见
-     * {@code MainActivity.notice}），{@code chrome.say} 在这里是空的。与其为一个页面再拉
-     * 一条通知管道，不如把答案写在人按下去的那一行上：他按的是这一行，回话也该在这一行。
-     *
-     * <p># 为什么用 addWrappingRow
-     *
-     * <p>「发现新版本 v1.2.0（当前 1.0.0），点一下打开发行版页面」在窄屏上折成两行，而
-     * {@code addRow} 钉死 66dp，第二行会被裁掉半截——看起来像字体坏了，而不是像有话说
-     * 不完。这一行给最小高度，短的时候仍然是 66。
-     */
-    private View updateCard() {
-        LinearLayout card = chrome.rowCard();
-        TextView[] sub = new TextView[1];
-        LinearLayout row = chrome.featureRow(
-                IconView.NO_ICON,
-                L10n.tr("检测更新", "檢查更新", "Check for Updates", "アップデートを確認", "업데이트 확인"),
-                L10n.fmt("当前 %s", "目前 %s", "Current: %s", "現在：%s", "현재 %s", currentVersion),
-                null, sub);
-        updateLine = sub[0];
-        chrome.addWrappingRow(card, row);
-        chrome.setRowAction(row, true, Scheme.CORNERS_ALL, this::onUpdateRow);
-        return card;
-    }
-
-    private void onUpdateRow() {
-        if (newer != null) {
-            AppUpdater.showUpdateDialog(this, chrome, newer, currentVersion);
-            return;
-        }
-        check();
-    }
-
-    private void check() {
-        if (checking) {
-            return;
-        }
-        checking = true;
-        newer = null;
-        updateLine.setText(L10n.tr("正在检查…", "正在檢查…", "Checking…", "確認中…", "확인 중…"));
-        AppExecutors.net().execute(() -> {
-            AppUpdater.Release result = AppUpdater.fetchLatest(currentVersion);
-            runOnUiThread(() -> settle(result));
-        });
-    }
-
-    private void settle(AppUpdater.Release result) {
-        checking = false;
-        if (isFinishing() || isDestroyed()) {
-            return;
-        }
-        if (result.problem != null) {
-            updateLine.setText(L10n.fmt(
-                    "检查失败：%s", "檢查失敗：%s", "Check failed: %s", "確認に失敗：%s", "확인 실패: %s",
-                    result.problem));
-            return;
-        }
-        if (result.tag == null) {
-            updateLine.setText(L10n.tr("暂无新版本", "暫無新版本", "No updates available", "新しいバージョンはありません", "새 버전 없음"));
-            return;
-        }
-        if (AppUpdater.newerThan(result.tag, currentVersion)) {
-            newer = result;
-            updateLine.setText(L10n.fmt(
-                    "发现新版本 %s（当前 %s），点此更新",
-                    "發現新版本 %s（目前 %s），點此更新",
-                    "New version %s available (current %s), tap to update",
-                    "新バージョン %s（現在 %s）があります。タップして更新",
-                    "새 버전 %s(현재 %s) 발견, 탭하여 업데이트",
-                    result.tag, currentVersion));
-            AppUpdater.showUpdateDialog(this, chrome, result, currentVersion);
-            return;
-        }
-        // 当前版本 >= 仓库最新发行版时，始终显示本机版本号而非落后的仓库 tag。
-        updateLine.setText(L10n.fmt(
-                "已是最新（%s）", "已是最新（%s）", "Up to date (%s)", "最新です（%s）", "최신 버전입니다(%s)",
-                currentVersion));
-    }
-
     /** 打开一个链接。没有浏览器时不能静默——把地址本身交出来，人还能抄走。 */
     private void open(String url) {
         try {
@@ -436,17 +403,6 @@ public final class AboutActivity extends Activity {
                     .setMessage(url)
                     .setPositiveButton(L10n.tr("知道了", "知道了", "OK", "OK", "확인"), null)
                     .show();
-        }
-    }
-
-    /** 只有 {@code versionName} 的版本号，给「检测更新」比较用。读不到就是空串。 */
-    private String versionName() {
-        try {
-            PackageInfo info = getPackageManager().getPackageInfo(
-                    getPackageName(), PackageManager.PackageInfoFlags.of(0));
-            return info.versionName == null ? "" : info.versionName;
-        } catch (PackageManager.NameNotFoundException impossible) {
-            return "";
         }
     }
 }

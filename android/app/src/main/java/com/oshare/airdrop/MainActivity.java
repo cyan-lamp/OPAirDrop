@@ -19,6 +19,7 @@ import com.oshare.airdrop.ui.SplashOverlay;
 import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.net.StackKeeper;
 import com.oshare.airdrop.ui.Ui;
+import com.oshare.airdrop.ui.UiPrefs;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -144,12 +145,17 @@ public final class MainActivity extends Activity {
     private RealtimeBlurView noticeBlur;
 
     private FrameLayout topBar;
+    private View topDivider;
     private FrameLayout navBar;
+    private LinearLayout navContent;
     private FrameLayout noticeWrap;
     private TextView noticeBar;
     private LinearLayout tabsRow;
+    private View[] tabIndicators;
     private IconView[] tabIcons;
     private TextView[] tabLabels;
+
+    private String visualSig;
 
     private int currentTab;
     private int insetTop;
@@ -196,9 +202,10 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         App.syncLocale(this);
-        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        lightMode = mode != Configuration.UI_MODE_NIGHT_YES;
-        S = Scheme.of(lightMode);
+        lightMode = UiPrefs.isLightMode(this);
+        S = Scheme.of(this, lightMode);
+        visualSig = UiPrefs.visualSignature(this);
+        UiPrefs.applySystemBars(this, S);
         chrome = new Chrome(this, S);
         chrome.setNotice(this::showNotice);
         // 页面不知道胶囊的存在，所以由外壳把两件动画接上：内容上滑时导航胶囊沉下去，每一次
@@ -233,14 +240,26 @@ public final class MainActivity extends Activity {
             }
         });
         HotspotState.addWatcher(hotspotWatcher);
-        setContentView(buildUi());
-        // 冷启动的绘制动画（两环由下往上）：只有真冷启动（无保存状态）才放——
-        // 热启动/旋转重建不重播。遮罩自绘自拆（见 SplashOverlay），系统 splash
-        // 只显示中心点，撤掉时遮罩已经接上，点从未消失。
         if (state == null) {
+            getSplashScreen().setOnExitAnimationListener(
+                    android.window.SplashScreenView::remove);
+            initRootShell();
+            setContentView(root);
             SplashOverlay.attach(this);
+            // 首帧仅渲染轻量的 SplashOverlay，让开屏双环在桌面放大进场过程中即刻起绘；
+            // 主界面三页与模糊层紧随首帧之后在遮罩下方静默装配。
+            root.post(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                populateUiIntoRoot();
+                applyInsets();
+                refresh();
+            });
             // 冷启动 1.5s 后自动后台检查新版本，避开开屏动画。
             root.postDelayed(coldStartCheck, 1500);
+        } else {
+            setContentView(buildUi());
         }
         // 深色/浅色切换会让这个 Activity 整个重建（uiMode 不在 configChanges 里，也不该在：
         // 颜色、模糊配方、启动资源全都要跟着换）。不记住停在哪一页，人一换主题就被弹回首页。
@@ -406,6 +425,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (visualSig != null && !visualSig.equals(UiPrefs.visualSignature(this))) {
+            reloadUiSmoothly();
+        }
         // 人在看着这台手机，而 ColorOS 的 HANS 只在应用退到后台、长时间没有 binder 事件时才
         // 停它。把这件事写成一个文件，是为了让 root 侧那个解冻看护能在人不需要它的时候退出：
         // 它每两秒写一次 cgroup.procs，那不是「看着手机」时该有的开销。
@@ -436,6 +458,91 @@ public final class MainActivity extends Activity {
             maybeAskVisual(false);
         }
         refresh();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        App.syncLocale(this);
+        if (visualSig != null && !visualSig.equals(UiPrefs.visualSignature(this))) {
+            reloadUiSmoothly();
+        }
+    }
+
+    /**
+     * 原地重建主界面并用旧画面快照做 220ms 平滑淡出过渡，消除语言/风格/深浅色切换时的黑闪。
+     */
+    public void reloadUiSmoothly() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        android.graphics.Bitmap snapshot = UiPrefs.captureSnapshot(root);
+        int savedTab = currentTab;
+        int savedScrollY = 0;
+        if (pages != null && savedTab >= 0 && savedTab < pages.length) {
+            ScrollView sc = scrollIn(pages[savedTab]);
+            if (sc != null) {
+                savedScrollY = sc.getScrollY();
+            }
+        }
+        if (navMorph != null) {
+            navMorph.cancel();
+            navMorph = null;
+        }
+        if (noticeWrap != null) {
+            noticeWrap.removeCallbacks(noticeHide);
+            noticeWrap.animate().cancel();
+        }
+        if (chrome != null) {
+            chrome.dismissTrackedDialogs();
+        }
+        frostVeil = null;
+        topBlur = null;
+        navBlur = null;
+        noticeBlur = null;
+        topDivider = null;
+        navContent = null;
+        tabIndicators = null;
+        topEdge = -1f;
+        navShown = true;
+
+        App.syncLocale(this);
+        lightMode = UiPrefs.isLightMode(this);
+        S = Scheme.of(this, lightMode);
+        visualSig = UiPrefs.visualSignature(this);
+        UiPrefs.applySystemBars(this, S);
+
+        chrome = new Chrome(this, S);
+        chrome.setNotice(this::showNotice);
+        chrome.setScrollHooks(new Chrome.ScrollHooks() {
+            @Override
+            public void onScrollDirection(boolean up) {
+                setNavVisible(!up);
+            }
+
+            @Override
+            public void onScrollChanged() {
+                updateTopEdge();
+            }
+        });
+
+        setContentView(buildUi());
+        applyInsets();
+        if (savedTab != 0) {
+            commitTab(savedTab, false);
+        }
+        if (savedScrollY > 0 && pages != null && savedTab >= 0 && savedTab < pages.length) {
+            ScrollView sc = scrollIn(pages[savedTab]);
+            if (sc != null) {
+                final int restoreY = savedScrollY;
+                sc.post(() -> {
+                    sc.scrollTo(0, restoreY);
+                    updateTopEdge();
+                    refreshGlass();
+                });
+            }
+        }
+        UiPrefs.playCrossFade(root, snapshot);
     }
 
     @Override
@@ -585,13 +692,28 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------- 外壳
 
-    private View buildUi() {
+    private void initRootShell() {
         root = new FrameLayout(this);
         root.setBackgroundColor(S.bg);
         // 让导航胶囊的 elevation 投影能溢出自己的边界
         root.setClipChildren(false);
         root.setClipToPadding(false);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            insetTop = bars.top;
+            insetBottom = bars.bottom;
+            applyInsets();
+            return insets;
+        });
+    }
 
+    private View buildUi() {
+        initRootShell();
+        populateUiIntoRoot();
+        return root;
+    }
+
+    private void populateUiIntoRoot() {
         pager = new SnapPager(this);
         pager.setFillViewport(true);
         pager.setBackgroundColor(S.bg);
@@ -600,8 +722,10 @@ public final class MainActivity extends Activity {
         root.addView(pager, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        root.addView(frostVeil(), new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        if (S.useBlur) {
+            root.addView(frostVeil(), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        }
         root.addView(notice(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
@@ -636,14 +760,6 @@ public final class MainActivity extends Activity {
             updateTopEdge();
         });
 
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-            insetTop = bars.top;
-            insetBottom = bars.bottom;
-            applyInsets();
-            return insets;
-        });
-
         // 落点。磁贴带 EXTRA_FEATURE 来的时候直接停在功能页：那是唯一能建链的地方，而链路
         // 不在正是他被送过来的原因。只对这一次生效，理由与 EXTRA_PERMISSIONS 相同。
         Intent opening = getIntent();
@@ -652,7 +768,7 @@ public final class MainActivity extends Activity {
             opening.removeExtra(EXTRA_FEATURE);
         }
         selectTab(feature ? 1 : 0, false);
-        return root;
+        SplashOverlay.bringToFrontIfAttached();
     }
 
     /** 一页的容器。页宽由 {@link SnapPager#onMeasure} 钉死。 */
@@ -692,7 +808,7 @@ public final class MainActivity extends Activity {
         frostVeil.setGlassLift(lightMode ? 8 : 0);
         frostVeil.setOpacity(255);
         frostVeil.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        frostVeil.setLiquidGlass(true);
+        frostVeil.setLiquidGlass(S.isLiquid());
         frostVeil.setCornerRadius(0f);
         frostVeil.setBackingEnabled(false);
         return frostVeil;
@@ -708,36 +824,87 @@ public final class MainActivity extends Activity {
         if (frostVeil == null || topBar == null || topBar.getHeight() == 0) {
             return;
         }
-        float pillTop = topBar.getY();
-        int pillH = topBar.getHeight();
-        int veilH = Math.round(pillTop + pillH * 2.25f);
+        int veilH;
+        float fadeStart;
+        if (S.isLiquid()) {
+            float pillTop = topBar.getY();
+            int pillH = topBar.getHeight();
+            veilH = Math.round(pillTop + pillH * 2.25f);
+            fadeStart = (pillTop + pillH) / Math.max(1f, veilH);
+        } else {
+            int barH = topBar.getHeight();
+            veilH = barH + dp(18);
+            fadeStart = barH / (float) Math.max(1, veilH);
+        }
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) frostVeil.getLayoutParams();
         if (lp.height != veilH) {
             lp.height = veilH;
             frostVeil.setLayoutParams(lp);
         }
         if (veilH > 0) {
-            frostVeil.setVerticalFade((pillTop + pillH) / veilH, 1f);
+            frostVeil.setVerticalFade(fadeStart, 1f);
         }
     }
 
     private void applyInsets() {
-        FrameLayout.LayoutParams top =
-                (FrameLayout.LayoutParams) topBar.getLayoutParams();
-        top.topMargin = Math.max(dp(8), insetTop);
-        topBar.setLayoutParams(top);
+        if (topBar == null || pager == null) {
+            return;
+        }
+        if (S.isLiquid()) {
+            FrameLayout.LayoutParams top =
+                    (FrameLayout.LayoutParams) topBar.getLayoutParams();
+            top.topMargin = Math.max(dp(8), insetTop);
+            topBar.setLayoutParams(top);
 
-        FrameLayout.LayoutParams nav = (FrameLayout.LayoutParams) navBar.getLayoutParams();
-        // 对齐 ColorOS 17 应用商店悬浮导航栏（72dp 容器居中 56dp 胶囊 + navigationBars 底部留白 = insetBottom + 8dp）
-        nav.bottomMargin = insetBottom + dp(8);
-        navBar.setLayoutParams(nav);
+            if (S.floatingNav) {
+                FrameLayout.LayoutParams nav = (FrameLayout.LayoutParams) navBar.getLayoutParams();
+                // 对齐 ColorOS 17 应用商店悬浮导航栏（72dp 容器居中 56dp 胶囊 + navigationBars 底部留白 = insetBottom + 8dp）
+                nav.bottomMargin = insetBottom + dp(8);
+                navBar.setLayoutParams(nav);
 
-        FrameLayout.LayoutParams notice =
-                (FrameLayout.LayoutParams) noticeWrap.getLayoutParams();
-        notice.bottomMargin = insetBottom + dp(82);
-        noticeWrap.setLayoutParams(notice);
+                FrameLayout.LayoutParams notice =
+                        (FrameLayout.LayoutParams) noticeWrap.getLayoutParams();
+                notice.bottomMargin = insetBottom + dp(82);
+                noticeWrap.setLayoutParams(notice);
+            } else {
+                if (navContent != null) {
+                    navContent.setPadding(0, 0, 0, insetBottom);
+                } else {
+                    navBar.setPadding(0, 0, 0, insetBottom);
+                }
+                FrameLayout.LayoutParams notice =
+                        (FrameLayout.LayoutParams) noticeWrap.getLayoutParams();
+                notice.bottomMargin = insetBottom + dp(70);
+                noticeWrap.setLayoutParams(notice);
+            }
 
-        syncFrostVeil();
+            syncFrostVeil();
+        } else if (S.floatingNav) {
+            topBar.setPadding(0, insetTop, 0, 0);
+            FrameLayout.LayoutParams nav = (FrameLayout.LayoutParams) navBar.getLayoutParams();
+            nav.bottomMargin = insetBottom + dp(8);
+            navBar.setLayoutParams(nav);
+
+            FrameLayout.LayoutParams notice =
+                    (FrameLayout.LayoutParams) noticeWrap.getLayoutParams();
+            notice.bottomMargin = insetBottom + dp(82);
+            noticeWrap.setLayoutParams(notice);
+
+            syncFrostVeil();
+        } else {
+            topBar.setPadding(0, insetTop, 0, 0);
+            if (navContent != null) {
+                navContent.setPadding(0, 0, 0, insetBottom);
+            } else {
+                navBar.setPadding(0, 0, 0, insetBottom);
+            }
+            FrameLayout.LayoutParams notice =
+                    (FrameLayout.LayoutParams) noticeWrap.getLayoutParams();
+            notice.bottomMargin = insetBottom + dp(S.isMaterial3() ? 88 : 70);
+            noticeWrap.setLayoutParams(notice);
+
+            syncFrostVeil();
+        }
         applyPageInsets();
     }
 
@@ -757,13 +924,17 @@ public final class MainActivity extends Activity {
         if (pages == null) {
             return;
         }
+        int topPad = insetTop + dp(S.isLiquid() ? 55 : (S.isMaterial3() ? 68 : 60));
+        int botPad = insetBottom + dp(S.floatingNav
+                ? 96
+                : (S.isMaterial3() ? 92 : 74));
         for (FrameLayout page : pages) {
             ScrollView scroll = scrollIn(page);
             if (scroll == null) {
                 continue;
             }
             scroll.setClipToPadding(false);
-            scroll.setPadding(0, insetTop + dp(55), 0, insetBottom + dp(100));
+            scroll.setPadding(0, topPad, 0, botPad);
         }
     }
 
@@ -788,6 +959,58 @@ public final class MainActivity extends Activity {
     // --------------------------------------------------------- 顶部胶囊
 
     private View buildTopCapsule() {
+        if (!S.isLiquid()) {
+            topBar = new FrameLayout(this);
+            topBar.setBackgroundColor(S.barBg);
+
+            LinearLayout barContent = chrome.column();
+            FrameLayout titleRow = new FrameLayout(this);
+            TextView title = chrome.text("OPAirDrop", 22, !S.isMaterial3(), S.text);
+            FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_VERTICAL | Gravity.START);
+            tlp.leftMargin = dp(20);
+            titleRow.addView(title, tlp);
+            barContent.addView(titleRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(S.isMaterial3() ? 64 : 56)));
+
+            topDivider = new View(this);
+            topDivider.setBackgroundColor(S.divider);
+            topDivider.setAlpha(0f);
+            barContent.addView(topDivider, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.6f))));
+
+            topBar.addView(barContent, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            topBar.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP));
+            if (S.useBlur) {
+                topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncFrostVeil());
+            }
+            return topBar;
+        }
+        if (!S.useBlur) {
+            topBar = new FrameLayout(this);
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(dp(999));
+            pillBg.setColor(android.graphics.Color.TRANSPARENT);
+            topBar.setBackground(pillBg);
+            topBar.setElevation(0f);
+
+            LinearLayout line = chrome.row();
+            line.setPadding(dp(11), dp(4), dp(11), dp(4));
+            line.addView(chrome.text("OPAirDrop", 20, true, S.text));
+            topBar.addView(line, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP);
+            lp.leftMargin = dp(18);
+            topBar.setLayoutParams(lp);
+            return topBar;
+        }
         // 只包住文字：模糊层不能参与 wrap_content 的测量（一个 MATCH_PARENT 的子视图会把
         // 胶囊撑成整屏），所以先把它藏起来量一次文字，再用确切的尺寸量一次让模糊铺满。
         topBar = new FrameLayout(this) {
@@ -861,10 +1084,16 @@ public final class MainActivity extends Activity {
     // --------------------------------------------------------- 导航胶囊
 
     private View buildNavPill() {
+        if (!S.floatingNav) {
+            return buildDockedNavBar();
+        }
         navBar = new FrameLayout(this);
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(28));
         shape.setColor(S.navTint);
+        if (!S.useBlur) {
+            shape.setStroke(Math.max(1, dp(0.8f)), S.divider);
+        }
         navBar.setBackground(shape);
         // 四周边界阴影与 ColorOS 17 应用商店原生悬浮导航栏边界材质（TYPE_FRAMEWORK_CAPSULE_3）：
         // clipToOutline 必须关——被裁剪的轮廓不再投影，而模糊层自己会裁。
@@ -878,34 +1107,36 @@ public final class MainActivity extends Activity {
         });
         navBar.setElevation(dp(12));
 
-        navBlur = new RealtimeBlurView(this);
-        navBlur.setCaptureRoot(pager);
-        navBlur.setCornerRadius(dp(28));
-        navBlur.setFill(S.bg);
-        navBlur.setLiquidGlass(true);
-        navBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
-        navBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
-        navBlur.setGlassLift(lightMode ? 8 : 0);
-        navBlur.setOpacity(255);
-        navBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        // 按下时那团淡蓝色光：贴着手指走，松手淡出。范围 ×2。
-        navBlur.setGlow(true, lightMode ? 0x597EC8FF : 0x5980D0FF);
-        navBlur.setGlowScale(2f);
-        navBlur.setGlowParticles(true);
-        // 深色下只要跟着手指的那团光，不要卫星火花和白热引燃
-        navBlur.setGlowPlain(!lightMode);
-        navBar.addView(navBlur, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (S.useBlur) {
+            navBlur = new RealtimeBlurView(this);
+            navBlur.setCaptureRoot(pager);
+            navBlur.setCornerRadius(dp(28));
+            navBlur.setFill(S.bg);
+            navBlur.setLiquidGlass(true);
+            navBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+            navBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
+            navBlur.setGlassLift(lightMode ? 8 : 0);
+            navBlur.setOpacity(255);
+            navBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
+            // 按下时那团淡蓝色光：贴着手指走，松手淡出。范围 ×2。
+            navBlur.setGlow(true, lightMode ? 0x597EC8FF : 0x5980D0FF);
+            navBlur.setGlowScale(2f);
+            navBlur.setGlowParticles(true);
+            // 深色下只要跟着手指的那团光，不要卫星火花和白热引燃
+            navBlur.setGlowPlain(!lightMode);
+            navBar.addView(navBlur, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        View navEdgeOverlay = new View(this);
-        navEdgeOverlay.setClickable(false);
-        navEdgeOverlay.setFocusable(false);
-        // 边界由上方 navEdgeOverlay 原生 OplusMaterialUtil（应用商店同款 TYPE_FRAMEWORK_CAPSULE_3）绘制；仅在原生材质生效时关闭手动描边。
-        if (GlassDialog.applyNavBarMaterial(navEdgeOverlay, lightMode)) {
-            navBlur.setRim(false, 0, 0, 0);
+            View navEdgeOverlay = new View(this);
+            navEdgeOverlay.setClickable(false);
+            navEdgeOverlay.setFocusable(false);
+            // 边界由上方 navEdgeOverlay 原生 OplusMaterialUtil（应用商店同款 TYPE_FRAMEWORK_CAPSULE_3）绘制；仅在原生材质生效时关闭手动描边。
+            if (GlassDialog.applyNavBarMaterial(navEdgeOverlay, lightMode)) {
+                navBlur.setRim(false, 0, 0, 0);
+            }
+            navBar.addView(navEdgeOverlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        navBar.addView(navEdgeOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         tabsRow = chrome.row();
         tabsRow.setPadding(dp(10), dp(6), dp(10), dp(8));
@@ -950,7 +1181,9 @@ public final class MainActivity extends Activity {
                     cancelNavMorph();
                     group.getChildAt(hover[0]).animate().scaleX(0.94f).scaleY(0.94f)
                             .setDuration(90).start();
-                    navBlur.showGlow(x);
+                    if (navBlur != null) {
+                        navBlur.showGlow(x);
+                    }
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     if (!moved[0] && (Math.abs(x - downX[0]) > dp(6)
@@ -974,7 +1207,9 @@ public final class MainActivity extends Activity {
                         group.getChildAt(near).animate().scaleX(0.94f).scaleY(0.94f)
                                 .setDuration(120).start();
                         deformNav(x - downX[0], y - downY[0]);
-                        navBlur.moveGlow(x);
+                        if (navBlur != null) {
+                            navBlur.moveGlow(x);
+                        }
                     }
                     return true;
                 }
@@ -984,7 +1219,9 @@ public final class MainActivity extends Activity {
                         group.getChildAt(hover[0]).animate()
                                 .scaleX(1f).scaleY(1f).setDuration(140).start();
                     }
-                    navBlur.hideGlow();
+                    if (navBlur != null) {
+                        navBlur.hideGlow();
+                    }
                     if (!moved[0]) {
                         tapVibrate();
                     }
@@ -1002,7 +1239,9 @@ public final class MainActivity extends Activity {
                         group.getChildAt(hover[0]).animate()
                                 .scaleX(1f).scaleY(1f).setDuration(140).start();
                     }
-                    navBlur.hideGlow();
+                    if (navBlur != null) {
+                        navBlur.hideGlow();
+                    }
                     updateTabs();
                     hover[0] = -1;
                     return true;
@@ -1020,6 +1259,174 @@ public final class MainActivity extends Activity {
         lp.rightMargin = dp(34);
         lp.bottomMargin = dp(8);
         navBar.setLayoutParams(lp);
+        return navBar;
+    }
+
+    /** 通用固定底栏 / 悬浮胶囊底栏（支持所有风格与全局模糊）。 */
+    private View buildDockedNavBar() {
+        final boolean isFloat = S.floatingNav;
+        navBar = new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                // 固定底栏高度为 WRAP_CONTENT（随 insetBottom 变化），若直接让 MATCH_PARENT 的模糊层
+                // 参与首轮测量会把底栏撑成整屏高盖住整个界面；先隐藏模糊层量出真实内容高度再铺满。
+                if (!isFloat && navBlur != null) {
+                    boolean shown = navBlur.getVisibility() == VISIBLE;
+                    navBlur.setVisibility(GONE);
+                    super.onMeasure(widthSpec, heightSpec);
+                    navBlur.setVisibility(shown ? VISIBLE : GONE);
+                    super.onMeasure(
+                            MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY));
+                } else {
+                    super.onMeasure(widthSpec, heightSpec);
+                }
+            }
+        };
+        if (isFloat) {
+            float radius = dp(S.isMaterial3() ? 33 : 30);
+            if (S.useBlur) {
+                navBar.setBackground(null);
+                navBar.setClipToOutline(false);
+                navBar.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        float r = view.getHeight() > 0 ? view.getHeight() * 0.5f : radius;
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                    }
+                });
+                navBlur = new RealtimeBlurView(this);
+                navBlur.setCaptureRoot(pager);
+                navBlur.setCornerRadius(radius);
+                navBlur.setFill(S.bg);
+                navBlur.setLiquidGlass(false);
+                navBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+                navBlur.setSheen(lightMode ? 0x18FFFFFF : 0x20FFFFFF);
+                navBlur.setGlassLift(lightMode ? 6 : 0);
+                navBlur.setOpacity(245);
+                navBlur.setTint((S.navTint & 0x00FFFFFF) | (lightMode ? 0xC4 : 0xCC) << 24);
+                navBar.addView(navBlur, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            } else {
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(radius);
+                bg.setColor(S.navTint);
+                bg.setStroke(Math.max(1, dp(0.8f)), S.divider);
+                navBar.setBackground(bg);
+            }
+            navBar.setElevation(dp(8));
+        } else {
+            if (S.useBlur) {
+                navBar.setBackground(null);
+                navBlur = new RealtimeBlurView(this);
+                navBlur.setCaptureRoot(pager);
+                navBlur.setCornerRadius(0f);
+                navBlur.setFill(S.bg);
+                navBlur.setLiquidGlass(S.isLiquid());
+                navBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
+                navBlur.setSheen(lightMode ? 0x14FFFFFF : 0x1AFFFFFF);
+                navBlur.setGlassLift(lightMode ? 4 : 0);
+                navBlur.setOpacity(245);
+                navBlur.setTint((S.navTint & 0x00FFFFFF) | (lightMode ? 0xC4 : 0xCC) << 24);
+                navBar.addView(navBlur, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            } else {
+                navBar.setBackgroundColor(S.navTint);
+            }
+            if (S.isMaterial3()) {
+                navBar.setElevation(dp(3));
+            }
+        }
+
+        LinearLayout container = chrome.column();
+        navContent = container;
+        if (!isFloat && (S.isCoui() || S.isLiquid() || S.useBlur)) {
+            View topLine = new View(this);
+            topLine.setBackgroundColor(S.divider);
+            container.addView(topLine, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.6f))));
+        }
+
+        tabsRow = chrome.row();
+        tabsRow.setGravity(Gravity.CENTER_VERTICAL);
+        if (isFloat) {
+            tabsRow.setPadding(dp(8), 0, dp(8), 0);
+        }
+        int barH = dp(isFloat ? (S.isMaterial3() ? 66 : 60) : (S.isMaterial3() ? 76 : 58));
+
+        String[] titles = tabTitles();
+        tabIcons = new IconView[TAB_COUNT];
+        tabLabels = new TextView[TAB_COUNT];
+        tabIndicators = S.isMaterial3() ? new View[TAB_COUNT] : null;
+
+        for (int i = 0; i < TAB_COUNT; i++) {
+            final int index = i;
+            LinearLayout tab = chrome.column();
+            tab.setGravity(Gravity.CENTER);
+            tab.setClickable(true);
+            tab.setFocusable(true);
+            tab.setPadding(0, dp(isFloat ? 6 : (S.isMaterial3() ? 10 : 6)),
+                    0, dp(isFloat ? 6 : (S.isMaterial3() ? 10 : 6)));
+            tab.setOnClickListener(v -> {
+                tapVibrate();
+                if (index != currentTab) {
+                    selectTab(index, true);
+                }
+            });
+
+            if (S.isMaterial3()) {
+                FrameLayout pillBox = new FrameLayout(this);
+                View pill = new View(this);
+                GradientDrawable pillBg = new GradientDrawable();
+                pillBg.setCornerRadius(dp(16));
+                pillBg.setColor(android.graphics.Color.TRANSPARENT);
+                pill.setBackground(pillBg);
+                tabIndicators[i] = pill;
+                pillBox.addView(pill, new FrameLayout.LayoutParams(dp(64), dp(32), Gravity.CENTER));
+
+                IconView icon = new IconView(this, TAB_ICONS[i]);
+                tabIcons[i] = icon;
+                pillBox.addView(icon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+                tab.addView(pillBox, new LinearLayout.LayoutParams(dp(64), dp(32)));
+
+                TextView label = chrome.text(titles[i], isFloat ? 11.5f : 12, false, S.textDim);
+                label.setPadding(0, dp(isFloat ? 2 : 4), 0, 0);
+                tabLabels[i] = label;
+                tab.addView(label, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            } else {
+                IconView icon = new IconView(this, TAB_ICONS[i]);
+                tabIcons[i] = icon;
+                tab.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+                TextView label = chrome.text(titles[i], 11, false, S.textDim);
+                label.setPadding(0, dp(3), 0, 0);
+                tabLabels[i] = label;
+                tab.addView(label, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+
+            tab.setLayoutParams(chrome.mm(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            tabsRow.addView(tab);
+        }
+
+        container.addView(tabsRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, barH));
+        navBar.addView(container, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (isFloat) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, barH,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            lp.leftMargin = dp(24);
+            lp.rightMargin = dp(24);
+            lp.bottomMargin = dp(10);
+            navBar.setLayoutParams(lp);
+        } else {
+            navBar.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM));
+        }
         return navBar;
     }
 
@@ -1092,7 +1499,7 @@ public final class MainActivity extends Activity {
      * 鼓出来。竖向先动、横向滞后并带一点鼓包，所以读起来是被按下去而不是被缩小。
      */
     private void setNavVisible(boolean show) {
-        if (show == navShown || navBar == null) {
+        if (!S.floatingNav || show == navShown || navBar == null) {
             return;
         }
         navShown = show;
@@ -1233,7 +1640,7 @@ public final class MainActivity extends Activity {
      * 页在顶」之间连续交叉，而不是在 {@code currentTab} 翻过去的那一下跳变。
      */
     private void updateTopEdge() {
-        if (topBar == null || topBlur == null || pages == null) {
+        if (topBar == null || pages == null) {
             return;
         }
         float t = 0f;
@@ -1249,6 +1656,23 @@ public final class MainActivity extends Activity {
             return;
         }
         topEdge = t;
+        if (!S.isLiquid()) {
+            topBar.setBackgroundColor(blendColor(S.barBg, S.barScrolledBg, t));
+            if (frostVeil != null) {
+                frostVeil.setFrostStrength(t);
+            }
+            if (topDivider != null) {
+                topDivider.setAlpha(S.isCoui() ? t : 0f);
+            }
+            return;
+        }
+        if (topBlur == null) {
+            if (topBar.getBackground() instanceof GradientDrawable pillBg) {
+                pillBg.setColor(blendColor(0x00000000, S.card, t));
+            }
+            topBar.setElevation(dp(8) * t);
+            return;
+        }
         // 霜面强度是独立的量，不是 view alpha：半透明的霜会让正文透上来变成一块灰浆
         topBlur.setFrostStrength(t);
         if (frostVeil != null) {
@@ -1260,6 +1684,15 @@ public final class MainActivity extends Activity {
         if (!lightMode) {
             topBlur.setSoftEdge(true, dp(14) * (1f - t));
         }
+    }
+
+    private static int blendColor(int from, int to, float t) {
+        float k = Math.max(0f, Math.min(1f, t));
+        int a = Math.round(((from >>> 24) & 0xFF) + (((to >>> 24) & 0xFF) - ((from >>> 24) & 0xFF)) * k);
+        int r = Math.round(((from >> 16) & 0xFF) + (((to >> 16) & 0xFF) - ((from >> 16) & 0xFF)) * k);
+        int g = Math.round(((from >> 8) & 0xFF) + (((to >> 8) & 0xFF) - ((from >> 8) & 0xFF)) * k);
+        int b = Math.round((from & 0xFF) + ((to & 0xFF) - (from & 0xFF)) * k);
+        return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
     /** 三块玻璃一起重拍。整页替换在模糊视图看来和「什么都没发生」一样，不重拍就留着旧背面。 */
@@ -1331,10 +1764,27 @@ public final class MainActivity extends Activity {
     private void updateTabVisuals(int activeTab) {
         for (int i = 0; i < TAB_COUNT; i++) {
             boolean selected = i == activeTab;
-            tabIcons[i].setColor(selected ? S.accent : S.textDim);
-            tabLabels[i].setTextColor(selected ? S.accent : S.textDim);
-            tabIcons[i].animate().scaleX(selected ? 1.12f : 1f)
-                    .scaleY(selected ? 1.12f : 1f).setDuration(180).start();
+            if (S.isMaterial3() && !S.floatingNav) {
+                tabIcons[i].setColor(selected ? S.navIndicatorFg : S.textDim);
+                tabLabels[i].setTextColor(selected ? S.text : S.textDim);
+                tabLabels[i].setTypeface(selected
+                        ? android.graphics.Typeface.DEFAULT_BOLD
+                        : android.graphics.Typeface.DEFAULT);
+                if (tabIndicators != null && tabIndicators[i] != null) {
+                    GradientDrawable bg = (GradientDrawable) tabIndicators[i].getBackground();
+                    bg.setColor(selected ? S.navIndicator : android.graphics.Color.TRANSPARENT);
+                    tabIndicators[i].animate()
+                            .scaleX(selected ? 1f : 0.72f)
+                            .setDuration(180).start();
+                }
+            } else {
+                tabIcons[i].setColor(selected ? S.accent : S.textDim);
+                tabLabels[i].setTextColor(selected ? S.accent : S.textDim);
+                if (S.floatingNav) {
+                    tabIcons[i].animate().scaleX(selected ? 1.12f : 1f)
+                            .scaleY(selected ? 1.12f : 1f).setDuration(180).start();
+                }
+            }
         }
     }
 
@@ -1466,6 +1916,25 @@ public final class MainActivity extends Activity {
      * （{@code AT_MOST} 下按最大可用值算），直接把胶囊撑成整屏。
      */
     private View notice() {
+        if (!S.useBlur) {
+            noticeWrap = new FrameLayout(this);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(S.isMaterial3() ? 12 : 999));
+            int snackBg = S.light ? 0xF02B2B2E : (S.isMaterial3() ? 0xF2E6E1E5 : 0xF038383C);
+            bg.setColor(snackBg);
+            noticeWrap.setBackground(bg);
+            noticeWrap.setElevation(dp(6));
+
+            int snackFg = (!S.light && S.isMaterial3()) ? 0xFF1C1B1F : 0xFFFFFFFF;
+            noticeBar = chrome.text("", 13.5f, false, snackFg);
+            noticeBar.setGravity(Gravity.CENTER);
+            noticeBar.setPadding(dp(18), dp(11), dp(18), dp(11));
+            noticeWrap.addView(noticeBar, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            noticeWrap.setVisibility(View.GONE);
+            return noticeWrap;
+        }
+        float noticeRadius = dp(S.isLiquid() ? 26 : 16);
         noticeWrap = new FrameLayout(this) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
@@ -1482,7 +1951,7 @@ public final class MainActivity extends Activity {
         noticeWrap.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(26));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), noticeRadius);
             }
         });
 
@@ -1493,18 +1962,18 @@ public final class MainActivity extends Activity {
 
         noticeBlur = new RealtimeBlurView(this);
         noticeBlur.setCaptureRoot(pager);
-        noticeBlur.setCornerRadius(dp(26));
+        noticeBlur.setCornerRadius(noticeRadius);
         noticeBlur.setFill(S.bg);
-        noticeBlur.setLiquidGlass(true);
+        noticeBlur.setLiquidGlass(S.isLiquid());
         noticeBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
         noticeBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
         noticeBlur.setGlassLift(lightMode ? 8 : 0);
         noticeBlur.setOpacity(240);
-        noticeBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
+        noticeBlur.setTint((S.navTint & 0x00FFFFFF) | (S.isLiquid() ? 0x4D : 0xC4) << 24);
         noticeBlur.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(26));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), noticeRadius);
             }
         });
         noticeBlur.setClipToOutline(true);
@@ -1522,7 +1991,9 @@ public final class MainActivity extends Activity {
         }
         root.removeCallbacks(noticeHide);
         noticeBar.setText(message);
-        noticeBar.setTextColor(color);
+        if (S.useBlur) {
+            noticeBar.setTextColor(color);
+        }
         noticeWrap.setVisibility(View.VISIBLE);
         noticeWrap.setAlpha(0f);
         noticeWrap.setTranslationY(dp(12));

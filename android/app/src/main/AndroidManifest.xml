@@ -92,6 +92,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
@@ -211,10 +212,17 @@
             android:name=".send.SendCancel"
             android:exported="false" />
 
+        <activity
+            android:name=".PersonalizationActivity"
+            android:configChanges="locale|layoutDirection"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
         <!-- Reachable only from the settings page, so not exported: there is nothing a
              settings page does that another app should be able to trigger. -->
         <activity
             android:name=".AboutActivity"
+            android:configChanges="locale|layoutDirection"
             android:exported="false"
             android:label="@string/about_title"
             android:parentActivityName=".MainActivity" />
@@ -225,6 +233,7 @@
              main window, so the system's "up" lands where the person came from. -->
         <activity
             android:name=".LicenseActivity"
+            android:configChanges="locale|layoutDirection"
             android:exported="false"
             android:label="@string/license_title"
             android:parentActivityName=".AboutActivity" />

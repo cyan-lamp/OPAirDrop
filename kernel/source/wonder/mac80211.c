@@ -751,6 +751,11 @@ static int wonder_config(struct ieee80211_hw *hw, u32 changed)
 	return 0;
 }
 
+#define WONDER_SUPPORTED_FILTERS \
+	(FIF_ALLMULTI | FIF_FCSFAIL | FIF_PLCPFAIL | \
+	 FIF_BCN_PRBRESP_PROMISC | FIF_CONTROL | FIF_OTHER_BSS | \
+	 FIF_PSPOLL | FIF_PROBE_REQ)
+
 static void wonder_configure_filter(struct ieee80211_hw *hw,
 					unsigned int changed_flags,
 					unsigned int *total_flags,
@@ -758,13 +763,13 @@ static void wonder_configure_filter(struct ieee80211_hw *hw,
 {
 	struct wonder_data *wonder = hw->priv;
 	/* Configure the device's RX filter (e.g., monitor mode flags). */
-	wonder_info("RX filter configured (changed=0x%X).\n", changed_flags);
+	wonder_debug("RX filter configured (changed=0x%X, total=0x%X).\n",
+		     changed_flags, *total_flags);
 
-	/* For a Soft-MAC driver, we often acknowledge all flags requested by mac80211. */
-	/* We assume the vendor FMAC handles the actual low-level filtering. */
-	wonder->config_filters = changed_flags;
-	changed_flags |= (1 << 31);
-	*total_flags &= ~changed_flags; /* Clear the flags we received */
+	/* Acknowledge supported mac80211 filter flags so local->filter_flags converges
+	 * instead of clearing requested bits and triggering repeated reconfig loops. */
+	*total_flags &= WONDER_SUPPORTED_FILTERS;
+	wonder->config_filters = *total_flags;
 }
 
 static void wonder_handle_tx_queue(struct ieee80211_hw *hw,

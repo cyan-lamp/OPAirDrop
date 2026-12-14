@@ -36,4 +36,8 @@
     <color name="home_icon_android">#FF4ADE80</color>
     <color name="home_icon_patch">#FF22D3EE</color>
     <color name="home_icon_update">#FFE879F9</color>
+
+    <!-- Material 3 风格桌面图标（深色模式动态取色） -->
+    <color name="ic_launcher_m3_bg">@android:color/system_accent1_800</color>
+    <color name="ic_launcher_m3_fg">@android:color/system_accent1_200</color>
 </resources>

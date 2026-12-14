@@ -56,6 +56,10 @@ public final class BootDriverJob extends JobService {
                     Log.i(TAG, "boot-driver| skipped: stack already up and awdltun0 live this boot");
                     return;
                 }
+                if (AwdlPower.sleeping()) {
+                    Log.i(TAG, "boot-driver| skipped: stack already up and sleeping this boot");
+                    return;
+                }
                 Log.i(TAG, "boot-driver| boot_id unchanged but awdltun0 absent (soft reboot or dead daemon); running fast recovery");
             }
 

@@ -2,6 +2,7 @@ package com.oshare.airdrop.ui;
 
 import com.oshare.airdrop.Log;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
@@ -69,18 +70,24 @@ public final class GlassDialog {
     private GlassDialog() {}
 
     public static int titleColor(Scheme S) {
+        if (!S.isLiquid()) {
+            return S.text;
+        }
         return S.light ? 0xFF0F172A : 0xFFF8FAFC;
     }
 
     public static int subColor(Scheme S) {
+        if (!S.isLiquid()) {
+            return S.textDim;
+        }
         return S.light ? 0xFF475569 : 0xFFCBD5E1;
     }
 
-    /** 浮窗内正文内容区底色：无描边与高光，浅色 15% 透明 #EEEEEE（85% 不透明），深色 15% 透明 #5A5A5A（85% 不透明）。 */
+    /** 浮窗内正文内容区底色：璃光为 85% 半透明底；COUI / M3 为实心次级面。 */
     public static GradientDrawable innerBoxBg(Chrome chrome, Scheme S, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(radiusDp));
-        bg.setColor(S.light ? 0xD9EEEEEE : 0xD95A5A5A);
+        bg.setColor(S.isLiquid() ? (S.light ? 0xD9EEEEEE : 0xD95A5A5A) : S.card);
         return bg;
     }
 
@@ -94,11 +101,11 @@ public final class GlassDialog {
         return new GlassEdgeDrawable(topRadiusPx, 0f, density, light);
     }
 
-    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）与内核驱动/日志文件左键：全圆角，浅色 #EEEEEE、深色 #5A5A5A，文字加粗。 */
+    /** 浮窗左侧/次级按钮（取消 / 关闭 / 稍后再说 / 后台下载）与内核驱动/日志文件左键：全圆角，文字加粗。 */
     public static void styleGhost(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(999));
-        bg.setColor(S.light ? 0xFFEEEEEE : 0xFF5A5A5A);
+        bg.setColor(S.isLiquid() ? (S.light ? 0xFFEEEEEE : 0xFF5A5A5A) : S.cardHi);
         button.setBackground(bg);
         button.setTextColor(titleColor(S));
         button.setTypeface(Typeface.DEFAULT_BOLD);
@@ -108,9 +115,9 @@ public final class GlassDialog {
     public static void stylePrimary(Chrome chrome, Scheme S, TextView button, int radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(chrome.dp(999));
-        bg.setColor((S.accent & 0x00FFFFFF) | 0xEB << 24);
+        bg.setColor(S.isLiquid() ? ((S.accent & 0x00FFFFFF) | 0xEB << 24) : S.accent);
         button.setBackground(bg);
-        button.setTextColor(Color.WHITE);
+        button.setTextColor(S.onAccent);
         button.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
@@ -1607,6 +1614,9 @@ public final class GlassDialog {
         if (host instanceof com.oshare.airdrop.LicenseActivity) {
             return ((com.oshare.airdrop.LicenseActivity) host).blurRoot();
         }
+        if (host instanceof com.oshare.airdrop.PersonalizationActivity) {
+            return ((com.oshare.airdrop.PersonalizationActivity) host).blurRoot();
+        }
         return host.getWindow() != null
                 ? host.getWindow().getDecorView().findViewById(android.R.id.content)
                 : null;
@@ -1624,6 +1634,14 @@ public final class GlassDialog {
      */
     public static void installBlur(Activity host, FrameLayout card, Scheme S, int radiusPx) {
         pinRoundOutline(card, radiusPx);
+        if (!S.useBlur) {
+            GradientDrawable solid = new GradientDrawable();
+            solid.setCornerRadius(radiusPx);
+            solid.setColor(S.dialogBg);
+            solid.setStroke(Math.max(1, Math.round(host.getResources().getDisplayMetrics().density)), S.divider);
+            card.setBackground(solid);
+            return;
+        }
         View captureRoot = resolveCaptureRoot(host);
         if (captureRoot == null) {
             GradientDrawable fallback = new GradientDrawable();
@@ -2017,5 +2035,102 @@ public final class GlassDialog {
             rect.set(padX, padY, w - padX, h - padY);
             canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
         }
+    }
+
+    /**
+     * 选项悬浮窗展开动效（全颜色模式统一抛物线轨迹）：
+     * 从锚点右缘沿柔和抛物线弧线舒展滑入，同时完成缩放与淡入。
+     */
+    public static void animateOptionPopupOpen(View target, boolean openUp, float density) {
+        if (target == null) {
+            return;
+        }
+        target.animate().cancel();
+        final float startX = 14f * density;
+        final float startY = (openUp ? 18f : -18f) * density;
+        final float arcX = -11f * density;
+        final float arcY = (openUp ? -9f : 9f) * density;
+        target.setTranslationX(startX);
+        target.setTranslationY(startY);
+        target.setScaleX(0.84f);
+        target.setScaleY(0.84f);
+        target.setAlpha(0f);
+
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(240);
+        anim.setInterpolator(new android.view.animation.DecelerateInterpolator(1.75f));
+        anim.addUpdateListener(a -> {
+            float p = (Float) a.getAnimatedValue();
+            float f = a.getAnimatedFraction();
+            float arc = 4f * f * (1f - f);
+            target.setTranslationX(startX * (1f - p) + arcX * arc);
+            target.setTranslationY(startY * (1f - p) + arcY * arc);
+            float s = 0.84f + 0.16f * p;
+            target.setScaleX(s);
+            target.setScaleY(s);
+            target.setAlpha(Math.min(1f, f / 0.55f));
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                target.setTranslationX(0f);
+                target.setTranslationY(0f);
+                target.setScaleX(1f);
+                target.setScaleY(1f);
+                target.setAlpha(1f);
+            }
+        });
+        anim.start();
+    }
+
+    /**
+     * 选项悬浮窗关闭动效（全颜色模式统一抛物线轨迹）：
+     * 沿反向抛物线弧线收拢回锚点，同时缩放并平滑淡出。
+     */
+    public static void animateOptionPopupClose(
+            View target, boolean openUp, float density,
+            ValueAnimator.AnimatorUpdateListener extraUpdate, Runnable onEnd) {
+        if (target == null) {
+            if (onEnd != null) {
+                onEnd.run();
+            }
+            return;
+        }
+        target.animate().cancel();
+        final float startTx = target.getTranslationX();
+        final float startTy = target.getTranslationY();
+        final float startScale = target.getScaleX();
+        final float startAlpha = target.getAlpha();
+        final float endX = 14f * density;
+        final float endY = (openUp ? 18f : -18f) * density;
+        final float arcX = -10f * density;
+        final float arcY = (openUp ? -8f : 8f) * density;
+
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(190);
+        anim.setInterpolator(new android.view.animation.AccelerateInterpolator(1.35f));
+        anim.addUpdateListener(a -> {
+            float p = (Float) a.getAnimatedValue();
+            float f = a.getAnimatedFraction();
+            float arc = 4f * f * (1f - f);
+            target.setTranslationX(startTx + (endX - startTx) * p + arcX * arc);
+            target.setTranslationY(startTy + (endY - startTy) * p + arcY * arc);
+            float s = startScale + (0.84f - startScale) * p;
+            target.setScaleX(s);
+            target.setScaleY(s);
+            target.setAlpha(startAlpha * (1f - f));
+            if (extraUpdate != null) {
+                extraUpdate.onAnimationUpdate(a);
+            }
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (onEnd != null) {
+                    onEnd.run();
+                }
+            }
+        });
+        anim.start();
     }
 }

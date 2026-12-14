@@ -53,6 +53,36 @@ public final class IconView extends View {
     public static final int BELL = 16;
     /** 首页「检测到新版内核驱动」：环形更新箭头与星芒。 */
     public static final int UPDATE = 17;
+    /** 设置「个性化」：调色盘。 */
+    public static final int PERSONALIZE = 18;
+    /** 设置「语言」：地球经纬线。 */
+    public static final int LANGUAGE = 19;
+    /** 个性化「颜色模式」：半盈对比圆。 */
+    public static final int COLOR_MODE = 20;
+    /** 个性化「界面风格」：叠层界面卡。 */
+    public static final int UI_STYLE = 21;
+    /** 个性化「底栏模式」：带底部悬浮胶囊的屏幕框。 */
+    public static final int NAV_BAR = 22;
+    /** 个性化「全局模糊」：柔焦水滴与光斑。 */
+    public static final int BLUR = 23;
+    /** 个性化「色彩风格」：三色叠加圆环。 */
+    public static final int COLOR_STYLE = 24;
+    /** 个性化「色彩标准」：色阶与对比度标尺。 */
+    public static final int COLOR_SPEC = 25;
+    /** 设置「日志级别」：分级过滤条。 */
+    public static final int LOG_LEVEL = 26;
+    /** 设置「查看日志」：带文字行的文档。 */
+    public static final int VIEW_LOG = 27;
+    /** 设置「导出日志」：带导出箭头的文档。 */
+    public static final int EXPORT_LOG = 28;
+    /** 设置「加入群聊」：对话气泡。 */
+    public static final int GROUP_CHAT = 29;
+    /** 设置「关于 OPAirDrop」：信息圆圈 i。 */
+    public static final int ABOUT = 30;
+    /** 关于「源代码仓库」：代码尖括号与斜杠 </>。 */
+    public static final int REPO = 31;
+    /** 关于「开源许可」：带印章的许可证书文档。 */
+    public static final int LICENSE = 32;
     /** 哨兵：这一行不要图标砖，文字从卡片左缘起笔（见 Chrome.featureRow）。 */
     public static final int NO_ICON = -1;
 
@@ -146,6 +176,51 @@ public final class IconView extends View {
             case NAV_SETTINGS:
                 navGear(c, cx, cy, w);
                 break;
+            case PERSONALIZE:
+                personalize(c, cx, cy, w, h);
+                break;
+            case LANGUAGE:
+                language(c, cx, cy, w, h);
+                break;
+            case COLOR_MODE:
+                colorMode(c, cx, cy, w);
+                break;
+            case UI_STYLE:
+                uiStyle(c, w, h);
+                break;
+            case NAV_BAR:
+                navBar(c, w, h);
+                break;
+            case BLUR:
+                blur(c, cx, cy, w, h);
+                break;
+            case COLOR_STYLE:
+                colorStyle(c, cx, cy, w);
+                break;
+            case COLOR_SPEC:
+                colorSpec(c, w, h);
+                break;
+            case LOG_LEVEL:
+                logLevel(c, w, h);
+                break;
+            case VIEW_LOG:
+                viewLog(c, w, h);
+                break;
+            case EXPORT_LOG:
+                exportLog(c, w, h);
+                break;
+            case GROUP_CHAT:
+                groupChat(c, cx, cy, w, h);
+                break;
+            case ABOUT:
+                aboutInfo(c, cx, cy, w);
+                break;
+            case REPO:
+                sourceRepo(c, w, h);
+                break;
+            case LICENSE:
+                openLicense(c, w, h);
+                break;
             default:
                 sliders(c, w, h);
                 break;
@@ -191,6 +266,223 @@ public final class IconView extends View {
         c.drawRoundRect(l, t, r, b, rx, ry, paint);
         paint.setColor(savedColor);
         paint.setStyle(savedStyle);
+    }
+
+    private void fillSoftCircle(Canvas c, float cx, float cy, float r) {
+        int savedColor = paint.getColor();
+        Paint.Style savedStyle = paint.getStyle();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor((savedColor & 0x00FFFFFF) | 0x24000000);
+        c.drawCircle(cx, cy, r, paint);
+        paint.setColor(savedColor);
+        paint.setStyle(savedStyle);
+    }
+
+    /** 个性化：圆润调色盘与四颗色点。 */
+    private void personalize(Canvas c, float cx, float cy, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.36f;
+        fillSoftCircle(c, cx, cy, r);
+        Path outline = new Path();
+        RectF oval = new RectF(cx - r, cy - r, cx + r, cy + r);
+        outline.arcTo(oval, 55f, 295f, true);
+        outline.quadTo(cx + r * 0.92f, cy + r * 0.25f, cx + r * 0.42f, cy + r * 0.30f);
+        outline.quadTo(cx + r * 0.12f, cy + r * 0.32f, cx + r * 0.22f, cy + r * 0.62f);
+        outline.quadTo(cx + r * 0.32f, cy + r * 0.90f, cx + r * 0.56f, cy + r * 0.82f);
+        c.drawPath(outline, paint);
+
+        paint.setStyle(Paint.Style.FILL);
+        float dr = w * 0.055f;
+        c.drawCircle(cx - w * 0.16f, cy - h * 0.06f, dr, paint);
+        c.drawCircle(cx - w * 0.04f, cy - h * 0.18f, dr, paint);
+        c.drawCircle(cx + w * 0.13f, cy - h * 0.14f, dr, paint);
+        c.drawCircle(cx - w * 0.13f, cy + h * 0.12f, dr, paint);
+        paint.setStyle(Paint.Style.STROKE);
+    }
+
+    /** 语言：地球仪轮廓 + 经纬弧线。 */
+    private void language(Canvas c, float cx, float cy, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.36f;
+        fillSoftCircle(c, cx, cy, r);
+        c.drawCircle(cx, cy, r, paint);
+        c.drawLine(cx - r, cy, cx + r, cy, paint);
+        c.drawOval(new RectF(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r), paint);
+        c.drawLine(cx - r * 0.84f, cy - r * 0.44f, cx + r * 0.84f, cy - r * 0.44f, paint);
+        c.drawLine(cx - r * 0.84f, cy + r * 0.44f, cx + r * 0.84f, cy + r * 0.44f, paint);
+    }
+
+    /** 颜色模式：对比半圆（浅色/深色）。 */
+    private void colorMode(Canvas c, float cx, float cy, float w) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.35f;
+        fillSoftCircle(c, cx, cy, r);
+        c.drawCircle(cx, cy, r, paint);
+        RectF inner = new RectF(cx - r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy + r * 0.72f);
+        paint.setStyle(Paint.Style.FILL);
+        c.drawArc(inner, -90f, 180f, true, paint);
+        paint.setStyle(Paint.Style.STROKE);
+    }
+
+    /** 界面风格：双层圆角窗口卡片。 */
+    private void uiStyle(Canvas c, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.11f;
+        fillSoftRoundRect(c, w * 0.16f, h * 0.24f, w * 0.70f, h * 0.80f, r, r);
+        c.drawRoundRect(w * 0.16f, h * 0.24f, w * 0.70f, h * 0.80f, r, r, paint);
+        Path back = new Path();
+        back.moveTo(w * 0.32f, h * 0.24f);
+        back.lineTo(w * 0.32f, h * 0.18f);
+        back.quadTo(w * 0.32f, h * 0.14f, w * 0.38f, h * 0.14f);
+        back.lineTo(w * 0.78f, h * 0.14f);
+        back.quadTo(w * 0.84f, h * 0.14f, w * 0.84f, h * 0.20f);
+        back.lineTo(w * 0.84f, h * 0.62f);
+        back.quadTo(w * 0.84f, h * 0.68f, w * 0.78f, h * 0.68f);
+        back.lineTo(w * 0.70f, h * 0.68f);
+        c.drawPath(back, paint);
+        c.drawLine(w * 0.28f, h * 0.42f, w * 0.58f, h * 0.42f, paint);
+        c.drawLine(w * 0.28f, h * 0.58f, w * 0.48f, h * 0.58f, paint);
+    }
+
+    /** 底栏模式：圆角屏框 + 底部悬浮胶囊条。 */
+    private void navBar(Canvas c, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.13f;
+        fillSoftRoundRect(c, w * 0.15f, h * 0.18f, w * 0.85f, h * 0.82f, r, r);
+        c.drawRoundRect(w * 0.15f, h * 0.18f, w * 0.85f, h * 0.82f, r, r, paint);
+        float pillH = h * 0.14f;
+        c.drawRoundRect(w * 0.27f, h * 0.58f, w * 0.73f, h * 0.58f + pillH,
+                pillH / 2f, pillH / 2f, paint);
+    }
+
+    /** 全局模糊：晶莹水滴轮廓 + 内部折射高光。 */
+    private void blur(Canvas c, float cx, float cy, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        Path drop = new Path();
+        drop.moveTo(cx, h * 0.14f);
+        drop.cubicTo(cx + w * 0.30f, h * 0.44f, cx + w * 0.34f, h * 0.66f, cx + w * 0.24f, h * 0.76f);
+        drop.cubicTo(cx + w * 0.12f, h * 0.88f, cx - w * 0.12f, h * 0.88f, cx - w * 0.24f, h * 0.76f);
+        drop.cubicTo(cx - w * 0.34f, h * 0.66f, cx - w * 0.30f, h * 0.44f, cx, h * 0.14f);
+        drop.close();
+        fillSoftPath(c, drop);
+        c.drawPath(drop, paint);
+        Path shine = new Path();
+        shine.moveTo(cx - w * 0.13f, h * 0.62f);
+        shine.quadTo(cx - w * 0.12f, h * 0.72f, cx - w * 0.02f, h * 0.74f);
+        c.drawPath(shine, paint);
+    }
+
+    /** 色彩风格：三枚交叠色环。 */
+    private void colorStyle(Canvas c, float cx, float cy, float w) {
+        paint.setStrokeWidth(w * 0.08f);
+        float r = w * 0.20f;
+        float topY = cy - w * 0.14f;
+        float botY = cy + w * 0.13f;
+        float dx = w * 0.16f;
+        fillSoftCircle(c, cx, topY, r);
+        fillSoftCircle(c, cx - dx, botY, r);
+        fillSoftCircle(c, cx + dx, botY, r);
+        c.drawCircle(cx, topY, r, paint);
+        c.drawCircle(cx - dx, botY, r, paint);
+        c.drawCircle(cx + dx, botY, r, paint);
+    }
+
+    /** 色彩标准：圆角方框内的色阶条与校准刻度。 */
+    private void colorSpec(Canvas c, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.12f;
+        fillSoftRoundRect(c, w * 0.16f, h * 0.16f, w * 0.84f, h * 0.84f, r, r);
+        c.drawRoundRect(w * 0.16f, h * 0.16f, w * 0.84f, h * 0.84f, r, r, paint);
+        c.drawLine(w * 0.31f, h * 0.66f, w * 0.31f, h * 0.50f, paint);
+        c.drawLine(w * 0.50f, h * 0.66f, w * 0.50f, h * 0.34f, paint);
+        c.drawLine(w * 0.69f, h * 0.66f, w * 0.69f, h * 0.42f, paint);
+    }
+
+    /** 日志级别：三条递减过滤横线。 */
+    private void logLevel(Canvas c, float w, float h) {
+        paint.setStrokeWidth(w * 0.085f);
+        fillSoftRoundRect(c, w * 0.14f, h * 0.20f, w * 0.86f, h * 0.80f, w * 0.14f, w * 0.14f);
+        c.drawLine(w * 0.18f, h * 0.30f, w * 0.82f, h * 0.30f, paint);
+        c.drawLine(w * 0.28f, h * 0.50f, w * 0.72f, h * 0.50f, paint);
+        c.drawLine(w * 0.39f, h * 0.70f, w * 0.61f, h * 0.70f, paint);
+    }
+
+    /** 查看日志：圆角文档页 + 三行日志条纹。 */
+    private void viewLog(Canvas c, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.11f;
+        fillSoftRoundRect(c, w * 0.21f, h * 0.14f, w * 0.79f, h * 0.86f, r, r);
+        c.drawRoundRect(w * 0.21f, h * 0.14f, w * 0.79f, h * 0.86f, r, r, paint);
+        c.drawLine(w * 0.34f, h * 0.36f, w * 0.66f, h * 0.36f, paint);
+        c.drawLine(w * 0.34f, h * 0.52f, w * 0.66f, h * 0.52f, paint);
+        c.drawLine(w * 0.34f, h * 0.68f, w * 0.54f, h * 0.68f, paint);
+    }
+
+    /** 导出日志：圆角托盘 + 右上导出箭头。 */
+    private void exportLog(Canvas c, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.11f;
+        fillSoftRoundRect(c, w * 0.18f, h * 0.26f, w * 0.74f, h * 0.84f, r, r);
+        Path box = new Path();
+        box.moveTo(w * 0.52f, h * 0.26f);
+        box.lineTo(w * 0.27f, h * 0.26f);
+        box.quadTo(w * 0.18f, h * 0.26f, w * 0.18f, h * 0.35f);
+        box.lineTo(w * 0.18f, h * 0.75f);
+        box.quadTo(w * 0.18f, h * 0.84f, w * 0.27f, h * 0.84f);
+        box.lineTo(w * 0.65f, h * 0.84f);
+        box.quadTo(w * 0.74f, h * 0.84f, w * 0.74f, h * 0.75f);
+        box.lineTo(w * 0.74f, h * 0.48f);
+        c.drawPath(box, paint);
+
+        c.drawLine(w * 0.48f, h * 0.52f, w * 0.82f, h * 0.18f, paint);
+        Path head = new Path();
+        head.moveTo(w * 0.60f, h * 0.18f);
+        head.lineTo(w * 0.82f, h * 0.18f);
+        head.lineTo(w * 0.82f, h * 0.40f);
+        c.drawPath(head, paint);
+    }
+
+    /** 加入群聊：圆润对话气泡与三颗消息点。 */
+    private void groupChat(Canvas c, float cx, float cy, float w, float h) {
+        paint.setStrokeWidth(w * 0.082f);
+        Path bubble = new Path();
+        float l = w * 0.15f, t = h * 0.18f, r = w * 0.85f, b = h * 0.72f;
+        float cr = w * 0.16f;
+        bubble.moveTo(l + cr, t);
+        bubble.lineTo(r - cr, t);
+        bubble.quadTo(r, t, r, t + cr);
+        bubble.lineTo(r, b - cr);
+        bubble.quadTo(r, b, r - cr, b);
+        bubble.lineTo(w * 0.42f, b);
+        bubble.lineTo(w * 0.24f, h * 0.85f);
+        bubble.lineTo(w * 0.28f, b);
+        bubble.lineTo(l + cr, b);
+        bubble.quadTo(l, b, l, b - cr);
+        bubble.lineTo(l, t + cr);
+        bubble.quadTo(l, t, l + cr, t);
+        bubble.close();
+        fillSoftPath(c, bubble);
+        c.drawPath(bubble, paint);
+
+        paint.setStyle(Paint.Style.FILL);
+        float dr = w * 0.048f;
+        float dotY = (t + b) * 0.5f;
+        c.drawCircle(cx - w * 0.15f, dotY, dr, paint);
+        c.drawCircle(cx, dotY, dr, paint);
+        c.drawCircle(cx + w * 0.15f, dotY, dr, paint);
+        paint.setStyle(Paint.Style.STROKE);
+    }
+
+    /** 关于：圆圈信息标志 i。 */
+    private void aboutInfo(Canvas c, float cx, float cy, float w) {
+        paint.setStrokeWidth(w * 0.082f);
+        float r = w * 0.36f;
+        fillSoftCircle(c, cx, cy, r);
+        c.drawCircle(cx, cy, r, paint);
+        c.drawLine(cx, cy - r * 0.05f, cx, cy + r * 0.46f, paint);
+        paint.setStyle(Paint.Style.FILL);
+        c.drawCircle(cx, cy - r * 0.38f, w * 0.055f, paint);
+        paint.setStyle(Paint.Style.STROKE);
     }
 
     /** 发送文件：圆角浅底托盘 + 轻盈向上箭头。 */
@@ -439,6 +731,54 @@ public final class IconView extends View {
             c.drawCircle(w * knob[i], y, w * 0.10f, paint);
             paint.setStyle(Paint.Style.STROKE);
         }
+    }
+
+    /** 关于「源代码仓库」：柔光背景框 + 清晰 </> 代码符号。 */
+    private void sourceRepo(Canvas c, float w, float h) {
+        int savedColor = paint.getColor();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor((savedColor & 0x00FFFFFF) | 0x1E000000);
+        c.drawRoundRect(w * 0.12f, h * 0.18f, w * 0.88f, h * 0.82f, w * 0.18f, w * 0.18f, paint);
+        paint.setColor(savedColor);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(w * 0.085f);
+
+        Path left = new Path();
+        left.moveTo(w * 0.34f, h * 0.36f);
+        left.lineTo(w * 0.19f, h * 0.50f);
+        left.lineTo(w * 0.34f, h * 0.64f);
+        c.drawPath(left, paint);
+
+        Path right = new Path();
+        right.moveTo(w * 0.66f, h * 0.36f);
+        right.lineTo(w * 0.81f, h * 0.50f);
+        right.lineTo(w * 0.66f, h * 0.64f);
+        c.drawPath(right, paint);
+
+        c.drawLine(w * 0.56f, h * 0.30f, w * 0.44f, h * 0.70f, paint);
+        paint.setStrokeWidth(w * 0.08f);
+    }
+
+    /** 关于「开源许可」：圆角许可证书文档 + 条文线 + 右下角徽章印记。 */
+    private void openLicense(Canvas c, float w, float h) {
+        int savedColor = paint.getColor();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor((savedColor & 0x00FFFFFF) | 0x1E000000);
+        c.drawRoundRect(w * 0.20f, h * 0.14f, w * 0.80f, h * 0.86f, w * 0.12f, w * 0.12f, paint);
+        paint.setColor(savedColor);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(w * 0.08f);
+        c.drawRoundRect(w * 0.20f, h * 0.14f, w * 0.80f, h * 0.86f, w * 0.12f, w * 0.12f, paint);
+
+        paint.setStrokeWidth(w * 0.072f);
+        c.drawLine(w * 0.33f, h * 0.33f, w * 0.67f, h * 0.33f, paint);
+        c.drawLine(w * 0.33f, h * 0.47f, w * 0.56f, h * 0.47f, paint);
+
+        c.drawCircle(w * 0.60f, h * 0.66f, w * 0.095f, paint);
+        paint.setStyle(Paint.Style.FILL);
+        c.drawCircle(w * 0.60f, h * 0.66f, w * 0.036f, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(w * 0.08f);
     }
 
     // ------------------------------------------------- 底栏三个（22dp 专用）

@@ -140,7 +140,7 @@ public final class HomePage {
                 IconView.SEND,
                 L10n.tr("发送文件", "傳送檔案", "Send Files", "ファイルを送信", "파일 보내기"),
                 L10n.tr("选文件，发给附近 Apple 设备", "選擇檔案，傳送至附近 Apple 裝置", "Pick files to share with nearby Apple devices", "ファイルを選んで近くの Apple デバイスへ送信", "파일을 선택해 근처 Apple 기기로 전송"),
-                chrome.text("›", 20, true, S.textDim));
+                chrome.rightChevron());
         chrome.addRow(card, row, chrome.rowHeight());
         chrome.setRowAction(row, true, Scheme.CORNERS_TOP, () -> {
             android.content.Intent send = new android.content.Intent(host, SendActivity.class);
@@ -201,14 +201,17 @@ public final class HomePage {
         }
     };
 
-    /** 接收文件行右侧：状态文字（所有人 / 接收关闭）+ 右向箭头。 */
+    /** 接收文件行右侧：状态文字（所有人 / 接收关闭）+ 统一上下展开双箭头。 */
     private LinearLayout buildReceiveTrailing() {
         LinearLayout trailing = chrome.row();
         trailing.setGravity(Gravity.CENTER_VERTICAL);
         receiveStatusText = chrome.text(receiveStatusLabel(), 13.5f, false, S.textDim);
-        receiveStatusText.setPadding(0, 0, chrome.dp(6), 0);
+        receiveStatusText.setPadding(0, 0, chrome.dp(4), 0);
         trailing.addView(receiveStatusText);
-        trailing.addView(chrome.text("›", 20, true, S.textDim));
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chevronLp.gravity = Gravity.CENTER_VERTICAL;
+        trailing.addView(chrome.doubleChevron(), chevronLp);
         return trailing;
     }
 

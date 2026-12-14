@@ -46,7 +46,9 @@ public final class Toggle extends View {
     private final float density;
 
     private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF track = new RectF();
 
     private boolean checked;
@@ -130,15 +132,21 @@ public final class Toggle extends View {
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
+        float wDp = scheme.isMaterial3() ? 52f : (scheme.isCoui() ? 46f : WIDTH_DP);
+        float hDp = scheme.isMaterial3() ? 32f : (scheme.isCoui() ? 26f : HEIGHT_DP);
         setMeasuredDimension(
-                resolveSize(Math.round(dp(WIDTH_DP)), widthSpec),
-                resolveSize(Math.round(dp(HEIGHT_DP)), heightSpec));
+                resolveSize(Math.round(dp(wDp)), widthSpec),
+                resolveSize(Math.round(dp(hDp)), heightSpec));
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         float w = getWidth(), h = getHeight();
-        float pad = dp(PAD_DP);
+        if (scheme.isMaterial3()) {
+            drawMaterial3(canvas, w, h);
+            return;
+        }
+        float pad = dp(scheme.isCoui() ? 2.5f : PAD_DP);
         float r = (h - pad * 2f) / 2f;
 
         // 关到开的轨道颜色是同一条插值上的两个端点，所以拨到一半时颜色和圆点位置同步
@@ -151,6 +159,46 @@ public final class Toggle extends View {
         float cx = pad + r + pos * (w - pad * 2f - r * 2f);
         thumbPaint.setColor(scheme.thumb);
         canvas.drawCircle(cx, h / 2f, r + grow, thumbPaint);
+    }
+
+    /** Material 3 Switch：关态带 2dp 描边与 16dp 圆点；开态主色实心轨道、24dp 圆点与内嵌勾选图标。 */
+    private void drawMaterial3(Canvas canvas, float w, float h) {
+        trackPaint.setColor(blend(scheme.trackOff, scheme.accent, pos));
+        track.set(0f, 0f, w, h);
+        canvas.drawRoundRect(track, h / 2f, h / 2f, trackPaint);
+
+        if (pos < 0.99f) {
+            float sw = dp(2f);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(sw);
+            int strokeAlpha = Math.round(255f * (1f - pos));
+            strokePaint.setColor((scheme.outline & 0x00FFFFFF) | (strokeAlpha << 24));
+            track.set(sw / 2f, sw / 2f, w - sw / 2f, h - sw / 2f);
+            canvas.drawRoundRect(track, (h - sw) / 2f, (h - sw) / 2f, strokePaint);
+        }
+
+        float rOff = dp(8f);
+        float rOn = dp(12f);
+        float r = rOff + (rOn - rOff) * pos + (isPressed() && isEnabled() ? dp(1.5f) : 0f);
+        float cxOff = h / 2f;
+        float cxOn = w - h / 2f;
+        float cx = cxOff + (cxOn - cxOff) * pos;
+        float cy = h / 2f;
+
+        thumbPaint.setColor(blend(scheme.outline, scheme.onAccent, pos));
+        canvas.drawCircle(cx, cy, r, thumbPaint);
+
+        if (pos > 0.35f) {
+            float alpha = Math.min(1f, (pos - 0.35f) / 0.65f);
+            checkPaint.setStyle(Paint.Style.STROKE);
+            checkPaint.setStrokeCap(Paint.Cap.ROUND);
+            checkPaint.setStrokeJoin(Paint.Join.ROUND);
+            checkPaint.setStrokeWidth(dp(2f));
+            checkPaint.setColor((scheme.accent & 0x00FFFFFF) | (Math.round(255f * alpha) << 24));
+            float s = dp(4.6f) * (0.75f + 0.25f * alpha);
+            canvas.drawLine(cx - s, cy + s * 0.05f, cx - s * 0.2f, cy + s * 0.85f, checkPaint);
+            canvas.drawLine(cx - s * 0.2f, cy + s * 0.85f, cx + s * 1.05f, cy - s * 0.65f, checkPaint);
+        }
     }
 
     @Override

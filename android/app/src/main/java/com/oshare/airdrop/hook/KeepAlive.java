@@ -108,6 +108,16 @@ public final class KeepAlive {
     /** 本应用当前 uid（由 HANS/ProcessRecord 动态记录，供按 uid 拆 socket 的入口比对）。 */
     private static volatile int ownUid = -1;
 
+    /** 本应用当前主进程 pid（由 OomAdjuster 动态记录，供 Athena 直接调 Process.killProcess 时比对）。 */
+    private static volatile int ownPid = -1;
+
+    /** Athena notifyAppKillReason 刚标记要软杀的本应用 pid 与拦截窗口截止时间（elapsedRealtime）。 */
+    private static volatile int athenaBlockedPid = -1;
+    private static volatile long athenaBlockedUntilMs;
+
+    /** Athena o-kill(40) 拦截窗口：覆盖紧随其后的 Process.killProcess 与异步 Handler 的 killProcessGroup。 */
+    private static final long ATHENA_KILL_WINDOW_MS = 5_000L;
+
     /** HANS 拦截计数（限频日志，避免刷屏）。 */
     private static volatile int hansBlocked;
 
@@ -125,6 +135,8 @@ public final class KeepAlive {
 
     private static volatile java.lang.reflect.Field priProcessNameField;
     private static volatile java.lang.reflect.Field priUidField;
+    private static volatile Method priGetPidMethod;
+    private static volatile java.lang.reflect.Field priPidField;
     private static volatile Method priHasStartedServicesMethod;
     private static volatile Method priGetCurAdjMethod;
     private static volatile Method priSetCurAdjMethod;
@@ -1142,6 +1154,11 @@ public final class KeepAlive {
 
             priProcessNameField = procNameField;
             priUidField = uidField;
+            priGetPidMethod = findNoArgMethod(procCls, "getPid");
+            priPidField = findField(procCls, "mPid");
+            if (priPidField == null) {
+                priPidField = findField(procCls, "pid");
+            }
             priHasStartedServicesMethod = hasStarted;
             priGetCurAdjMethod = getCurAdj;
             priSetCurAdjMethod = setCurAdj;
@@ -1162,6 +1179,10 @@ public final class KeepAlive {
                                     int uid = priUidField.getInt(state);
                                     if (uid > 0 && ownUid != uid) {
                                         ownUid = uid;
+                                    }
+                                    int pid = extractPid(state);
+                                    if (pid > 0 && ownPid != pid) {
+                                        ownPid = pid;
                                     }
                                     if (enabled()
                                             && Boolean.TRUE.equals(priHasStartedServicesMethod.invoke(state))) {
@@ -1277,7 +1298,190 @@ public final class KeepAlive {
         } catch (Throwable t) {
             info("ProcessList.killPackageProcessesLSP 未挂上：" + t.getClass().getSimpleName());
         }
+        try {
+            Class<?> athenaCls = Class.forName(
+                    "com.android.server.am.OplusAthenaAmManager", false, loader);
+            for (Method method : athenaCls.getDeclaredMethods()) {
+                if (!"notifyAppKillReason".equals(method.getName())) {
+                    continue;
+                }
+                final Method target = method;
+                try {
+                    module.hook(target)
+                            .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                            .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                            .setId("opairdrop-keepalive-athena-notify-" + (index++))
+                            .intercept(chain -> {
+                                try {
+                                    if (enabled() && ownUid > 0) {
+                                        String reason = matchAthenaSoftKill(chain, target);
+                                        if (reason != null && target.getParameterCount() >= 2) {
+                                            Object a0 = chain.getArg(0);
+                                            Object a1 = chain.getArg(1);
+                                            if (a0 instanceof Integer i0 && a1 instanceof Integer i1) {
+                                                int matchedPid = -1;
+                                                if (i1 == ownUid && i0 > 0) {
+                                                    matchedPid = i0;
+                                                } else if (i0 == ownUid && i1 > 0) {
+                                                    matchedPid = i1;
+                                                }
+                                                if (matchedPid > 0) {
+                                                    athenaBlockedPid = matchedPid;
+                                                    athenaBlockedUntilMs = android.os.SystemClock
+                                                            .elapsedRealtime() + ATHENA_KILL_WINDOW_MS;
+                                                    int n = ++killBlocked;
+                                                    info("拦截 Athena notifyAppKillReason " + PKG
+                                                            + " pid=" + matchedPid + "（" + reason
+                                                            + "），第 " + n + " 次");
+                                                    return null;
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                } catch (Throwable t) {
+                    warn("钩不上 OplusAthenaAmManager." + target.getName(), t);
+                }
+            }
+        } catch (Throwable t) {
+            info("OplusAthenaAmManager.notifyAppKillReason 未挂上：" + t.getClass().getSimpleName());
+        }
+
+        // ColorOS 17 Athena 的 OplusClearSystemService 在 system_server 进程内直接调
+        // android.os.Process.killProcess(pid) 与异步 Handler 的 Process.killProcessGroup(uid, pid)
+        // 完成 o-kill(40) 划卡杀进程，完全绕过 AMS.forceStopPackage 和 ProcessRecord.killLocked。
+        // 热路径仅做 2 次 volatile int 比较（零分配）；只对本应用且命中 notifyAppKillReason 窗口
+        // 或调用栈来自 com.oplus.athena.* 的软杀拦截，绝不影响崩溃、ANR、更新或设置页手动强停。
+        try {
+            Method killProc = android.os.Process.class.getDeclaredMethod("killProcess", int.class);
+            module.hook(killProc)
+                    .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                    .setId("opairdrop-keepalive-prockill-" + (index++))
+                    .intercept(chain -> {
+                        try {
+                            Object arg0 = chain.getArg(0);
+                            if (arg0 instanceof Integer pid && pid > 0
+                                    && shouldBlockDirectKill(pid, -1)) {
+                                int n = ++killBlocked;
+                                info("拦截 Athena Process.killProcess(" + pid + ") " + PKG
+                                        + "，第 " + n + " 次");
+                                return null;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return chain.proceed();
+                    });
+            hooked++;
+        } catch (Throwable t) {
+            warn("钩不上 Process.killProcess", t);
+        }
+
+        try {
+            for (Method method : android.os.Process.class.getDeclaredMethods()) {
+                if (!"killProcessGroup".equals(method.getName())
+                        || method.getParameterCount() != 2) {
+                    continue;
+                }
+                final Method target = method;
+                final Class<?> retType = target.getReturnType();
+                try {
+                    module.hook(target)
+                            .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                            .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+                            .setId("opairdrop-keepalive-procgrp-" + (index++))
+                            .intercept(chain -> {
+                                try {
+                                    Object a0 = chain.getArg(0);
+                                    Object a1 = chain.getArg(1);
+                                    if (a0 instanceof Integer uid && a1 instanceof Integer pid
+                                            && shouldBlockDirectKill(pid, uid)) {
+                                        int n = ++killBlocked;
+                                        info("拦截 Athena Process.killProcessGroup(" + uid
+                                                + "," + pid + ") " + PKG + "，第 " + n + " 次");
+                                        if (retType == boolean.class || retType == Boolean.class) {
+                                            return Boolean.FALSE;
+                                        }
+                                        if (retType == int.class || retType == Integer.class) {
+                                            return 0;
+                                        }
+                                        return null;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                return chain.proceed();
+                            });
+                    hooked++;
+                } catch (Throwable t) {
+                    warn("钩不上 Process.killProcessGroup", t);
+                }
+            }
+        } catch (Throwable t) {
+            warn("枚举 Process.killProcessGroup 失败", t);
+        }
+
         info("Athena o-kill 保护：已钩住 " + hooked + " 个杀进程入口");
+    }
+
+    private static boolean shouldBlockDirectKill(int pid, int uid) {
+        int blockedPid = athenaBlockedPid;
+        if (blockedPid > 0 && pid == blockedPid
+                && android.os.SystemClock.elapsedRealtime() <= athenaBlockedUntilMs) {
+            return enabled();
+        }
+        boolean isOwn = (pid > 0 && pid == ownPid) || (uid > 0 && uid == ownUid);
+        if (!isOwn) {
+            return false;
+        }
+        return enabled() && isAthenaCaller();
+    }
+
+    private static boolean isAthenaCaller() {
+        StackTraceElement[] frames = Thread.currentThread().getStackTrace();
+        for (StackTraceElement frame : frames) {
+            String cls = frame.getClassName();
+            if (cls != null && cls.startsWith("com.oplus.athena.")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Method findNoArgMethod(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Method m = c.getDeclaredMethod(name);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static int extractPid(Object state) {
+        try {
+            Method m = priGetPidMethod;
+            if (m != null) {
+                Object v = m.invoke(state);
+                if (v instanceof Integer p && p > 0) {
+                    return p;
+                }
+            }
+            java.lang.reflect.Field f = priPidField;
+            if (f != null) {
+                int p = f.getInt(state);
+                if (p > 0) {
+                    return p;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 
     private static java.lang.reflect.Field findField(Class<?> cls, String name) {

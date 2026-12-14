@@ -8,10 +8,11 @@ import java.util.Locale;
  *
  * <p>Supported languages:
  * <ul>
- *   <li>{@link Lang#EN}: English (default fallback for any other locale)</li>
- *   <li>{@link Lang#ZH_CN}: Simplified Chinese ({@code zh-CN}, {@code zh-SG}, {@code zh-Hans})</li>
+ *   <li>{@link Lang#ZH_CN}: Simplified Chinese ({@code zh-CN}, {@code zh-SG}, {@code zh-Hans}, and
+ *       default fallback for any other unsupported locale)</li>
  *   <li>{@link Lang#ZH_HANT}: Traditional Chinese ({@code zh-TW}, {@code zh-HK}, {@code zh-MO},
  *       {@code zh-Hant})</li>
+ *   <li>{@link Lang#EN}: English ({@code en})</li>
  *   <li>{@link Lang#JA}: Japanese ({@code ja})</li>
  *   <li>{@link Lang#KO}: Korean ({@code ko})</li>
  * </ul>
@@ -51,14 +52,14 @@ public final class L10n {
         }
     }
 
-    /** Resolves a {@link Locale} into one of the five supported {@link Lang} buckets. */
+    /** Resolves a {@link Locale} into one of the five supported {@link Lang} buckets (ZH_CN fallback). */
     public static Lang of(Locale locale) {
         if (locale == null) {
-            return Lang.EN;
+            return Lang.ZH_CN;
         }
         String language = locale.getLanguage();
         if (language == null) {
-            return Lang.EN;
+            return Lang.ZH_CN;
         }
         String lower = language.toLowerCase(Locale.ROOT);
         if ("zh".equals(lower)) {
@@ -77,13 +78,16 @@ public final class L10n {
             }
             return Lang.ZH_CN;
         }
+        if ("en".equals(lower)) {
+            return Lang.EN;
+        }
         if ("ja".equals(lower)) {
             return Lang.JA;
         }
         if ("ko".equals(lower)) {
             return Lang.KO;
         }
-        return Lang.EN;
+        return Lang.ZH_CN;
     }
 
     /** Returns the currently active language. */

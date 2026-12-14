@@ -46,16 +46,13 @@ public final class SplashOverlay {
     /** 系统 splash 图标的显示直径（dp）。ColorOS 约 200-240，取中——遮罩只画点与环， */
     private static final float ICON_DP = 200f;
 
-    /** 时间轴（ms）：点 0-150；内环 150-400；外环 220-500；耳 380-520；整层淡出 550-800。 */
-    private static final long DOT_END = 150;
-    private static final long INNER_START = 150;
-    private static final long INNER_END = 400;
-    private static final long OUTER_START = 220;
-    private static final long OUTER_END = 500;
-    private static final long EARS_START = 380;
-    private static final long EARS_END = 520;
-    private static final long FADE_START = 550;
-    private static final long TOTAL = 800;
+    /** 时间轴（ms）：中心圆点保持静止，首帧立即起绘内环 0-320；外环 75-420；整层淡出 460-700。 */
+    private static final long INNER_START = 0;
+    private static final long INNER_END = 320;
+    private static final long OUTER_START = 75;
+    private static final long OUTER_END = 420;
+    private static final long FADE_START = 460;
+    private static final long TOTAL = 700;
 
     /** 环的缺口边缘角（度，drawArc 坐标系：0=三点钟，正角顺时针）。底部缺口朝下。 */
     private static final float LEFT_EDGE = 120f;
@@ -67,23 +64,29 @@ public final class SplashOverlay {
 
     private SplashOverlay() {}
 
+    /** 确保遮罩保持在顶层（用于主界面首帧后补全子视图时维持 z 序）。 */
+    public static void bringToFrontIfAttached() {
+        View overlay = attached != null ? attached.get() : null;
+        if (overlay != null) {
+            overlay.bringToFront();
+        }
+    }
+
     /** 冷启动时调用（onCreate 且 savedInstanceState==null）。遮罩自绘自拆，无需外部控制。 */
     public static void attach(Activity activity) {
         if (attached != null && attached.get() != null) {
             return;
         }
         View overlay = new OverlayView(activity);
-        activity.runOnUiThread(() -> {
-            try {
-                activity.addContentView(overlay,
-                        new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT));
-                overlay.bringToFront();
-                attached = new WeakReference<>(overlay);
-            } catch (Throwable failed) {
-                Log.w("OPAirDrop", "绘制遮罩挂不上：" + failed);
-            }
-        });
+        try {
+            activity.addContentView(overlay,
+                    new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+            overlay.bringToFront();
+            attached = new WeakReference<>(overlay);
+        } catch (Throwable failed) {
+            Log.w("OPAirDrop", "绘制遮罩挂不上：" + failed);
+        }
     }
 
     private static final class OverlayView extends View {
@@ -96,7 +99,7 @@ public final class SplashOverlay {
          *  缺口边缘 120°/60° 的径向直边），fill 用图标同款渐变。 */
         private final android.graphics.Bitmap layerInner;
         private final android.graphics.Bitmap layerOuter;
-        private final long startedAt = android.os.SystemClock.uptimeMillis();
+        private long startedAt = -1L;
         private final DecelerateInterpolator curve = new DecelerateInterpolator(1.5f);
         private final float unit;
         private final float cx;
@@ -186,8 +189,20 @@ public final class SplashOverlay {
         }
 
         @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (startedAt < 0L) {
+                startedAt = android.os.SystemClock.uptimeMillis();
+            }
+        }
+
+        @Override
         protected void onDraw(Canvas canvas) {
-            long t = android.os.SystemClock.uptimeMillis() - startedAt;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (startedAt < 0L) {
+                startedAt = now;
+            }
+            long t = now - startedAt;
             int w = getWidth();
             int h = getHeight();
 
@@ -195,23 +210,20 @@ public final class SplashOverlay {
             bg.setColor(getResources().getColor(R.color.ic_launcher_background));
             canvas.drawRect(0, 0, w, h, bg);
 
-            // 整层淡出（550ms 后）。
+            // 整层淡出（520ms 后）。
             if (t > FADE_START) {
                 float fade = 1f - curve.getInterpolation(
                         Math.min(1f, (t - FADE_START) / (float) (TOTAL - FADE_START)));
                 setAlpha(fade);
             }
 
-            // 中心点：0-150ms 淡入，之后一直在（fill 已带耳朵蓝，shader 着渐变）。
-            float dotAlpha = t < DOT_END
-                    ? curve.getInterpolation(t / (float) DOT_END) : 1f;
-            fill.setAlpha((int) (255 * dotAlpha));
+            // 中心圆点：保持在中央静止不动，与系统 splash 图标无缝衔接；圆环从首帧直接起绘。
+            float dotR = rDot();
             fill.setShader(new LinearGradient(
-                    cx - rDot(), cy - rDot(), cx + rDot(), cy + rDot(),
+                    cx - dotR, cy - dotR, cx + dotR, cy + dotR,
                     0xFF47A3F8, 0xFF1B5CF0, Shader.TileMode.CLAMP));
-            canvas.drawCircle(cx, cy, rDot(), fill);
+            canvas.drawCircle(cx, cy, dotR, fill);
             fill.setShader(null);
-            fill.setAlpha(255);
 
             float pInner = progress(t, INNER_START, INNER_END);
             float pOuter = progress(t, OUTER_START, OUTER_END);
