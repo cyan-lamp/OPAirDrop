@@ -2126,9 +2126,10 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         }
         // 上一趟的取消残留不需要清：phase 赋 SENDING 已把它覆盖——枚举只有一个值，
         // 不存在「两个位一真一假」的组合（这正是取代两个布尔的理由）。
+        final int fileTotal = files.size();
         SendSession.began();
         Log.i(TAG, "send to " + peer.name + " — " + peer.address + ":" + peer.port
-                + " host=" + peer.host + ", " + files.size() + " file(s)");
+                + " host=" + peer.host + ", " + fileTotal + " file(s)");
         status(peer, L10n.tr("正在连接…", "正在連線…", "Connecting…", "接続中…", "연결 중…"));
         // 失败时卡上那颗【重试】要落回这里。把「再发一遍」记成动作本身，而不是记一对参数：
         // 这一次要发的东西全在 {@link #files} 里、发去哪全在这个 peer 上，写第二份就是第二个
@@ -2136,7 +2137,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
         // 也从这一刻起卡片接手这块屏幕。两边的数字取自下面同一个进度回调，不各算一遍。
         // 标题上的名字用 {@link #label}：这里多半还只有「iPhone」，握手那一步会把它换成真名。
         SendHost.begin(sendSession, label(peer), L10n.fmt(
-                "%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", files.size()));
+                "%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", fileTotal));
 
         List<String> paths = new ArrayList<>();
         List<ParcelFileDescriptor> sendFds = new ArrayList<>();
@@ -2196,7 +2197,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
             // 永远停在「发送中 0%」（0 B / 11.9 MiB），进度再也不动。
             sLanes.clear();
             try {
-                long moved = sendLanes(peer, lanes, flight, tuned);
+                long moved = sendLanes(peer, lanes, flight, tuned, fileTotal);
                 runOnUiThread(() -> {
                     settle();
                     SendSession.ended();
@@ -2206,7 +2207,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                     status(peer, L10n.fmt("已发送 · %s", "已傳送 · %s", "Sent · %s", "送信完了 · %s", "전송 완료 · %s", size(moved)));
                     // 终态。卡片只在 SUCCESS 上放成功的动画，所以这个码不能换成别的。
                     SendHost.finished(sendSession, label(peer), SendHost.SUCCESS,
-                            L10n.fmt("%d 个文件 · %s", "%d 個檔案 · %s", "%d file(s) · %s", "%d 件のファイル · %s", "%d개 파일 · %s", files.size(), size(moved)), false);
+                            L10n.fmt("%d 个文件 · %s", "%d 個檔案 · %s", "%d file(s) · %s", "%d 件のファイル · %s", "%d개 파일 · %s", fileTotal, size(moved)), false);
                 });
             } catch (Exception failed) {
                 // 先把这个决定记下来：下面那段 lambda 里 phase 会被清回 IDLE，那时再问就
@@ -2332,7 +2333,7 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * {@link SendPipeline.Flight} 里占的格子。
      */
     private byte[] transfer(Peers.Peer peer, List<String> paths, SendPipeline.Flight flight, int lane,
-            SettingsScreen tuned) throws Exception {
+            SettingsScreen tuned, int fileTotal) throws Exception {
         // 表读不出来就是 null，下面每个取数都会回落到常量——握手这个界不该因为设置文件坏了而
         // 从「等 12 秒」变成「不等」。
         int connectMs = (int) Tuning.ms(tuned, "client.connect_timeout_ms", CONNECT_TIMEOUT_MS);
@@ -2420,7 +2421,9 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
                                     // 同一时刻显示两个数（真机见过 39% vs 59%）。现在只有卡片
                                     // 真的投出去那一帧才同步文字，两个数字永远一致。
                                     // 胶囊标题用真名（/Discover 带回的那个），不是 hash。
-                                    String fileCount = L10n.fmt("%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", files.size());
+                                    // 用发送启动时捕获的 fileTotal，避免传输中关闭 SendActivity 触发
+                                    // onDestroy()->clearFiles() 后流体云卡退化成「0 个文件」。
+                                    String fileCount = L10n.fmt("%d 个文件", "%d 個檔案", "%d file(s)", "%d 件のファイル", "%d개 파일", fileTotal);
                                     int permilleVal = allWhole == 0 ? -1
                                             : (int) Math.min(com.oshare.airdrop.receive.LiveCard.PROGRESS_MAX,
                                                     Math.round(allDone * 1000.0 / allWhole));
@@ -2482,14 +2485,14 @@ public final class SendActivity extends Activity implements Peers.Watcher, SendP
      * 由调用方那句 {@code catch} 统一说这一次的结论——而不是让 N 条流各说一遍。
      */
     private long sendLanes(Peers.Peer peer, List<List<String>> lanes, SendPipeline.Flight flight,
-                           SettingsScreen tuned) throws Exception {
+                           SettingsScreen tuned, int fileTotal) throws Exception {
         byte[][] frames = new byte[lanes.size()][];
         CountDownLatch finished = new CountDownLatch(lanes.size());
         for (int lane = 0; lane < lanes.size(); lane++) {
             int index = lane;
             AppExecutors.net().execute(() -> {
                 try {
-                    frames[index] = transfer(peer, lanes.get(index), flight, index, tuned);
+                    frames[index] = transfer(peer, lanes.get(index), flight, index, tuned, fileTotal);
                 } catch (Throwable failed) {
                     flight.abort.set(true);
                     if (flight.failure.compareAndSet(null, failed)) {

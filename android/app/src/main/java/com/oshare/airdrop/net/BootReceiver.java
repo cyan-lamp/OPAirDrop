@@ -18,13 +18,19 @@ public final class BootReceiver extends BroadcastReceiver {
         if (context == null || intent == null) {
             return;
         }
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+        String action = intent.getAction();
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            Log.i(TAG, "boot-driver| MY_PACKAGE_REPLACED received");
+            BootModuleManager.syncIfNeededAsync(context);
+            return;
+        }
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)) {
             return;
         }
         if (!BootDriver.enabled(context)) {
             return;
         }
-        Log.i(TAG, "boot-driver| BOOT_COMPLETED received");
+        Log.i(TAG, "boot-driver| BOOT_COMPLETED received mode=" + BootDriver.mode(context));
         BootDriver.schedule(context);
     }
 }

@@ -50,14 +50,26 @@ public final class BootDriverJob extends JobService {
                 Log.i(TAG, "boot-driver| skipped: bring-up already running");
                 return;
             }
+            if (BootDriver.isModuleMode(app)) {
+                boolean synced = BootModuleManager.syncReceiptFromModule(app);
+                Log.i(TAG, "boot-driver| module receipt sync=" + synced);
+            }
             StackState.State current = StackState.read(app.getFilesDir());
             if (current.up() && !BootDriver.uninstalled(app)) {
                 if (isInterfacePresent("awdltun0")) {
                     Log.i(TAG, "boot-driver| skipped: stack already up and awdltun0 live this boot");
+                    AwdlPower.evaluate(app);
                     return;
                 }
                 if (AwdlPower.sleeping()) {
                     Log.i(TAG, "boot-driver| skipped: stack already up and sleeping this boot");
+                    return;
+                }
+                if (BootDriver.isModuleMode(app)) {
+                    // 模块 service.sh 已经在解锁前拉起并休眠了驱动，直接对齐按需休眠状态即可。
+                    Log.i(TAG, "boot-driver| module already brought up driver this boot");
+                    BootDriver.setUninstalled(app, false);
+                    AwdlPower.evaluate(app);
                     return;
                 }
                 Log.i(TAG, "boot-driver| boot_id unchanged but awdltun0 absent (soft reboot or dead daemon); running fast recovery");

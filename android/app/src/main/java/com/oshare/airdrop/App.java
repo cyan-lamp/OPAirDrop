@@ -58,6 +58,8 @@ public final class App extends Application {
         // 连 LSPosed 框架的服务（异步绑定）：首页环境板块的「LSPosed 框架」行读它的
         // 版本与作用域。状态缓存在 Lsp 的静态字段里，绑定/掉线时各页自己决定重画。
         Lsp.connect(this);
+        // 若开启了开机自动加载模块模式，应用升级或冷启时后台比对载荷指纹并增量同步。
+        com.oshare.airdrop.net.BootModuleManager.syncIfNeededAsync(this);
     }
 
     @Override

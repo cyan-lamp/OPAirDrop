@@ -19,8 +19,11 @@ public final class BootDriver {
     private static final String TAG = "OPAirDrop";
     private static final String PREFS = "driver_state";
     private static final String KEY_AUTO_BOOT = "auto_boot_driver";
+    private static final String KEY_BOOT_MODE = "auto_boot_mode";
     private static final String KEY_UNINSTALLED = "uninstalled";
     private static final int JOB_ID = 0x4F504254;
+    public static final String MODE_MODULE = "module";
+    public static final String MODE_JOB = "job";
 
     private BootDriver() {}
 
@@ -37,6 +40,22 @@ public final class BootDriver {
         if (!on) {
             cancel(app);
         }
+    }
+
+    public static String mode(Context context) {
+        return context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_BOOT_MODE, MODE_JOB);
+    }
+
+    public static boolean isModuleMode(Context context) {
+        return MODE_MODULE.equals(mode(context));
+    }
+
+    public static void setMode(Context context, String mode) {
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_BOOT_MODE, mode == null ? MODE_JOB : mode).apply();
     }
 
     /** 标记「用户手动卸载过驱动且成功」，在下次安装成功前避免旧回执误显示「已就绪」。 */

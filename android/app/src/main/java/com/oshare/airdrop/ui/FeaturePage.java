@@ -7,6 +7,7 @@ import com.oshare.airdrop.StackState;
 import com.oshare.airdrop.App;
 import com.oshare.airdrop.net.BleWakeScanner;
 import com.oshare.airdrop.net.BootDriver;
+import com.oshare.airdrop.net.BootModuleManager;
 import com.oshare.airdrop.net.DriverSetup;
 import com.oshare.airdrop.net.RadioSession;
 import com.oshare.airdrop.receive.Listener;
@@ -103,6 +104,8 @@ public final class FeaturePage {
     private TextView driverButton;
     private TextView driverReceipt;
     private TextView autoBootValue;
+    private TextView autoBootSub;
+    private boolean autoBootBusy;
     private TextView exclusive5gValue;
     private TextView bleWakeValue;
     private TextView liveAutoCloseValue;
@@ -401,23 +404,145 @@ public final class FeaturePage {
         chevronLp.gravity = Gravity.CENTER_VERTICAL;
         trailing.addView(chrome.doubleChevron(), chevronLp);
 
+        TextView[] subRef = new TextView[1];
         LinearLayout row = chrome.featureRow(
                 IconView.NO_ICON,
                 L10n.tr("开机自动加载驱动", "開機自動載入驅動", "Auto-load driver on boot", "起動時にドライバを自動読込", "부팅 시 드라이버 자동 로드"),
-                L10n.tr("开机解锁后后台静默建链", "開機解鎖後背景靜默建鏈", "Silently bring up AWDL after unlocking", "起動後のロック解除時にバックグラウンドで自動構築", "부팅 후 잠금 해제 시 백그라운드에서 자동 구성"),
-                trailing);
+                autoBootSubtitle(on),
+                trailing, subRef);
+        autoBootSub = subRef[0];
         chrome.addRow(card, row, chrome.rowHeight());
-        chrome.setRowAction(row, true, Scheme.CORNERS_BOTTOM, () -> showToggleOptionDropdown(
-                row, row, S.cornersBottom(),
-                BootDriver.enabled(host),
-                L10n.tr("重启后需手动点击上方「安装」加载驱动", "重啟後需手動點擊上方「安裝」載入驅動", "Manually tap Install above after reboot", "再起動後は上から手動でドライバをインストール", "재부팅 후 위에서 수동으로 드라이버 설치"),
-                L10n.tr("解锁后后台静默建链并休眠省电（需允许自启动）", "解鎖後背景靜默建鏈並休眠省電（需允許自啟動）", "Silently load driver after unlock and sleep to save power (requires auto-start)", "ロック解除後にバックグラウンドで自動構築し省電力待機（自動起動許可が必要）", "잠금 해제 후 백그라운드에서 자동 구성 및 절전 대기(자동 실행 허용 필요)"),
-                opt -> {
-                    BootDriver.setEnabled(host, opt);
-                    if (autoBootValue != null) {
-                        autoBootValue.setText(onOff(opt));
-                    }
-                }));
+        chrome.setRowAction(row, true, Scheme.CORNERS_BOTTOM, () -> {
+            if (autoBootBusy) {
+                return;
+            }
+            showToggleOptionDropdown(
+                    row, row, S.cornersBottom(),
+                    BootDriver.enabled(host),
+                    L10n.tr("重启后需手动点击上方「安装」加载驱动，关闭时自动清理开机模块", "重啟後需手動點擊上方「安裝」載入驅動，關閉時自動清理開機模組", "Manually tap Install after reboot; removes the boot module when disabled", "再起動後は手動でインストール（オフ時に起動モジュールを自動削除）", "재부팅 후 수동 설치(꺼짐 시 부팅 모듈 자동 삭제)"),
+                    L10n.tr("校验 SM8750 / 6.6-android15 / WCN7851 后自动部署零挂载开机模块，无管理器时自动降级为解锁后静默加载", "校驗 SM8750 / 6.6-android15 / WCN7851 後自動部署零掛載開機模組，無管理器時自動降級為解鎖後靜默載入", "Verifies SM8750 / 6.6-android15 / WCN7851 and deploys a zero-mount boot module (falls back to post-unlock loading without a Root manager)", "SM8750 / 6.6-android15 / WCN7851 を検証後にゼロマウント起動モジュールを配置（マネージャ不在時はロック解除後読込へフォールバック）", "SM8750 / 6.6-android15 / WCN7851 검증 후 제로 마운트 부팅 모듈을 배포합니다(관리자 없을 시 잠금 해제 후 로드)"),
+                    opt -> {
+                        if (opt == BootDriver.enabled(host)) {
+                            return;
+                        }
+                        autoBootBusy = true;
+                        if (autoBootValue != null) {
+                            autoBootValue.setText(opt
+                                    ? L10n.tr("校验中…", "校驗中…", "Checking…", "確認中…", "확인 중…")
+                                    : L10n.tr("关闭中…", "關閉中…", "Disabling…", "無効化中…", "끄는 중…"));
+                        }
+                        com.oshare.airdrop.AppExecutors.io().execute(() -> {
+                            if (opt) {
+                                BootModuleManager.ActionResult res = BootModuleManager.enableWithCheck(host);
+                                host.runOnUiThread(() -> {
+                                    autoBootBusy = false;
+                                    boolean nowOn = BootDriver.enabled(host);
+                                    if (autoBootValue != null) {
+                                        autoBootValue.setText(onOff(nowOn));
+                                    }
+                                    if (autoBootSub != null) {
+                                        autoBootSub.setText(autoBootSubtitle(nowOn));
+                                    }
+                                    if (res.ok) {
+                                        chrome.say(res.message);
+                                    } else {
+                                        showBootCheckFailureDialog(res.message);
+                                    }
+                                });
+                            } else {
+                                BootModuleManager.disable(host);
+                                host.runOnUiThread(() -> {
+                                    autoBootBusy = false;
+                                    if (autoBootValue != null) {
+                                        autoBootValue.setText(onOff(false));
+                                    }
+                                    if (autoBootSub != null) {
+                                        autoBootSub.setText(autoBootSubtitle(false));
+                                    }
+                                    chrome.say(L10n.tr(
+                                            "已关闭开机自动加载并清理模块",
+                                            "已關閉開機自動載入並清理模組",
+                                            "Boot auto-load disabled and module removed",
+                                            "起動時自動読込を無効化しモジュールを削除しました",
+                                            "부팅 자동 로드를 끄고 모듈을 제거했습니다"));
+                                });
+                            }
+                        });
+                    });
+        });
+    }
+
+    private String autoBootSubtitle(boolean on) {
+        if (!on) {
+            return L10n.tr(
+                    "校验硬件与内核后开机自动加载",
+                    "校驗硬體與核心後開機自動載入",
+                    "Auto-load on boot after hardware & kernel check",
+                    "ハードウェア・カーネル検証後に起動時自動読込",
+                    "하드웨어·커널 검증 후 부팅 시 자동 로드");
+        }
+        if (BootDriver.isModuleMode(host)) {
+            return L10n.tr(
+                    "已启用 · 零挂载开机模块（OTA 异常自动自禁）",
+                    "已啟用 · 零掛載開機模組（OTA 異常自動停用）",
+                    "Enabled · Zero-mount boot module (auto-disables on mismatch)",
+                    "有効 · ゼロマウント起動モジュール（不一致時は自動無効化）",
+                    "활성화됨 · 제로 마운트 부팅 모듈(불일치 시 자동 비활성화)");
+        }
+        return L10n.tr(
+                "已启用 · 解锁后后台静默加载",
+                "已啟用 · 解鎖後背景靜默載入",
+                "Enabled · Post-unlock background loading",
+                "有効 · ロック解除後のバックグラウンド読込",
+                "활성화됨 · 잠금 해제 후 백그라운드 로드");
+    }
+
+    private void showBootCheckFailureDialog(String message) {
+        if (host.isFinishing() || host.isDestroyed()) {
+            return;
+        }
+        Dialog dialog = new Dialog(host);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCanceledOnTouchOutside(true);
+
+        FrameLayout surface = new FrameLayout(host);
+        LinearLayout card = new LinearLayout(host);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(chrome.dp(22), chrome.dp(22), chrome.dp(22), chrome.dp(18));
+
+        TextView title = chrome.text(
+                L10n.tr("无法开启开机自动加载", "無法開啟開機自動載入", "Cannot Enable Boot Auto-Load", "起動時自動読込を有効にできません", "부팅 자동 로드를 켤 수 없음"),
+                17.5f, true, GlassDialog.titleColor(S));
+        card.addView(title);
+
+        TextView body = chrome.text(message, 13.5f, false, GlassDialog.subColor(S));
+        body.setLineSpacing(chrome.dp(3), 1f);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bodyLp.topMargin = chrome.dp(12);
+        bodyLp.bottomMargin = chrome.dp(18);
+        card.addView(body, bodyLp);
+
+        TextView okBtn = chrome.mainButton(
+                L10n.tr("知道了", "知道了", "Got it", "閉じる", "확인"),
+                v -> dialog.dismiss());
+        GlassDialog.stylePrimary(chrome, S, okBtn, 999);
+        card.addView(okBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP)));
+
+        GlassDialog.installBlur(host, surface, S, chrome.dp(GlassDialog.RADIUS_DP));
+        surface.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialog.setContentView(surface);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = Math.min(chrome.dp(336), host.getResources().getDisplayMetrics().widthPixels - chrome.dp(40));
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            w.setAttributes(lp);
+        }
+        dialog.show();
     }
 
     private View transferAndDeviceCard() {
