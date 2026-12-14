@@ -90,7 +90,7 @@
   },
   "kernel/driver/wlan_hdd_opairshare_aux_rx.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_aux_rx.h",
-    "sha256": "4730cedce9b95cc325ff326c678d9448e8aa0e4bdabf39cecfe0ba2e4ed6c1c1"
+    "sha256": "2a9dd34e85c64b645bcd0bc7f1165fda12d9bf498ef4a43baa718ca06611f100"
   },
   "kernel/driver/wlan_hdd_opairshare_awdl_rx_dedup.h": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_opairshare_awdl_rx_dedup.h",

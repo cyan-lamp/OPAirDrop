@@ -375,17 +375,27 @@ public final class BootModuleManager {
         });
     }
 
-    /** 检查开机模块是否已由 service.sh 成功拉起并同步回执到应用目录，避免解锁后重复加载。 */
+    /** 检查开机模块是否已由 service.sh 成功拉起并同步回执与驱动状态标记到应用目录，避免解锁后重复拆装驱动。 */
     public static boolean syncReceiptFromModule(Context context) {
         Context app = context.getApplicationContext();
         String filesDir = app.getFilesDir().getAbsolutePath();
+        String appStateDir = new File(DriverSetup.dir(app), "state").getAbsolutePath();
         String pkg = app.getPackageName();
         String cmd =
                 "MOD=" + quote(MODULE_DIR) + "\n"
-                + "ST=\"$MOD/payload/state/stack-state\"\n"
-                + "FP=\"$MOD/payload/state/stack-ko-sha\"\n"
+                + "MOD_STATE=\"$MOD/payload/state\"\n"
+                + "APP_STATE=" + quote(appStateDir) + "\n"
+                + "ST=\"$MOD_STATE/stack-state\"\n"
+                + "FP=\"$MOD_STATE/stack-ko-sha\"\n"
+                + "CUR_BOOT_FULL=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\n"
+                + "CUR_BOOT=$(printf '%s' \"$CUR_BOOT_FULL\" | cut -d- -f1)\n"
+                + "if [ -n \"$CUR_BOOT_FULL\" ] && [ -f \"$MOD_STATE/stack-boot\" ] && [ \"$(cat \"$MOD_STATE/stack-boot\" 2>/dev/null)\" = \"$CUR_BOOT_FULL\" ]; then\n"
+                + "  mkdir -p \"$APP_STATE\" && chmod 700 \"$APP_STATE\" 2>/dev/null || true\n"
+                + "  for m in stack-boot mac-swapped qca-swapped provider-added stock-mac-path stock-qca-path stack-ko-sha wifi-before; do\n"
+                + "    [ -f \"$MOD_STATE/$m\" ] && cp -f \"$MOD_STATE/$m\" \"$APP_STATE/$m\" 2>/dev/null || true\n"
+                + "  done\n"
+                + "fi\n"
                 + "[ -f \"$ST\" ] || exit 1\n"
-                + "CUR_BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | cut -d- -f1)\n"
                 + "LINE=$(cat \"$ST\" 2>/dev/null)\n"
                 + "case \"$LINE\" in\n"
                 + "  *\"boot=$CUR_BOOT\"*) ;;\n"
