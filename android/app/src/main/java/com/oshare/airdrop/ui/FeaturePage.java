@@ -515,7 +515,7 @@ public final class FeaturePage {
         }
         Dialog dialog = new Dialog(host);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCanceledOnTouchOutside(true);
+        dialog.setCanceledOnTouchOutside(false);
 
         FrameLayout surface = new FrameLayout(host);
         LinearLayout card = new LinearLayout(host);
@@ -1261,7 +1261,7 @@ public final class FeaturePage {
         actions.addView(save, chrome.mm(0, btnH, 1f));
         content.addView(actions, chrome.margins(18, 0));
 
-        Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.86f,
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.86f,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         GlassDialog.bindRowHighlight(dialog, rowView, chrome, S, rowCorners);
         ref[0] = dialog;

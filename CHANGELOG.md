@@ -14,6 +14,7 @@
 ### 驱动安装防护与诊断增强
 - **开机自动加载驱动锁屏休眠与解锁秒级接管修复**：`BootModuleManager` 在 `opairdrop_boot/service.sh` 换装完 4 颗内核驱动后立刻调用 `awdl-stack.sh sleep`（`sleep rc=0`），彻底消除重启未解锁期间 `wlan_passthrough` 唤醒锁常驻耗电，并支持自动升级旧版 `service.sh`；`App` / `BootModuleManager` / `BootDriverJob` / `MainActivity` 补齐冷启自动接管与提前解锁等待 `service.sh` 逻辑，`FeaturePage` 在接管窗口内显示「启动中」并平滑切换至「已就绪」。
 - **冲突 Root 模块前置拦截（`rc=24`）、`rmmod EPERM` 精准区分（`rc=18`）与深度诊断采集升级**：`tools/awdl-stack.sh` 装驱动前自动扫描 `/data/adb/modules/*` 拦截含 `qca_cld3_peach_v2.ko` / `wonder.ko` 的竞品模块（如 `owly`）防强卸崩溃；精准识别 `rmmod` 权限拒绝上报 `rc=18`；`dump_driver_diag()` 新增 `DIAG_PERM` 与脱敏 `DIAG_ADB_MODS`；`DiagBundle` / `Diagnostics` 全面扩容现场采集——快照新增 `权限/内核门禁`、`Root模块`（自动标注 `[CONFLICT:ko]`）、`已加载模块` 持有者列表、全量无线/聚合驱动参数、`聚合/转发统计`（`opairshare_agg_stats`/`opairshare_wmi_action_fwd`）、`ko_sha`/`boot_mod` 状态与 `/proc/last_boot_reason` 异常重启原因，自动归档脱敏 `daemon/boot-module.log`，并将 `dmesg.log` 扩展至 600 行（新增 `Kernel panic`/`KCFI`/`vermagic`/`opairshare_wonder_provider`/`mac80211` 关键过滤）。
+- **更新进度条底轨与非选项悬浮窗交互优化**：`AppUpdater` 下载进度条底轨背景色调整为自适应中性半透明（浅色 `0x29000000` / 深色 `0x2EFFFFFF`），提升浅/深色模式对比度；应用内全部非选项悬浮窗统一设为不可点击空白处关闭，仅保留下拉选项菜单点击空白处关闭。
 
 ## 1.0.6（2026-12-15）
 

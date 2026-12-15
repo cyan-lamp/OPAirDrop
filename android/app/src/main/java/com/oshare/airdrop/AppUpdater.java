@@ -307,7 +307,7 @@ public final class AppUpdater {
         FrameLayout track = new FrameLayout(host);
         GradientDrawable trackBg = new GradientDrawable();
         trackBg.setCornerRadius(chrome.dp(4));
-        trackBg.setColor(S.light ? 0xFFE2E8F0 : 0xFF1E293B);
+        trackBg.setColor(S.light ? 0x29000000 : 0x2EFFFFFF);
         track.setBackground(trackBg);
         View fill = new View(host);
         GradientDrawable fillBg = new GradientDrawable();
