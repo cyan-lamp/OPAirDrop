@@ -54,8 +54,8 @@ android {
         // separately.
         minSdk 35
         targetSdk 37
-        versionCode 10018
-        versionName '1.0.7-sm8850-beta12'
+        versionCode 10019
+        versionName '1.0.7-sm8850-beta13'
         ndk {
             abiFilters 'arm64-v8a'
         }
