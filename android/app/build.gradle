@@ -198,7 +198,7 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
     // drop was invisible: the task's inputs only globbed `*.ko.gz`, so Gradle reported
     // UP-TO-DATE and the APK kept the payload staged by the previous build — the exact
     // "did I ship the driver I think I shipped" failure this task exists to prevent.
-    inputs.files(fileTree(kernelSrc) { include 'wonder-ven', 'sm8850/*.ko.gz', 'sm8850/*.ko' })
+    inputs.files(fileTree(kernelSrc) { include '*.ko.gz', '*.ko', 'wonder-ven' })
     inputs.file(stackScript)
     // Not `inputs.file(awdld)`: Gradle rejects a missing declared input before any code of
     // this task runs, and the message worth printing is the command that builds it.
@@ -248,9 +248,7 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
                 }
             }
         }
-        // Single-platform SM8850 build: stage only SM8850 (canoe / 6.12-android16) .ko modules
-        // plus shared userspace tools directly into assets/kernel/.
-        stageKoTree(new File(kernelSrc, 'sm8850'), dir)
+        stageKoTree(kernelSrc, dir)
         def sharedUserspace = [new File(kernelSrc, 'wonder-ven'), stackScript, awdld]
         sharedUserspace.each { File source ->
             new File(dir, source.name).withOutputStream { out ->
@@ -262,7 +260,7 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
             manifest << sha256(file) + '  ' + file.name
         }
         new File(dir, 'SHA256SUMS').text = manifest.join('\n') + '\n'
-        logger.lifecycle("kernel payload (sm8850-only): ${manifest.size()} files, " +
+        logger.lifecycle("kernel payload (sm8850): ${manifest.size()} files, " +
                 "${dir.listFiles().findAll { it.isFile() }.sum { it.length() } ?: 0} bytes in ${dir}")
     }
 }
