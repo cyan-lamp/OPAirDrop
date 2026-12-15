@@ -3,12 +3,12 @@
 ## 1.0.6（2026-12-15）
 
 ### 内核驱动与纯驱动无线共存
-- **根治 `opairshare_aux_stop()` 释放 `rtnl_lock` 死锁与 `wonder` 过滤器刷屏**：修复 `qca_cld3_peach_v2.ko` 在持 `rtnl_lock` 期间误调 `rtnl_unlock()`/`rtnl_lock()` 导致与 `cfg80211`/`iw dev wonder0 del` 交错死锁（根治 Wi-Fi 断流与扫描卡死）；更新 `wonder.ko` 收敛 `wonder_configure_filter()` 支持掩码并消除 `dmesg` 刷屏，防止 `rcu_exp_gp_kthread_worker` 饿死。
+- **根治 `opairshare_aux_stop()` 释放 `rtnl_lock` 死锁与 `wonder.ko` 全面加固**：修复 `qca_cld3_peach_v2.ko` 在持 `rtnl_lock` 期间误调 `rtnl_unlock()`/`rtnl_lock()` 导致与 `cfg80211`/`iw dev wonder0 del` 交错死锁（根治 Wi-Fi 断流与扫描卡死）；重编 `wonder.ko` 收敛 `wonder_configure_filter()` 支持掩码消除 `dmesg` 刷屏，并同步补齐 `wondertap_ops_rwsem` 读写锁、`wonder_top_filter_policy` netlink 策略、`dev_get_by_name()` 判空 + `strscpy()`、`rcu_read_lock()` 与 `skb` 判空保护。
 - **纯驱动层 4G/5G 蜂窝共存升级**：修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性反转（传输活跃期置 `0` 禁用 4G 快速 FTDM、空闲恢复 `1`），默认启用 `passthru_coex_modem_mode=2`，并在 `wma_mgmt.c` 屏蔽 `QDF_PASSTHRU_MODE` 虚拟 BSSID 误报 `STA kickout`；彻底移除应用层断数据依赖，保持移动数据开启即可满速接收。
-- **开机模块接管与启动脚本修复**：`BootModuleManager` 自动接管开机加载后的驱动状态；`tools/awdl-stack.sh` 修正 `guard` 启动顺序并重定向 `stdin`，`choose_radio()` 在 `wifi_before=0` 时不再白等 20 秒 Wi-Fi 状态超时。
+- **开机自启老版本自动迁移与加急调度修复**：`BootModuleManager` 在覆盖升级或启动时自动将老版本（`1.0.4` 及以前）残留的 `mode=job` 迁移为零挂载开机模块 `opairdrop_boot` 并接管开机状态；兜底 `BootDriverJob` 升级为 `setExpedited(true)` 加急调度（失败回退 `PRIORITY_HIGH`），解决 ColorOS 16 / Android 16 开机延后 1–2 分钟挂载驱动的问题；`tools/awdl-stack.sh` 修正 `guard` 启动顺序并重定向 `stdin`，`choose_radio()` 在 `wifi_before=0` 时不再白等 20 秒 Wi-Fi 状态超时。
 
-### 大文件零拷贝落盘、收发并发与交互优化
-- **消除 GB 级接收 100% 落盘卡顿**：`Publish.save()` 对 `>= 16 MiB` 大文件新增 `/data/media/0/` 同文件系统原子 `mv` 零拷贝落盘快路径（经 `MediaStore` 创建 `.pending-...` 占位后还原精确属主/权限/SELinux 标签再置 `IS_PENDING=0` 提交入库，异常无缝回退 512 KiB 流式拷贝），将 9+ GB 文件 100% 后的落盘耗时从十余秒压至几十毫秒；落盘阶段流体云实时切换为「正在保存…」且不重建卡片；debug 留副本 `keepStaged()` 增加 50 MiB 上限避免大文件测试二次拷贝。
+### 全量批量零拷贝落盘、收发并发与交互优化
+- **消除接收 100% 落盘卡顿**：`Publish.save()` 重构为 `tryBatchFastMove()` 三阶段批量同卷原子 `mv` 零拷贝落盘（取消 16 MiB 下限，任意大小与实况合成图全部走零拷贝，每 64 个文件合并为 1 次 `su` 调用，还原精确属主/权限/SELinux 标签后提交 `IS_PENDING=0`，异常无缝回退 512 KiB 流式拷贝；实机 9.36 GB 单文件约 102 ms 落盘）；保持流体云「n 个文件 · …」文案自然过渡至完成卡；debug 留副本 `keepStaged()` 增加 50 MiB 上限避免大文件二次拷贝。
 - **后台接收时发送面板保活与页面回弹修复**：修复后台正在接收文件时打开发送面板导致在线对端被误清理的问题（`SendActivity` / `RadioSession`）；修复功能页卡片无法垂直滑动及一屏内从可点击行起拖无法触发纵向橡皮筋回弹的问题（`BounceScrollView`）。
 
 ### 诊断导出与兼容性
