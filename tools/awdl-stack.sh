@@ -956,7 +956,7 @@ load_stack() {
         passthru_native_data_rx=1 passthru_awdl_raw_rx=1 passthru_awdl_rx_dedup=1 \
         passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 \
         passthru_sta_coexist=${STA_COEXIST:-5} passthru_sta_regular_rx=1 passthru_sta_action_rx=${PASSTHRU_STA_ACTION_RX:-0} \
-        passthru_coex_modem_mode=${COEX_MODEM_MODE:-1} \
+        passthru_coex_modem_mode=${COEX_MODEM_MODE:-2} \
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
