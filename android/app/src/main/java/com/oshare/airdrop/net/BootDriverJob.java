@@ -1,5 +1,6 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.AirdropTile;
 import com.oshare.airdrop.Log;
 import com.oshare.airdrop.SettingsScreen;
 import com.oshare.airdrop.StackState;
@@ -42,6 +43,7 @@ public final class BootDriverJob extends JobService {
     }
 
     private void runBringUp(Context app, JobParameters params) {
+        boolean adoptedLock = false;
         try {
             if (!BootDriver.enabled(app)) {
                 Log.i(TAG, "boot-driver| skipped: toggle disabled");
@@ -51,19 +53,34 @@ public final class BootDriverJob extends JobService {
                 Log.i(TAG, "boot-driver| skipped: bring-up already running");
                 return;
             }
+            if (!BootModuleManager.tryBeginAdopt()) {
+                Log.i(TAG, "boot-driver| skipped: start-adopt already running");
+                return;
+            }
+            adoptedLock = true;
             if (BootDriver.isModuleMode(app)) {
                 boolean synced = BootModuleManager.syncReceiptFromModule(app);
                 Log.i(TAG, "boot-driver| module receipt sync=" + synced);
+                if (!synced && !StackState.read(app.getFilesDir()).up()) {
+                    if (BootModuleManager.waitForBootModuleIfRunning(app)) {
+                        synced = BootModuleManager.syncReceiptFromModule(app);
+                        Log.i(TAG, "boot-driver| post-wait module receipt sync=" + synced);
+                    }
+                }
             }
             StackState.State current = StackState.read(app.getFilesDir());
             if (current.up() && !BootDriver.uninstalled(app)) {
                 if (isInterfacePresent("awdltun0")) {
                     Log.i(TAG, "boot-driver| skipped: stack already up and awdltun0 live this boot");
                     AwdlPower.evaluate(app);
+                    AirdropTile.refresh(app);
+                    BootModuleManager.notifyReceiptListeners();
                     return;
                 }
                 if (AwdlPower.sleeping()) {
                     Log.i(TAG, "boot-driver| skipped: stack already up and sleeping this boot");
+                    AirdropTile.refresh(app);
+                    BootModuleManager.notifyReceiptListeners();
                     return;
                 }
                 if (BootDriver.isModuleMode(app)) {
@@ -71,6 +88,8 @@ public final class BootDriverJob extends JobService {
                     Log.i(TAG, "boot-driver| module already brought up driver this boot");
                     BootDriver.setUninstalled(app, false);
                     AwdlPower.evaluate(app);
+                    AirdropTile.refresh(app);
+                    BootModuleManager.notifyReceiptListeners();
                     return;
                 }
                 Log.i(TAG, "boot-driver| boot_id unchanged but awdltun0 absent (soft reboot or dead daemon); running fast recovery");
@@ -104,6 +123,11 @@ public final class BootDriverJob extends JobService {
         } catch (Throwable failed) {
             Log.w(TAG, "boot-driver| unexpected error", failed);
         } finally {
+            if (adoptedLock) {
+                BootModuleManager.endAdopt();
+                AirdropTile.refresh(app);
+                BootModuleManager.notifyReceiptListeners();
+            }
             jobFinished(params, false);
         }
     }

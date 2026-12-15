@@ -36,4 +36,14 @@ public class BootModuleManagerTest {
         assertFalse(BootModuleManager.isSupportedWifiChip(false, false, true));
         assertFalse(BootModuleManager.isSupportedWifiChip(false, false, false));
     }
+
+    @Test
+    public void serviceScriptSleepsAfterBootToReleaseWakelocks() {
+        String script = BootModuleManager.buildServiceScript("com.oshare.airdrop");
+        int bootIdx = script.indexOf("awdl-stack.sh\" boot");
+        int sleepIdx = script.indexOf("awdl-stack.sh\" sleep");
+        assertTrue("service.sh must invoke awdl-stack.sh boot", bootIdx > 0);
+        assertTrue("service.sh must invoke awdl-stack.sh sleep after boot", sleepIdx > bootIdx);
+        assertTrue("service.sh must log sleep rc marker for sync detection", script.contains("sleep rc="));
+    }
 }

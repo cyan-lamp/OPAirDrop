@@ -7,6 +7,7 @@
 - **内核稳定性加固与高速收发优化**：`dp_rx.c` 修复 `dp_rx_sg_create()` 空指针防崩、`wma_opairshare_pas_mgmt.h` 移除冗余 `WQ_MEM_RECLAIM` 标志、`dp_rx.c`/`dp_rx_err.c` 新增 `opairshare_dp_rx_stats`、`dp_tx.c` 新增 `bulk_bw` 带宽遥测；`awdld` 将 `AF_PACKET` `RX_SLOT_CAP` 提升至 `12288`，增强高并发大文件突发接收缓冲余量。
 
 ### 驱动安装防护与诊断增强
+- **开机自动加载驱动锁屏休眠与解锁秒级接管修复**：`BootModuleManager` 在 `opairdrop_boot/service.sh` 换装完 4 颗内核驱动后立刻调用 `awdl-stack.sh sleep`（`sleep rc=0`），彻底消除重启未解锁期间 `wlan_passthrough` 唤醒锁常驻耗电，并支持无须升版本号自动升级旧版 `service.sh`；`App` / `BootModuleManager` / `BootDriverJob` / `MainActivity` 补齐冷启自动接管与提前解锁等待 `service.sh` 逻辑（绕开 ColorOS 拦截 `BOOT_COMPLETED` 导致首页停留在「本次未装」或重复跑 `boot`），`FeaturePage` 在接管窗口内显示「启动中」并平滑切换至「已就绪」。
 - **冲突 Root 模块前置拦截（`rc=24`）**：`tools/awdl-stack.sh` 在清理旧栈与预检阶段扫描 `/data/adb/modules/*`（跳过自身 `opairdrop_boot` 及已禁用/待移除模块），发现竞品模块（如 `owly`）包含 `qca_cld3_peach_v2.ko` 或 `wonder.ko` 时立即安全中止（`CONFLICTING_MODULE_DETECTED`），避免直接卸载竞品驱动引发内核崩溃或 `rc=12`；应用内五语言提示自动点名冲突模块并指引禁用重启。
 - **`rmmod EPERM` 精准区分（`rc=18`）与深度诊断留证**：`load_stack()` 捕获 `rmmod qca_cld3_peach_v2` 的 `Operation not permitted` / `Permission denied` 并上报专用 `rc=18`（不再误判为 HAL 占用 `rc=10`），五语言文案指引检查 Root 完整 Capabilities 与限制模块装卸的安全/隐藏模块；`dump_driver_diag()` 新增 `DIAG_PERM`（`uid`/SELinux/`CapEff`/`NoNewPrivs`/`modules_disabled`）与脱敏 `DIAG_ADB_MODS`；`DiagBundle` 新增 `/proc/last_boot_reason` 异常重启原因与 DP RX/TX/BA 遥测导出。
 

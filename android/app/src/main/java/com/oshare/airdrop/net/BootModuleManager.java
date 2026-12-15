@@ -1,8 +1,12 @@
 package com.oshare.airdrop.net;
 
+import com.oshare.airdrop.AirdropTile;
 import com.oshare.airdrop.BuildConfig;
 import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.Log;
+import com.oshare.airdrop.SettingsScreen;
+import com.oshare.airdrop.StackState;
+import com.oshare.airdrop.ui.SettingsFile;
 
 import android.content.Context;
 
@@ -13,6 +17,8 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -41,8 +47,49 @@ public final class BootModuleManager {
     public static final String MODULE_DIR = "/data/adb/modules/" + MODULE_ID;
     private static final String PAYLOAD_DIR = MODULE_DIR + "/payload";
     private static final Pattern KERNEL_PATTERN = Pattern.compile("^6\\.6\\.\\d+-android15(?:[-.].*)?$");
+    private static final AtomicBoolean ADOPT_IN_FLIGHT = new AtomicBoolean(false);
+    private static final CopyOnWriteArrayList<Runnable> RECEIPT_LISTENERS = new CopyOnWriteArrayList<>();
 
     private BootModuleManager() {}
+
+    /** 注册开机模块接管完成后的状态监听（例如 MainActivity 刷新「内核驱动」状态）。 */
+    public static void addReceiptListener(Runnable listener) {
+        if (listener != null) {
+            RECEIPT_LISTENERS.addIfAbsent(listener);
+        }
+    }
+
+    public static void removeReceiptListener(Runnable listener) {
+        if (listener != null) {
+            RECEIPT_LISTENERS.remove(listener);
+        }
+    }
+
+    static void notifyReceiptListeners() {
+        for (Runnable r : RECEIPT_LISTENERS) {
+            try {
+                r.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static boolean tryBeginAdopt() {
+        if (ADOPT_IN_FLIGHT.compareAndSet(false, true)) {
+            notifyReceiptListeners();
+            return true;
+        }
+        return false;
+    }
+
+    static void endAdopt() {
+        ADOPT_IN_FLIGHT.set(false);
+    }
+
+    /** 开机模块快速接管（补拉 awdld 与同步回执）是否正在进行中。 */
+    public static boolean isAdopting() {
+        return ADOPT_IN_FLIGHT.get();
+    }
 
     /** 开机自动加载的执行通道。 */
     public enum Mode {
@@ -405,6 +452,141 @@ public final class BootModuleManager {
         });
     }
 
+    /**
+     * 进程冷启（打开 App、下拉磁贴或分享呼起）时，兜底接管开机模块已装载的驱动，避免 ColorOS 拦截
+     * {@code ACTION_BOOT_COMPLETED} 导致首页停留在「本次未装」或遗留未休眠接口。
+     *
+     * <p>模块 {@code service.sh} 在解锁前（FBE 加密期）已完成 4 颗驱动换装并休眠，此时回执为
+     * {@code stack partial ... daemon=none}；本方法先同步模块回执与状态标记，再走
+     * {@code awdl-stack.sh boot} 的 {@code ADOPTED_BOOT_MODULE_STATE} 快路径（不关 Wi-Fi、
+     * 不卸装驱动，约 1.5s 补拉 {@code awdld} 并写 {@code stack up}），随即交由
+     * {@link AwdlPower#evaluate} 立即按需休眠释放锁，并刷新首页与磁贴。
+     */
+    public static void adoptOrBringUpOnStartAsync(Context context) {
+        Context app = context.getApplicationContext();
+        if (!BootDriver.enabled(app) || BootDriver.uninstalled(app)) {
+            return;
+        }
+        StackState.State cur = StackState.read(app.getFilesDir());
+        if (cur.up()) {
+            return;
+        }
+        if (!tryBeginAdopt()) {
+            return;
+        }
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
+            boolean shouldNotify = true;
+            try {
+                if (!BootDriver.enabled(app) || BootDriver.uninstalled(app) || DriverSetup.running()) {
+                    return;
+                }
+                if (!BootDriver.isModuleMode(app)) {
+                    // job 模式下若系统吞掉了开机广播，首次打开应用时补调度一次兜底加载。
+                    if (StackState.read(app.getFilesDir()).stale()) {
+                        Log.i(TAG, "boot-module| job mode stale receipt on cold start; scheduling BootDriverJob");
+                        BootDriver.schedule(app);
+                    }
+                    return;
+                }
+                boolean synced = syncReceiptFromModule(app);
+                Log.i(TAG, "boot-module| start-adopt receipt sync=" + synced);
+                StackState.State afterSync = StackState.read(app.getFilesDir());
+                if (!synced && !afterSync.up()) {
+                    // 用户刚开机就提前解锁打开 App 时，service.sh 可能仍在后台执行换驱动（约 15–25s）。
+                    // 保持 ADOPT_IN_FLIGHT=true（界面稳住「启动中」不闪「本次未装」），等它写完回执再接管。
+                    boolean waited = waitForBootModuleIfRunning(app);
+                    if (waited) {
+                        synced = syncReceiptFromModule(app);
+                        afterSync = StackState.read(app.getFilesDir());
+                        Log.i(TAG, "boot-module| post-wait receipt sync=" + synced
+                                + " standing=" + afterSync.standing());
+                    }
+                }
+                if (afterSync.up()) {
+                    BootDriver.setUninstalled(app, false);
+                    AwdlPower.evaluate(app);
+                    return;
+                }
+                if (!synced) {
+                    return;
+                }
+                // 本次开机模块已换好 4 颗内核驱动（FBE 解锁前写的是 stack partial / daemon=none），
+                // 走快速接管补拉 awdld 与 awdltun0（不触碰 Wi-Fi 与内核模块），完成后按需休眠。
+                String name = readPeerName(app);
+                Log.i(TAG, "boot-module| adopting pre-loaded boot drivers via fast boot");
+                DriverSetup.Result result = DriverSetup.boot(app, name);
+                Log.i(TAG, "boot-module| fast adopt finished code=" + result.code()
+                        + " standing=" + result.state().standing());
+                if (result.code() == 0 && result.state().up()) {
+                    BootDriver.setUninstalled(app, false);
+                    AwdlPower.evaluate(app);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "boot-module| start-adopt error", t);
+            } finally {
+                // 必须先清掉 ADOPT_IN_FLIGHT 再通知 UI 重画，确保 FeaturePage 读到 isAdopting()==false。
+                endAdopt();
+                if (shouldNotify) {
+                    AirdropTile.refresh(app);
+                    notifyReceiptListeners();
+                }
+            }
+        });
+    }
+
+    /**
+     * 若开机模块的 {@code service.sh} 当前仍在执行（尚未在 {@code boot.log} 写出结束行，
+     * 或持有 {@code boot-running} 锁），轮询等待其完成（最多 30 秒），避免提前解锁进 App
+     * 时误判为「本次未装」或与 {@code service.sh} 撞车重复装驱动。
+     */
+    static boolean waitForBootModuleIfRunning(Context app) {
+        if (android.os.SystemClock.elapsedRealtime() > 90_000L) {
+            return false;
+        }
+        String checkCmd =
+                "MOD=" + quote(MODULE_DIR) + "\n"
+                + "[ -f \"$MOD/service.sh\" ] && [ ! -e \"$MOD/disable\" ] || { echo BUSY=0; exit 0; }\n"
+                + "if [ -f \"$MOD/payload/state/boot-running\" ]; then echo BUSY=1; exit 0; fi\n"
+                + "if [ -f \"$MOD/boot.log\" ]; then\n"
+                + "  if grep -qE ' (done|already up|guard mismatch|cmd wifi unavailable|payload missing)$' \"$MOD/boot.log\" 2>/dev/null; then\n"
+                + "    echo BUSY=0; exit 0\n"
+                + "  fi\n"
+                + "  echo BUSY=1; exit 0\n"
+                + "fi\n"
+                + "echo BUSY=1\n";
+        boolean waited = false;
+        for (int i = 0; i < 30; i++) {
+            if (StackState.read(app.getFilesDir()).up()) {
+                return true;
+            }
+            Su.Result r = Su.sh(checkCmd, 3_000L);
+            if (!r.ok() || !r.output.contains("BUSY=1")) {
+                return waited;
+            }
+            if (!waited) {
+                Log.i(TAG, "boot-module| service.sh still running; waiting for boot completion");
+                waited = true;
+            }
+            try {
+                Thread.sleep(1_000L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return waited;
+            }
+        }
+        return waited;
+    }
+
+    private static String readPeerName(Context app) {
+        try {
+            SettingsScreen screen = SettingsScreen.open(SettingsFile.of(app).toPath());
+            SettingsScreen.Setting setting = screen.setting("device.name");
+            return setting == null ? "" : setting.value().trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /** 检查开机模块是否已由 service.sh 成功拉起并同步回执与驱动状态标记到应用目录，避免解锁后重复拆装驱动。 */
     public static boolean syncReceiptFromModule(Context context) {
         Context app = context.getApplicationContext();
@@ -421,7 +603,7 @@ public final class BootModuleManager {
                 + "CUR_BOOT=$(printf '%s' \"$CUR_BOOT_FULL\" | cut -d- -f1)\n"
                 + "if [ -n \"$CUR_BOOT_FULL\" ] && [ -f \"$MOD_STATE/stack-boot\" ] && [ \"$(cat \"$MOD_STATE/stack-boot\" 2>/dev/null)\" = \"$CUR_BOOT_FULL\" ]; then\n"
                 + "  mkdir -p \"$APP_STATE\" && chmod 700 \"$APP_STATE\" 2>/dev/null || true\n"
-                + "  for m in stack-boot mac-swapped qca-swapped provider-added stock-mac-path stock-qca-path stack-ko-sha wifi-before; do\n"
+                + "  for m in stack-boot mac-swapped qca-swapped provider-added stock-mac-path stock-qca-path stack-ko-sha stack-sleeping wifi-before; do\n"
                 + "    [ -f \"$MOD_STATE/$m\" ] && cp -f \"$MOD_STATE/$m\" \"$APP_STATE/$m\" 2>/dev/null || true\n"
                 + "  done\n"
                 + "fi\n"
@@ -449,6 +631,7 @@ public final class BootModuleManager {
                 + "[ -d \"$MOD\" ] && [ -f \"$MOD/service.sh\" ] && [ -f \"$MOD/payload/SHA256SUMS\" ] || { echo NEED=1; exit 0; }\n"
                 + "VC=$(sed -n 's/^versionCode=//p' \"$MOD/module.prop\" 2>/dev/null | head -n 1)\n"
                 + "if [ \"$VC\" != \"" + BuildConfig.VERSION_CODE + "\" ]; then echo NEED=1; exit 0; fi\n"
+                + "if ! grep -q 'sleep rc=' \"$MOD/service.sh\" 2>/dev/null; then echo NEED=1; exit 0; fi\n"
                 + "APP_SUM=" + quote(new File(DriverSetup.dir(app), "SHA256SUMS").getAbsolutePath()) + "\n"
                 + "if [ -f \"$APP_SUM\" ] && ! cmp -s \"$APP_SUM\" \"$MOD/payload/SHA256SUMS\" 2>/dev/null; then echo NEED=1; exit 0; fi\n"
                 + "echo NEED=0\n";
@@ -525,7 +708,7 @@ public final class BootModuleManager {
                 + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750 + 6.6-android15 + WCN7851 guard; auto-disables on mismatch or app uninstall).";
     }
 
-    private static String buildServiceScript(String packageName) {
+    static String buildServiceScript(String packageName) {
         return "#!/system/bin/sh\n"
                 + "# APatch / KSU / Magisk 默认把 BusyBox 目录放在 PATH 最前面，其中的 runit `svc` 会遮蔽\n"
                 + "# Android 系统 `/system/bin/svc`（导致 `svc wifi disable` 失败）。这里必须将系统目录置顶。\n"
@@ -620,6 +803,12 @@ public final class BootModuleManager {
                 + "  mkdir -p \"$PAY/state\"\n"
                 + "  [ -f \"/data/data/$PKG/files/stack-state\" ] && cp -f \"/data/data/$PKG/files/stack-state\" \"$PAY/state/stack-state\" 2>/dev/null || true\n"
                 + "  [ -f \"/data/data/$PKG/files/stack-ko-sha\" ] && cp -f \"/data/data/$PKG/files/stack-ko-sha\" \"$PAY/state/stack-ko-sha\" 2>/dev/null || true\n"
+                + "  # 驱动已驻留内核；立即休眠拆除 wonder0/opairsharerx0 释放 wlan_passthrough 内核唤醒锁，\n"
+                + "  # 防止重启后长时间锁屏未解锁期间持续持锁耗电。解锁后 App/Job 会走快路径秒级接管。\n"
+                + "  SLEEP_OUT=$(BASE=\"$PAY\" /system/bin/sh \"$PAY/awdl-stack.sh\" sleep </dev/null 2>&1)\n"
+                + "  SLEEP_RC=$?\n"
+                + "  printf '%s\\n' \"$SLEEP_OUT\" >> \"$LOG\"\n"
+                + "  log \"sleep rc=$SLEEP_RC\"\n"
                 + "  log \"done\"\n"
                 + "fi\n"
                 + "exit 0";
