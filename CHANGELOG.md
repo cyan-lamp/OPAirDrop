@@ -1,9 +1,22 @@
-# OPAirDrop 更新日志
+# OPAirDrop 更新日志（`sm8850` 分支）
+
+## 1.0.7-sm8850-beta16（2026-12-16，SM8850 专属线）
+
+### SM8850（`canoe` / Linux 6.12）内核移植与双向满速打通
+- **单平台架构收敛与扁平 `kernel/` 载荷布局**：`sm8850` 分支转为 **SM8850-only** 单平台发行包，将四颗 Linux 6.12 `.ko.gz`（`vermagic` 对齐 `6.12.69-android16-6-o-ge45e65e309c0-4k`，双段 `__versions` + `__version_ext_crcs` 修补 `cfg80211_inform_bss_frame_data` `0xa8c56d7b -> 0xbc699095`，导出符号 `+0/-0`）扁平化至 `kernel/` 根目录与 `main` 结构统一；应用内更新器（`AppUpdater`）严格匹配 `/releases/latest` 的 `-sm8850.apk` 正式版资产。
+- **TX/RX 关键卡点全链路打通（`beta7`–`beta15`）**：
+  - 修复 PASSTHRU peer 关联中 `peer_max_tx_nss=0` 与 `peer AMPDU=1` 上限限制，同步 peer `bw/nss/phymode/ampdu` 能力，跳过 APF offload，禁用 PASSTHRU 误报 `STA kickout` 与 RX page-pool 异常回收；
+  - `dp_rx.c` 合入 `dp_rx_sg_create()` 空指针崩溃防护；`dp_rx_oor_handle()` / `dp_2k_jump_handle()` 补齐 PASSTHRU RAW 有效帧投递并跳过误发 `DELBA`；`dp_be_rx` 补齐零长首包 RAW A-MSDU scatter-len 窥视；`awdld` 将 `AF_PACKET` `RX_SLOT_CAP` 由 `4096` 提升至 `12288` 消除 3/4 子帧 A-MSDU 截断；
+  - **真机验收（`beta15`，OPPO `PMA120` / Android 17 / `6.12.69`，`1,896.77 MB` 单文件）**：发送端到端 **90.15 MB/s**（L3 5s 稳态 **95.1–100.1 MB/s**，`107.9 MPDU/PPDU`，`max_mpdu=256`，HE80 MCS11），接收端到端 **70.93 MB/s**（峰值 **96.36 MB/s**，L3 峰值 **98.21 MB/s**，101 ms 零拷贝落盘）。
+- **149 窄频超集 SCC 与全场景共存移植**：同步移植 `passthru_sta_149_wide=1`（20/40 MHz ch 149 STA 容器升格 80 MHz 超集不断网真 SCC）、`passthru_coex_mws_query` 五态 MWS 诊断、`passthru_coex_modem_mode=0..4`（默认 `2`）及 `passthru_mcc_quota` / `passthru_mcc_rtscts` 异频 5G MCC 动态配额控制。
+- **RX 调制遥测修复与静默丢包诊断（`beta16`）**：修复 `dp_rx_deliver_raw_passthru()` 在分散多段 RAW A-MSDU 上从父 skb 而非尾分片读取 `HAL_RX_MSDU_END` 导致 `DP_RX统计` 调制字段（`type/bw/mcs/nss/sgi/rssi`）全 0 的缺陷；补充 `OPAIRSHAREOORNOP`（`why=no_peer` / `why=disabled`）限流诊断与 `OPAIRSHAREBA: response` `req` 窗口日志。
+
+### 驱动安装防护与诊断增强
+- **冲突 Root 模块前置拦截（`rc=24`）与 `rmmod EPERM` 精准区分（`rc=18`）**：`tools/awdl-stack.sh` 装驱动前自动扫描 `/data/adb/modules/*` 拦截含 `qca_cld3_peach_v2.ko` / `wonder.ko` 的竞品模块（如 `owly`）防强卸崩溃；精准识别 `rmmod` 权限拒绝上报 `rc=18`；`dump_driver_diag()` 新增 `DIAG_PERM` 与脱敏 `DIAG_ADB_MODS`；`DiagBundle` 新增 `/proc/last_boot_reason` 异常重启原因与 DP RX/TX/BA 遥测导出。
 
 ## 1.0.6（2026-12-15）
 
 ### 内核驱动与纯驱动无线共存
-- **149 窄频 Wi-Fi（20/40 MHz）超集 80 MHz 真 SCC + 蜂窝/MCC 驱动共存基础设施**：`target_if_vdev_mgr_tx_ops.c` 与 `wma_opairshare_pas_mgmt.h` 新增 `passthru_sta_149_wide`（`awdl-stack.sh` 装入驱动时自动启用），将 5745 MHz 窄频 STA vdev 容器升格为 `80 MHz / center1=5775` 超集而保持 AP 侧协商频宽不变，`RadioSession` 同步识别放行不再临时断网；一加 13 实测在 20 MHz 149 Wi-Fi 与 5G 移动数据双在线下，9.36 GB 大文件全程落盘均速 **79.19 MB/s**（空口 **85–88 MB/s**、**0 乱序**、不断网且零蜂窝唤醒）。同步在 `wma_coex.c` / `wma_opairshare_pas_mgmt.h` 补齐 `passthru_coex_mws_query` 五态 MWS 固件实时诊断、`passthru_coex_modem_mode` `0..4` 压制档位及 `passthru_mcc_quota` / `passthru_mcc_rtscts` 异频 5G MCC 动态配额运行时控制；`RadioSession` 修复连续传输 2.5 s 延迟恢复防抖与传输期零 `su` 冲突巡检竞态。
 - **根治 `opairshare_aux_stop()` 释放 `rtnl_lock` 死锁与 `wonder.ko` 全面加固**：修复 `qca_cld3_peach_v2.ko` 在持 `rtnl_lock` 期间误调 `rtnl_unlock()`/`rtnl_lock()` 导致与 `cfg80211`/`iw dev wonder0 del` 交错死锁（根治 Wi-Fi 断流与扫描卡死）；重编 `wonder.ko` 收敛 `wonder_configure_filter()` 支持掩码消除 `dmesg` 刷屏，并同步补齐 `wondertap_ops_rwsem` 读写锁、`wonder_top_filter_policy` netlink 策略、`dev_get_by_name()` 判空 + `strscpy()`、`rcu_read_lock()` 与 `skb` 判空保护。
 - **纯驱动层 4G/5G 蜂窝共存升级**：修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性反转（传输活跃期置 `0` 禁用 4G 快速 FTDM、空闲恢复 `1`），默认启用 `passthru_coex_modem_mode=2`，并在 `wma_mgmt.c` 屏蔽 `QDF_PASSTHRU_MODE` 虚拟 BSSID 误报 `STA kickout`；彻底移除应用层断数据依赖，保持移动数据开启即可满速接收。
 - **开机自启老版本自动迁移与加急调度修复**：`BootModuleManager` 在覆盖升级或启动时自动将老版本（`1.0.4` 及以前）残留的 `mode=job` 迁移为零挂载开机模块 `opairdrop_boot` 并接管开机状态；兜底 `BootDriverJob` 升级为 `setExpedited(true)` 加急调度（失败回退 `PRIORITY_HIGH`），解决 ColorOS 16 / Android 16 开机延后 1–2 分钟挂载驱动的问题；`tools/awdl-stack.sh` 修正 `guard` 启动顺序并重定向 `stdin`，`choose_radio()` 在 `wifi_before=0` 时不再白等 20 秒 Wi-Fi 状态超时。

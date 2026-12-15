@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-15（基于 OnePlus 13 / WCN7851 / ColorOS 17 + Apple Wi-Fi 6 / 11ac 设备实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-16（历史攻关基于 OnePlus 13 SM8750 / WCN7851，现已完整移植至 **SM8850 / `canoe` / Linux 6.12** 并于 `beta15` 实机验收通过，见§十；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -116,3 +116,13 @@
 | **接收**（Apple → OnePlus 13） | 50 视频 / `2.35 GB` / `25.68 s` | `97.17 / 99.88 / 99.62 / 100.46 MB/s` | **99.3 MB/s** / **100.5 MB/s** | **91.4 MB/s** | `txerr=0 / drop=0 / rxerr=0` |
 
 - **接收落盘零拷贝验收**：50 个大视频（每个 `46.95 MB`）全部命中 `Publish.tryFastMove()` 原子重命名（0 字节搬运），单文件落盘均耗约 **102 ms**，50 个文件合计约 **7.1 s**，100% 末尾卡顿消除。
+
+## 十、2026-12-15–12-16 SM8850（`canoe` / Linux 6.12）移植与 `beta15`/`beta16` 实机验收
+
+- **Linux 6.12 关键修复链路（`beta7`–`beta16`）**：
+  1. 修复 PASSTHRU peer 关联中 `peer_max_tx_nss=0` 与 `peer AMPDU=1` 上限，同步 peer `bw/nss/phymode/ampdu` 能力，禁用 PASSTHRU `STA kickout` 与 RX page-pool 异常回收，并完成 `vermagic`（`6.12.69-android16-6-o-ge45e65e309c0-4k`）与双段 CRC（`__versions` + `__version_ext_crcs`）对齐；
+  2. 补齐 `dp_rx_sg_create()` 空指针崩溃防护、`dp_rx_oor_handle()`/`dp_2k_jump_handle()` 有效 RAW 帧投递与跳过误发 `DELBA`、`dp_be_rx` 零长首包 RAW A-MSDU scatter-len 窥视，并将 `awdld` `AF_PACKET` `RX_SLOT_CAP` 提至 `12288` 消除多子帧截断；
+  3. 同步移植 `passthru_sta_149_wide=1`、`passthru_coex_modem_mode=0..4`（默认 `2`）、`passthru_coex_mws_query` 与 `passthru_mcc_quota`；`beta16` 进一步修复 `dp_rx_deliver_raw_passthru()` 在分散 A-MSDU 尾分片读取 `HAL_RX_MSDU_END` 恢复 `DP_RX统计` 调制字段，并补齐 `OPAIRSHAREOORNOP`（`no_peer`/`disabled`）静默丢包诊断。
+- **真机验收（`beta15`，OPPO `PMA120` / Android 17 / `6.12.69-android16-6` / WCN7851，单文件 `1,896.77 MB`）**：
+  - **发送（TX）**：应用层端到端 **90.15 MB/s**，L3 5s 稳态 **95.1–100.1 MB/s**（平均 **107.9 MPDU/PPDU**，`max_mpdu=256`，HE80 MCS11）；
+  - **接收（RX）**：应用层端到端 **70.93 MB/s**，应用层峰值 **96.36 MB/s**（L3 峰值 **98.21 MB/s**，单文件零拷贝落盘 **101 ms**）。

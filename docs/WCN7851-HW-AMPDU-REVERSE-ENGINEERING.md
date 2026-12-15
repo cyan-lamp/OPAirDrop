@@ -1,7 +1,7 @@
 # WCN7851 原厂固件零修改实现 AWDL 双向 45–65 MB/s 硬件 A-MPDU 逆向与攻关全记录
 
-> **适用平台**：Qualcomm SM8750（骁龙 8 Elite / `sun`）+ WCN7851（Peach v2，PCI `17cb:110e`）+ 100% 原厂商用固件 `amss20.bin`（`WLAN.GNG.1.0-03342`）+ `qcacld-3.0` / `qca-wifi-host-cmn`（GKI 6.6）  
-> **实机验证环境**：OnePlus 13（PJZ110，ColorOS 17 / Android 17）↔ iPhone（AirDrop over AWDL ch149 / 80 MHz）  
+> **适用平台**：Qualcomm WCN7851（Peach v2，PCI `17cb:110e`）+ 100% 原厂商用固件 `amss20.bin` + `qcacld-3.0` / `qca-wifi-host-cmn`（逆向记录原起于 SM8750 / GKI 6.6，已完整移植至本分支 **SM8850 / `canoe` / Android 16 GKI 6.12**）  
+> **实机验证环境**：OnePlus 13（SM8750）及 OPPO `PMA120`（SM8850 / `6.12.69-android16-6`）↔ iPhone（AirDrop over AWDL ch149 / 80 MHz）  
 > **最终成果（2026-12-09）**：在不修改固件、不改 `/vendor` 分区的前提下，实现 **硬件 RX A-MPDU（峰值 64.8 MB/s）与硬件 TX A-MPDU（持续 47.6–50.9 MB/s，单 PPDU 最大聚合 139 帧，硬件 ACK 率 99.0%）双通**，且完整保留 2.4 GHz Wi-Fi 真双频 DBS 共存。
 
 本文档将我们在 2026-11 至 2026-12 期间对高通 WCN7851 数据面与控制面的逆向过程、排除的死路、关键突破点与最终参数完整归档，供后续开发者研究 Qualcomm `qcacld-3.0` / AWDL / TDLS / 硬件聚合参考。
@@ -113,7 +113,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 
 相对未修改的原厂 `qcacld-3.0` / `qca-wifi-host-cmn`，本次硬件 TX A-MPDU 突破涉及以下 9 个核心文件（均已同步至 `kernel/source/driver/` 并通过 `kernel/check-map.py` 校验）：
 1. `dp_tx.c` / `dp_be_tx.c`：`NATIVE_WIFI` 直通 DP TX 路径与硬件聚合统计（`ts->valid` 防假阳性）。
-2. `wma_opairshare_awdl_target.h`：`STA (2) + TDLS (2)` Peer 动态建表（最多 8 个并发对端）、`WMI_PEER_ASSOC` 能力注入与 `WMI_ADDBA_SEND` 触发。
+2. `wma_opairshare_awdl_target.h`：`STA (2) + TDLS (2)` Peer 动态建表（最多 16 个并发对端，含 30 s 空闲 LRU 淘汰）、`WMI_PEER_ASSOC` 能力注入与 `WMI_ADDBA_SEND` 触发。
 3. `wma_opairshare_pas_mgmt.h`：`dp_tx=2 + tx_encap=1` 下保留 `ackfilter` 同时跳过 SW A-MSDU 直交硬件聚合。
 4. `wma_mgmt.c` & `wlan_hdd_opairshare_aux_rx.h`：`WMI_MGMT_RX` 拦截 `Category=127, OUI=00:17:f2` 并通过 `opairshare_aux_inject_mgmt()` 补 radiotap 转发至 `wondertap0`。
 5. `wma_dev_if.c` / `wma_utils.c` / `wlan_hdd_wondertap.c`：STA 虚拟 vdev 生命周期、`BSSID=00:25:00:ff:94:73` 绑定与 TDLS 状态协同。
@@ -129,9 +129,9 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 - **修复与实机验证**：在 `kernel/source/wonder/mac80211.c` 对 `skb_cloned(skb) && ieee80211_is_data()` 调用 `skb_unclone(skb, GFP_ATOMIC)`（置于 `wonder_fill_rx_status(radhdr, rx_status)` 之后，避免 `radhdr` 悬垂）。热替换 `wonder.ko.gz` 后，OnePlus 13 立即发现 PC `nekodrop`（`DESKTOP-0OSMHUV`），`awdld` `rx` 跃升至 `43,194` 帧（`echo` 仅 `3` 帧），实测向 PC 发送 **939.1 MB** 文件一次完成，峰值速率 **41.8 MB/s**。
 
 
-## 七、2026-12-12–12-14 后续演进：满血 Wi-Fi 6 HE80（256 帧 BA）、零拷贝批量 DP TX、内核唤醒根治与后台高速保护
+## 七、2026-12-12–12-16 后续演进与 SM8850（Linux 6.12）移植打通
 
-在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 至 12-14 完成以下关键演进（现役 `qca_cld3_peach_v2.ko` `722c26ec…`，gz `57fe985d…`）：
+在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 至 12-16 完成满血 HE80、全场景共存及 **SM8850（`canoe` / Linux 6.12）** 移植（本分支 `beta16` 现役 `qca_cld3_peach_v2.ko` 裸 sha `1aa18d7f…`，gz sha `a516e2a3…`）：
 1. **满血 Wi-Fi 6 HE80 + 256 帧 TX BA + 零拷贝批量 DP TX**：补齐 `16 µs` PE padding（`DEFPE=4` / `peer_ppet=0x38e38`）、`1x LTF + 0.8µs GI`、`32BITBA=1` 与 `fake_bss` 对齐；HE80 对端启用 `passthru_awdl_tx_ampdu_size=256`，`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量原地零拷贝直投 `dp_tx_send_passthru`；配合 `crates/awdl` 调优（`WINDOW_FRAMES=512`、`SEND_BATCH_MAX=128`、`SO_SNDBUFFORCE=8 MiB`）与 `awdl-stack.sh`（`wmem_max=16 MiB`、`tcp_cubic beta=870`、`awdltun0 txqueuelen 1000`）。实机稳态 **L3 69.77 MB/s / 纯 TCP goodput 66.26 MB/s**（平均 **131.8 MPDU/PPDU**，`DP_TX drop=+0`、`TCP retrans=+0`，峰值 `delivery_rate 88.2 MB/s`）；A/B 实测确认 `TID 5` 触及 `NATIVE_WIFI` 每 MPDU 1 MSDU 的同等物理天花板但 PPDU 频次翻倍（856 vs 368/s），故保持默认 `TID 0`。
 2. **按对端 MAC 动态偏移嗅探 TLV 12**：`opairshare_awdl_sniff_peer_he()` 按 Apple 47 B TLV 12 `flags` 位图动态推进偏移读取 `ext_flags` bit 8（真机 `OPAIRSHAREHECAP`：`11ax` `0x117d` → `he=1`，`11ac` iPhone XS Max `0x107d` → `he=0`），Wi-Fi 6+ 机型启用 HE80 + 256 帧 BA，11ac 老机型严格回退 VHT80 + 64 帧 BA。
 3. **TX 默认切至 `TID 0`（BE）**：实测 iPhone XS Max 忽略 `TID 5` 上的 TX BA（21.8 万帧 `aggr_ppdus=0`、仅 ~1 MB/s），切至 `TID 0` 后 3 秒内即聚出 **38.6 MPDU/PPDU**（峰值 57，≈ 45 MB/s）。`tools/awdl-stack.sh` 与 `awdld` 均已统一至 `TID 0`。
@@ -140,3 +140,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 6. **移除逐包 `qcom_rx_wakelock` 异常唤醒与后台多核提速（2026-12-14）**：
    - `wlan_dp_txrx.c` 的 `dp_rx_packet_cbk_passthru()` 原先对每个 RX 包调用 `cds_host_diag_log_work()` + `qdf_wake_lock_timeout_acquire(qcom_rx_wakelock)`，实测高负载接收产生 **1,315,108 次 / 114.6 s** PM 唤醒锁争用。由于 `wlan_passthrough` 已在 `wonder0` 存活期全程持锁，移除热路径逐包持锁后，实机接收 >4.6 GiB / >155 万包期间 `qcom_rx_wakelock` 降至 **`cnt=0, tot=0, act=0`**。
    - 同步在 `crates/awdl/src/bin/awdld.rs` 新增 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期 `RateCtl::boost_app_cgroups()`（将接收进程提权至 `top-app` CPU 0–7 与根 `blkio`）以及 `bring_up_tun()` 唤醒后重设 `rps_cpus=fe`，`tools/awdl-stack.sh` 将 `awdld` `taskset` / `rps_cpus` 扩至 CPU 1–7；实机切后台接收仍能迅速稳住 **65.0–67.5 MB/s**。
+7. **SM8850（`canoe` / Linux 6.12）移植与 `beta15`/`beta16` 实机打通（2026-12-15–12-16）**：
+   - 在 `canoe_perf_qca_cld_peach-v2`（Linux 6.12）修复 `peer_max_tx_nss=0` 与 `peer AMPDU=1` 上限、合入 `dp_rx_sg_create()` 防护、`dp_rx_oor_handle`/`dp_2k_jump_handle` RAW 投递与 `dp_be_rx` 零长 RAW A-MSDU 窥视，对齐 `EXTENDED_MODVERSIONS` 双段 CRC，并将 `awdld` `RX_SLOT_CAP` 提至 `12288`；
+   - **真机实测（`beta15`，OPPO `PMA120`，`1,896.77 MB` 单文件）**：发送端到端 **90.15 MB/s**（L3 5s 稳态 **95.1–100.1 MB/s**，`107.9 MPDU/PPDU`，`max_mpdu=256`，HE80 MCS11），接收端到端 **70.93 MB/s**（峰值 **96.36 MB/s**，L3 峰值 **98.21 MB/s**）；
+   - **`beta16` 遥测与诊断收口**：修复分散 RAW A-MSDU 尾分片 `HAL_RX_MSDU_END` 读取恢复 `DP_RX统计` 调制字段，补齐 `OPAIRSHAREOORNOP`（`no_peer`/`disabled`）静默丢包诊断与 `OPAIRSHAREBA: response` `req` 窗口日志。
