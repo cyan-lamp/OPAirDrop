@@ -146,10 +146,6 @@ public final class RadioSession {
     private static final AtomicInteger ACTIVE_TRANSFERS = new AtomicInteger(0);
     /** 是否因本次冲突 5 GHz 传输由本类主动断开了 wlan0（确保只恢复自己断开的接口）。 */
     private static volatile boolean pausedForTransfer;
-    /** 是否因本次大文件传输由本类主动暂停了移动数据（仅停蜂窝数据包，不影响通话/短信）。 */
-    private static volatile boolean pausedCellularForTransfer;
-    /** 持久化标记文件：若进程在传输中途异常退出，下次启动自动恢复被暂停的移动数据。 */
-    private static final String CELL_PAUSED_MARKER = "cell-paused-by-opairdrop";
 
     private RadioSession() {}
 
@@ -182,13 +178,9 @@ public final class RadioSession {
                     action("已关闭冲突 5G 传输期避让：恢复 Wi-Fi 连接");
                     bringUp();
                 }
-                restoreCellularIfPaused(app, "已关闭大文件射频避让：恢复移动数据");
             });
         } else if (ACTIVE_TRANSFERS.get() > 0) {
-            submit(() -> {
-                maybePauseConflicting5g(app);
-                maybePauseCellularData(app);
-            });
+            submit(() -> maybePauseConflicting5g(app));
         }
     }
 
@@ -262,13 +254,11 @@ public final class RadioSession {
                 return;
             }
             maybePauseConflicting5g(app);
-            maybePauseCellularData(app);
         });
     }
 
-    /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后自动恢复 Wi-Fi 与移动数据。 */
+    /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后自动恢复 Wi-Fi。 */
     public static void leaveTransfer(Context context) {
-        Context app = context != null ? context.getApplicationContext() : appContext;
         int count = ACTIVE_TRANSFERS.updateAndGet(v -> v > 0 ? v - 1 : 0);
         Log.i("OPAirDrop", "射频共存：leaveTransfer active=" + count);
         if (count > 0) {
@@ -286,7 +276,6 @@ public final class RadioSession {
                 action("传输结束：自动恢复 5G Wi-Fi 连接");
                 bringUp();
             }
-            restoreCellularIfPaused(app, "传输结束：自动恢复移动数据");
         });
     }
 
@@ -307,62 +296,6 @@ public final class RadioSession {
         String desc = sta.widthMhz > 0 ? (sta.mhz + " MHz / " + sta.widthMhz + " MHz") : (sta.mhz + " MHz");
         action("大文件避让：检测到冲突 5G Wi-Fi（" + desc + "），临时断开 Wi-Fi 提速");
         startWatchdog();
-    }
-
-    /**
-     * 蜂窝数据共存避让：当 wlan0 未连接或已为大文件避让断开时，Android 默认路由会落在
-     * rmnet_data* 蜂窝口，后台心跳每数秒唤醒 4G/5G 基带触发 WCI-2 / MWS Coex 强制 TDM 与
-     * 天线共享，将 AWDL 80 MB/s 腰斩到 9–40 MB/s 甚至触发 ADDBA NO_ACK 锁死 5 MB/s。
-     * 仅调用 {@code svc data disable} 暂停蜂窝数据包（通话/短信/VoLTE 全程在线），
-     * 并落盘持久化标记文件，确保传完或异常重启后必定自动 {@code svc data enable}。
-     */
-    private static void maybePauseCellularData(Context app) {
-        if (app == null || pausedCellularForTransfer) {
-            return;
-        }
-        if (!pausedForTransfer && !isDown()) {
-            StaRadio sta = readLiveStaRadio(app);
-            if (sta.mhz > 0) {
-                return;
-            }
-        }
-        Su.Result state = Su.shStdout("settings get global mobile_data", 2_000);
-        if (!state.ok() || !"1".equals(state.firstLine())) {
-            return;
-        }
-        File marker = new File(app.getFilesDir(), CELL_PAUSED_MARKER);
-        try {
-            if (!marker.exists()) {
-                marker.createNewFile();
-            }
-        } catch (java.io.IOException ignored) {
-        }
-        Su.Result res = Su.sh("svc data disable", 3_000);
-        if (res.ok()) {
-            pausedCellularForTransfer = true;
-            action("大文件避让：临时暂停移动数据以防蜂窝 MWS 共存降速（通话短信不受影响）");
-        } else {
-            marker.delete();
-            Log.w("OPAirDrop", "射频共存：暂停移动数据失败：" + res.error);
-        }
-    }
-
-    private static void restoreCellularIfPaused(Context app, String reason) {
-        File marker = app != null ? new File(app.getFilesDir(), CELL_PAUSED_MARKER) : null;
-        boolean hadMarker = marker != null && marker.exists();
-        if (!pausedCellularForTransfer && !hadMarker) {
-            return;
-        }
-        pausedCellularForTransfer = false;
-        if (marker != null) {
-            marker.delete();
-        }
-        Su.Result res = Su.sh("svc data enable", 3_000);
-        if (res.ok()) {
-            action(reason);
-        } else {
-            Log.w("OPAirDrop", "射频共存：恢复移动数据失败：" + res.error);
-        }
     }
 
     /** 从 {@code iw dev wlan0 info} 输出中解析当前关联频率与频宽；未关联返回 0 MHz，输出异常返回 null。 */
@@ -483,9 +416,6 @@ public final class RadioSession {
         if (isDown()) {
             action("自动共存：恢复 Wi-Fi 接口连接");
             bringUp();
-        }
-        if (ACTIVE_TRANSFERS.get() == 0 || !transferExclusive5gEnabled(app)) {
-            restoreCellularIfPaused(app, "自动共存：恢复上次未恢复的移动数据");
         }
     }
 

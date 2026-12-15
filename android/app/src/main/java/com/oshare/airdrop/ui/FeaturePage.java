@@ -571,7 +571,7 @@ public final class FeaturePage {
                 RadioSession.transferExclusive5gEnabled(host),
                 true,
                 L10n.tr("全程保持 Wi-Fi 连接，冲突 5G 频段下传输速度可能下降", "全程保持 Wi-Fi 連線，衝突 5G 頻段下傳輸速度可能下降", "Keep Wi-Fi connected; speed may drop on conflicting 5 GHz bands", "Wi-Fi 接続を常時維持（競合 5GHz 帯では速度が低下する場合あり）", "Wi-Fi 연결 항상 유지(충돌 5GHz 대역에서 속도 저하 가능)"),
-                L10n.tr("传输 ≥50 MB 文件遇冲突 5G Wi-Fi 或蜂窝数据时临时避让跑满速（不影响通话短信），传完自动恢复", "傳輸 ≥50 MB 檔案遇衝突 5G Wi-Fi 或行動數據時暫時避讓跑滿速（不影響通話簡訊），傳完自動恢復", "Temporarily pause conflicting 5 GHz Wi-Fi or mobile data for ≥50 MB transfers (calls/SMS unaffected), then auto-restore", "50 MB 以上の転送時に競合 5GHz Wi-Fi やモバイルデータを一時避退して最高速化し、完了後に自動復帰", "50 MB 이상 전송 시 충돌 5GHz Wi-Fi 또는 모바일 데이터를 일시 비켜 최대 속도로 전송 후 자동 복구"),
+                L10n.tr("传输 ≥50 MB 文件遇冲突 5G Wi-Fi 时临时断开跑满速，传完自动重连", "傳輸 ≥50 MB 檔案遇衝突 5G Wi-Fi 時暫時中斷跑滿速，傳完自動重連", "Temporarily pause conflicting 5 GHz Wi-Fi for ≥50 MB transfers for full speed, then reconnect", "50 MB 以上の転送時に競合 5GHz Wi-Fi を一時切断して最高速化し、完了後に自動再接続", "50 MB 이상 전송 시 충돌 5GHz Wi-Fi를 일시 해제해 최대 속도로 전송 후 자동 재연결"),
                 opt -> {
                     RadioSession.setTransferExclusive5g(host, opt);
                     if (exclusive5gValue != null) {
