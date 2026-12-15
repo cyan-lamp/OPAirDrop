@@ -102,7 +102,7 @@ public final class NotificationGuideDialog {
         actions.addView(open, chrome.mm(0, btnH, 1f));
         content.addView(actions, chrome.margins(18, 0));
 
-        Dialog dialog = GlassDialog.create(host, chrome, content, allOn, 0.86f,
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.86f,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         ref[0] = dialog;
         dialog.setOnCancelListener(d -> {

@@ -398,11 +398,13 @@ public final class AboutActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException noBrowser) {
-            new AlertDialog.Builder(this)
+            AlertDialog dialog = new AlertDialog.Builder(this)
                     .setTitle(L10n.tr("没有能打开链接的应用", "沒有可開啟連結的應用程式", "No app found to open link", "リンクを開けるアプリがありません", "링크를 열 수 있는 앱이 없습니다"))
                     .setMessage(url)
                     .setPositiveButton(L10n.tr("知道了", "知道了", "OK", "OK", "확인"), null)
-                    .show();
+                    .create();
+            dialog.setCanceledOnTouchOutside(false);
+            dialog.show();
         }
     }
 }

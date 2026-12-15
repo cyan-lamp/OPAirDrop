@@ -696,7 +696,7 @@ public final class SettingsPage {
         btns.addView(shareBtn, right);
         content.addView(btns, btnsLp);
 
-        Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.88f,
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.88f,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         ref[0] = dialog;
         dialog.show();
@@ -813,7 +813,7 @@ public final class SettingsPage {
         ((LinearLayout.LayoutParams) logBox.getLayoutParams()).topMargin = chrome.dp(12);
 
         int h = (int) (host.getResources().getDisplayMetrics().heightPixels * 0.72f);
-        Dialog dialog = GlassDialog.create(host, chrome, content, true, 0.90f, h);
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.90f, h);
         ref[0] = dialog;
         dialog.show();
 
