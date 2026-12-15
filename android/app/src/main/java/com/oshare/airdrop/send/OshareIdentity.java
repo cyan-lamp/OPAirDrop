@@ -109,15 +109,16 @@ public final class OshareIdentity {
 
     /** 以全局挂载命名空间（-mm）执行 su 读取跨应用配置文件，退回普通 su -c。 */
     private static String runSuCat(String path) {
+        String su = Su.suBinary();
         String[][] attempts = {
-                {"su", "-mm", "-c", "cat " + path},
-                {"su", "-c", "cat " + path},
+                {su, "-mm", "-c", "cat " + path},
+                {su, "-c", "cat " + path},
         };
         for (String[] cmd : attempts) {
             Su.Result result = Su.exec(3_000, false, cmd);
             if (!result.started) {
                 Log.w(TAG, "oshare account su error: " + result.error);
-                continue;
+                return null;
             }
             if (result.timedOut) {
                 continue;

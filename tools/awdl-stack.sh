@@ -1602,8 +1602,10 @@ choose_radio() {
     fi
 
     if [ "$RADIO_WANT" = share ]; then
-        case "$wifi_before" in 1) svc wifi enable ;; esac
-        wifi_wait "$wifi_before" || say 'Wi-Fi did not come back to the previous state'
+        if [ "$wifi_before" = 1 ]; then
+            svc wifi enable
+            wifi_wait 1 || say 'Wi-Fi did not come back to the previous state'
+        fi
     else
         # 2026-11-25 会话制：独占不再关 Wi-Fi（与 awdld 的 svc_arg 同步改）——两种状态
         # 都保持 Wi-Fi 开启，AP 的断开/恢复由应用的 WifiManager 负责。这里把 Wi-Fi
