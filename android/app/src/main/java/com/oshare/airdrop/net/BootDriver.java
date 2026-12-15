@@ -21,6 +21,7 @@ public final class BootDriver {
     private static final String KEY_AUTO_BOOT = "auto_boot_driver";
     private static final String KEY_BOOT_MODE = "auto_boot_mode";
     private static final String KEY_UNINSTALLED = "uninstalled";
+    private static final String KEY_MODULE_MIGRATE_VER = "boot_module_migrate_ver";
     private static final int JOB_ID = 0x4F504254;
     public static final String MODE_MODULE = "module";
     public static final String MODE_JOB = "job";
@@ -71,7 +72,19 @@ public final class BootDriver {
                 .edit().putBoolean(KEY_UNINSTALLED, value).apply();
     }
 
-    /** 收到开机广播后调度一次延迟任务，避开解锁初期原厂 Wi-Fi 初始化竞态。 */
+    public static int moduleMigrateCheckedVersion(Context context) {
+        return context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_MODULE_MIGRATE_VER, 0);
+    }
+
+    public static void markModuleMigrateChecked(Context context, int versionCode) {
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(KEY_MODULE_MIGRATE_VER, versionCode).apply();
+    }
+
+    /** 收到开机广播后调度一次高优加急任务，避免 ColorOS / Android 16 后台配额将其推迟 1–2 分钟。 */
     public static void schedule(Context context) {
         Context app = context.getApplicationContext();
         JobScheduler scheduler = app.getSystemService(JobScheduler.class);
@@ -80,13 +93,28 @@ public final class BootDriver {
             return;
         }
         ComponentName component = new ComponentName(app, BootDriverJob.class);
-        JobInfo job = new JobInfo.Builder(JOB_ID, component)
-                .setMinimumLatency(6_000L)
-                .setOverrideDeadline(15_000L)
-                .setPersisted(false)
-                .build();
-        int rc = scheduler.schedule(job);
-        Log.i(TAG, "boot-driver| scheduled job rc=" + rc);
+        int rc = JobScheduler.RESULT_FAILURE;
+        boolean expedited = false;
+        try {
+            JobInfo expeditedJob = new JobInfo.Builder(JOB_ID, component)
+                    .setExpedited(true)
+                    .setPersisted(false)
+                    .build();
+            rc = scheduler.schedule(expeditedJob);
+            expedited = (rc == JobScheduler.RESULT_SUCCESS);
+        } catch (Throwable failed) {
+            Log.w(TAG, "boot-driver| expedited schedule failed, falling back to high-priority job", failed);
+        }
+        if (!expedited) {
+            JobInfo fallbackJob = new JobInfo.Builder(JOB_ID, component)
+                    .setPriority(JobInfo.PRIORITY_HIGH)
+                    .setMinimumLatency(3_000L)
+                    .setOverrideDeadline(12_000L)
+                    .setPersisted(false)
+                    .build();
+            rc = scheduler.schedule(fallbackJob);
+        }
+        Log.i(TAG, "boot-driver| scheduled job rc=" + rc + " expedited=" + expedited);
     }
 
     public static void cancel(Context context) {
