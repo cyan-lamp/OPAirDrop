@@ -31,15 +31,15 @@ module_param(passthru_awdl_wmi_raw, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_wmi_raw,
                 "Diagnostic: PAS AWDL QoS data over native WMI RAW TX");
 
-/* Phase 1 MWS/WCI-2 coexistence mitigation (5G NR / LTE n78/n41 TDM suppression):
+/* Phase 1 MWS/WCI-2 coexistence mitigation (5G NR / LTE n78/n41/B3 TDM suppression):
  *   0 = disabled (legacy)
  *   1 = send WMI_MODEM_POWER_STATE_CMDID(OFF) during active transfer, ON on idle/stop
- *   2 = mode 1 + WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM=1 during active transfer
+ *   2 = mode 1 + WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM=0 during active transfer (1 on restore)
  */
-static unsigned int passthru_coex_modem_mode = 1;
+static unsigned int passthru_coex_modem_mode = 2;
 module_param(passthru_coex_modem_mode, uint, 0644);
 MODULE_PARM_DESC(passthru_coex_modem_mode,
-		 "AWDL active-transfer MWS/WCI-2 suppression: 0=off, 1=WCI-2 OFF/ON, 2=WCI-2+FTDM");
+		 "AWDL active-transfer MWS/WCI-2 suppression: 0=off, 1=WCI-2 OFF/ON, 2=WCI-2+no-4G-FTDM");
 
 static bool passthru_coex_modem_active;
 static atomic_t opairshare_coex_modem_suppressed = ATOMIC_INIT(0);
@@ -77,7 +77,7 @@ static int opairshare_send_modem_power_state(uint32_t state, unsigned int mode)
 		struct pdev_params pparam = {0};
 
 		pparam.param_id = WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM;
-		pparam.param_value = (state == WMI_MODEM_STATE_OFF) ? 1 : 0;
+		pparam.param_value = (state == WMI_MODEM_STATE_OFF) ? 0 : 1;
 		wmi_unified_pdev_param_send(wma->wmi_handle, &pparam,
 					    WMA_WILDCARD_PDEV_ID);
 	}
