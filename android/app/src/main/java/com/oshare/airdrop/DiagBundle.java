@@ -474,6 +474,7 @@ public final class DiagBundle {
                 + "echo \"awdld_pid=$APID power_state=[$PSTATE] stack_state=[$SSTATE] rule_1087=$T1087 awdltun0_v6=$TUN\"; "
                 + "echo -n '原厂模块: '; "
                 + "ls /vendor/lib/modules/qca_cld3*.ko /vendor_dlkm/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''; "
+                + "echo \"上次重启原因: $(cat /proc/last_boot_reason 2>/dev/null | tr '\\n' ' ' || echo -)\"; "
                 + "echo -n '上次崩溃日志(pstore): '; "
                 + "PSLIST=$(ls /sys/fs/pstore 2>/dev/null | tr '\\n' ' '); echo \"${PSLIST:-none}\"; "
                 + "echo '" + MARKER_DMESG + "'; "
