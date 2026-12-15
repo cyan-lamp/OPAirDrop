@@ -66,6 +66,8 @@ mod cli {
         pub rate: u8,
         pub uid: Option<u32>,
         pub burst: Option<u8>,
+        /// Zero-window parking lead in TU before a peer departure; 0 turns it off.
+        pub ack_park_tu: u8,
         pub ctl: Option<String>,
         pub no_live: bool,
         pub he80: bool,
@@ -90,6 +92,7 @@ mod cli {
                 rate: 36,
                 uid: None,
                 burst: None,
+                ack_park_tu: 6,
                 ctl: None,
                 no_live: false,
                 he80: false,
@@ -208,6 +211,14 @@ mod cli {
                             .map_err(|_| "--burst is not a number")?,
                     );
                 }
+                "--ack-park-tu" => {
+                    args.ack_park_tu = it
+                        .next()
+                        .ok_or("--ack-park-tu needs a value")?
+                        .as_ref()
+                        .parse()
+                        .map_err(|_| "--ack-park-tu is not a number")?;
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -297,6 +308,7 @@ mod cli {
             assert_eq!(args.rate, 36);
             assert_eq!(args.uid, None);
             assert_eq!(args.burst, None);
+            assert_eq!(args.ack_park_tu, 6);
             assert_eq!(args.ctl, None);
             assert_eq!(args.stack_script, None);
             assert!(!args.he80);
@@ -324,6 +336,8 @@ mod cli {
                 "65536",
                 "--burst",
                 "4",
+                "--ack-park-tu",
+                "0",
                 "--ctl",
                 "/data/data/com.oshare.airdrop/files",
                 "--stack-script",
@@ -338,6 +352,7 @@ mod cli {
             assert!(args.tx_addba);
             assert_eq!(args.rate_busy_bytes, 65536);
             assert_eq!(args.burst, Some(4));
+            assert_eq!(args.ack_park_tu, 0);
             assert_eq!(
                 args.ctl.as_deref(),
                 Some("/data/data/com.oshare.airdrop/files")
@@ -503,6 +518,7 @@ mod device {
         if let Some(copies) = args.burst {
             link.set_burst(copies);
         }
+        link.set_ack_park(args.ack_park_tu);
         if args.no_live {
             link.set_live_override(false);
         }

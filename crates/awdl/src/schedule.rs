@@ -384,6 +384,26 @@ impl Schedule {
         to_next
     }
 
+    /// The peer's next departure from this channel, measured from inside the run of slots
+    /// both sides spend here: `(until it leaves, how long it stays away)`, both in µs.
+    ///
+    /// `None` when the current slot is not one of them (the peer is already away), and when
+    /// every slot is (a peer that never leaves — including one whose map is not believed
+    /// yet, which [`Schedule::peer_on`] treats as present everywhere).
+    pub fn peer_departure(&self, now_us: u64) -> Option<(u64, u64)> {
+        let here = self.slot_index(now_us);
+        let usable = |i: usize| self.slots[i] == self.channel && self.peer_on(i);
+        if !usable(here) {
+            return None;
+        }
+        let to_next = self.next_slot_us(now_us);
+        let run = (1..SLOTS).find(|&ahead| !usable((here + ahead) % SLOTS))?;
+        let away = (run..SLOTS)
+            .take_while(|&ahead| !usable((here + ahead) % SLOTS))
+            .count() as u64;
+        Some((to_next + (run as u64 - 1) * SLOT_US, away * SLOT_US))
+    }
+
     /// Microseconds until a slot this node may transmit in begins, or zero if the one it
     /// is inside already is.
     ///
