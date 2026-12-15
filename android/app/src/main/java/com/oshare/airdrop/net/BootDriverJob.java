@@ -30,6 +30,7 @@ public final class BootDriverJob extends JobService {
     public boolean onStartJob(JobParameters params) {
         cancelled = false;
         Context app = getApplicationContext();
+        Log.i(TAG, "boot-driver| job started mode=" + BootDriver.mode(app));
         com.oshare.airdrop.AppExecutors.io().execute(() -> runBringUp(app, params));
         return true;
     }
@@ -75,6 +76,15 @@ public final class BootDriverJob extends JobService {
                 Log.i(TAG, "boot-driver| boot_id unchanged but awdltun0 absent (soft reboot or dead daemon); running fast recovery");
             }
 
+            // 加急任务会立即拉起；若开机尚不足 60 秒，先短暂让出 3 秒避开解锁初期原厂 Wi-Fi 初始化竞态。
+            if (android.os.SystemClock.elapsedRealtime() < 60_000L) {
+                try {
+                    Thread.sleep(3_000L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
             waitForWlan0();
             if (cancelled || !BootDriver.enabled(app)) {
                 return;

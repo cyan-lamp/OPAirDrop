@@ -351,10 +351,40 @@ public final class BootModuleManager {
         removeModule();
     }
 
-    /** 应用启动或覆盖升级（MY_PACKAGE_REPLACED）时，若开启了模块模式则异步增量同步最新载荷与版本号。 */
+    /** 应用启动或覆盖升级（MY_PACKAGE_REPLACED）时，若开启了开机自启则同步模块载荷；老版本残留的 job 模式自动尝试升级为零挂载模块。 */
     public static void syncIfNeededAsync(Context context) {
         Context app = context.getApplicationContext();
-        if (!BootDriver.enabled(app) || !BootDriver.isModuleMode(app)) {
+        if (!BootDriver.enabled(app)) {
+            return;
+        }
+        if (!BootDriver.isModuleMode(app)) {
+            if (BootDriver.moduleMigrateCheckedVersion(app) == BuildConfig.VERSION_CODE) {
+                return;
+            }
+            com.oshare.airdrop.AppExecutors.io().execute(() -> {
+                try {
+                    CheckResult check = checkEligibility();
+                    if (!check.rootGranted) {
+                        return;
+                    }
+                    BootDriver.markModuleMigrateChecked(app, BuildConfig.VERSION_CODE);
+                    if (!check.eligible() || check.mode != Mode.MODULE) {
+                        Log.i(TAG, "boot-module| keep job mode after check (mode=" + check.mode
+                                + ", ok=" + check.eligible() + ")");
+                        return;
+                    }
+                    String err = installOrSyncModule(app);
+                    if (err != null) {
+                        Log.w(TAG, "boot-module| auto-migrate from job mode failed: " + err);
+                        return;
+                    }
+                    BootDriver.setMode(app, BootDriver.MODE_MODULE);
+                    Log.i(TAG, "boot-module| migrated legacy job mode to zero-mount module (v"
+                            + BuildConfig.VERSION_NAME + ")");
+                } catch (Throwable t) {
+                    Log.w(TAG, "boot-module| auto-migrate error", t);
+                }
+            });
             return;
         }
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
