@@ -1,9 +1,21 @@
 # OPAirDrop 更新日志
 
+## 1.0.7（2026-12-15）
+
+### 内核驱动与无线共存升级
+- **149 窄频 Wi-Fi（20/40 MHz）超集 80 MHz 真 SCC + 蜂窝/MCC 驱动共存基础设施**：`target_if_vdev_mgr_tx_ops.c` 与 `wma_opairshare_pas_mgmt.h` 新增 `passthru_sta_149_wide`（`awdl-stack.sh` 装入驱动时自动启用），将 5745 MHz 窄频 STA vdev 容器升格为 `80 MHz / center1=5775` 超集而保持 AP 侧协商频宽不变，`RadioSession` 同步识别放行不再临时断网；一加 13 实测在 20 MHz 149 Wi-Fi 与 5G 移动数据双在线下，9.36 GB 大文件全程落盘均速 **79.19 MB/s**（空口 **85–88 MB/s**、**0 乱序**、不断网且零蜂窝唤醒）。同步在 `wma_coex.c` / `wma_opairshare_pas_mgmt.h` 补齐 `passthru_coex_mws_query` 五态 MWS 固件实时诊断、`passthru_coex_modem_mode` `0..4` 压制档位及 `passthru_mcc_quota` / `passthru_mcc_rtscts` 异频 5G MCC 动态配额运行时控制；`RadioSession` 修复连续传输 2.5 s 延迟恢复防抖与传输期零 `su` 冲突巡检竞态。
+- **内核稳定性加固与高速收发优化**：`dp_rx.c` 修复 `dp_rx_sg_create()` 空指针防崩、`wma_opairshare_pas_mgmt.h` 移除冗余 `WQ_MEM_RECLAIM` 标志、`dp_rx.c`/`dp_rx_err.c` 新增 `opairshare_dp_rx_stats`、`dp_tx.c` 新增 `bulk_bw` 带宽遥测；`awdld` 将 `AF_PACKET` `RX_SLOT_CAP` 提升至 `12288`，增强高并发大文件突发接收缓冲余量。
+
+### 驱动安装防护与诊断增强
+- **冲突 Root 模块前置拦截（`rc=24`）**：`tools/awdl-stack.sh` 在清理旧栈与预检阶段扫描 `/data/adb/modules/*`（跳过自身 `opairdrop_boot` 及已禁用/待移除模块），发现竞品模块（如 `owly`）包含 `qca_cld3_peach_v2.ko` 或 `wonder.ko` 时立即安全中止（`CONFLICTING_MODULE_DETECTED`），避免直接卸载竞品驱动引发内核崩溃或 `rc=12`；应用内五语言提示自动点名冲突模块并指引禁用重启。
+- **`rmmod EPERM` 精准区分（`rc=18`）与深度诊断留证**：`load_stack()` 捕获 `rmmod qca_cld3_peach_v2` 的 `Operation not permitted` / `Permission denied` 并上报专用 `rc=18`（不再误判为 HAL 占用 `rc=10`），五语言文案指引检查 Root 完整 Capabilities 与限制模块装卸的安全/隐藏模块；`dump_driver_diag()` 新增 `DIAG_PERM`（`uid`/SELinux/`CapEff`/`NoNewPrivs`/`modules_disabled`）与脱敏 `DIAG_ADB_MODS`；`DiagBundle` 新增 `/proc/last_boot_reason` 异常重启原因与 DP RX/TX/BA 遥测导出。
+
+### 更新与单平台隔离
+- **平台感知应用内更新（`AppUpdater`）**：切至 GitHub `/releases/latest` 自动跳过预发行版，SM8750 主分支仅匹配 `-sm8750.apk` 或兼容无平台后缀 `.apk`，防止单平台双分支并行发行时误推 SM8850 安装包。
+
 ## 1.0.6（2026-12-15）
 
 ### 内核驱动与纯驱动无线共存
-- **149 窄频 Wi-Fi（20/40 MHz）超集 80 MHz 真 SCC + 蜂窝/MCC 驱动共存基础设施**：`target_if_vdev_mgr_tx_ops.c` 与 `wma_opairshare_pas_mgmt.h` 新增 `passthru_sta_149_wide`（`awdl-stack.sh` 装入驱动时自动启用），将 5745 MHz 窄频 STA vdev 容器升格为 `80 MHz / center1=5775` 超集而保持 AP 侧协商频宽不变，`RadioSession` 同步识别放行不再临时断网；一加 13 实测在 20 MHz 149 Wi-Fi 与 5G 移动数据双在线下，9.36 GB 大文件全程落盘均速 **79.19 MB/s**（空口 **85–88 MB/s**、**0 乱序**、不断网且零蜂窝唤醒）。同步在 `wma_coex.c` / `wma_opairshare_pas_mgmt.h` 补齐 `passthru_coex_mws_query` 五态 MWS 固件实时诊断、`passthru_coex_modem_mode` `0..4` 压制档位及 `passthru_mcc_quota` / `passthru_mcc_rtscts` 异频 5G MCC 动态配额运行时控制；`RadioSession` 修复连续传输 2.5 s 延迟恢复防抖与传输期零 `su` 冲突巡检竞态。
 - **根治 `opairshare_aux_stop()` 释放 `rtnl_lock` 死锁与 `wonder.ko` 全面加固**：修复 `qca_cld3_peach_v2.ko` 在持 `rtnl_lock` 期间误调 `rtnl_unlock()`/`rtnl_lock()` 导致与 `cfg80211`/`iw dev wonder0 del` 交错死锁（根治 Wi-Fi 断流与扫描卡死）；重编 `wonder.ko` 收敛 `wonder_configure_filter()` 支持掩码消除 `dmesg` 刷屏，并同步补齐 `wondertap_ops_rwsem` 读写锁、`wonder_top_filter_policy` netlink 策略、`dev_get_by_name()` 判空 + `strscpy()`、`rcu_read_lock()` 与 `skb` 判空保护。
 - **纯驱动层 4G/5G 蜂窝共存升级**：修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性反转（传输活跃期置 `0` 禁用 4G 快速 FTDM、空闲恢复 `1`），默认启用 `passthru_coex_modem_mode=2`，并在 `wma_mgmt.c` 屏蔽 `QDF_PASSTHRU_MODE` 虚拟 BSSID 误报 `STA kickout`；彻底移除应用层断数据依赖，保持移动数据开启即可满速接收。
 - **开机自启老版本自动迁移与加急调度修复**：`BootModuleManager` 在覆盖升级或启动时自动将老版本（`1.0.4` 及以前）残留的 `mode=job` 迁移为零挂载开机模块 `opairdrop_boot` 并接管开机状态；兜底 `BootDriverJob` 升级为 `setExpedited(true)` 加急调度（失败回退 `PRIORITY_HIGH`），解决 ColorOS 16 / Android 16 开机延后 1–2 分钟挂载驱动的问题；`tools/awdl-stack.sh` 修正 `guard` 启动顺序并重定向 `stdin`，`choose_radio()` 在 `wifi_before=0` 时不再白等 20 秒 Wi-Fi 状态超时。
