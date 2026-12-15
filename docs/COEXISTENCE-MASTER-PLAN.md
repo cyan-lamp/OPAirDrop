@@ -165,7 +165,7 @@
 | 阶段 | 核心交付物 | 关键真机测试用例 | 验收硬指标 |
 | --- | --- | --- | --- |
 | **Phase 0** | `awdl-stack.sh` `cmd_sleep` 清理 + `wlan_hdd_wondertap.c` 休眠状态完全释放 | AWDL 休眠后连接 **5G ch 36 160 MHz**、5G DFS、Wi-Fi 7 MLO、双 WLAN、STA+SAP | 100% 原生秒连，无驱动拒绝日志，无 SSR |
-| **Phase 1** | 驱动 `passthru_coex_modem_mode`（`WMI_MODEM_POWER_STATE_CMDID` + MWS 参数）+ `awdld` RateController 联动（原 `ratewatch`） | 关 Wi-Fi + **5G 自动 / 5G NSA / 5G SA / 4G** 接收 1 GB+ 大文件 | 速率从 6–18 MB/s 提升至 **70+ MB/s**，`TCPOFOQueue` 周期尖峰消失，5G 驻网/通话正常 |
+| **Phase 1** | 驱动 `passthru_coex_modem_mode=2`（`WMI_MODEM_POWER_STATE_CMDID` + MWS 5G NR 限功 + 修复 4G Quick FTDM 极性）+ `awdld` RateController 联动 | 移动数据开启 + **5G / 4G** 双向传输 2.35 GB（50 视频） | 实测达标：接收稳态 L3 **97.2–100.5 MB/s**（端到端 **91.4 MB/s**），发送稳态 L3 **86.0–91.8 MB/s**（端到端 **79.5 MB/s**），`txerr=0 / drop=0 / rxerr=0`，移动数据与通话不断 |
 | **Phase 2** | `wlan_policy_mgr_opairshare_sta_coexist.h` / `pcl.c` / `action.c` / `scan.c` 全频段与 MLO 升级 | **5G ch 36 160 MHz**、**5G ch 44 80 MHz**、**6 GHz Wi-Fi 6E/7**、**Wi-Fi 7 MLO** 在 AWDL 活跃期连接与收发 | 不断网、可建链；6G/低5G 验证 SBS 实际分 MAC 情况；MLO 传输期无缝单链保活、传完恢复双链 |
 | **Phase 3** | 驱动 2-port/3-port 拓扑裁决 + `HotspotState.java` 频段感知 + 双通道/双 WLAN 联调 | **蜂窝+2.4G SAP**、**蜂窝+5G SAP**、**STA+SAP**、**双 WLAN 加速**、**双通道加速** | 合法双 MAC 拓扑全部共存；超 3 信道拓扑零崩溃安全让位 |
 

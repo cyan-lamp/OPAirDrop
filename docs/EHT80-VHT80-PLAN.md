@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-13（基于 OnePlus 13 / WCN7851 / ColorOS 17 + iPhone 15 Pro / iPhone 13 / iPhone XS Max / PC AX201 实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-15（基于 OnePlus 13 / WCN7851 / ColorOS 17 + Apple Wi-Fi 6 / 11ac 设备实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -104,3 +104,15 @@
    - **5s A/B 实测（`TID 0` vs `TID 5`）**：`TID 0` L3 `69.77 MB/s` / TCP `66.26 MB/s`（平均 `131.8 MPDU/PPDU`，`367.8 PPDUs/s`，`drop=+0`、`retrans=+0`）；`TID 5` L3 `69.92 MB/s` / TCP `66.17 MB/s`（平均 `56.9 MPDU/PPDU`，`856 PPDUs/s`，峰值 `delivery_rate 88.2 MB/s`）。两者触及 `HAL_TX_ENCAP_TYPE_NWIFI` 每 MPDU 仅 1 MSDU 的同等物理天花板，但 `TID 5` 发包频次翻倍，故保持默认 `TID 0`。
 2. **窄频 5G Wi-Fi（20 MHz / ch 149）接收降速根治**：
    - `RadioSession` 恢复窄频 5G（`widthMhz > 0 && widthMhz < 80`）冲突检测并默认开启大文件临时断网，`Listener` 在 `POST /Ask`（`bytes >= 50 MiB`）提前断网并在 `bringDown()` 后经驱动新参数 `opairshare_aux_resync` 强制重同步 AUX 信道。实机 8.7 GiB 接收稳态 **68.1–71.6 MB/s**（`TCPOFOQueue delta=0`，关 Wi-Fi 基准 **74.7–78.0 MB/s**），传完 200 ms 自动回连。
+
+## 九、2026-12-15 纯驱动蜂窝共存（`passthru_coex_modem_mode=2`）双向满速实测
+
+- **测试条件**：OnePlus 13（WCN7851 / `qca_cld3_peach_v2.ko` / `v1.0.6`）↔ Apple Wi-Fi 6 设备，移动数据开启，`passthru_coex_modem_mode=2`（`tools/awdl-stack.sh` 默认值已由 `1` 修正为 `${COEX_MODEM_MODE:-2}`），对端时隙表 `15×149 + 1×6`，单次载荷为 50 个 MP4 视频共 **`2,347,666,200 B`（`2.35 GB` / `2.19 GiB`）**。
+- **双向吞吐与稳定性**：
+
+| 方向 | 载荷与耗时 | 5s L3 稳态区间（20s） | 5s L3 均速 / 峰值 | 应用层端到端均速 | 硬件/隧道错误 |
+| --- | --- | --- | --- | --- | --- |
+| **发送**（OnePlus 13 → Apple） | 50 视频 / `2.35 GB` / `29.57 s` | `86.04 / 91.77 / 88.20 / 89.92 MB/s` | **89.0 MB/s** / **91.8 MB/s** | **79.5 MB/s** | `txerr=0 / drop=0 / rxerr=0` |
+| **接收**（Apple → OnePlus 13） | 50 视频 / `2.35 GB` / `25.68 s` | `97.17 / 99.88 / 99.62 / 100.46 MB/s` | **99.3 MB/s** / **100.5 MB/s** | **91.4 MB/s** | `txerr=0 / drop=0 / rxerr=0` |
+
+- **接收落盘零拷贝验收**：50 个大视频（每个 `46.95 MB`）全部命中 `Publish.tryFastMove()` 原子重命名（0 字节搬运），单文件落盘均耗约 **102 ms**，50 个文件合计约 **7.1 s**，100% 末尾卡顿消除。
