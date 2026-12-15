@@ -225,15 +225,50 @@ public final class RadioSession {
 
     /**
      * 判断当前 STA 关联是否与 80 MHz ch 149 AWDL 存在 5 GHz 冲突：
-     * 非 149 信道（异频 MCC / DFS），或同在 149 信道但 STA 频宽窄于 80 MHz（如 20/40 MHz，
-     * 会把 80 MHz 接收速率从 ~80 MB/s 拖到 ~15 MB/s）；
+     * 非 149 信道（异频 MCC / DFS）；149 信道 20/40 MHz 在未开启驱动层
+     * {@code passthru_sta_149_wide} 超集 SCC 时视为冲突，开启后直接以 80 MHz 超集容器
+     * 同频共存（实测 9.36 GB 全程 79.2 MB/s、空口 85–88 MB/s、零乱序），无需断网。
      * 2.4 GHz（DBS）、6 GHz（SBS）与 149 信道 80 MHz（SCC）均放行不断网。
      */
     static boolean isConflicting5g(int mhz, int widthMhz) {
+        return isConflicting5g(mhz, widthMhz, false);
+    }
+
+    static boolean isConflicting5g(int mhz, int widthMhz, boolean sta149WideEnabled) {
         if (mhz < 5000 || mhz >= 5955) {
             return false;
         }
-        return mhz != 5745 || (widthMhz > 0 && widthMhz < 80);
+        if (mhz == 5745) {
+            return !sta149WideEnabled && widthMhz > 0 && widthMhz < 80;
+        }
+        return true;
+    }
+
+    static boolean parseBoolParam(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String s = raw.trim();
+        return "1".equals(s) || "Y".equalsIgnoreCase(s) || "true".equalsIgnoreCase(s);
+    }
+
+    private static boolean isSta149WideEnabled() {
+        File f = new File("/sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide");
+        if (f.canRead()) {
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                            new java.io.FileInputStream(f),
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                String line = br.readLine();
+                if (line != null && !line.trim().isEmpty()) {
+                    return parseBoolParam(line);
+                }
+            } catch (java.io.IOException ignored) {
+            }
+        }
+        return parseBoolParam(Su.shStdout(
+                "cat /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null",
+                1_500).firstLine());
     }
 
     /** 传输结束后给 {@code Peers.expire()} 刷宽限期的短交接窗（浏览线程 250 ms 一轮，1 s 留足余量）。 */
@@ -355,12 +390,15 @@ public final class RadioSession {
         lastStaProbeAt = System.currentTimeMillis();
         lastObservedOperUp = isOperUp();
         StaRadio sta = readLiveStaRadio(app);
-        if (!isConflicting5g(sta.mhz, sta.widthMhz)) {
+        boolean sta149Wide = sta.mhz == 5745 && sta.widthMhz > 0 && sta.widthMhz < 80
+                && isSta149WideEnabled();
+        if (!isConflicting5g(sta.mhz, sta.widthMhz, sta149Wide)) {
             if (logNonConflict || sta.mhz != lastLoggedStaMhz || sta.widthMhz != lastLoggedStaWidth) {
                 lastLoggedStaMhz = sta.mhz;
                 lastLoggedStaWidth = sta.widthMhz;
                 Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
-                        + " MHz，无需断开（2.4G / 6G / 5G 149 80MHz / 未连接，传输期继续巡检）");
+                        + " MHz" + (sta149Wide ? " (149超集SCC)" : "")
+                        + "，无需断开（2.4G / 6G / 5G 149 SCC / 未连接，传输期继续巡检）");
             }
             return false;
         }

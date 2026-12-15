@@ -23,6 +23,16 @@ public class RadioSessionTest {
         assertFalse(RadioSession.isConflicting5g(2412, 20));
         assertFalse(RadioSession.isConflicting5g(5955, 160));
         assertFalse(RadioSession.isConflicting5g(0, 0));
+        // 驱动启用 passthru_sta_149_wide 时，149 窄频 20/40 MHz 直接放行不断网，异频 5G 仍按冲突处理
+        assertFalse(RadioSession.isConflicting5g(5745, 20, true));
+        assertFalse(RadioSession.isConflicting5g(5745, 40, true));
+        assertTrue(RadioSession.isConflicting5g(5745, 20, false));
+        assertTrue(RadioSession.isConflicting5g(5220, 80, true));
+        assertTrue(RadioSession.parseBoolParam("Y\n"));
+        assertTrue(RadioSession.parseBoolParam("1"));
+        assertFalse(RadioSession.parseBoolParam("N\n"));
+        assertFalse(RadioSession.parseBoolParam("0"));
+        assertFalse(RadioSession.parseBoolParam(null));
     }
 
     @Test

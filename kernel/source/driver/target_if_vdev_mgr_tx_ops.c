@@ -481,6 +481,7 @@ static QDF_STATUS target_if_vdev_mgr_create_send(
 #ifdef DRIVER_PASSTHRU_MODE
 extern unsigned int opairshare_passthru_diag_flags(void);
 extern bool opairshare_passthru_want_wide(void);
+extern bool opairshare_passthru_sta_149_wide(void);
 #endif
 
 static QDF_STATUS target_if_vdev_mgr_start_send(
@@ -588,6 +589,38 @@ static QDF_STATUS target_if_vdev_mgr_start_send(
 		mlme_info("OPAIRSHARE final start: vdev=%u freq=%u phy=%u tx_ss=%u rx_ss=%u dry=%u", param->vdev_id, param->channel.mhz, param->channel.phy_mode, param->preferred_tx_streams, param->preferred_rx_streams, !!(diag & 2));
 		if (diag & 2)
 			return QDF_STATUS_E_NOSUPPORT;
+	} else if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE &&
+		   opairshare_passthru_sta_149_wide() &&
+		   opairshare_passthru_want_wide() &&
+		   param->channel.mhz == 5745 &&
+		   param->channel.cfreq1 != 5775) {
+		enum wlan_phymode old_phy = param->channel.phy_mode;
+		uint32_t old_cf1 = param->channel.cfreq1;
+		enum wlan_phymode new_phy;
+
+		switch ((uint32_t)old_phy) {
+#ifdef WLAN_FEATURE_11BE
+		case WMI_HOST_MODE_11BE_EHT20:
+		case WMI_HOST_MODE_11BE_EHT40:
+			new_phy = (enum wlan_phymode)WMI_HOST_MODE_11BE_EHT80;
+			break;
+#endif
+		case WMI_HOST_MODE_11AX_HE20:
+		case WMI_HOST_MODE_11AX_HE40:
+			new_phy = (enum wlan_phymode)WMI_HOST_MODE_11AX_HE80;
+			break;
+		default:
+			new_phy = (enum wlan_phymode)WMI_HOST_MODE_11AC_VHT80;
+			break;
+		}
+		param->channel.cfreq1 = 5775;
+		param->channel.phy_mode = new_phy;
+		param->channel.allow_ht = 1;
+		param->channel.allow_vht = 1;
+		mlme_info("OPAIRSHARESTA149WIDE: vdev=%u freq=%u cfreq1=%u->%u phy=%u->%u restart=%u",
+			  param->vdev_id, param->channel.mhz, old_cf1,
+			  param->channel.cfreq1, old_phy, new_phy,
+			  param->is_restart);
 	}
 #endif
 

@@ -98,6 +98,7 @@ vendor/qcom/opensource/wlan/qcacld-3.0/core/sme/inc/sme_api.h
 vendor/qcom/opensource/wlan/qcacld-3.0/core/sme/inc/sme_internal.h
 vendor/qcom/opensource/wlan/qcacld-3.0/core/sme/src/common/sme_api.c
 vendor/qcom/opensource/wlan/qcacld-3.0/core/sme/src/csr/csr_api_roam.c
+vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_coex.c
 vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_data.c
 vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_dev_if.c
 vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_mgmt.c
