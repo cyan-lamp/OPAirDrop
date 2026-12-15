@@ -6,7 +6,6 @@ import com.oshare.airdrop.Log;
 import com.oshare.airdrop.StackState;
 
 import android.content.Context;
-import android.os.Build;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -23,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -123,34 +121,6 @@ public final class DriverSetup {
         return new File(context.getFilesDir(), ASSETS);
     }
 
-    /** Whether this device runs the SM8850 (canoe / 6.12-android16) kernel profile. */
-    static boolean isSm8850Device() {
-        String osVer = System.getProperty("os.version");
-        if (osVer != null && osVer.trim().startsWith("6.12.")) {
-            return true;
-        }
-        String soc = Build.SOC_MODEL == null ? "" : Build.SOC_MODEL.trim().toLowerCase(Locale.US);
-        if (soc.startsWith("sm8850") || "canoe".equals(soc)) {
-            return true;
-        }
-        String board = Build.BOARD == null ? "" : Build.BOARD.trim().toLowerCase(Locale.US);
-        String hw = Build.HARDWARE == null ? "" : Build.HARDWARE.trim().toLowerCase(Locale.US);
-        return "canoe".equals(board) || "canoe".equals(hw);
-    }
-
-    /** Asset path to the active platform's {@code SHA256SUMS} manifest. */
-    static String activeManifestAssetPath() {
-        return isSm8850Device() ? (ASSETS + "/sm8850/" + MANIFEST) : (ASSETS + "/" + MANIFEST);
-    }
-
-    /** Asset path for a payload entry: `.ko` files come from the active platform overlay; userspace tools are shared. */
-    private static String assetPathFor(String name) {
-        if (isSm8850Device() && name.endsWith(".ko")) {
-            return ASSETS + "/sm8850/" + name;
-        }
-        return ASSETS + "/" + name;
-    }
-
     /**
      * 当前是否已装过驱动但内核里运行的是旧版 `.ko`（例如从 1.0.1 覆盖升级到 1.0.2 后尚未换驱动）。
      *
@@ -190,7 +160,7 @@ public final class DriverSetup {
         }
         try {
             Map<String, String> entries = parseManifest(
-                    read(context.getAssets().open(activeManifestAssetPath())));
+                    read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
             String peach = entries.get("qca_cld3_peach_v2.ko");
             String wonder = entries.get("wonder.ko");
             if (peach != null && wonder != null) {
@@ -697,7 +667,7 @@ public final class DriverSetup {
         }
         Map<String, String> entries;
         try {
-            entries = parseManifest(read(context.getAssets().open(activeManifestAssetPath())));
+            entries = parseManifest(read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
         } catch (IOException e) {
             throw describeUnpackError(MANIFEST, local, e);
         }
@@ -713,7 +683,7 @@ public final class DriverSetup {
             if (target.exists()) {
                 target.delete();
             }
-            try (InputStream in = context.getAssets().open(assetPathFor(name));
+            try (InputStream in = context.getAssets().open(ASSETS + "/" + name);
                  FileOutputStream out = new FileOutputStream(target)) {
                 copy(in, out);
             } catch (IOException io) {
@@ -745,7 +715,7 @@ public final class DriverSetup {
             return;
         }
         Map<String, String> entries = parseManifest(
-                read(context.getAssets().open(activeManifestAssetPath())));
+                read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
         for (Map.Entry<String, String> e : entries.entrySet()) {
             String name = e.getKey();
             String hash = e.getValue();
@@ -760,7 +730,7 @@ public final class DriverSetup {
             if (target.exists()) {
                 target.delete();
             }
-            try (InputStream in = context.getAssets().open(assetPathFor(name));
+            try (InputStream in = context.getAssets().open(ASSETS + "/" + name);
                  FileOutputStream out = new FileOutputStream(target)) {
                 copy(in, out);
             }

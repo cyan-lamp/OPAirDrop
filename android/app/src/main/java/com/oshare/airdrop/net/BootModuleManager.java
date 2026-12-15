@@ -40,8 +40,7 @@ public final class BootModuleManager {
     public static final String MODULE_ID = "opairdrop_boot";
     public static final String MODULE_DIR = "/data/adb/modules/" + MODULE_ID;
     private static final String PAYLOAD_DIR = MODULE_DIR + "/payload";
-    private static final Pattern KERNEL_PATTERN_SM8750 = Pattern.compile("^6\\.6\\.\\d+-android15(?:[-.].*)?$");
-    private static final Pattern KERNEL_PATTERN_SM8850 = Pattern.compile("^6\\.12\\.\\d+-android16(?:[-.].*)?$");
+    private static final Pattern KERNEL_PATTERN = Pattern.compile("^6\\.12\\.\\d+-android16(?:[-.].*)?$");
 
     private BootModuleManager() {}
 
@@ -102,21 +101,21 @@ public final class BootModuleManager {
             if (!platformOk) {
                 String actual = !socModel.isEmpty() ? socModel : (platform.isEmpty() ? "unknown" : platform);
                 reasons.add(L10n.fmt(
-                        "• 处理器平台不匹配：需要 SM8750 (sun) 或 SM8850 (canoe)，当前为 %s",
-                        "• 處理器平台不符：需要 SM8750 (sun) 或 SM8850 (canoe)，目前為 %s",
-                        "• Unsupported SoC: requires SM8750 (sun) or SM8850 (canoe), got %s",
-                        "• 非対応 SoC：SM8750 (sun) または SM8850 (canoe) が必要です（現在：%s）",
-                        "• 지원되지 않는 SoC: SM8750 (sun) 또는 SM8850 (canoe) 필요(현재: %s)",
+                        "• 处理器平台不匹配：需要 SM8850 / canoe，当前为 %s",
+                        "• 處理器平台不符：需要 SM8850 / canoe，目前為 %s",
+                        "• Unsupported SoC: requires SM8850 / canoe, got %s",
+                        "• 非対応 SoC：SM8850 / canoe が必要です（現在：%s）",
+                        "• 지원되지 않는 SoC: SM8850 / canoe 필요(현재: %s)",
                         actual));
             }
             if (!kernelOk) {
                 String actual = kernelRelease.isEmpty() ? "unknown" : kernelRelease;
                 reasons.add(L10n.fmt(
-                        "• 内核版本不匹配：需要 6.6.x-android15 或 6.12.x-android16，当前为 %s",
-                        "• 核心版本不符：需要 6.6.x-android15 或 6.12.x-android16，目前為 %s",
-                        "• Unsupported kernel: requires 6.6.x-android15 or 6.12.x-android16, got %s",
-                        "• 非対応カーネル：6.6.x-android15 または 6.12.x-android16 が必要です（現在：%s）",
-                        "• 지원되지 않는 커널: 6.6.x-android15 또는 6.12.x-android16 필요(현재: %s)",
+                        "• 内核版本不匹配：需要 6.12.x-android16，当前为 %s",
+                        "• 核心版本不符：需要 6.12.x-android16，目前為 %s",
+                        "• Unsupported kernel: requires 6.12.x-android16, got %s",
+                        "• 非対応カーネル：6.12.x-android16 が必要です（現在：%s）",
+                        "• 지원되지 않는 커널: 6.12.x-android16 필요(현재: %s)",
                         actual));
             }
             if (!wifiChipOk) {
@@ -159,50 +158,20 @@ public final class BootModuleManager {
         }
     }
 
-    private static boolean isSm8750Platform(String platform, String socName, String socModel) {
-        String p = norm(platform);
-        String sn = norm(socName);
-        String sm = norm(socModel);
-        return "sun".equals(p) || "sun".equals(sn) || "sm8750".equals(sm) || sm.startsWith("sm8750");
-    }
-
-    private static boolean isSm8850Platform(String platform, String socName, String socModel) {
+    /** 校验处理器是否为 SM8850 / canoe。 */
+    static boolean isSupportedPlatform(String platform, String socName, String socModel) {
         String p = norm(platform);
         String sn = norm(socName);
         String sm = norm(socModel);
         return "canoe".equals(p) || "canoe".equals(sn) || "sm8850".equals(sm) || sm.startsWith("sm8850");
     }
 
-    /** 校验处理器是否为 SM8750 (sun) 或 SM8850 (canoe)。 */
-    static boolean isSupportedPlatform(String platform, String socName, String socModel) {
-        return isSm8750Platform(platform, socName, socModel)
-                || isSm8850Platform(platform, socName, socModel);
-    }
-
-    /** 校验内核版本是否满足 6.6.x-android15 或 6.12.x-android16。 */
+    /** 校验内核版本是否满足 6.12.x-android16。 */
     static boolean isSupportedKernel(String unameRelease) {
         if (unameRelease == null) {
             return false;
         }
-        String u = unameRelease.trim();
-        return KERNEL_PATTERN_SM8750.matcher(u).matches()
-                || KERNEL_PATTERN_SM8850.matcher(u).matches();
-    }
-
-    /** 校验平台与内核版本严格配对（SM8750 仅配 6.6-android15，SM8850 仅配 6.12-android16）。 */
-    static boolean isSupportedKernelForPlatform(String platform, String socName, String socModel,
-                                                String unameRelease) {
-        if (unameRelease == null) {
-            return false;
-        }
-        String u = unameRelease.trim();
-        if (isSm8750Platform(platform, socName, socModel)) {
-            return KERNEL_PATTERN_SM8750.matcher(u).matches();
-        }
-        if (isSm8850Platform(platform, socName, socModel)) {
-            return KERNEL_PATTERN_SM8850.matcher(u).matches();
-        }
-        return isSupportedKernel(u);
+        return KERNEL_PATTERN.matcher(unameRelease.trim()).matches();
     }
 
     /**
@@ -319,7 +288,7 @@ public final class BootModuleManager {
             return new CheckResult(false, Mode.NO_ROOT, "", platform, socModel, uname, wifiDesc, false, false, false);
         }
         boolean platformOk = isSupportedPlatform(platform, socName, socModel);
-        boolean kernelOk = isSupportedKernelForPlatform(platform, socName, socModel, uname);
+        boolean kernelOk = isSupportedKernel(uname);
         boolean wifiOk = isSupportedWifiChip(pciWcn7851, cnssPeach, stockPeachV2);
         Mode mode = rootMgr.isEmpty() ? Mode.JOB_FALLBACK : Mode.MODULE;
         return new CheckResult(true, mode, rootMgr, platform, socModel, uname, wifiDesc, platformOk, kernelOk, wifiOk);
@@ -493,7 +462,7 @@ public final class BootModuleManager {
             DriverSetup.unpack(app, local);
             // DriverSetup.unpack 只解包清单中列出的载荷文件，这里补落盘 SHA256SUMS 供模块指纹比对与增量同步使用。
             File manifestFile = new File(local, "SHA256SUMS");
-            try (InputStream in = app.getAssets().open(DriverSetup.activeManifestAssetPath());
+            try (InputStream in = app.getAssets().open("kernel/SHA256SUMS");
                  FileOutputStream out = new FileOutputStream(manifestFile)) {
                 byte[] buf = new byte[4096];
                 int n;
@@ -553,7 +522,7 @@ public final class BootModuleManager {
                 + "version=v" + BuildConfig.VERSION_NAME + "\n"
                 + "versionCode=" + BuildConfig.VERSION_CODE + "\n"
                 + "author=いいの\n"
-                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750/6.6-android15 or SM8850/6.12-android16 + WCN7851 guard; auto-disables on mismatch or app uninstall).";
+                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8850 + 6.12-android16 + WCN7851 guard; auto-disables on mismatch or app uninstall).";
     }
 
     private static String buildServiceScript(String packageName) {
@@ -590,10 +559,6 @@ public final class BootModuleManager {
                 + "PLAT_OK=0\n"
                 + "KERN_OK=0\n"
                 + "case \"$PLAT:$SOC\" in\n"
-                + "  sun:*|*:SM8750*|*:sm8750*)\n"
-                + "    PLAT_OK=1\n"
-                + "    case \"$UNAME\" in 6.6.*-android15*) KERN_OK=1 ;; esac\n"
-                + "    ;;\n"
                 + "  canoe:*|*:SM8850*|*:sm8850*)\n"
                 + "    PLAT_OK=1\n"
                 + "    case \"$UNAME\" in 6.12.*-android16*) KERN_OK=1 ;; esac\n"

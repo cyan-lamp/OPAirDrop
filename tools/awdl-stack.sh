@@ -669,9 +669,9 @@ preflight_check() {
     PREFLIGHT_RC=0
     PREFLIGHT_DETAIL=
     _plat=$(getprop ro.board.platform 2>/dev/null || true)
-    if [ -n "$_plat" ] && [ "$_plat" != sun ] && [ "$_plat" != canoe ]; then
+    if [ -n "$_plat" ] && [ "$_plat" != canoe ]; then
         PREFLIGHT_RC=22
-        PREFLIGHT_DETAIL="unsupported platform: $_plat (expected sun / SM8750 or canoe / SM8850)"
+        PREFLIGHT_DETAIL="unsupported platform: $_plat (expected canoe / SM8850)"
         say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
         return 22
     fi

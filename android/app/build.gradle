@@ -54,8 +54,8 @@ android {
         // separately.
         minSdk 35
         targetSdk 37
-        versionCode 10020
-        versionName '1.0.7-sm8850-beta14'
+        versionCode 10021
+        versionName '1.0.7-sm8850-beta15'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -198,7 +198,7 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
     // drop was invisible: the task's inputs only globbed `*.ko.gz`, so Gradle reported
     // UP-TO-DATE and the APK kept the payload staged by the previous build — the exact
     // "did I ship the driver I think I shipped" failure this task exists to prevent.
-    inputs.files(fileTree(kernelSrc) { include '*.ko.gz', '*.ko', 'wonder-ven', 'sm8850/*.ko.gz', 'sm8850/*.ko' })
+    inputs.files(fileTree(kernelSrc) { include 'wonder-ven', 'sm8850/*.ko.gz', 'sm8850/*.ko' })
     inputs.file(stackScript)
     // Not `inputs.file(awdld)`: Gradle rejects a missing declared input before any code of
     // this task runs, and the message worth printing is the command that builds it.
@@ -248,7 +248,9 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
                 }
             }
         }
-        stageKoTree(kernelSrc, dir)
+        // Single-platform SM8850 build: stage only SM8850 (canoe / 6.12-android16) .ko modules
+        // plus shared userspace tools directly into assets/kernel/.
+        stageKoTree(new File(kernelSrc, 'sm8850'), dir)
         def sharedUserspace = [new File(kernelSrc, 'wonder-ven'), stackScript, awdld]
         sharedUserspace.each { File source ->
             new File(dir, source.name).withOutputStream { out ->
@@ -260,35 +262,8 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
             manifest << sha256(file) + '  ' + file.name
         }
         new File(dir, 'SHA256SUMS').text = manifest.join('\n') + '\n'
-        logger.lifecycle("kernel payload (sm8750): ${manifest.size()} files, " +
+        logger.lifecycle("kernel payload (sm8850-only): ${manifest.size()} files, " +
                 "${dir.listFiles().findAll { it.isFile() }.sum { it.length() } ?: 0} bytes in ${dir}")
-
-        // Optional SM8850 (OnePlus 15 / 6.12-android16) platform overlay:
-        // stages its .ko modules under assets/kernel/sm8850/ and writes a complete
-        // SHA256SUMS (SM8850 .ko hashes + shared userspace hashes) without duplicating awdld.
-        File sm8850Src = new File(kernelSrc, 'sm8850')
-        if (sm8850Src.isDirectory() && !fileTree(sm8850Src) { include '*.ko.gz', '*.ko' }.isEmpty()) {
-            File sm8850Out = new File(dir, 'sm8850')
-            if (!sm8850Out.mkdirs()) {
-                throw new GradleException("cannot create ${sm8850Out}")
-            }
-            stageKoTree(sm8850Src, sm8850Out)
-            List<String> sm8850Manifest = []
-            Map<String, String> entries = new TreeMap<>()
-            sm8850Out.listFiles().findAll { it.isFile() }.each { File file ->
-                entries[file.name] = sha256(file)
-            }
-            sharedUserspace.each { File source ->
-                File staged = new File(dir, source.name)
-                entries[staged.name] = sha256(staged)
-            }
-            entries.each { name, hash ->
-                sm8850Manifest << hash + '  ' + name
-            }
-            new File(sm8850Out, 'SHA256SUMS').text = sm8850Manifest.join('\n') + '\n'
-            logger.lifecycle("kernel payload (sm8850): ${sm8850Manifest.size()} manifest entries, " +
-                    "${sm8850Out.listFiles().findAll { it.isFile() }.sum { it.length() } ?: 0} bytes in ${sm8850Out}")
-        }
     }
 }
 

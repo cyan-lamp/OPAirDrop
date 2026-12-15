@@ -6,6 +6,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../kernel"
 sha256sum -c PAYLOAD.sha256
+(cd sm8850 && sha256sum -c PAYLOAD.sha256)
 
 # 权威内核构建脚本统一收归 tools/kernel/（不再维护 kernel/source/tools/ 重复副本）。
 for f in build-baseline.sh build-route-b-provider.sh build-wlan-baseline.sh build-wlan-feature-check.sh module_abi.py module_exports.py sync-source.sh apply-source.sh verify-reproduce.sh; do
