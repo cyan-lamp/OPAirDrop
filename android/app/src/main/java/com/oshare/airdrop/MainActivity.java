@@ -177,6 +177,7 @@ public final class MainActivity extends Activity {
     private SettingsPage settings;
     private Lsp.Listener lspListener;
     private HotspotState.Watcher hotspotWatcher;
+    private Runnable bootReceiptListener;
 
     private boolean lightMode;
 
@@ -240,6 +241,12 @@ public final class MainActivity extends Activity {
             }
         });
         HotspotState.addWatcher(hotspotWatcher);
+        bootReceiptListener = () -> runOnUiThread(() -> {
+            if (!isDestroyed()) {
+                refresh();
+            }
+        });
+        com.oshare.airdrop.net.BootModuleManager.addReceiptListener(bootReceiptListener);
         if (state == null) {
             getSplashScreen().setOnExitAnimationListener(
                     android.window.SplashScreenView::remove);
@@ -665,6 +672,10 @@ public final class MainActivity extends Activity {
         if (hotspotWatcher != null) {
             HotspotState.removeWatcher(hotspotWatcher);
             hotspotWatcher = null;
+        }
+        if (bootReceiptListener != null) {
+            com.oshare.airdrop.net.BootModuleManager.removeReceiptListener(bootReceiptListener);
+            bootReceiptListener = null;
         }
         super.onDestroy();
     }

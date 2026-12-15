@@ -184,13 +184,14 @@ public final class FeaturePage {
     private View driverCard() {
         // 跨页面重建的「正在装」只有 DriverSetup 知道：这一页在半分钟里被切走再切回来时，
         // 新一轮实例读到的 RUNNING 还是 true，于是接着画那颗灰按钮，而不是又给一颗能按的。
-        driverBusy = DriverSetup.running();
+        boolean adopting = BootModuleManager.isAdopting();
+        driverBusy = !adopting && DriverSetup.running();
         StackState.State state = StackState.read(filesDir());
         // stop 不清回执文件：卸载后 stack-state 里还是那行「stack up」，boot 又没变，于是按回执
         // 读出来仍是「已就绪」——刚好说反。用一份持久标记记住「人按过卸载且成功」，重画时以它
         // 为准，直到下一次装成功才清掉。安装只会置回，不会凭空冒出「已就绪」。
         boolean uninstalled = uninstalled();
-        boolean updateAvail = !driverBusy && !uninstallBusy && !uninstalled
+        boolean updateAvail = !adopting && !driverBusy && !uninstallBusy && !uninstalled
                 && DriverSetup.driverUpdateAvailable(host);
         LinearLayout card = chrome.rowCard();
         card.setClipChildren(false);
@@ -205,12 +206,13 @@ public final class FeaturePage {
         head.addView(chrome.text(L10n.tr("内核驱动", "核心驅動", "Kernel driver", "カーネルドライバ", "커널 드라이버"), 16, true, S.text),
                 chrome.mm(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         driverPill = chrome.statusLabel(
-                driverBusy ? L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중")
+                adopting ? L10n.tr("启动中", "啟動中", "Starting", "起動中", "시작 중")
+                        : driverBusy ? L10n.tr("正在装", "安裝中", "Installing", "インストール中", "설치 중")
                         : uninstallBusy ? L10n.tr("正在卸", "卸載中", "Uninstalling", "削除中", "제거 중")
                         : uninstalled ? L10n.tr("未安装", "未安裝", "Not installed", "未インストール", "미설치")
                         : updateAvail ? L10n.tr("有新驱动", "有新驅動", "Update available", "更新あり", "업데이트 있음")
                         : standingLabel(state),
-                driverBusy || uninstallBusy || updateAvail ? S.accent
+                adopting || driverBusy || uninstallBusy || updateAvail ? S.accent
                         : uninstalled ? S.gray : standingColor(state));
         head.addView(driverPill);
         top.addView(head);
@@ -218,7 +220,15 @@ public final class FeaturePage {
         boolean installedNow = !uninstalled && state.up();
         String noteText;
         int noteInk;
-        if (driverBusy) {
+        if (adopting) {
+            noteText = L10n.tr(
+                    "开机驱动已就绪，正在启动守护进程…",
+                    "開機驅動已就緒，正在啟動守護進程…",
+                    "Boot drivers loaded; starting daemon…",
+                    "起動時ドライバは導入済み、デーモンを起動中…",
+                    "부팅 드라이버 준비 완료, 데몬 시작 중…");
+            noteInk = S.textDim;
+        } else if (driverBusy) {
             noteText = runningLine();
             noteInk = S.textDim;
         } else if (uninstallBusy) {
@@ -259,7 +269,9 @@ public final class FeaturePage {
                         : L10n.tr("卸载", "卸載", "Uninstall", "アンインストール", "제거"),
                 view -> startUninstall());
         driverButton = chrome.mainButton(
-                driverBusy
+                adopting
+                        ? L10n.tr("启动中…", "啟動中…", "Starting…", "起動中…", "시작 중…")
+                        : driverBusy
                         ? L10n.tr("正在装…", "安裝中…", "Installing…", "インストール中…", "설치 중…")
                         : updateAvail
                         ? L10n.tr("更新驱动", "更新驅動", "Update driver", "ドライバを更新", "드라이버 업데이트")
@@ -276,15 +288,15 @@ public final class FeaturePage {
         top.addView(actions, chrome.mm(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 0f));
-        boolean busy = driverBusy || uninstallBusy;
+        boolean busy = adopting || driverBusy || uninstallBusy;
         boolean canUninstall = !busy && installedNow;
         uninstallButton.setEnabled(canUninstall);
         uninstallButton.setAlpha(canUninstall ? 1f : 0.45f);
         driverButton.setEnabled(!busy);
         driverButton.setAlpha(busy ? 0.5f : 1f);
 
-        // 仅在异常/安装失败时展示底层回执原文，正常已就绪或未安装时保持卡片清爽。
-        boolean showReceipt = !uninstalled && state.present() && !state.stale() && !state.up();
+        // 仅在异常/安装失败时展示底层回执原文，正常已就绪、未安装或正在接管开机驱动时保持卡片清爽。
+        boolean showReceipt = !adopting && !uninstalled && state.present() && !state.stale() && !state.up();
         driverReceipt = chrome.caption(receiptText(state));
         driverReceipt.setTextColor(receiptColor(state));
         driverReceipt.setPadding(0, chrome.dp(10), 0, 0);

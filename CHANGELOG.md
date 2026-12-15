@@ -12,6 +12,7 @@
 - **RX 调制遥测修复与静默丢包诊断（`beta16`）**：修复 `dp_rx_deliver_raw_passthru()` 在分散多段 RAW A-MSDU 上从父 skb 而非尾分片读取 `HAL_RX_MSDU_END` 导致 `DP_RX统计` 调制字段（`type/bw/mcs/nss/sgi/rssi`）全 0 的缺陷；补充 `OPAIRSHAREOORNOP`（`why=no_peer` / `why=disabled`）限流诊断与 `OPAIRSHAREBA: response` `req` 窗口日志。
 
 ### 驱动安装防护与诊断增强
+- **开机自动加载驱动锁屏休眠与解锁秒级接管修复**：`BootModuleManager` 在 `opairdrop_boot/service.sh` 换装完 4 颗内核驱动后立刻调用 `awdl-stack.sh sleep`（`sleep rc=0`），彻底消除重启未解锁期间 `wlan_passthrough` 唤醒锁常驻耗电，并支持自动升级旧版 `service.sh`；`App` / `BootModuleManager` / `BootDriverJob` / `MainActivity` 补齐冷启自动接管与提前解锁等待 `service.sh` 逻辑，`FeaturePage` 在接管窗口内显示「启动中」并平滑切换至「已就绪」。
 - **冲突 Root 模块前置拦截（`rc=24`）与 `rmmod EPERM` 精准区分（`rc=18`）**：`tools/awdl-stack.sh` 装驱动前自动扫描 `/data/adb/modules/*` 拦截含 `qca_cld3_peach_v2.ko` / `wonder.ko` 的竞品模块（如 `owly`）防强卸崩溃；精准识别 `rmmod` 权限拒绝上报 `rc=18`；`dump_driver_diag()` 新增 `DIAG_PERM` 与脱敏 `DIAG_ADB_MODS`；`DiagBundle` 新增 `/proc/last_boot_reason` 异常重启原因与 DP RX/TX/BA 遥测导出。
 
 ## 1.0.6（2026-12-15）
