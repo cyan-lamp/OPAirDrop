@@ -6,11 +6,11 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `driver/` | 51 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256 |
+| `driver/` | 52 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256 |
 | `wonder/` | wonder 驱动与 mac80211 接口，23 个文件（`include/wonder/wondertap.h` 为唯一权威头文件） |
 | `provider/` | provider 与绑定探针，3 个文件；Bazel 目标 `//opairshare-route-b-provider:opairshare_wonder_provider`、`:opairshare_route_b_probe` |
 | `patches/` | 12 个编号补丁（`0001`–`0012`）+ 废弃候选 `0007-session-dp-candidate.patch` |
-| `expected-files.txt` / `expected-absent.txt` | 115 个改动文件清单 / 2 个故意不复现的死文件（附 sha256），供 `verify-reproduce.sh` 比对 |
+| `expected-files.txt` / `expected-absent.txt` | 116 个改动文件清单 / 2 个故意不复现的死文件（附 sha256），供 `verify-reproduce.sh` 比对 |
 | `../../tools/kernel/` | 唯一权威构建与同步脚本（原 `source/tools/` 重复副本已移除） |
 
 ## 上游基线
@@ -42,7 +42,7 @@ bash tools/kernel/build-wlan-baseline.sh      # Bazel 构建 qca_cld3_peach_v2.k
 
 ```bash
 bash tools/kernel/verify-reproduce.sh
-# total 115  same 113  diff 0  missing 0  expected-absent 2
+# total 116  same 114  diff 0  missing 0  expected-absent 2
 ```
 
 脚本从 git HEAD 导出干净树 → 运行 `apply-source.sh` → 与实际构建树逐字节比较；`expected-absent` 的 2 个即 `driver/legacy/` 中归档的死文件。

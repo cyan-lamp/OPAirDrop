@@ -14,6 +14,7 @@ labels: bug
 
 ## 设备与环境
 - 手机型号与 ROM 版本：
+- 处理器平台与安装包分支（`SM8750` / `main` 或 `SM8850` / `sm8850`）：
 - Root 管理器与版本（KernelSU / APatch / Magisk / 临时 Root）：
 - OPAirDrop 版本：
 
