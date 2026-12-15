@@ -2147,7 +2147,7 @@ start_guard() {
     # wrapper is a pid file that cannot be stopped -- `cmd_guard` writes its own
     # `$$` instead, which is true whatever the launcher does.
     rm -f "$GUARD_LOG" "$GUARD_PID"
-    $launcher sh "$0" guard > "$GUARD_LOG" 2>&1 &
+    $launcher sh "$0" guard </dev/null >"$GUARD_LOG" 2>&1 &
     n=0
     while [ "$n" -lt 20 ]; do
         guard_alive && break
@@ -2448,9 +2448,8 @@ cmd_boot() {
     # the guard at the end would fix the *next* boot and leave every cold one --
     # the exact case this is for -- as slow as it was. It goes here so the
     # caller is schedulable for the whole call, not once it is over.
-    start_guard || true
-
     rm -f "$STATE/stack-sleeping"
+    start_guard || true
     # 建链/换驱动期间置位 boot-running，防止后台 guard 在 wonder0 尚未重建完成时抢先拉起僵尸 awdld。
     echo $$ > "$STATE/boot-running"
     # EXIT 时连同驱动栈锁一起放（`exit` 回不到 `locked` 里）；收到 HUP/INT/TERM 时

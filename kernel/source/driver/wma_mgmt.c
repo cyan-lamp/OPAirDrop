@@ -365,6 +365,13 @@ int wma_peer_sta_kickout_event_handler(void *handle, uint8_t *event,
 		wma_err("Not able to find vdev for VDEV_%d", vdev_id);
 		return -EINVAL;
 	}
+#ifdef DRIVER_PASSTHRU_MODE
+	if (wlan_vdev_mlme_get_opmode(vdev) == QDF_PASSTHRU_MODE) {
+		pr_info_ratelimited("OPAIRSHARESTA: ignore kickout on PASSTHRU vdev=%u reason=%u\n",
+				    vdev_id, kickout_event->reason);
+		return 0;
+	}
+#endif
 	addr = wlan_vdev_mlme_get_macaddr(vdev);
 
 	wma_nofl_info("STA kickout for "QDF_MAC_ADDR_FMT", on mac "QDF_MAC_ADDR_FMT", vdev %d, reason:%d",
