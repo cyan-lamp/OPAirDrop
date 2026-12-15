@@ -105,11 +105,9 @@ public final class Publish {
     private static final int BUFFER = 512 * 1024;
 
     /**
-     * 同分区零拷贝落盘下限（16 MiB）：小文件流式拷贝本就 <20ms 且免 su 进程开销，
-     * 同时保留 debug 模式 {@code keepStaged} 的原始样本；大文件走同卷原子 {@code mv}
-     * 把 GB 级 100% 落盘卡顿从十几秒压到 ~20ms。
+     * 同分区零拷贝落盘：不限制文件大小，所有接收文件（含实况合成图）均在单次 {@code su}
+     * 批量调用中完成同卷原子 {@code mv}，避免多文件重复起进程与磁盘拷贝。
      */
-    static final long FAST_MOVE_MIN_BYTES = 16L * 1024L * 1024L;
     private static final long FAST_MOVE_TIMEOUT_MS = 8_000L;
     private static final String EMULATED_PRIMARY_PREFIX = "/storage/emulated/0/";
     private static final String LOWER_MEDIA_PRIMARY_PREFIX = "/data/media/0/";
@@ -238,6 +236,10 @@ public final class Publish {
             }
         }
 
+        ContentResolver resolver = context.getContentResolver();
+        List<PendingItem> pending = new ArrayList<>();
+
+        // 阶段 1：逐文件在 MediaStore 建立 IS_PENDING=1 占位行并解析底层 /data/media/0 路径。
         for (String name : report.names()) {
             if (!seen.add(name)) {
                 continue;
@@ -268,14 +270,62 @@ public final class Publish {
             }
             Bucket bucket = fixed.isEmpty() ? Bucket.of(name) : null;
             String directory = bucket == null ? fixed : bucket.root + "/" + FOLDER;
+            Uri uri = null;
             try {
-                Entry entry = save(context, source, source.getName(), bucket, directory,
-                        overwrite, extra);
+                String fileName = source.getName();
+                String mime = mimeOf(fileName);
+                Uri collection = bucket == null
+                        ? MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                        : bucket.collection;
+                if (overwrite) {
+                    replace(resolver, collection, fileName, directory);
+                }
+                uri = insert(resolver, collection, fileName, mime, directory, extra);
+                long expectedSize = source.length();
+                String lowerSrc = toLowerMediaPath(source.getAbsolutePath());
+                String lowerDst = null;
+                if (lowerSrc != null) {
+                    // 确保 MediaProvider 已在底层文件系统创建出 .pending-... 占位文件及其属主/SELinux 上下文。
+                    try (OutputStream touch = resolver.openOutputStream(uri, "w")) {
+                        if (touch != null) {
+                            String pendingPath = queryDataPath(resolver, uri);
+                            String mappedDst = toLowerMediaPath(pendingPath);
+                            if (mappedDst != null && !mappedDst.equals(lowerSrc)) {
+                                lowerDst = mappedDst;
+                            }
+                        }
+                    } catch (IOException | RuntimeException ignored) {
+                        // 无法触达底层占位路径时，阶段 3 自动回退到流式写入。
+                    }
+                }
+                pending.add(new PendingItem(source, fileName, directory, uri, expectedSize, lowerSrc, lowerDst));
+            } catch (IOException | RuntimeException failure) {
+                if (uri != null) {
+                    try {
+                        resolver.delete(uri, null, null);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                Log.w(TAG, "could not publish " + name + ": " + failure);
+                skipped.add(source.getName());
+                if (reason.isEmpty()) {
+                    reason = failure.getMessage() == null ? failure.toString() : failure.getMessage();
+                }
+            }
+        }
+
+        // 阶段 2：单次（或按 64 份分片）su 批量同卷零拷贝原子 mv，不限文件大小，彻底消除多文件重复起进程与拷贝。
+        tryBatchFastMove(pending);
+
+        // 阶段 3：仅对极少数未命中零拷贝的条目回退流式写入，统一提交 IS_PENDING=0 入库。
+        for (PendingItem item : pending) {
+            try {
+                Entry entry = commitPending(resolver, item);
                 entries.add(entry);
                 landed += entry.size;
             } catch (IOException | RuntimeException failure) {
-                Log.w(TAG, "could not publish " + name + ": " + failure);
-                skipped.add(source.getName());
+                Log.w(TAG, "could not publish " + item.name + ": " + failure);
+                skipped.add(item.name);
                 if (reason.isEmpty()) {
                     reason = failure.getMessage() == null ? failure.toString() : failure.getMessage();
                 }
@@ -291,37 +341,42 @@ public final class Publish {
         return new Result(entries, landed, skipped, reason);
     }
 
-    /**
-     * 一份文件的一次发布。
-     *
-     * <p>插入、写完、核对、提交，四步任何一步失败都把这一行删掉——删的是这一行，不是
-     * 已经提交过的别的行。
-     */
-    private static Entry save(Context context, File source, String name, Bucket bucket,
-                              String directory, boolean overwrite, ContentValues extra)
-            throws IOException {
-        ContentResolver resolver = context.getContentResolver();
-        String mime = mimeOf(name);
-        Uri collection = bucket == null
-                ? MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
-                : bucket.collection;
-        if (overwrite) {
-            replace(resolver, collection, name, directory);
+    private static final class PendingItem {
+        final File source;
+        final String name;
+        final String directory;
+        final Uri uri;
+        final long expectedSize;
+        final String lowerSrc;
+        final String lowerDst;
+        boolean fastMoved;
+
+        PendingItem(File source, String name, String directory, Uri uri,
+                    long expectedSize, String lowerSrc, String lowerDst) {
+            this.source = source;
+            this.name = name;
+            this.directory = directory;
+            this.uri = uri;
+            this.expectedSize = expectedSize;
+            this.lowerSrc = lowerSrc;
+            this.lowerDst = lowerDst;
         }
+    }
 
-        Uri uri = insert(resolver, collection, name, mime, directory, extra);
-
-        long expectedSize = source.length();
+    /**
+     * 提交单份已建立 {@code IS_PENDING=1} 的文件：若阶段 2 已零拷贝就位则直接置 {@code IS_PENDING=0}，
+     * 否则回退到流式拷贝；任一步骤失败均删除当前占位行，不影响同批其它文件。
+     */
+    private static Entry commitPending(ContentResolver resolver, PendingItem item) throws IOException {
         long copied = 0;
         try {
-            boolean fastMoved = (extra == null) && tryFastMove(resolver, uri, source, expectedSize);
-            if (fastMoved) {
-                copied = expectedSize;
+            if (item.fastMoved) {
+                copied = item.expectedSize;
             } else {
-                try (InputStream in = new FileInputStream(source);
-                     OutputStream out = resolver.openOutputStream(uri, "w")) {
+                try (InputStream in = new FileInputStream(item.source);
+                     OutputStream out = resolver.openOutputStream(item.uri, "w")) {
                     if (out == null) {
-                        throw new IOException(L10n.fmt("「%s」不给写", "無法寫入「%s」", "Cannot write to %s", "「%s」に書き込めません", "'%s'에 쓸 수 없습니다", directory));
+                        throw new IOException(L10n.fmt("「%s」不给写", "無法寫入「%s」", "Cannot write to %s", "「%s」に書き込めません", "'%s'에 쓸 수 없습니다", item.directory));
                     }
                     byte[] buffer = new byte[BUFFER];
                     for (int count; (count = in.read(buffer)) != -1; ) {
@@ -329,15 +384,15 @@ public final class Publish {
                         copied += count;
                     }
                 }
-                if (copied != expectedSize) {
-                    throw new IOException(L10n.fmt("写进去的字节数和收到的对不上：%s", "寫入位元組數與接收不符：%s", "Written size does not match received size: %s", "書き込みサイズが一致しません：%s", "기록된 크기가 수신 크기와 일치하지 않음: %s", name));
+                if (copied != item.expectedSize) {
+                    throw new IOException(L10n.fmt("写进去的字节数和收到的对不上：%s", "寫入位元組數與接收不符：%s", "Written size does not match received size: %s", "書き込みサイズが一致しません：%s", "기록된 크기가 수신 크기와 일치하지 않음: %s", item.name));
                 }
             }
             ContentValues committed = new ContentValues();
             committed.put(MediaStore.MediaColumns.IS_PENDING, 0);
             try {
-                if (resolver.update(uri, committed, null, null) != 1) {
-                    throw new IOException(L10n.fmt("保存「%s」失败", "儲存「%s」失敗", "Failed to save %s", "「%s」の保存に失敗しました", "'%s' 저장 실패", name));
+                if (resolver.update(item.uri, committed, null, null) != 1) {
+                    throw new IOException(L10n.fmt("保存「%s」失败", "儲存「%s」失敗", "Failed to save %s", "「%s」の保存に失敗しました", "'%s' 저장 실패", item.name));
                 }
             } catch (IllegalStateException taken) {
                 // Android 14–17 的 MediaProvider 在 insert(IS_PENDING=1) 阶段只建临时
@@ -348,9 +403,9 @@ public final class Publish {
                 if (message == null || !message.contains("unique file")) {
                     throw taken;
                 }
-                int dot = name.lastIndexOf('.');
-                String stem = dot < 0 || dot == name.length() - 1 ? name : name.substring(0, dot);
-                String suffix = dot < 0 || dot == name.length() - 1 ? "" : name.substring(dot);
+                int dot = item.name.lastIndexOf('.');
+                String stem = dot < 0 || dot == item.name.length() - 1 ? item.name : item.name.substring(0, dot);
+                String suffix = dot < 0 || dot == item.name.length() - 1 ? "" : item.name.substring(dot);
                 long now = System.currentTimeMillis();
                 String[] fallbacks = new String[]{
                         stem + "_" + (now % 100_000_000L) + suffix,
@@ -363,7 +418,7 @@ public final class Publish {
                     retry.put(MediaStore.MediaColumns.IS_PENDING, 0);
                     retry.put(MediaStore.MediaColumns.DISPLAY_NAME, alt);
                     try {
-                        if (resolver.update(uri, retry, null, null) == 1) {
+                        if (resolver.update(item.uri, retry, null, null) == 1) {
                             updated = true;
                             break;
                         }
@@ -372,12 +427,12 @@ public final class Publish {
                     }
                 }
                 if (!updated) {
-                    throw new IOException(L10n.fmt("保存「%s」失败（同名兜底改名被拒）", "儲存「%s」失敗（同名改名遭拒）", "Failed to save %s (rename fallback rejected)", "「%s」の保存に失敗しました（同名リネーム拒否）", "'%s' 저장 실패(이름 변경 거부됨)", name), last);
+                    throw new IOException(L10n.fmt("保存「%s」失败（同名兜底改名被拒）", "儲存「%s」失敗（同名改名遭拒）", "Failed to save %s (rename fallback rejected)", "「%s」の保存に失敗しました（同名リネーム拒否）", "'%s' 저장 실패(이름 변경 거부됨)", item.name), last);
                 }
             }
         } catch (IOException | RuntimeException failure) {
             try {
-                resolver.delete(uri, null, null);
+                resolver.delete(item.uri, null, null);
             } catch (RuntimeException ignored) {
                 // 删不掉也不能盖住真正的原因，那一行本来就还挂着 IS_PENDING，媒体库看不见它。
             }
@@ -386,9 +441,9 @@ public final class Publish {
 
         // 系统可能改过名字（重名时加 (1)），也可能把路径挪回规范的位置。报告里的必须是
         // 文件真正叫什么，而不是我们请求的名字——否则通知上那句话立刻就是假的。
-        String finalName = name;
-        String finalDirectory = directory;
-        try (Cursor row = resolver.query(uri,
+        String finalName = item.name;
+        String finalDirectory = item.directory;
+        try (Cursor row = resolver.query(item.uri,
                 new String[]{MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH},
                 null, null, null)) {
             if (row != null && row.moveToFirst()) {
@@ -400,58 +455,79 @@ public final class Publish {
                 }
             }
         }
-        return new Entry(finalName, strip(finalDirectory), copied, uri);
+        return new Entry(finalName, strip(finalDirectory), copied, item.uri);
     }
 
+    /** 每次 su 批处理的最大文件数，避免超长命令行触发 ARG_MAX。 */
+    private static final int FAST_MOVE_BATCH_SIZE = 64;
+
     /**
-     * 大文件（>= {@link #FAST_MOVE_MIN_BYTES}）同卷零拷贝落盘快路径：
-     * 暂存目录与公共目录都在 {@code /data/media/0/} 同一文件系统上。先由 MediaProvider
-     * 创建 0 字节的 {@code .pending-...} 占位文件以获取目标属主/权限/SELinux 标签，再用
-     * {@code su} 做同文件系统原子 {@code mv} 替换并还原属主与标签，随后由调用方按常规流程把
-     * {@code IS_PENDING} 置 0 提交入库。任何前置条件不满足或执行失败均返回 {@code false}
-     * 无缝回退到流式拷贝。
+     * 全量同卷零拷贝落盘快路径（不限文件大小、含实况合成图）：
+     * 暂存目录与公共目录都在 {@code /data/media/0/} 同一文件系统上。将本批所有候选文件合并进
+     * 单次 {@code su} 脚本逐个原子 {@code mv} 并还原属主/权限/SELinux 标签；单条失败仅影响该条，
+     * 由调用方回退流式写入。
      */
-    private static boolean tryFastMove(ContentResolver resolver, Uri uri, File source, long expectedSize) {
-        if (expectedSize < FAST_MOVE_MIN_BYTES || source == null) {
-            return false;
-        }
-        String lowerSrc = toLowerMediaPath(source.getAbsolutePath());
-        if (lowerSrc == null) {
-            return false;
-        }
-        // 确保 MediaProvider 已在底层文件系统创建出 .pending-... 占位文件及其属主/SELinux 上下文。
-        try (OutputStream touch = resolver.openOutputStream(uri, "w")) {
-            if (touch == null) {
-                return false;
+    private static void tryBatchFastMove(List<PendingItem> pending) {
+        List<PendingItem> candidates = new ArrayList<>();
+        for (PendingItem item : pending) {
+            if (item.lowerSrc != null && item.lowerDst != null) {
+                candidates.add(item);
             }
-        } catch (IOException | RuntimeException ignored) {
-            return false;
         }
-        String pendingPath = queryDataPath(resolver, uri);
-        String lowerDst = toLowerMediaPath(pendingPath);
-        if (lowerDst == null || lowerDst.equals(lowerSrc)) {
-            return false;
+        if (candidates.isEmpty()) {
+            return;
         }
-        String cmd = "src=" + shellQuote(lowerSrc)
-                + "; dst=" + shellQuote(lowerDst)
-                + "; [ -f \"$src\" ] && [ -f \"$dst\" ] || exit 11"
-                + "; uid=$(stat -c %u \"$dst\") && gid=$(stat -c %g \"$dst\")"
-                + " && mode=$(stat -c %a \"$dst\") && ctx=$(stat -c %C \"$dst\") || exit 14"
-                + "; mv -f \"$src\" \"$dst\" || exit 12"
-                + "; chown \"$uid:$gid\" \"$dst\" 2>/dev/null"
-                + "; chmod \"$mode\" \"$dst\" 2>/dev/null"
-                + "; [ -n \"$ctx\" ] && chcon \"$ctx\" \"$dst\" 2>/dev/null"
-                + "; [ \"$(stat -c %s \"$dst\")\" = \"" + expectedSize + "\" ] || exit 13";
         long startedAt = System.nanoTime();
-        Su.Result result = Su.sh(cmd, FAST_MOVE_TIMEOUT_MS);
-        if (result.ok()) {
-            long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
-            Log.i(TAG, "零拷贝落盘成功：" + source.getName() + " (" + expectedSize + " B, " + elapsedMs + " ms)");
-            return true;
+        int movedCount = 0;
+        long movedBytes = 0;
+        for (int start = 0; start < candidates.size(); start += FAST_MOVE_BATCH_SIZE) {
+            int end = Math.min(start + FAST_MOVE_BATCH_SIZE, candidates.size());
+            StringBuilder cmd = new StringBuilder((end - start) * 320);
+            for (int i = start; i < end; i++) {
+                PendingItem item = candidates.get(i);
+                cmd.append("src=").append(shellQuote(item.lowerSrc))
+                        .append("; dst=").append(shellQuote(item.lowerDst))
+                        .append("; if [ -f \"$src\" ] && [ -f \"$dst\" ]")
+                        .append(" && uid=$(stat -c %u \"$dst\") && gid=$(stat -c %g \"$dst\")")
+                        .append(" && mode=$(stat -c %a \"$dst\") && ctx=$(stat -c %C \"$dst\")")
+                        .append(" && mv -f \"$src\" \"$dst\"; then")
+                        .append(" chown \"$uid:$gid\" \"$dst\" 2>/dev/null;")
+                        .append(" chmod \"$mode\" \"$dst\" 2>/dev/null;")
+                        .append(" [ -n \"$ctx\" ] && chcon \"$ctx\" \"$dst\" 2>/dev/null;")
+                        .append(" [ \"$(stat -c %s \"$dst\")\" = \"").append(item.expectedSize).append("\" ]")
+                        .append(" && echo \"FM_OK ").append(i).append("\" || echo \"FM_FAIL ").append(i).append(" 13\";")
+                        .append(" else echo \"FM_FAIL ").append(i).append(" 12\"; fi\n");
+            }
+            long timeoutMs = Math.max(FAST_MOVE_TIMEOUT_MS, (end - start) * 500L);
+            Su.Result result = Su.sh(cmd.toString(), timeoutMs);
+            if (!result.started || result.timedOut) {
+                Log.w(TAG, "零拷贝批量落盘回退流式拷贝：started=" + result.started
+                        + " timedOut=" + result.timedOut + " exit=" + result.exit + " " + result.firstLine());
+                continue;
+            }
+            for (String line : result.output.split("\n")) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("FM_OK ")) {
+                    try {
+                        int idx = Integer.parseInt(trimmed.substring(6).trim());
+                        if (idx >= start && idx < end && !candidates.get(idx).fastMoved) {
+                            PendingItem ok = candidates.get(idx);
+                            ok.fastMoved = true;
+                            movedCount++;
+                            movedBytes += ok.expectedSize;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                } else if (trimmed.startsWith("FM_FAIL ")) {
+                    Log.w(TAG, "零拷贝单项回退流式拷贝：" + trimmed);
+                }
+            }
         }
-        Log.w(TAG, "零拷贝落盘回退流式拷贝：" + source.getName()
-                + " started=" + result.started + " exit=" + result.exit + " " + result.firstLine());
-        return false;
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+        if (movedCount > 0) {
+            Log.i(TAG, "零拷贝批量落盘成功：" + movedCount + "/" + candidates.size()
+                    + " 份 (" + movedBytes + " B, " + elapsedMs + " ms)");
+        }
     }
 
     @SuppressWarnings("deprecation")
