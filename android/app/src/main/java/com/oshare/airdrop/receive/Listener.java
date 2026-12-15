@@ -1101,6 +1101,7 @@ public final class Listener {
             // of "nothing new arrived".
             Report report = Report.of(frame);
             if (!report.empty()) {
+                attempt.saving();
                 // 有的进了相册、有的进了文档：这一次接收的落点不再是一个目录，所以下面那句话
                 // 由发布结果算出来，而不是由手上这份配置算出来。
                 Publish.Result published = Publish.run(context, report, staged, configured, overwrite(screen));
@@ -1409,11 +1410,22 @@ public final class Listener {
      *
      * <p>release 不做这件事——它会随每次接收复制几十 MB。
      */
+    /** debug 留副本的体积上限（50 MiB）：避免 GB 级大文件测试时额外全量拷贝拖慢 20 秒并磨损闪存。 */
+    private static final long KEEP_STAGED_MAX_BYTES = 50L * 1024L * 1024L;
+
     private static void keepStaged(Context context, File staged) {
         if (!BuildConfig.DEBUG || context == null || staged == null || !staged.isDirectory()) {
             return;
         }
         try {
+            long total = treeSize(staged);
+            if (total == 0L) {
+                return;
+            }
+            if (total > KEEP_STAGED_MAX_BYTES) {
+                Log.i(TAG, "调试：暂存共 " + Explains.bytes(total) + "，超过 50 MiB 上限，跳过留副本");
+                return;
+            }
             File root = new File(context.getExternalFilesDir(null), "last-receive");
             deleteTree(root);
             copyTree(staged, root);
@@ -1421,6 +1433,23 @@ public final class Listener {
         } catch (Throwable failed) {
             Log.w(TAG, "调试：留副本失败 " + failed);
         }
+    }
+
+    private static long treeSize(File target) {
+        if (target == null || !target.exists()) {
+            return 0L;
+        }
+        if (target.isFile()) {
+            return target.length();
+        }
+        long sum = 0L;
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                sum += treeSize(child);
+            }
+        }
+        return sum;
     }
 
     private static void deleteTree(File target) {

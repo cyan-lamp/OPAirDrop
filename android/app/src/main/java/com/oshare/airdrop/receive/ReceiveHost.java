@@ -819,6 +819,30 @@ public final class ReceiveHost {
         }
 
         /**
+         * 网络字节已全部收完，正在把暂存文件落盘发布到公共目录。
+         *
+         * <p>仍挂同一颗【取消接收】按钮以保持按钮行形状不变，避免流体云撤卡重投导致轨道从 0 重播。
+         */
+        public void saving() {
+            if (!announced || settled || !cloud) {
+                return;
+            }
+            int card = inviteId();
+            String detail = L10n.tr("正在保存…", "正在儲存…", "Saving…", "保存中…", "저장 중…");
+            final PendingIntent cancel = cancelAction();
+            main.post(() -> {
+                if (settled || !cloud) {
+                    return;
+                }
+                LiveCard.useCard(card);
+                LiveCard.progressReceiving(context,
+                        L10n.tr("隔空投送", "AirDrop", "AirDrop", "AirDrop", "AirDrop"),
+                        L10n.fmt("正在接收「%s」共享的", "正在接收「%s」分享的", "Receiving from %s", "「%s」から受信中", "'%s'(으)로부터 수신 중", sender),
+                        detail, 100, LiveCard.PROGRESS_MAX, cancel);
+            });
+        }
+
+        /**
          * 收完了，文件已经在公共目录里。
          *
          * <p>卡片上只说两个数：几份、多少字节。落点不在这张卡上——它写的是「3 个文件 ·

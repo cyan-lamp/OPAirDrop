@@ -17,6 +17,7 @@ import android.provider.MediaStore;
 
 import com.oshare.airdrop.live.LivePhoto;
 import com.oshare.airdrop.live.MotionPhoto;
+import com.oshare.airdrop.net.Su;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -101,7 +102,17 @@ public final class Publish {
      */
     private static final AtomicLong STAGES = new AtomicLong();
 
-    private static final int BUFFER = 64 * 1024;
+    private static final int BUFFER = 512 * 1024;
+
+    /**
+     * 同分区零拷贝落盘下限（16 MiB）：小文件流式拷贝本就 <20ms 且免 su 进程开销，
+     * 同时保留 debug 模式 {@code keepStaged} 的原始样本；大文件走同卷原子 {@code mv}
+     * 把 GB 级 100% 落盘卡顿从十几秒压到 ~20ms。
+     */
+    static final long FAST_MOVE_MIN_BYTES = 16L * 1024L * 1024L;
+    private static final long FAST_MOVE_TIMEOUT_MS = 8_000L;
+    private static final String EMULATED_PRIMARY_PREFIX = "/storage/emulated/0/";
+    private static final String LOWER_MEDIA_PRIMARY_PREFIX = "/data/media/0/";
 
     private Publish() {}
 
@@ -300,21 +311,27 @@ public final class Publish {
 
         Uri uri = insert(resolver, collection, name, mime, directory, extra);
 
+        long expectedSize = source.length();
         long copied = 0;
         try {
-            try (InputStream in = new FileInputStream(source);
-                 OutputStream out = resolver.openOutputStream(uri, "w")) {
-                if (out == null) {
-                    throw new IOException(L10n.fmt("「%s」不给写", "無法寫入「%s」", "Cannot write to %s", "「%s」に書き込めません", "'%s'에 쓸 수 없습니다", directory));
+            boolean fastMoved = (extra == null) && tryFastMove(resolver, uri, source, expectedSize);
+            if (fastMoved) {
+                copied = expectedSize;
+            } else {
+                try (InputStream in = new FileInputStream(source);
+                     OutputStream out = resolver.openOutputStream(uri, "w")) {
+                    if (out == null) {
+                        throw new IOException(L10n.fmt("「%s」不给写", "無法寫入「%s」", "Cannot write to %s", "「%s」に書き込めません", "'%s'에 쓸 수 없습니다", directory));
+                    }
+                    byte[] buffer = new byte[BUFFER];
+                    for (int count; (count = in.read(buffer)) != -1; ) {
+                        out.write(buffer, 0, count);
+                        copied += count;
+                    }
                 }
-                byte[] buffer = new byte[BUFFER];
-                for (int count; (count = in.read(buffer)) != -1; ) {
-                    out.write(buffer, 0, count);
-                    copied += count;
+                if (copied != expectedSize) {
+                    throw new IOException(L10n.fmt("写进去的字节数和收到的对不上：%s", "寫入位元組數與接收不符：%s", "Written size does not match received size: %s", "書き込みサイズが一致しません：%s", "기록된 크기가 수신 크기와 일치하지 않음: %s", name));
                 }
-            }
-            if (copied != source.length()) {
-                throw new IOException(L10n.fmt("写进去的字节数和收到的对不上：%s", "寫入位元組數與接收不符：%s", "Written size does not match received size: %s", "書き込みサイズが一致しません：%s", "기록된 크기가 수신 크기와 일치하지 않음: %s", name));
             }
             ContentValues committed = new ContentValues();
             committed.put(MediaStore.MediaColumns.IS_PENDING, 0);
@@ -384,6 +401,89 @@ public final class Publish {
             }
         }
         return new Entry(finalName, strip(finalDirectory), copied, uri);
+    }
+
+    /**
+     * 大文件（>= {@link #FAST_MOVE_MIN_BYTES}）同卷零拷贝落盘快路径：
+     * 暂存目录与公共目录都在 {@code /data/media/0/} 同一文件系统上。先由 MediaProvider
+     * 创建 0 字节的 {@code .pending-...} 占位文件以获取目标属主/权限/SELinux 标签，再用
+     * {@code su} 做同文件系统原子 {@code mv} 替换并还原属主与标签，随后由调用方按常规流程把
+     * {@code IS_PENDING} 置 0 提交入库。任何前置条件不满足或执行失败均返回 {@code false}
+     * 无缝回退到流式拷贝。
+     */
+    private static boolean tryFastMove(ContentResolver resolver, Uri uri, File source, long expectedSize) {
+        if (expectedSize < FAST_MOVE_MIN_BYTES || source == null) {
+            return false;
+        }
+        String lowerSrc = toLowerMediaPath(source.getAbsolutePath());
+        if (lowerSrc == null) {
+            return false;
+        }
+        // 确保 MediaProvider 已在底层文件系统创建出 .pending-... 占位文件及其属主/SELinux 上下文。
+        try (OutputStream touch = resolver.openOutputStream(uri, "w")) {
+            if (touch == null) {
+                return false;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+        String pendingPath = queryDataPath(resolver, uri);
+        String lowerDst = toLowerMediaPath(pendingPath);
+        if (lowerDst == null || lowerDst.equals(lowerSrc)) {
+            return false;
+        }
+        String cmd = "src=" + shellQuote(lowerSrc)
+                + "; dst=" + shellQuote(lowerDst)
+                + "; [ -f \"$src\" ] && [ -f \"$dst\" ] || exit 11"
+                + "; uid=$(stat -c %u \"$dst\") && gid=$(stat -c %g \"$dst\")"
+                + " && mode=$(stat -c %a \"$dst\") && ctx=$(stat -c %C \"$dst\") || exit 14"
+                + "; mv -f \"$src\" \"$dst\" || exit 12"
+                + "; chown \"$uid:$gid\" \"$dst\" 2>/dev/null"
+                + "; chmod \"$mode\" \"$dst\" 2>/dev/null"
+                + "; [ -n \"$ctx\" ] && chcon \"$ctx\" \"$dst\" 2>/dev/null"
+                + "; [ \"$(stat -c %s \"$dst\")\" = \"" + expectedSize + "\" ] || exit 13";
+        long startedAt = System.nanoTime();
+        Su.Result result = Su.sh(cmd, FAST_MOVE_TIMEOUT_MS);
+        if (result.ok()) {
+            long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+            Log.i(TAG, "零拷贝落盘成功：" + source.getName() + " (" + expectedSize + " B, " + elapsedMs + " ms)");
+            return true;
+        }
+        Log.w(TAG, "零拷贝落盘回退流式拷贝：" + source.getName()
+                + " started=" + result.started + " exit=" + result.exit + " " + result.firstLine());
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String queryDataPath(ContentResolver resolver, Uri uri) {
+        try (Cursor row = resolver.query(uri, new String[]{MediaStore.MediaColumns.DATA}, null, null, null)) {
+            if (row != null && row.moveToFirst() && !row.isNull(0)) {
+                return row.getString(0);
+            }
+        } catch (RuntimeException ignored) {
+            // 某些设备/场景查不到 _data 时直接回退流式拷贝。
+        }
+        return null;
+    }
+
+    /** 把主用户外部存储路径映射到同卷底层路径 {@code /data/media/0/...}；非法或跨卷返回 null。 */
+    static String toLowerMediaPath(String emulatedPath) {
+        if (emulatedPath == null || !emulatedPath.startsWith(EMULATED_PRIMARY_PREFIX)) {
+            return null;
+        }
+        if (emulatedPath.indexOf('\0') >= 0 || emulatedPath.indexOf('\n') >= 0 || emulatedPath.indexOf('\r') >= 0) {
+            return null;
+        }
+        String rel = emulatedPath.substring(EMULATED_PRIMARY_PREFIX.length());
+        if (rel.isEmpty() || rel.contains("/../") || rel.startsWith("../") || rel.endsWith("/..") || rel.equals("..")) {
+            return null;
+        }
+        return LOWER_MEDIA_PRIMARY_PREFIX + rel;
+    }
+
+    /** POSIX 单引号转义，保证任意文件名（空格、中文、括号、$、引号等）传给 sh 零注入风险。 */
+    static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     /**
