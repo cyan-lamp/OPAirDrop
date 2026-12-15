@@ -659,10 +659,38 @@ insmod_safe() {
     return "$_rc"
 }
 
+# Detect enabled Root modules (other than our own opairdrop_boot) that ship or
+# mount competing qca_cld3_peach_v2.ko / wonder.ko drivers (e.g. owly). Swapping
+# on top of a third-party WLAN/wonder module risks ABI mismatch and kernel panic.
+check_conflicting_modules() {
+    local _m _mn _hit _conflicts=""
+    for _m in /data/adb/modules/*; do
+        [ -d "$_m" ] || continue
+        _mn=$(basename "$_m")
+        [ "$_mn" = "opairdrop_boot" ] && continue
+        if [ -e "$_m/disable" ] || [ -e "$_m/remove" ]; then
+            continue
+        fi
+        _hit=$(find "$_m" -maxdepth 6 \( -name 'qca_cld3_peach_v2.ko' -o -name 'wonder.ko' \) 2>/dev/null | head -n 1)
+        if [ -n "$_hit" ]; then
+            _conflicts="${_conflicts:+$_conflicts,}$_mn"
+        fi
+    done
+    if [ -n "$_conflicts" ]; then
+        PREFLIGHT_RC=24
+        PREFLIGHT_DETAIL="conflicting root module: $_conflicts (mounts qca_cld3_peach_v2.ko/wonder.ko)"
+        say "CONFLICTING_MODULE_DETECTED modules=$_conflicts"
+        say "PREFLIGHT_FAILED rc=24 $PREFLIGHT_DETAIL"
+        return 24
+    fi
+    return 0
+}
+
 # Pre-flight validation before touching Wi-Fi or unloading stock modules:
 #   rc=20  missing or empty .ko payload
 #   rc=21  kernel vermagic mismatch (e.g. after system OTA)
 #   rc=22  unsupported hardware platform or Wi-Fi chip
+#   rc=24  conflicting Root module in /data/adb/modules/* mounts WLAN/wonder driver
 # (rc=23 is taken too: another entry holds the stack lock -- see `locked`. It is
 # not a preflight failure and writes no receipt.)
 preflight_check() {
@@ -765,6 +793,7 @@ preflight_check() {
     if [ -z "$_sm" ]; then
         say 'PREFLIGHT_WARN stock mac80211.ko not found in standard module dirs'
     fi
+    check_conflicting_modules || return 24
     return 0
 }
 
@@ -838,14 +867,36 @@ restore_drivers() {
 # The qca passthru arguments. Copied verbatim from control.sh (the values were
 # tuned on this phone; every one of them is read by the patched driver).
 load_stack() {
-    if ! rmmod qca_cld3_peach_v2; then
+    local _rm_err _rm_rc
+    _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
+    _rm_rc=$?
+    if [ "$_rm_rc" != 0 ]; then
+        case "$_rm_err" in
+            *'Operation not permitted'*|*'Permission denied'*)
+                say "DRIVER_RMMOD_EPERM $_rm_err"
+                say 'cannot unload the factory qca driver: kernel/root denied rmmod (EPERM)'
+                return 18
+                ;;
+        esac
         # The gate. Everything the swap needs is "the factory module is gone", and
         # that is asked directly instead of being arranged for ahead of time --
         # the header has the measurement: a refusal here is the HAL, and a stop
         # plus one retry is the whole cure.
         say 'qca is still held; stopping the HAL and retrying once'
         stop_hal || true
-        rmmod qca_cld3_peach_v2 || { say 'cannot unload the factory qca driver'; return 10; }
+        _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
+        _rm_rc=$?
+        if [ "$_rm_rc" != 0 ]; then
+            case "$_rm_err" in
+                *'Operation not permitted'*|*'Permission denied'*)
+                    say "DRIVER_RMMOD_EPERM $_rm_err"
+                    say 'cannot unload the factory qca driver: kernel/root denied rmmod (EPERM)'
+                    return 18
+                    ;;
+            esac
+            say "cannot unload the factory qca driver${_rm_err:+: $_rm_err}"
+            return 10
+        fi
     fi
     mark qca-swapped
     insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
@@ -1655,11 +1706,28 @@ cmd_status() {
 # Diagnostics helpers (privacy-safe: no SSID, BSSID, MAC, IP or user paths)
 # ---------------------------------------------------------------------------
 dump_driver_diag() {
-    local krel pagesz arch ko_path ko_sz ko_sha vmods mods
+    local krel pagesz arch ko_path ko_sz ko_sha vmods mods _uid _ctx _cap _nnp _mdis _enf _adb_mods _md _mn
     krel="$(uname -r 2>/dev/null || echo unknown)"
     pagesz="$(getconf PAGESIZE 2>/dev/null || echo unknown)"
     arch="$(uname -m 2>/dev/null || echo unknown)"
     say "DIAG_KERNEL uname=$krel pagesize=$pagesz arch=$arch"
+    _uid="$(id -u 2>/dev/null || echo ?)"
+    _ctx="$(id -Z 2>/dev/null || echo ?)"
+    _cap="$(awk '/^CapEff:/ {print $2}' /proc/self/status 2>/dev/null || echo ?)"
+    _nnp="$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status 2>/dev/null || echo ?)"
+    _mdis="$(cat /proc/sys/kernel/modules_disabled 2>/dev/null || echo ?)"
+    _enf="$(getenforce 2>/dev/null || echo ?)"
+    say "DIAG_PERM uid=$_uid ctx=$_ctx cap_eff=$_cap nnp=$_nnp modules_disabled=$_mdis selinux=$_enf"
+    _adb_mods=""
+    for _md in /data/adb/modules/*; do
+        [ -d "$_md" ] || continue
+        if [ -e "$_md/disable" ] || [ -e "$_md/remove" ]; then
+            continue
+        fi
+        _mn="$(basename "$_md")"
+        _adb_mods="${_adb_mods:+$_adb_mods,}$_mn"
+    done
+    [ -n "$_adb_mods" ] && say "DIAG_ADB_MODS $_adb_mods"
     ko_path="$BASE/qca_cld3_peach_v2.ko"
     if [ -f "$ko_path" ]; then
         ko_sz="$(wc -c < "$ko_path" 2>/dev/null | tr -d ' ')"
@@ -2528,6 +2596,17 @@ cmd_boot() {
         fi
     fi
 
+    # Check for conflicting third-party Root modules (e.g. owly) BEFORE attempting
+    # legacy stack teardown or driver swap, so we never unload another module's
+    # competing wonder/qca driver and trigger a kernel panic.
+    if ! check_conflicting_modules; then
+        dump_driver_diag || true
+        stop_guard || true
+        rm -f "$STATE/boot-running"
+        boot_receipt "$PREFLIGHT_RC" preflight "$PREFLIGHT_DETAIL"
+        return "$PREFLIGHT_RC"
+    fi
+
     # Cold path. If `wonder` or `opairshare_wonder_provider` is already loaded without a
     # marker in the current `$STATE` (e.g., upgrading directly from v1.0.0 whose state lived
     # in `/data/local/tmp/opairdrop/state`), cleanly unload the legacy stack first instead of
@@ -2617,7 +2696,11 @@ cmd_boot() {
         fi
         freezer_restore || true
         stop_guard || true
-        boot_receipt "$rc" driver-swap "the driver swap failed at rc=$rc"
+        if [ "$rc" = 18 ]; then
+            boot_receipt 18 driver-swap "rmmod qca_cld3_peach_v2 denied (Operation not permitted)"
+        else
+            boot_receipt "$rc" driver-swap "the driver swap failed at rc=$rc"
+        fi
         return "$rc"
     fi
 

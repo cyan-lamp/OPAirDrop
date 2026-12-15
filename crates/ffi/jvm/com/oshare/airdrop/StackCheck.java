@@ -226,6 +226,15 @@ public final class StackCheck {
         check("the sentence explains 16 instead of only numbering it",
                 state.stageInWords().contains("-12"), state.stageInWords());
         check("the sentence carries the code", state.subtitle().contains("16"), state.subtitle());
+
+        StackState.State eperm = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=18 stage=driver-swap"
+                        + " detail=rmmod qca_cld3_peach_v2 denied (Operation not permitted)",
+                "a1b2c3d4");
+        check("rc=18 notice flags rmmod permission denial",
+                eperm.notice().contains("权限受限"), eperm.notice());
+        check("rc=18 stageInWords explains Operation not permitted",
+                eperm.stageInWords().contains("Operation not permitted"), eperm.stageInWords());
     }
 
     /** Wi-Fi would not turn off: the stage before the swap, and a different cure. */
@@ -366,6 +375,17 @@ public final class StackCheck {
                 "a1b2c3d4");
         check("rc=20 notice names missing driver files",
                 "驱动文件缺失，请重新安装应用".equals(missingKo.notice()), missingKo.notice());
+
+        StackState.State conflict = StackState.parse(
+                "stack failed boot=a1b2c3d4 rc=24 stage=preflight"
+                        + " detail=conflicting root module: owly (mounts qca_cld3_peach_v2.ko/wonder.ko)",
+                "a1b2c3d4");
+        check("rc=24 notice names conflicting module",
+                "检测到冲突 Root 模块（owly），请先禁用并重启".equals(conflict.notice()),
+                conflict.notice());
+        check("rc=24 subtitle names conflicting module and rc=24 once",
+                conflict.subtitle().contains("owly") && conflict.subtitle().contains("rc=24"),
+                conflict.subtitle());
 
         StackState.State up = StackState.parse(
                 "stack up boot=a1b2c3d4 iface=wonder0 freq=5745 ll=fe80::1 wifi=0 daemon=12 tun=up",
