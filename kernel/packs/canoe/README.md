@@ -16,7 +16,7 @@
 
 | 文件 | APK 内文件名 | 原始字节 sha256 | 说明 |
 | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | `qca_cld3_peach_v2.canoe.ko` | `23f6991cd25553d028206329999da151b9b2f4dd75a3c3704a29dc3800dfd982` | qcacld `5.2.1.144V` + `source/0001`，`llvm-strip --strip-debug` |
+| `qca_cld3_peach_v2.ko.gz` | `qca_cld3_peach_v2.canoe.ko` | `3aa2b1697471612423b0a1f59de8ce2029bccda22872802fa851249c804bedd2` | qcacld `5.2.1.144V` + `source/0001`，`llvm-strip --strip-debug` |
 | `wonder.ko.gz` | `wonder.canoe.ko` | `e1251e2a0026a3cb6618aa18dd5e889dc280ec959e85b9b1dfd382b9feb78333` | 原厂 Google Wonder + `source/0002` |
 
 gz 字节已登记在 `kernel/PAYLOAD.sha256`。
@@ -44,6 +44,21 @@ gz 字节已登记在 `kernel/PAYLOAD.sha256`。
 
 - `dp_rx_sg_create()`：链在 `chfrag_end` 之前断开时，原代码在 `qdf_assert_always` 告警后，继续解引用 `nbuf->next == NULL`，触发内核 panic。现在改为丢弃并计入 `msdu_continuation_err`。
 - `dp_be_rx.c`：散列链在 ring 暂空时，最多等 100 µs 让硬件补齐，然后才收尾。实测 `Invalid packet length` 从每 271 MB 7 次降到 0。
+
+**目标对端槽位**（`wma_opairshare_awdl_target.h`）：
+
+- 上限 `passthru_awdl_target_max` 默认 5。固件在建第 7 个 TDLS 对端时断言，6 个以内实测无问题；5 留一个余量。
+- 表满时有两级淘汰：
+  - 第一级沿用原规则，淘汰空闲 ≥ 30 s 的槽位；
+  - 第一级找不到可淘汰的槽位、而申请者要发 TCP（或定向 ADDBA）时，可以挤掉 3 s 内没有任何 TCP 的槽位，从没发过 TCP、只因单播 mDNS 而登记的槽位优先。
+- 新登记或复用的槽位会记下 TCP 时间，刚开始传输的设备 3 s 内不会被下一个 TCP 申请者挤掉。
+- 改动原因（2026-12-15 实测）：
+  - 附近几台苹果设备的 AWDL 管理帧和我们发出的单播 mDNS，一直在刷新它们槽位的"使用"时间，30 s 规则永远腾不出位置。MacBook 传完后，iPhone Air 拿不到槽位，`full` 计数达到 61922。
+  - 没有槽位的对端走慢路径：ACK 晚到约 1 s（iPhone 回显的 TSecr 落后我方 TSval 0.5–1.4 s），接收只有 15–150 KB/s。
+  - 没有固件对端条目，对端也无法和我们建立接收方向的 BlockAck，只能单帧发送：抓包中 4676 帧全是 1.5 KB 的单个 MSDU，没有 A-MSDU，几乎没有连续的 A-MPDU。
+  - 拿到槽位后，iPhone 立即达到 7–18 MB/s。
+
+**接收 ring 边缘**（`dp_be_rx.c`）：RAW 散列链在 ring 暂空时，最多等 100 µs 让硬件补齐再收尾。实测 `Invalid packet length` 从每 271 MB 7 次降到 0。
 
 `source/0001` 还包含上游 `kernel/source` 至 `origin/main` 的全部改动：kickout 屏蔽、`coex_modem_mode=2` 与 FTDM 极性修正。bridge workqueue 去掉了 `WQ_MEM_RECLAIM`，因为它会冲刷非 reclaim 的 `mhi_offload_wq`，6.12 的 `check_flush_dependency` 会对此告警。
 
@@ -101,7 +116,7 @@ gzip -9 -n -c <out> > kernel/packs/canoe/<name>.ko.gz
 
 - **驱动拉起**：`wonder0` 为 IBSS，ch149，80 MHz，center1 5775。STA（Wi-Fi 7 MLO，5180 MHz）可以共存。`stop` 后原厂 qca 与 wonder 恢复，Wi-Fi 重连。
 - **发送**（15T → iPhone）：20–25 MB/s，硬件 A-MPDU 最高 256。
-- **接收**（iPhone → 15T）：
+- **接收**（iPhone → 15T，2026-12-14）：
   - 最初 0.1–0.4 MB/s：`awdld` 的 RX 槽 4096 B 截断了 4 子帧 A-MSDU，已在本 PR 之前的修复里解决；
   - 现在平均约 7 MB/s，峰值 15 MB/s，`Invalid packet length` 为 0。
 
@@ -110,3 +125,17 @@ gzip -9 -n -c <out> > kernel/packs/canoe/<name>.ko.gz
   - 加固前，`dp_rx_sg_create+0x2bc` 的 NULL 解引用导致整机重启，已修；
   - 第 7 个对端触发的固件断言已由槽位上限规避；
   - 这次收发 271 MB 加上一次完整传输，无 `BUG`、`Oops` 或 KCFI 报错。
+
+## 实机记录（2026-12-15，驱动 `3aa2b169`）
+
+对端设备都连在 36 信道的家用 AP 上，16 个时隙里只有 7 个（有时 5 个）在 149 上。15T 在大文件传输期间会断开自己的 5G Wi-Fi。
+
+| 方向 | 结果 |
+| --- | --- |
+| MacBook → 15T | 271 MB / 10.4 s，平均 26.0 MB/s（`awdld` 零窗口 ACK 驻留，见对应 PR；之前约 7 MB/s） |
+| iPhone Air → 15T，目标槽位被占满时 | 15–150 KB/s（旧的 4 槽 + 30 s 淘汰规则） |
+| iPhone Air → 15T，现行规则 | 284 MB / 62 s，平均 4.6 MB/s，拿到槽位后 4–13 MB/s。开头约 16 s 在等槽位，当时淘汰规则里还有一个已修复的 bug |
+| 15T → iPhone | 20–25 MB/s，硬件 A-MPDU（`FWADDBA buf=256 he=1`） |
+
+接收速度的上限主要受对端时间表限制（7/16）。把家用 AP 的 5G 设在 149 信道，对端就能一直留在 149 上。
+

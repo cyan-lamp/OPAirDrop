@@ -5529,10 +5529,10 @@ index e0add75..98ffbce 100644
 +
 diff --git a/vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_ba.h b/vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_ba.h
 new file mode 100644
-index 0000000..2ebe4db
+index 0000000..a4a35b0
 --- /dev/null
 +++ b/vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_ba.h
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,329 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Included at the end of wma_opairshare_pas_mgmt.h. BA work shares the bridge's
 + * ordered queue and pending count, so the existing stop drains it too. */
@@ -5708,7 +5708,8 @@ index 0000000..2ebe4db
 +	    ether_addr_equal(f + 10, last_peer) &&
 +	    time_before(jiffies, last_jiffies + msecs_to_jiffies(500)))
 +		goto out;
-+	opairshare_target_reserve(wma, e->vdev, id, f + 10);
++	/* A directed ADDBA opens a data session: same priority as TCP. */
++	opairshare_target_reserve(wma, e->vdev, id, f + 10, true);
 +	rc = -ENOENT;
 +	if (!opairshare_awdl_target_match(id, f + 10))
 +		goto failed;
@@ -6222,10 +6223,10 @@ index 0000000..6de4ac5
 +}
 diff --git a/vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_target.h b/vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_target.h
 new file mode 100644
-index 0000000..f36395c
+index 0000000..77bc587
 --- /dev/null
 +++ b/vendor/qcom/opensource/wlan/qcacld-3.0/core/wma/src/wma_opairshare_awdl_target.h
-@@ -0,0 +1,1409 @@
+@@ -0,0 +1,1478 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Create runs in the ordered bridge worker; stop drains it before delete. */
 +#include <linux/etherdevice.h>
@@ -6320,10 +6321,12 @@ index 0000000..f36395c
 + * as the 7th TDLS peer is created on the PASSTHRU/STA vdev: measured
 + * 2026-12-14 on PLZ110, five crashes, every one at `learned peer ... slot=6`,
 + * with and without firmware ADDBA. Apple rotates the AWDL MAC, so one or two
-+ * nearby devices fill six slots within seconds. Default 4 keeps two spare; the
-+ * LRU below (idle >= 30 s) recycles slots once the cap is reached.
++ * nearby devices fill six slots within seconds. Default 5 keeps one spare
++ * (5 measured fine on the same phone, 2026-12-15); once the cap is reached the
++ * slots are recycled by opairshare_target_reserve(): idle >= 30 s, or, for a
++ * peer that needs a slot for TCP, no TCP for >= 3 s.
 + */
-+static unsigned int passthru_awdl_target_max = 4;
++static unsigned int passthru_awdl_target_max = 5;
 +module_param(passthru_awdl_target_max, uint, 0644);
 +MODULE_PARM_DESC(passthru_awdl_target_max,
 +	"Max AWDL target peers held in firmware at once (1..16; SM8850 firmware asserts at 7)");
@@ -6345,6 +6348,10 @@ index 0000000..f36395c
 +    int assoc_status;
 +    unsigned long last_used_jiffies;
 +    unsigned long last_ba_reneg_jiffies;
++    /* Last TCP frame sent to this peer; tcp_seen is false for a slot learned
++     * from unicast mDNS (discovery) that never carried TCP. */
++    unsigned long last_tcp_jiffies;
++    bool tcp_seen;
 +};
 +static struct opairshare_target_peer opairshare_targets[OPAIRSHARE_TARGET_SLOTS];
 +
@@ -6661,6 +6668,33 @@ index 0000000..f36395c
 +/* Minimum idle duration before a full-table peer slot may be LRU-evicted.
 + * Keeps active transfers and recently-used peers intact during nearby discovery. */
 +#define OPAIRSHARE_TARGET_EVICT_IDLE_MS 30000
++/* A peer that needs a slot for TCP may take one whose peer has carried no TCP
++ * for this long, however recently it was otherwise "used".
++ *
++ * Measured 2026-12-15 on PLZ110: the slots were held by a MacBook whose
++ * transfer had ended and three other nearby Apple devices kept "used" by their
++ * action frames and our unicast mDNS. An iPhone Air sending a 271 MB file then
++ * got no slot (full=61922, evict=1), its ACKs went the slow path and arrived
++ * ~1 s late (its TSecr lagged our TSval by 0.5-1.4 s): 15-150 KB/s. Given a
++ * slot it ran at 7-18 MB/s at once. */
++#define OPAIRSHARE_TARGET_TCP_IDLE_MS 3000
++
++/* Refresh a slot's TCP time; returns false when @mac has no slot. */
++static bool opairshare_target_note_tcp(u8 id, const u8 *mac)
++{
++	unsigned long flags;
++	struct opairshare_target_peer *t = NULL;
++
++	spin_lock_irqsave(&opairshare_target_lock, flags);
++	if (opairshare_target_armed && id == opairshare_target_id)
++		t = opairshare_target_find(mac);
++	if (t) {
++		t->last_tcp_jiffies = jiffies;
++		t->tcp_seen = true;
++	}
++	spin_unlock_irqrestore(&opairshare_target_lock, flags);
++	return t != NULL;
++}
 +
 +static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id,
 +				       struct opairshare_target_peer *t);
@@ -6669,7 +6703,7 @@ index 0000000..f36395c
 + * When all slots are occupied, evict the least-recently-used idle peer
 + * (>= OPAIRSHARE_TARGET_EVICT_IDLE_MS) via clean FW peer teardown before reuse. */
 +static void opairshare_target_reserve(tp_wma_handle wma, struct wlan_objmgr_vdev *vdev,
-+                                u8 id, const u8 *receiver)
++                                u8 id, const u8 *receiver, bool tcp)
 +{
 +    struct wlan_objmgr_peer *existing;
 +    struct opairshare_target_peer *t;
@@ -6701,6 +6735,8 @@ index 0000000..f36395c
 +        ether_addr_copy(t->mac, mac);
 +        t->used = true;
 +        t->last_used_jiffies = now;
++        t->last_tcp_jiffies = now;
++        t->tcp_seen = tcp;
 +        pr_info("OPAIRSHARETARGET: learned peer %pM vdev=%u slot=%u\n", mac, id, i);
 +        spin_unlock_irqrestore(&opairshare_target_lock, flags);
 +        return;
@@ -6717,6 +6753,29 @@ index 0000000..f36395c
 +            oldest_jiffies = t->last_used_jiffies;
 +        }
 +    }
++    /* Still none, and this peer needs the slot for TCP: take the one whose peer
++     * has carried no TCP for the longest (never, first), if that is >= 3 s. */
++    if (victim < 0 && tcp) {
++        for (i = 0; i < limit; i++) {
++            t = &opairshare_targets[i];
++            if (!t->used || t->deleting) continue;
++            if (t->tcp_seen &&
++                !time_after(now, t->last_tcp_jiffies +
++                            msecs_to_jiffies(OPAIRSHARE_TARGET_TCP_IDLE_MS)))
++                continue;
++            if (victim < 0 ||
++                (!t->tcp_seen && opairshare_targets[victim].tcp_seen) ||
++                (t->tcp_seen == opairshare_targets[victim].tcp_seen &&
++                 time_before(t->last_tcp_jiffies, oldest_jiffies))) {
++                victim = (int)i;
++                oldest_jiffies = t->last_tcp_jiffies;
++            }
++        }
++        if (victim >= 0)
++            pr_info("OPAIRSHARETARGET: TCP peer %pM takes slot %d from %pM (no TCP %ums)\n",
++                    mac, victim, opairshare_targets[victim].mac,
++                    jiffies_to_msecs(now - opairshare_targets[victim].last_tcp_jiffies));
++    }
 +    if (victim < 0) {
 +        atomic64_inc(&opairshare_target_full_count);
 +        pr_info_ratelimited("OPAIRSHARETARGET: slots full (%u, all active <30s) dropping learn for %pM vdev=%u\n",
@@ -6732,6 +6791,8 @@ index 0000000..f36395c
 +        ether_addr_copy(t->mac, mac);
 +        t->used = true;
 +        t->last_used_jiffies = now;
++        t->last_tcp_jiffies = now;
++        t->tcp_seen = tcp;
 +        atomic64_inc(&opairshare_target_evict_count);
 +        pr_info("OPAIRSHARETARGET: evicted idle peer %pM (uncreated) -> learned %pM vdev=%u slot=%d\n",
 +                victim_mac, mac, id, victim);
@@ -6761,6 +6822,11 @@ index 0000000..f36395c
 +        ether_addr_copy(t->mac, mac);
 +        t->used = true;
 +        t->last_used_jiffies = jiffies;
++        /* Without these the new peer reads as "never TCP" and the next TCP
++         * learner takes the slot straight back (seen 2026-12-15: two
++         * discovery peers swapping slot 0 within the same millisecond). */
++        t->last_tcp_jiffies = jiffies;
++        t->tcp_seen = tcp;
 +        atomic64_inc(&opairshare_target_evict_count);
 +        pr_info("OPAIRSHARETARGET: evicted idle peer %pM -> learned %pM vdev=%u slot=%d\n",
 +                victim_mac, mac, id, victim);
@@ -6820,9 +6886,9 @@ index 0000000..f36395c
 +	u8 b[60];
 +	unsigned int avail, need;
 +
++	bool tcp;
++
 +	if (receiver[0] & 1)
-+		return;
-+	if (opairshare_awdl_target_match(id, receiver))
 +		return;
 +	if (item->skb->len < (unsigned int)item->radiotap_len + 26 + 24)
 +		return;
@@ -6830,10 +6896,14 @@ index 0000000..f36395c
 +	need = min_t(unsigned int, avail, sizeof(b));
 +	if (skb_copy_bits(item->skb, item->radiotap_len + 26, b, need))
 +		return;
-+	if (!opairshare_target_frame_is_tcp(b) &&
-+	    (need < sizeof(b) || !opairshare_target_frame_is_mdns_udp(b)))
++	tcp = opairshare_target_frame_is_tcp(b);
++	/* A peer with a slot only needs its TCP time kept fresh. */
++	if (tcp ? opairshare_target_note_tcp(id, receiver) :
++		  opairshare_awdl_target_match(id, receiver))
 +		return;
-+	opairshare_target_reserve(wma, item->vdev, id, receiver);
++	if (!tcp && (need < sizeof(b) || !opairshare_target_frame_is_mdns_udp(b)))
++		return;
++	opairshare_target_reserve(wma, item->vdev, id, receiver, tcp);
 +}
 +
 +static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
