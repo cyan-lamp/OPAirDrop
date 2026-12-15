@@ -1101,7 +1101,6 @@ public final class Listener {
             // of "nothing new arrived".
             Report report = Report.of(frame);
             if (!report.empty()) {
-                attempt.saving();
                 // 有的进了相册、有的进了文档：这一次接收的落点不再是一个目录，所以下面那句话
                 // 由发布结果算出来，而不是由手上这份配置算出来。
                 Publish.Result published = Publish.run(context, report, staged, configured, overwrite(screen));

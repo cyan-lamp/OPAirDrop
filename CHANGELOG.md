@@ -1,5 +1,20 @@
 # OPAirDrop 更新日志
 
+## 1.0.6（2026-12-15）
+
+### 内核驱动与纯驱动无线共存
+- **149 窄频 Wi-Fi（20/40 MHz）超集 80 MHz 真 SCC + 蜂窝/MCC 驱动共存基础设施**：`target_if_vdev_mgr_tx_ops.c` 与 `wma_opairshare_pas_mgmt.h` 新增 `passthru_sta_149_wide`（`awdl-stack.sh` 装入驱动时自动启用），将 5745 MHz 窄频 STA vdev 容器升格为 `80 MHz / center1=5775` 超集而保持 AP 侧协商频宽不变，`RadioSession` 同步识别放行不再临时断网；一加 13 实测在 20 MHz 149 Wi-Fi 与 5G 移动数据双在线下，9.36 GB 大文件全程落盘均速 **79.19 MB/s**（空口 **85–88 MB/s**、**0 乱序**、不断网且零蜂窝唤醒）。同步在 `wma_coex.c` / `wma_opairshare_pas_mgmt.h` 补齐 `passthru_coex_mws_query` 五态 MWS 固件实时诊断、`passthru_coex_modem_mode` `0..4` 压制档位及 `passthru_mcc_quota` / `passthru_mcc_rtscts` 异频 5G MCC 动态配额运行时控制；`RadioSession` 修复连续传输 2.5 s 延迟恢复防抖与传输期零 `su` 冲突巡检竞态。
+- **根治 `opairshare_aux_stop()` 释放 `rtnl_lock` 死锁与 `wonder.ko` 全面加固**：修复 `qca_cld3_peach_v2.ko` 在持 `rtnl_lock` 期间误调 `rtnl_unlock()`/`rtnl_lock()` 导致与 `cfg80211`/`iw dev wonder0 del` 交错死锁（根治 Wi-Fi 断流与扫描卡死）；重编 `wonder.ko` 收敛 `wonder_configure_filter()` 支持掩码消除 `dmesg` 刷屏，并同步补齐 `wondertap_ops_rwsem` 读写锁、`wonder_top_filter_policy` netlink 策略、`dev_get_by_name()` 判空 + `strscpy()`、`rcu_read_lock()` 与 `skb` 判空保护。
+- **纯驱动层 4G/5G 蜂窝共存升级**：修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性反转（传输活跃期置 `0` 禁用 4G 快速 FTDM、空闲恢复 `1`），默认启用 `passthru_coex_modem_mode=2`，并在 `wma_mgmt.c` 屏蔽 `QDF_PASSTHRU_MODE` 虚拟 BSSID 误报 `STA kickout`；彻底移除应用层断数据依赖，保持移动数据开启即可满速接收。
+- **开机自启老版本自动迁移与加急调度修复**：`BootModuleManager` 在覆盖升级或启动时自动将老版本（`1.0.4` 及以前）残留的 `mode=job` 迁移为零挂载开机模块 `opairdrop_boot` 并接管开机状态；兜底 `BootDriverJob` 升级为 `setExpedited(true)` 加急调度（失败回退 `PRIORITY_HIGH`），解决 ColorOS 16 / Android 16 开机延后 1–2 分钟挂载驱动的问题；`tools/awdl-stack.sh` 修正 `guard` 启动顺序并重定向 `stdin`，`choose_radio()` 在 `wifi_before=0` 时不再白等 20 秒 Wi-Fi 状态超时。
+
+### 全量批量零拷贝落盘、收发并发与交互优化
+- **消除接收 100% 落盘卡顿**：`Publish.save()` 重构为 `tryBatchFastMove()` 三阶段批量同卷原子 `mv` 零拷贝落盘（取消 16 MiB 下限，任意大小与实况合成图全部走零拷贝，每 64 个文件合并为 1 次 `su` 调用，还原精确属主/权限/SELinux 标签后提交 `IS_PENDING=0`，异常无缝回退 512 KiB 流式拷贝；实机 9.36 GB 单文件约 102 ms 落盘）；保持流体云「n 个文件 · …」文案自然过渡至完成卡；debug 留副本 `keepStaged()` 增加 50 MiB 上限避免大文件二次拷贝。
+- **后台接收时发送面板保活与页面回弹修复**：修复后台正在接收文件时打开发送面板导致在线对端被误清理的问题（`SendActivity` / `RadioSession`）；修复功能页卡片无法垂直滑动及一屏内从可点击行起拖无法触发纵向橡皮筋回弹的问题（`BounceScrollView`）。
+
+### 诊断导出与兼容性
+- **脱敏诊断包并行提速与内核崩溃留证**：`DiagSanitizer` / `DiagBundle` 升级并行脱敏与快速打包（10+ MB 多日日志约 1–2 秒导出完成），`dmesg` 过滤补充 `WARNING:` / `BUG:` / `Oops` / `Call trace:` / `hung_task` / `soft lockup` / 模块格式与符号不匹配等关键内核现场；`OshareIdentity` 统一改用 `Su.suBinary()` 兼容非标准 `PATH` 临时 Root。
+
 ## 1.0.5（2026-12-14）
 
 ### 内核驱动、唤醒与无线稳定性

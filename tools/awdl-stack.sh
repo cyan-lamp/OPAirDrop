@@ -972,6 +972,10 @@ load_stack() {
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
+    # 149 窄频 (20/40 MHz) STA 超集 80 MHz SCC：在 HAL 重启与 wlan0 重连前开启，
+    # 让 5745 MHz 窄频 AP 建链即走 80 MHz 超集容器，与 80 MHz AWDL 真同频共存不断网；
+    # 通过 sysfs 写入保持对不含该参数的旧版/其他平台模块兼容。
+    printf '%s' "${STA_149_WIDE:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null || true
     if rmmod mac80211; then
         mark mac-swapped
         insmod_safe "$BASE/mac80211.ko" || return 14

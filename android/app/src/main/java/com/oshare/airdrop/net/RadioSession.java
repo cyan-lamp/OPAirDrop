@@ -75,6 +75,17 @@ public final class RadioSession {
     /** 看门狗开关与排程标志（exclusive 会话中周期性确保 down）。 */
     private static volatile boolean watchdogOn;
     private static volatile boolean watchdogScheduled;
+    /** 大文件传输期冲突巡检（覆盖连续传输未连上、或传输中途自动连上/漫游到冲突 5G 的窗口）。 */
+    private static volatile boolean conflictMonitorOn;
+    private static volatile boolean conflictMonitorScheduled;
+    private static volatile boolean lastObservedOperUp;
+    private static volatile long lastStaProbeAt;
+    private static volatile int lastLoggedStaMhz = -1;
+    private static volatile int lastLoggedStaWidth = -1;
+    /** 传输结束后延迟恢复 Wi-Fi 的代次，连续传输到来时取消恢复避免 wlan0 刚 UP 立刻撞进 MCC。 */
+    private static final AtomicInteger TRANSFER_EPOCH = new AtomicInteger();
+    private static volatile boolean restoreScheduled;
+    private static volatile boolean exclusiveTransferActive;
 
     /**
      * 最近一次射频动作的人话，以及写下它的时刻。
@@ -104,7 +115,21 @@ public final class RadioSession {
         Log.i("OPAirDrop", "STA 共存：" + line);
     }
 
-    private static final Handler HANDLER = new Handler(Looper.getMainLooper());
+    private static volatile Handler handler;
+
+    private static Handler handler() {
+        Handler h = handler;
+        if (h == null) {
+            synchronized (RadioSession.class) {
+                h = handler;
+                if (h == null) {
+                    h = new Handler(Looper.getMainLooper());
+                    handler = h;
+                }
+            }
+        }
+        return h;
+    }
 
     /** 所有 su / ip link 只在这条线程上跑（纪律 1）。 */
     private static final ExecutorService RADIO = Executors.newSingleThreadExecutor(task -> {
@@ -119,8 +144,14 @@ public final class RadioSession {
     /** 最近一次进入本类的 Context，供后台线程与看门狗使用。 */
     private static volatile Context appContext;
 
-    /** 独占看门狗的节拍。 */
-    private static final long WATCHDOG_TICK = 5000;
+    /** 独占看门狗的节拍（直读 /sys flags 零 su 开销）。 */
+    private static final long WATCHDOG_TICK = 3_000;
+    /** 传输中未断开态的冲突 5G 巡检节拍（仅 operstate 变为 up 或间隔到期才查 iw）。 */
+    private static final long CONFLICT_MONITOR_TICK = 2_000;
+    /** 稳态已关联期间复用 iw 检测漫游（如 2.4G → 5G）的最小间隔。 */
+    static final long STEADY_OPER_UP_PROBE_INTERVAL_MS = 6_000;
+    /** 传输结束后延迟恢复 wlan0 的防抖窗：覆盖连续收发间隔，避免刚 bringUp 就进来下一笔传输。 */
+    static final long RESTORE_DELAY_MS = 2_500;
     /** 异频 5G Wi-Fi 传输期独占的最小文件体积门限（50 MiB）：小文件直接走 MCC 共存瞬间传完，避免断网重连打断前台联网。 */
     public static final long TRANSFER_EXCLUSIVE_MIN_BYTES = 50L * 1024L * 1024L;
 
@@ -171,6 +202,9 @@ public final class RadioSession {
                 .apply();
         Log.i("OPAirDrop", "射频共存：冲突 5G Wi-Fi 传输期避让=" + enabled);
         if (!enabled) {
+            TRANSFER_EPOCH.incrementAndGet();
+            cancelPendingRestore();
+            stopConflictMonitor();
             submit(() -> {
                 if (pausedForTransfer) {
                     stopWatchdog();
@@ -179,8 +213,8 @@ public final class RadioSession {
                     bringUp();
                 }
             });
-        } else if (ACTIVE_TRANSFERS.get() > 0) {
-            submit(() -> maybePauseConflicting5g(app));
+        } else if (ACTIVE_TRANSFERS.get() > 0 && exclusiveTransferActive) {
+            submit(() -> evaluateTransferConflict(app, true));
         }
     }
 
@@ -191,15 +225,50 @@ public final class RadioSession {
 
     /**
      * 判断当前 STA 关联是否与 80 MHz ch 149 AWDL 存在 5 GHz 冲突：
-     * 非 149 信道（异频 MCC / DFS），或同在 149 信道但 STA 频宽窄于 80 MHz（如 20/40 MHz，
-     * 会把 80 MHz 接收速率从 ~80 MB/s 拖到 ~15 MB/s）；
+     * 非 149 信道（异频 MCC / DFS）；149 信道 20/40 MHz 在未开启驱动层
+     * {@code passthru_sta_149_wide} 超集 SCC 时视为冲突，开启后直接以 80 MHz 超集容器
+     * 同频共存（实测 9.36 GB 全程 79.2 MB/s、空口 85–88 MB/s、零乱序），无需断网。
      * 2.4 GHz（DBS）、6 GHz（SBS）与 149 信道 80 MHz（SCC）均放行不断网。
      */
     static boolean isConflicting5g(int mhz, int widthMhz) {
+        return isConflicting5g(mhz, widthMhz, false);
+    }
+
+    static boolean isConflicting5g(int mhz, int widthMhz, boolean sta149WideEnabled) {
         if (mhz < 5000 || mhz >= 5955) {
             return false;
         }
-        return mhz != 5745 || (widthMhz > 0 && widthMhz < 80);
+        if (mhz == 5745) {
+            return !sta149WideEnabled && widthMhz > 0 && widthMhz < 80;
+        }
+        return true;
+    }
+
+    static boolean parseBoolParam(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String s = raw.trim();
+        return "1".equals(s) || "Y".equalsIgnoreCase(s) || "true".equalsIgnoreCase(s);
+    }
+
+    private static boolean isSta149WideEnabled() {
+        File f = new File("/sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide");
+        if (f.canRead()) {
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                            new java.io.FileInputStream(f),
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                String line = br.readLine();
+                if (line != null && !line.trim().isEmpty()) {
+                    return parseBoolParam(line);
+                }
+            } catch (java.io.IOException ignored) {
+            }
+        }
+        return parseBoolParam(Su.shStdout(
+                "cat /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null",
+                1_500).firstLine());
     }
 
     /** 传输结束后给 {@code Peers.expire()} 刷宽限期的短交接窗（浏览线程 250 ms 一轮，1 s 留足余量）。 */
@@ -237,6 +306,8 @@ public final class RadioSession {
         }
         Context app = context.getApplicationContext();
         appContext = app;
+        TRANSFER_EPOCH.incrementAndGet();
+        cancelPendingRestore();
         int count = ACTIVE_TRANSFERS.incrementAndGet();
         Log.i("OPAirDrop", "射频共存：enterTransfer active=" + count + " bytes=" + totalBytes);
         if (count == 1) {
@@ -249,15 +320,16 @@ public final class RadioSession {
             Log.i("OPAirDrop", "射频共存：小文件（" + totalBytes + " B < 50 MiB）保持 Wi-Fi 共存不断开");
             return;
         }
+        exclusiveTransferActive = true;
         submit(() -> {
             if (ACTIVE_TRANSFERS.get() <= 0 || !transferExclusive5gEnabled(app)) {
                 return;
             }
-            maybePauseConflicting5g(app);
+            evaluateTransferConflict(app, true);
         });
     }
 
-    /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后自动恢复 Wi-Fi。 */
+    /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后延迟恢复 Wi-Fi。 */
     public static void leaveTransfer(Context context) {
         int count = ACTIVE_TRANSFERS.updateAndGet(v -> v > 0 ? v - 1 : 0);
         Log.i("OPAirDrop", "射频共存：leaveTransfer active=" + count);
@@ -265,37 +337,97 @@ public final class RadioSession {
             return;
         }
         lastTransferEndedAt = System.currentTimeMillis();
+        exclusiveTransferActive = false;
+        stopConflictMonitor();
         BleRadio.leaveTransferPowerSave();
+        int epoch = TRANSFER_EPOCH.incrementAndGet();
         submit(() -> {
-            if (ACTIVE_TRANSFERS.get() > 0) {
+            if (ACTIVE_TRANSFERS.get() > 0 || epoch != TRANSFER_EPOCH.get()) {
                 return;
             }
             if (pausedForTransfer) {
-                stopWatchdog();
-                pausedForTransfer = false;
-                action("传输结束：自动恢复 5G Wi-Fi 连接");
-                bringUp();
+                scheduleDelayedRestore(epoch);
             }
         });
     }
 
-    private static void maybePauseConflicting5g(Context app) {
-        if (pausedForTransfer) {
+    private static void evaluateTransferConflict(Context app, boolean initial) {
+        if (ACTIVE_TRANSFERS.get() <= 0 || !exclusiveTransferActive || !transferExclusive5gEnabled(app)) {
+            stopConflictMonitor();
             return;
+        }
+        if (pausedForTransfer) {
+            stopConflictMonitor();
+            if (initial) {
+                Log.i("OPAirDrop", "射频共存：连续大文件传输，保持冲突 5G Wi-Fi 断开状态");
+            }
+            if (!watchdogOn) {
+                startWatchdog();
+            } else {
+                ensureDown();
+            }
+            return;
+        }
+        if (maybePauseConflicting5g(app, initial)) {
+            stopConflictMonitor();
+            return;
+        }
+        // 即使当前尚未关联（STA=0 MHz，例如刚恢复 wlan0 仍在扫描/重连）或连在 2.4G/149-80MHz，
+        // 大文件传输期间仍保持轻量巡检，防止传输中途系统自动连上或漫游到 5220 MHz / 149 窄频触发 MCC。
+        startConflictMonitor();
+    }
+
+    /**
+     * 检测当前 STA 是否处于冲突 5 GHz；若命中则立刻断开并启动独占看门狗，返回 true。
+     */
+    private static boolean maybePauseConflicting5g(Context app, boolean logNonConflict) {
+        if (pausedForTransfer) {
+            return true;
         }
         if (isDown()) {
-            return;
+            return false;
         }
+        lastStaProbeAt = System.currentTimeMillis();
+        lastObservedOperUp = isOperUp();
         StaRadio sta = readLiveStaRadio(app);
-        if (!isConflicting5g(sta.mhz, sta.widthMhz)) {
-            Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
-                    + " MHz，无需断开（2.4G / 6G / 5G 149 80MHz / 未连接）");
-            return;
+        boolean sta149Wide = sta.mhz == 5745 && sta.widthMhz > 0 && sta.widthMhz < 80
+                && isSta149WideEnabled();
+        if (!isConflicting5g(sta.mhz, sta.widthMhz, sta149Wide)) {
+            if (logNonConflict || sta.mhz != lastLoggedStaMhz || sta.widthMhz != lastLoggedStaWidth) {
+                lastLoggedStaMhz = sta.mhz;
+                lastLoggedStaWidth = sta.widthMhz;
+                Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
+                        + " MHz" + (sta149Wide ? " (149超集SCC)" : "")
+                        + "，无需断开（2.4G / 6G / 5G 149 SCC / 未连接，传输期继续巡检）");
+            }
+            return false;
         }
+        lastLoggedStaMhz = sta.mhz;
+        lastLoggedStaWidth = sta.widthMhz;
         pausedForTransfer = true;
         String desc = sta.widthMhz > 0 ? (sta.mhz + " MHz / " + sta.widthMhz + " MHz") : (sta.mhz + " MHz");
         action("大文件避让：检测到冲突 5G Wi-Fi（" + desc + "），临时断开 Wi-Fi 提速");
         startWatchdog();
+        return true;
+    }
+
+    static boolean shouldProbeStaOnMonitorTick(boolean operUp, boolean wasOperUp, long elapsedSinceLastProbeMs) {
+        if (!operUp) {
+            return false;
+        }
+        if (!wasOperUp) {
+            return true;
+        }
+        return elapsedSinceLastProbeMs >= STEADY_OPER_UP_PROBE_INTERVAL_MS;
+    }
+
+    static boolean shouldExecuteDelayedRestore(
+            int scheduledEpoch, int currentEpoch, int activeTransfers, boolean paused) {
+        return paused && activeTransfers <= 0 && scheduledEpoch == currentEpoch;
+    }
+
+    static boolean parseOperUp(String operstate) {
+        return operstate != null && "up".equalsIgnoreCase(operstate.trim());
     }
 
     /** 从 {@code iw dev wlan0 info} 输出中解析当前关联频率与频宽；未关联返回 0 MHz，输出异常返回 null。 */
@@ -403,9 +535,13 @@ public final class RadioSession {
         // 全频段自动共存（2.4 GHz DBS + 5 GHz 149 SCC + 5 GHz 非 DFS MCC）：
         // 发现与空闲期间保持 Wi-Fi 不断开；仅在「异频 5G 传输期独占」触发的活跃传输窗口内
         // 允许保持 wlan0 DOWN，其余时刻如发现 wlan0 处于 DOWN 则自动拉回 UP。
-        if (pausedForTransfer && ACTIVE_TRANSFERS.get() > 0 && transferExclusive5gEnabled(app)) {
+        if (pausedForTransfer && transferExclusive5gEnabled(app)
+                && (ACTIVE_TRANSFERS.get() > 0 || (session && restoreScheduled))) {
             return;
         }
+        TRANSFER_EPOCH.incrementAndGet();
+        cancelPendingRestore();
+        stopConflictMonitor();
         stopWatchdog();
         pausedForTransfer = false;
         try {
@@ -439,7 +575,7 @@ public final class RadioSession {
             return;
         }
         watchdogScheduled = true;
-        HANDLER.postDelayed(WATCHDOG_ROUND, WATCHDOG_TICK);
+        handler().postDelayed(WATCHDOG_ROUND, WATCHDOG_TICK);
     }
 
     private static void startWatchdog() {
@@ -451,7 +587,108 @@ public final class RadioSession {
     private static void stopWatchdog() {
         watchdogOn = false;
         watchdogScheduled = false;
-        HANDLER.removeCallbacks(WATCHDOG_ROUND);
+        handler().removeCallbacks(WATCHDOG_ROUND);
+    }
+
+    /** 大文件传输期冲突巡检：直读 sysfs operstate（零 su），连上/漫游到冲突 5G 时立刻接管断开。 */
+    private static final Runnable CONFLICT_MONITOR_ROUND = () -> {
+        conflictMonitorScheduled = false;
+        if (!conflictMonitorOn) {
+            return;
+        }
+        submit(() -> {
+            Context app = appContext;
+            if (!conflictMonitorOn || app == null || ACTIVE_TRANSFERS.get() <= 0
+                    || !exclusiveTransferActive || !transferExclusive5gEnabled(app)
+                    || pausedForTransfer) {
+                stopConflictMonitor();
+                return;
+            }
+            if (!isDown()) {
+                boolean operUp = isOperUp();
+                boolean wasUp = lastObservedOperUp;
+                lastObservedOperUp = operUp;
+                long elapsed = System.currentTimeMillis() - lastStaProbeAt;
+                if (shouldProbeStaOnMonitorTick(operUp, wasUp, elapsed)) {
+                    if (maybePauseConflicting5g(app, false)) {
+                        stopConflictMonitor();
+                        return;
+                    }
+                }
+            } else {
+                lastObservedOperUp = false;
+            }
+            scheduleConflictMonitor();
+        });
+    };
+
+    private static void startConflictMonitor() {
+        conflictMonitorOn = true;
+        scheduleConflictMonitor();
+    }
+
+    private static void scheduleConflictMonitor() {
+        if (conflictMonitorScheduled || !conflictMonitorOn) {
+            return;
+        }
+        conflictMonitorScheduled = true;
+        handler().postDelayed(CONFLICT_MONITOR_ROUND, CONFLICT_MONITOR_TICK);
+    }
+
+    private static void stopConflictMonitor() {
+        conflictMonitorOn = false;
+        conflictMonitorScheduled = false;
+        lastLoggedStaMhz = -1;
+        lastLoggedStaWidth = -1;
+        handler().removeCallbacks(CONFLICT_MONITOR_ROUND);
+    }
+
+    private static volatile Runnable pendingRestoreTask;
+
+    private static void scheduleDelayedRestore(int epoch) {
+        cancelPendingRestore();
+        restoreScheduled = true;
+        Runnable task = () -> {
+            restoreScheduled = false;
+            pendingRestoreTask = null;
+            submit(() -> {
+                if (!shouldExecuteDelayedRestore(
+                        epoch, TRANSFER_EPOCH.get(), ACTIVE_TRANSFERS.get(), pausedForTransfer)) {
+                    return;
+                }
+                stopWatchdog();
+                pausedForTransfer = false;
+                action("传输结束：自动恢复 5G Wi-Fi 连接");
+                bringUp();
+            });
+        };
+        pendingRestoreTask = task;
+        handler().postDelayed(task, RESTORE_DELAY_MS);
+    }
+
+    private static void cancelPendingRestore() {
+        restoreScheduled = false;
+        Runnable task = pendingRestoreTask;
+        if (task != null) {
+            pendingRestoreTask = null;
+            handler().removeCallbacks(task);
+        }
+    }
+
+    /** 直读 /sys/class/net/wlan0/operstate（应用 UID 可读，零 su），判断 STA 是否已完成 AP 关联。 */
+    private static boolean isOperUp() {
+        File operFile = new File("/sys/class/net/" + STA_IF + "/operstate");
+        if (!operFile.canRead()) {
+            return false;
+        }
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(
+                        new java.io.FileInputStream(operFile),
+                        java.nio.charset.StandardCharsets.UTF_8))) {
+            return parseOperUp(br.readLine());
+        } catch (java.io.IOException ignored) {
+            return false;
+        }
     }
 
     /** 看门狗的一拍：独占会话期间确保热点是断开的。 */
