@@ -99,7 +99,8 @@
 **目标**：在**不断开移动数据、不影响通话短信**的前提下，消除关 Wi-Fi + 5G（自动 / NSA / SA / NSA+SA）及双通道加速下的 5–6 秒周期丢包锯齿，将接收速率从 6–18 MB/s 恢复至 **70–85 MB/s**。
 
 1. **驱动侧新增运行时动态控制接口（`qca_cld3_peach_v2.ko`）**：
-   - 新增可写模块参数 `/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode`（`0` = 原生行为；`1` = 传输期抑制 WCI-2；`2`（现役默认）= 抑制 WCI-2 + 限 5G NR 功率 + 修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性并在活跃期置 `0` 禁 4G Quick FTDM，实现纯驱动层蜂窝共存，无需应用层断移动数据即可满速接收）。
+   - 新增可写模块参数 `/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode`（`0` = 原生行为；`1` = 传输期抑制 WCI-2；`2`（现役默认）= 抑制 WCI-2 + 限 5G NR 功率 + 修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性并在活跃期置 `0` 禁 4G Quick FTDM，实现纯驱动层蜂窝共存，无需应用层断移动数据即可满速接收；`3`/`4` = 叠加 `WMI_COEX_SET_TRAFFIC_SHAPING_MODE` / `WMI_CHAN_AVOID_RPT_ALLOW` / `MWSCOEX_PCC/SCC_CHAVD_DELAY` 深度压制），配合 `passthru_coex_mws_query` 实时采集五态 MWS 固件状态。
+   - 同步新增 `passthru_sta_149_wide`（`awdl-stack.sh` 默认置 `1`，将 `5745 MHz` 窄频 20/40 MHz STA vdev 启动容器升格为 `80 MHz / center1=5775` 超集而保持 AP 侧协商频宽不变，149 窄频 Wi-Fi 不断网满速真 SCC）与 `passthru_mcc_quota`（`20..80`）/ `passthru_mcc_rtscts` 异频 5G MCC 动态配额控制。
    - 核心调用路径（均基于 `qcacld-3.0` 现有 WMI 封装，无需逆向私有结构）：
      - **控制 1（WCI-2 开关）**：调用 `wma_unified_modem_power_state(wma->wmi_handle, WMI_MODEM_STATE_OFF)`（定义于 `qcacld-3.0/core/wma/src/wma_power.c:65`）指示 WCN7851 FW 在 AWDL 高速传输期间临时关闭 WCI-2 UART 协商，停止 FW 侧主动插入 DPWB SINR 测量与 TDM 空白期；传输结束或空闲 3 秒后立即发送 `WMI_MODEM_STATE_ON` 恢复原厂共存。
      - **控制 2（4G/5G 参数微调）**：通过 `wmi_unified_pdev_set_param` 下发：

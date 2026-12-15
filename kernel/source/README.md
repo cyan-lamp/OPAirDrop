@@ -1,4 +1,6 @@
-# kernel/source：驱动覆盖层与补丁
+# kernel/source：驱动覆盖层与补丁（SM8750 参考基线）
+
+> **SM8850 分支说明**：本分支（`sm8850`）随包载荷 `kernel/*.ko.gz` 均由独立维护的 **SM8850（`canoe` / Linux 6.12）** 内核树构建（详见 [上级 README.md](../README.md)）。本目录保留 `SM8750`（Linux 6.6）覆盖层与补丁作为跨版本移植与 diff 对照参考。
 
 本目录只存对上游内核的**改动**，不含上游代码；落盘依赖仓库根的 `tools/kernel/apply-source.sh`，载荷与完整构建流程见 [上级 README.md](../README.md)。
 
@@ -6,11 +8,11 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `driver/` | 51 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256 |
+| `driver/` | 52 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256 |
 | `wonder/` | wonder 驱动与 mac80211 接口，23 个文件（`include/wonder/wondertap.h` 为唯一权威头文件） |
 | `provider/` | provider 与绑定探针，3 个文件；Bazel 目标 `//opairshare-route-b-provider:opairshare_wonder_provider`、`:opairshare_route_b_probe` |
 | `patches/` | 12 个编号补丁（`0001`–`0012`）+ 废弃候选 `0007-session-dp-candidate.patch` |
-| `expected-files.txt` / `expected-absent.txt` | 115 个改动文件清单 / 2 个故意不复现的死文件（附 sha256），供 `verify-reproduce.sh` 比对 |
+| `expected-files.txt` / `expected-absent.txt` | 116 个改动文件清单 / 2 个故意不复现的死文件（附 sha256），供 `verify-reproduce.sh` 比对 |
 | `../../tools/kernel/` | 唯一权威构建与同步脚本（原 `source/tools/` 重复副本已移除） |
 
 ## 上游基线
@@ -42,7 +44,7 @@ bash tools/kernel/build-wlan-baseline.sh      # Bazel 构建 qca_cld3_peach_v2.k
 
 ```bash
 bash tools/kernel/verify-reproduce.sh
-# total 115  same 113  diff 0  missing 0  expected-absent 2
+# total 116  same 114  diff 0  missing 0  expected-absent 2
 ```
 
 脚本从 git HEAD 导出干净树 → 运行 `apply-source.sh` → 与实际构建树逐字节比较；`expected-absent` 的 2 个即 `driver/legacy/` 中归档的死文件。
