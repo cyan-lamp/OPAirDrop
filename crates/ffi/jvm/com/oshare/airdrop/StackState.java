@@ -356,7 +356,7 @@ public final class StackState {
             }
             int code = rc();
             String stage = stage();
-            if ("preflight".equals(stage) || code == 20 || code == 21 || code == 22) {
+            if ("preflight".equals(stage) || code == 20 || code == 21 || code == 22 || code == 24) {
                 return preflightNotice();
             }
             switch (stage) {
@@ -401,6 +401,13 @@ public final class StackState {
                                     "Driver loaded but registered no network interface",
                                     "ドライバは読み込まれましたがインターフェースが登録されませんでした",
                                     "드라이버가 로드되었으나 네트워크 인터페이스가 등록되지 않았습니다");
+                        case 18:
+                            return L10n.tr(
+                                    "卸载原厂驱动被系统或 Root 拒绝（权限受限）",
+                                    "卸載原廠驅動被系統或 Root 拒絕（權限受限）",
+                                    "Unloading stock driver denied by kernel or Root (EPERM)",
+                                    "純正ドライバのアンロードがシステムまたは Root により拒否されました（権限不足）",
+                                    "기본 드라이버 언로드가 시스템 또는 Root에 의해 거부됨(권한 제한)");
                         default:
                             return code > 0
                                     ? L10n.fmt(
@@ -440,12 +447,30 @@ public final class StackState {
                             "현재 커널 버전은 지원되지 않습니다(KMI 불일치)");
                 case 22:
                     return L10n.fmt(
-                            "%s，目前仅支持骁龙 8 至尊版 + WCN7851",
-                            "%s，目前僅支援 Snapdragon 8 Elite + WCN7851",
-                            "%s; currently only Snapdragon 8 Elite + WCN7851 is supported",
-                            "%s（現在は Snapdragon 8 Elite + WCN7851 のみ対応）",
-                            "%s (현재 Snapdragon 8 Elite + WCN7851만 지원)",
+                            "%s，目前仅支持第五代骁龙 8 至尊版 + WCN7851",
+                            "%s，目前僅支援 Snapdragon 8 Elite Gen 5 + WCN7851",
+                            "%s; currently only Snapdragon 8 Elite Gen 5 + WCN7851 is supported",
+                            "%s（現在は Snapdragon 8 Elite Gen 5 + WCN7851 のみ対応）",
+                            "%s (현재 Snapdragon 8 Elite Gen 5 + WCN7851만 지원)",
                             preflightNotice());
+                case 24: {
+                    String mods = extractConflictingModules(detail());
+                    if (!mods.isEmpty()) {
+                        return L10n.fmt(
+                                "检测到冲突的 Root 模块（%s）挂载了同名 Wi-Fi/wonder 驱动，请先在 Root 管理器中禁用或卸载该模块并重启后再安装",
+                                "偵測到衝突的 Root 模組（%s）掛載了同名 Wi-Fi/wonder 驅動，請先在 Root 管理器中停用或移除該模組並重啟後再安裝",
+                                "Conflicting Root module (%s) mounts a competing Wi-Fi/wonder driver; disable or remove it in your Root manager, reboot, and retry",
+                                "競合する Root モジュール（%s）が同名の Wi-Fi/wonder ドライバをマウントしています。Root マネージャーで無効化または削除して再起動後に再試行してください",
+                                "충돌하는 Root 모듈(%s)이 동일한 Wi-Fi/wonder 드라이버를 마운트하고 있습니다. Root 관리자에서 비활성화 또는 제거 후 재부팅하여 다시 시도하세요",
+                                mods);
+                    }
+                    return L10n.tr(
+                            "检测到冲突的 Root 模块挂载了同名 Wi-Fi/wonder 驱动，请先在 Root 管理器中禁用或卸载并重启后再安装",
+                            "偵測到衝突的 Root 模組掛載了同名 Wi-Fi/wonder 驅動，請先在 Root 管理器中停用或移除並重啟後再安裝",
+                            "A conflicting Root module mounts a competing Wi-Fi/wonder driver; disable or remove it, reboot, and retry",
+                            "競合する Root モジュールが同名の Wi-Fi/wonder ドライバをマウントしています。無効化または削除して再起動後に再試行してください",
+                            "충돌하는 Root 모듈이 동일한 Wi-Fi/wonder 드라이버를 마운트하고 있습니다. 비활성화 또는 제거 후 재부팅하여 다시 시도하세요");
+                }
                 default:
                     return stageInWords();
             }
@@ -469,6 +494,24 @@ public final class StackState {
                             "현재 시스템 커널 버전은 지원되지 않습니다");
                 case 22:
                     return unsupportedHardwareNotice(detail());
+                case 24: {
+                    String mods = extractConflictingModules(detail());
+                    if (!mods.isEmpty()) {
+                        return L10n.fmt(
+                                "检测到冲突 Root 模块（%s），请先禁用并重启",
+                                "偵測到衝突 Root 模組（%s），請先停用並重啟",
+                                "Conflicting Root module (%s) detected; disable and reboot first",
+                                "競合する Root モジュール（%s）を検出。無効化して再起動してください",
+                                "충돌하는 Root 모듈(%s) 감지됨. 비활성화 후 재부팅하세요",
+                                mods);
+                    }
+                    return L10n.tr(
+                            "检测到冲突 Root 模块，请先禁用并重启",
+                            "偵測到衝突 Root 模組，請先停用並重啟",
+                            "Conflicting Root module detected; disable and reboot first",
+                            "競合する Root モジュールを検出。無効化して再起動してください",
+                            "충돌하는 Root 모듈 감지됨. 비활성화 후 재부팅하세요");
+                }
                 default:
                     return L10n.tr(
                             "安装前预检未通过",
@@ -705,6 +748,23 @@ public final class StackState {
             return fallback;
         }
 
+        private static String extractConflictingModules(String detail) {
+            if (detail == null || detail.isEmpty()) {
+                return "";
+            }
+            String prefix = "conflicting root module:";
+            int at = detail.toLowerCase(java.util.Locale.ROOT).indexOf(prefix);
+            if (at < 0) {
+                return "";
+            }
+            String rest = detail.substring(at + prefix.length()).trim();
+            int paren = rest.indexOf('(');
+            if (paren >= 0) {
+                rest = rest.substring(0, paren).trim();
+            }
+            return rest;
+        }
+
         private static String extractDetailField(String detail, String key) {
             String needle = key + "=";
             int at = detail.indexOf(needle);
@@ -874,6 +934,13 @@ public final class StackState {
                             " (rc=16: wonder.ko loaded but registered no wiphy; likely -12: HAL still running or low memory)",
                             "（rc=16：wonder.ko は読み込み済みですが wiphy 未登録。HAL 未停止またはメモリ不足の可能性があります）",
                             "(rc=16: wonder.ko가 로드되었으나 wiphy가 등록되지 않음. HAL 미종료 또는 메모리 부족 가능성)");
+                case 18:
+                    return L10n.tr(
+                            "（rc=18：rmmod 被拒绝 Operation not permitted，请检查 Root 完整授权与 Capabilities，并排查限制模块装卸的安全或隐藏模块）",
+                            "（rc=18：rmmod 被拒絕 Operation not permitted，請檢查 Root 完整授權與 Capabilities，並排查限制模組裝卸的安全或隱藏模組）",
+                            " (rc=18: rmmod denied with Operation not permitted; check full Root capabilities and security/hide modules restricting module unloading)",
+                            "（rc=18：rmmod が Operation not permitted で拒否されました。Root の完全権限とモジュール制限を行うセキュリティ/隠蔽モジュールを確認してください）",
+                            "(rc=18: rmmod가 Operation not permitted로 거부됨. Root 전체 권한 및 모듈 언로드를 제한하는 보안/숨김 모듈을 확인하세요)");
                 case 20:
                     return L10n.tr(
                             "（rc=20：缺少驱动模块文件，请尝试重新安装应用）",
@@ -890,11 +957,18 @@ public final class StackState {
                             "(rc=21: 드라이버가 현재 커널 버전과 일치하지 않습니다)");
                 case 22:
                     return L10n.tr(
-                            "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8750 + WCN7851）",
-                            "（rc=22：目前裝置平台或 Wi-Fi 晶片不相容，僅支援 SM8750 + WCN7851）",
-                            " (rc=22: incompatible platform or Wi-Fi chip; only SM8750 + WCN7851 is supported)",
-                            "（rc=22：非対応のプラットフォームまたは Wi-Fi チップです。SM8750 + WCN7851 のみ対応）",
-                            "(rc=22: 호환되지 않는 플랫폼 또는 Wi-Fi 칩입니다. SM8750 + WCN7851만 지원)");
+                            "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8850 + WCN7851）",
+                            "（rc=22：目前裝置平台或 Wi-Fi 晶片不相容，僅支援 SM8850 + WCN7851）",
+                            " (rc=22: incompatible platform or Wi-Fi chip; only SM8850 + WCN7851 is supported)",
+                            "（rc=22：非対応のプラットフォームまたは Wi-Fi チップです。SM8850 + WCN7851 のみ対応）",
+                            "(rc=22: 호환되지 않는 플랫폼 또는 Wi-Fi 칩입니다. SM8850 + WCN7851만 지원)");
+                case 24:
+                    return L10n.tr(
+                            "（rc=24：检测到冲突的 Root 模块挂载了同名 Wi-Fi/wonder 驱动，请先禁用或卸载并重启）",
+                            "（rc=24：偵測到衝突的 Root 模組掛載了同名 Wi-Fi/wonder 驅動，請先停用或移除並重啟）",
+                            " (rc=24: conflicting Root module mounts competing Wi-Fi/wonder driver; disable/remove and reboot)",
+                            "（rc=24：競合する Root モジュールが Wi-Fi/wonder ドライバをマウントしています。無効化・削除後に再起動してください）",
+                            "(rc=24: 충돌하는 Root 모듈이 Wi-Fi/wonder 드라이버를 마운트하고 있습니다. 비활성화/제거 후 재부팅하세요)");
                 default:
                     return L10n.fmt("（rc=%d）", "（rc=%d）", " (rc=%d)", "（rc=%d）", "(rc=%d)", rc());
             }
