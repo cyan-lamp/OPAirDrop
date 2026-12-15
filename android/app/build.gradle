@@ -189,6 +189,10 @@ def sha256 = { File file ->
 // changes with every `cargo build`. A stale hash would make the on-device `sha256sum -c`
 // refuse a payload that is in fact the one just built — and the script would then load the
 // previous daemon, which is the failure mode this whole task exists to make impossible.
+// Out-of-tree driver packs: `-PextraDriverPacks=/path/to/packs[:/another]` (docs/DRIVER-PACKS.md).
+def extraPackDirs = ((project.findProperty('extraDriverPacks') ?: '') as String)
+        .split(File.pathSeparator).findAll { it }.collect { new File(it).canonicalFile }
+
 def stageKernelAssets = tasks.register('stageKernelAssets') {
     def outDir = kernelAssetDir.map { it.dir('kernel') }
     // 2026-11-29: accept an uncompressed `.ko` as well as `.ko.gz`.
@@ -198,7 +202,8 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
     // drop was invisible: the task's inputs only globbed `*.ko.gz`, so Gradle reported
     // UP-TO-DATE and the APK kept the payload staged by the previous build — the exact
     // "did I ship the driver I think I shipped" failure this task exists to prevent.
-    inputs.files(fileTree(kernelSrc) { include '*.ko.gz', '*.ko', 'wonder-ven' })
+    inputs.files(fileTree(kernelSrc) { include '*.ko.gz', '*.ko', 'wonder-ven', 'packs/**' })
+    extraPackDirs.each { File root -> inputs.dir(root) }
     inputs.file(stackScript)
     // Not `inputs.file(awdld)`: Gradle rejects a missing declared input before any code of
     // this task runs, and the message worth printing is the command that builds it.
@@ -219,35 +224,110 @@ def stageKernelAssets = tasks.register('stageKernelAssets') {
         if (!dir.mkdirs()) {
             throw new GradleException("cannot create ${dir}")
         }
-        FileTree modules = fileTree(kernelSrc) { include '*.ko.gz', '*.ko' }
-        if (modules.isEmpty()) {
+        // Driver packs (docs/DRIVER-PACKS.md): every `kernel/packs/<id>/pack.json`, plus the
+        // directories named by `-PextraDriverPacks=<dir>[:<dir>...]`, each holding packs of the
+        // same shape. A pack names its modules by role; they are staged under a name that
+        // carries the pack id (`<module>.<id>.ko`) unless the pack asks for the plain names
+        // the SM8750 payload has always used. For each pack the script gets `pack-<id>.env`
+        // and the app gets one row in `packs.tsv`; both are generated here from the same JSON
+        // so the shell and Java sides cannot disagree about what a pack contains.
+        List<File> packJsons = []
+        ([new File(kernelSrc, 'packs')] + extraPackDirs).each { File root ->
+            if (!root.isDirectory()) {
+                return
+            }
+            root.listFiles().findAll { new File(it, 'pack.json').isFile() }.each {
+                packJsons << new File(it, 'pack.json')
+            }
+        }
+        def packs = packJsons.collect { File pf ->
+            def json = new groovy.json.JsonSlurper().parse(pf)
+            [file: pf, json: json, id: json.id as String]
+        }.sort { it.id }
+        if (packs.isEmpty()) {
             throw new GradleException(
-                    "no module payloads in ${kernelSrc}\n" +
-                    "see kernel/README.md for where they come from")
+                    "no driver packs under ${kernelSrc}/packs\n" +
+                    "see docs/DRIVER-PACKS.md for the layout")
         }
-        modules.each { File source ->
-            String name = source.name.endsWith('.gz')
-                    ? source.name.substring(0, source.name.length() - '.gz'.length())
-                    : source.name
-            // Both forms of the same module present is an instruction the build cannot
-            // follow: one of the two is the one somebody meant. Stop instead of picking.
-            if (new File(dir, name).exists()) {
-                throw new GradleException(
-                        "duplicate module payload: ${name} exists as both .ko and .ko.gz " +
-                        "in ${kernelSrc} — keep one")
+        Set<String> seenIds = []
+        List<String> index = ['# id\tboards\tsoc_models\tkernel_glob\tfactory_wonder\tqca\twonder\tprovider\tmac80211\tqca_params\ttitle']
+        packs.each { pack ->
+            def json = pack.json
+            String id = pack.id
+            if (!(id ==~ /[a-z0-9][a-z0-9_-]*/)) {
+                throw new GradleException("${pack.file}: pack id '${id}' must match [a-z0-9][a-z0-9_-]*")
             }
-            if (source.name.endsWith('.gz')) {
-                new File(dir, name).withOutputStream { out ->
-                    new java.util.zip.GZIPInputStream(new FileInputStream(source)).withStream { input ->
-                        input.transferTo(out)
-                    }
+            if (!seenIds.add(id)) {
+                throw new GradleException("duplicate driver pack id '${id}' (${pack.file})")
+            }
+            File payload = new File(pack.file.parentFile, (json.payload_dir ?: '.') as String).canonicalFile
+            boolean plainNames = json.staged_names == 'plain'
+            Map<String, String> staged = [:]
+            ['provider', 'qca', 'mac80211', 'wonder'].each { String role ->
+                String declared = json.modules?."${role}" as String
+                if (!declared) {
+                    return
                 }
-            } else {
-                new File(dir, name).withOutputStream { out ->
-                    source.withInputStream { input -> input.transferTo(out) }
+                String raw = declared.endsWith('.gz') ? declared.substring(0, declared.length() - 3) : declared
+                File gz = new File(payload, raw + '.gz')
+                File plain = new File(payload, raw)
+                // Both forms present is an instruction the build cannot follow: one of the
+                // two is the one somebody meant. Stop instead of picking.
+                if (gz.isFile() && plain.isFile()) {
+                    throw new GradleException("pack ${id}: ${raw} exists as both .ko and .ko.gz in ${payload} — keep one")
+                }
+                File source = gz.isFile() ? gz : plain
+                if (!source.isFile()) {
+                    throw new GradleException("pack ${id}: ${role} payload ${raw}(.gz) not found in ${payload}")
+                }
+                String name = plainNames ? raw : raw.replaceAll(/\.ko$/, '') + '.' + id + '.ko'
+                File target = new File(dir, name)
+                if (target.exists()) {
+                    throw new GradleException("pack ${id}: staged module ${name} collides with another pack")
+                }
+                target.withOutputStream { out ->
+                    InputStream input = source.name.endsWith('.gz')
+                            ? new java.util.zip.GZIPInputStream(new FileInputStream(source))
+                            : new FileInputStream(source)
+                    input.withStream { it.transferTo(out) }
+                }
+                staged[role] = name
+            }
+            if (!staged.qca || !staged.wonder) {
+                throw new GradleException("pack ${id}: a pack must provide at least the qca and wonder modules")
+            }
+            String boards = (json.match?.board ?: []).join(' ')
+            String socs = (json.match?.soc_model ?: []).join(' ')
+            String kernelGlob = (json.match?.kernel ?: '') as String
+            String factoryWonder = (json.factory_wonder ?: 'none') as String
+            String qcaParams = (json.qca_params ?: '') as String
+            String title = (json.title ?: id) as String
+            if (!(factoryWonder in ['none', 'replace'])) {
+                throw new GradleException("pack ${id}: factory_wonder must be 'none' or 'replace'")
+            }
+            [boards, socs, kernelGlob, qcaParams, title].each { String v ->
+                if (v.contains("'") || v.contains('\t') || v.contains('\n')) {
+                    throw new GradleException("pack ${id}: quotes, tabs and newlines are not allowed in pack fields")
                 }
             }
+            new File(dir, "pack-${id}.env").text = [
+                    "PACK_ID='${id}'",
+                    "PACK_TITLE='${title}'",
+                    "PACK_BOARD='${boards}'",
+                    "PACK_SOC='${socs}'",
+                    "PACK_KERNEL='${kernelGlob}'",
+                    "PACK_KO_QCA='${staged.qca}'",
+                    "PACK_KO_WONDER='${staged.wonder}'",
+                    "PACK_KO_PROVIDER='${staged.provider ?: ''}'",
+                    "PACK_KO_MAC='${staged.mac80211 ?: ''}'",
+                    "PACK_FACTORY_WONDER='${factoryWonder}'",
+                    "PACK_QCA_PARAMS='${qcaParams}'",
+            ].join('\n') + '\n'
+            index << [id, boards, socs, kernelGlob, factoryWonder, staged.qca, staged.wonder,
+                      staged.provider ?: '', staged.mac80211 ?: '', qcaParams, title].join('\t')
+            logger.lifecycle("driver pack ${id}: ${staged.values().join(', ')}")
         }
+        new File(dir, 'packs.tsv').text = index.join('\n') + '\n'
         [new File(kernelSrc, 'wonder-ven'), stackScript, awdld].each { File source ->
             new File(dir, source.name).withOutputStream { out ->
                 source.withInputStream { input -> input.transferTo(out) }

@@ -13,7 +13,6 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * 「开机自动加载驱动」严格硬件/内核校验与零挂载点 Root 模块管理器。
@@ -40,7 +39,6 @@ public final class BootModuleManager {
     public static final String MODULE_ID = "opairdrop_boot";
     public static final String MODULE_DIR = "/data/adb/modules/" + MODULE_ID;
     private static final String PAYLOAD_DIR = MODULE_DIR + "/payload";
-    private static final Pattern KERNEL_PATTERN = Pattern.compile("^6\\.6\\.\\d+-android15(?:[-.].*)?$");
 
     private BootModuleManager() {}
 
@@ -66,11 +64,26 @@ public final class BootModuleManager {
         public final boolean platformOk;
         public final boolean kernelOk;
         public final boolean wifiChipOk;
+        /** 匹配到的驱动包 id（见 {@link KernelPayload}）；未匹配为空串。 */
+        public final String packId;
+        /** 本 APK 带的驱动包支持的平台，给失败提示用。 */
+        final String wantedPlatforms;
+        /** 平台匹配的驱动包要求的内核版本，给失败提示用。 */
+        final String wantedKernels;
 
         public CheckResult(boolean rootGranted, Mode mode, String rootManagerHint,
                            String platform, String socModel, String kernelRelease,
                            String wifiChipDetail, boolean platformOk, boolean kernelOk,
                            boolean wifiChipOk) {
+            this(rootGranted, mode, rootManagerHint, platform, socModel, kernelRelease,
+                    wifiChipDetail, platformOk, kernelOk, wifiChipOk, "", "-", "-");
+        }
+
+        CheckResult(boolean rootGranted, Mode mode, String rootManagerHint,
+                    String platform, String socModel, String kernelRelease,
+                    String wifiChipDetail, boolean platformOk, boolean kernelOk,
+                    boolean wifiChipOk, String packId, String wantedPlatforms,
+                    String wantedKernels) {
             this.rootGranted = rootGranted;
             this.mode = mode;
             this.rootManagerHint = rootManagerHint;
@@ -81,6 +94,9 @@ public final class BootModuleManager {
             this.platformOk = platformOk;
             this.kernelOk = kernelOk;
             this.wifiChipOk = wifiChipOk;
+            this.packId = packId;
+            this.wantedPlatforms = wantedPlatforms;
+            this.wantedKernels = wantedKernels;
         }
 
         public boolean eligible() {
@@ -101,22 +117,22 @@ public final class BootModuleManager {
             if (!platformOk) {
                 String actual = !socModel.isEmpty() ? socModel : (platform.isEmpty() ? "unknown" : platform);
                 reasons.add(L10n.fmt(
-                        "• 处理器平台不匹配：需要 SM8750 / sun，当前为 %s",
-                        "• 處理器平台不符：需要 SM8750 / sun，目前為 %s",
-                        "• Unsupported SoC: requires SM8750 / sun, got %s",
-                        "• 非対応 SoC：SM8750 / sun が必要です（現在：%s）",
-                        "• 지원되지 않는 SoC: SM8750 / sun 필요(현재: %s)",
-                        actual));
+                        "• 处理器平台不匹配：需要 %s，当前为 %s",
+                        "• 處理器平台不符：需要 %s，目前為 %s",
+                        "• Unsupported SoC: requires %s, got %s",
+                        "• 非対応 SoC：%s が必要です（現在：%s）",
+                        "• 지원되지 않는 SoC: %s 필요(현재: %s)",
+                        wantedPlatforms, actual));
             }
             if (!kernelOk) {
                 String actual = kernelRelease.isEmpty() ? "unknown" : kernelRelease;
                 reasons.add(L10n.fmt(
-                        "• 内核版本不匹配：需要 6.6.x-android15，当前为 %s",
-                        "• 核心版本不符：需要 6.6.x-android15，目前為 %s",
-                        "• Unsupported kernel: requires 6.6.x-android15, got %s",
-                        "• 非対応カーネル：6.6.x-android15 が必要です（現在：%s）",
-                        "• 지원되지 않는 커널: 6.6.x-android15 필요(현재: %s)",
-                        actual));
+                        "• 内核版本不匹配：需要 %s，当前为 %s",
+                        "• 核心版本不符：需要 %s，目前為 %s",
+                        "• Unsupported kernel: requires %s, got %s",
+                        "• 非対応カーネル：%s が必要です（現在：%s）",
+                        "• 지원되지 않는 커널: %s 필요(현재: %s)",
+                        wantedKernels, actual));
             }
             if (!wifiChipOk) {
                 String actual = wifiChipDetail.isEmpty() ? "unknown" : wifiChipDetail;
@@ -158,22 +174,6 @@ public final class BootModuleManager {
         }
     }
 
-    /** 校验处理器是否为 SM8750 / sun。 */
-    static boolean isSupportedPlatform(String platform, String socName, String socModel) {
-        String p = norm(platform);
-        String sn = norm(socName);
-        String sm = norm(socModel);
-        return "sun".equals(p) || "sun".equals(sn) || "sm8750".equals(sm) || sm.startsWith("sm8750");
-    }
-
-    /** 校验内核版本是否满足 6.6.x-android15。 */
-    static boolean isSupportedKernel(String unameRelease) {
-        if (unameRelease == null) {
-            return false;
-        }
-        return KERNEL_PATTERN.matcher(unameRelease.trim()).matches();
-    }
-
     /**
      * 校验 Wi-Fi 芯片是否为 WCN7851（Qualcomm PCI 0x17cb:0x110e，或 cnss-peach 平台设备 +
      * 原厂 qca_cld3_peach_v2.ko 存在）。
@@ -190,7 +190,7 @@ public final class BootModuleManager {
     }
 
     /** 执行一次完整的硬件、内核与 Root 管理器探测。必须在后台线程调用。 */
-    public static CheckResult checkEligibility() {
+    public static CheckResult checkEligibility(List<KernelPayload.Pack> packs) {
         Su.resetSuCache();
         String probeCmd =
                 "if [ \"$(id -u)\" != \"0\" ]; then echo ROOT=0; exit 0; fi\n"
@@ -287,11 +287,16 @@ public final class BootModuleManager {
         if (!root) {
             return new CheckResult(false, Mode.NO_ROOT, "", platform, socModel, uname, wifiDesc, false, false, false);
         }
-        boolean platformOk = isSupportedPlatform(platform, socName, socModel);
-        boolean kernelOk = isSupportedKernel(uname);
+        List<KernelPayload.Pack> candidates =
+                KernelPayload.platformCandidates(packs, platform, socName, socModel);
+        KernelPayload.Pack pack = KernelPayload.select(packs, platform, socName, socModel, uname);
+        boolean platformOk = !candidates.isEmpty();
+        boolean kernelOk = pack != null;
         boolean wifiOk = isSupportedWifiChip(pciWcn7851, cnssPeach, stockPeachV2);
         Mode mode = rootMgr.isEmpty() ? Mode.JOB_FALLBACK : Mode.MODULE;
-        return new CheckResult(true, mode, rootMgr, platform, socModel, uname, wifiDesc, platformOk, kernelOk, wifiOk);
+        return new CheckResult(true, mode, rootMgr, platform, socModel, uname, wifiDesc, platformOk,
+                kernelOk, wifiOk, pack == null ? "" : pack.id, KernelPayload.describePlatforms(packs),
+                KernelPayload.describeKernels(candidates.isEmpty() ? packs : candidates));
     }
 
     /**
@@ -300,8 +305,10 @@ public final class BootModuleManager {
      */
     public static ActionResult enableWithCheck(Context context) {
         Context app = context.getApplicationContext();
-        CheckResult check = checkEligibility();
+        List<KernelPayload.Pack> packs = KernelPayload.bundled(app);
+        CheckResult check = checkEligibility(packs);
         Log.i(TAG, "boot-module| check root=" + check.rootGranted + " mode=" + check.mode
+                + " pack=" + (check.packId.isEmpty() ? "-" : check.packId)
                 + " mgr=" + check.rootManagerHint + " platform=" + check.platform
                 + "/" + check.socModel + " uname=" + check.kernelRelease
                 + " wifi=" + check.wifiChipDetail + " ok=" + check.eligible());
@@ -363,7 +370,7 @@ public final class BootModuleManager {
             }
             com.oshare.airdrop.AppExecutors.io().execute(() -> {
                 try {
-                    CheckResult check = checkEligibility();
+                    CheckResult check = checkEligibility(KernelPayload.bundled(app));
                     if (!check.rootGranted) {
                         return;
                     }
@@ -421,7 +428,7 @@ public final class BootModuleManager {
                 + "CUR_BOOT=$(printf '%s' \"$CUR_BOOT_FULL\" | cut -d- -f1)\n"
                 + "if [ -n \"$CUR_BOOT_FULL\" ] && [ -f \"$MOD_STATE/stack-boot\" ] && [ \"$(cat \"$MOD_STATE/stack-boot\" 2>/dev/null)\" = \"$CUR_BOOT_FULL\" ]; then\n"
                 + "  mkdir -p \"$APP_STATE\" && chmod 700 \"$APP_STATE\" 2>/dev/null || true\n"
-                + "  for m in stack-boot mac-swapped qca-swapped provider-added stock-mac-path stock-qca-path stack-ko-sha wifi-before; do\n"
+                + "  for m in stack-boot mac-swapped qca-swapped provider-added stock-wonder-removed stock-mac-path stock-qca-path stock-wonder-path stack-ko-sha wifi-before; do\n"
                 + "    [ -f \"$MOD_STATE/$m\" ] && cp -f \"$MOD_STATE/$m\" \"$APP_STATE/$m\" 2>/dev/null || true\n"
                 + "  done\n"
                 + "fi\n"
@@ -474,7 +481,7 @@ public final class BootModuleManager {
             return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         }
         String moduleProp = buildModuleProp();
-        String serviceSh = buildServiceScript(app.getPackageName());
+        String serviceSh = buildServiceScript(app.getPackageName(), KernelPayload.bundled(app));
         String srcDir = local.getAbsolutePath();
         String cmd =
                 "set -e\n"
@@ -493,13 +500,17 @@ public final class BootModuleManager {
                 + "chmod 0755 \"$MOD/service.sh\"\n"
                 + "NEED_COPY=1\n"
                 + "if [ -f \"$SRC/SHA256SUMS\" ] && [ -f \"$PAY/SHA256SUMS\" ] && cmp -s \"$SRC/SHA256SUMS\" \"$PAY/SHA256SUMS\"; then\n"
-                + "  if [ -f \"$PAY/awdl-stack.sh\" ] && [ -f \"$PAY/qca_cld3_peach_v2.ko\" ] && [ -f \"$PAY/wonder.ko\" ]; then\n"
+                + "  if [ -f \"$PAY/awdl-stack.sh\" ] && ls \"$PAY\"/*.ko >/dev/null 2>&1; then\n"
                 + "    NEED_COPY=0\n"
                 + "  fi\n"
                 + "fi\n"
                 + "if [ \"$NEED_COPY\" = 1 ]; then\n"
-                + "  for f in awdl-stack.sh awdld wonder-ven SHA256SUMS qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n"
+                + "  rm -f \"$PAY\"/*.ko \"$PAY\"/pack-*.env 2>/dev/null || true\n"
+                + "  for f in awdl-stack.sh awdld wonder-ven SHA256SUMS packs.tsv; do\n"
                 + "    [ -f \"$SRC/$f\" ] && cp -f \"$SRC/$f\" \"$PAY/$f\"\n"
+                + "  done\n"
+                + "  for f in \"$SRC\"/*.ko \"$SRC\"/pack-*.env; do\n"
+                + "    [ -f \"$f\" ] && cp -f \"$f\" \"$PAY/${f##*/}\"\n"
                 + "  done\n"
                 + "  chmod 0755 \"$PAY/awdl-stack.sh\" \"$PAY/awdld\" \"$PAY/wonder-ven\" 2>/dev/null || true\n"
                 + "  chmod 0644 \"$PAY\"/*.ko \"$PAY/SHA256SUMS\" 2>/dev/null || true\n"
@@ -522,10 +533,42 @@ public final class BootModuleManager {
                 + "version=v" + BuildConfig.VERSION_NAME + "\n"
                 + "versionCode=" + BuildConfig.VERSION_CODE + "\n"
                 + "author=いいの\n"
-                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750 + 6.6-android15 + WCN7851 guard; auto-disables on mismatch or app uninstall).";
+                + "description=Zero-mount early boot driver loader for OPAirDrop (strict driver-pack guard: board/SoC + kernel + WCN7851; auto-disables on mismatch or app uninstall).";
     }
 
-    private static String buildServiceScript(String packageName) {
+    /**
+     * 开机守卫：本机平台与内核必须命中 APK 所带的某个驱动包（与 {@link KernelPayload#select}、
+     * {@code awdl-stack.sh} 的挑包规则相同），否则自禁，防止 OTA 换内核后破坏原厂 Wi-Fi。
+     */
+    static String packGuard(List<KernelPayload.Pack> packs) {
+        StringBuilder sb = new StringBuilder("PACK_OK=0\nPACK_HIT=\n");
+        for (KernelPayload.Pack p : packs) {
+            List<String> conds = new ArrayList<>();
+            for (String b : p.boards) {
+                conds.add("[ \"$PLAT\" = " + shellWord(b) + " ]");
+            }
+            for (String m : p.socModels) {
+                conds.add("case \"$SOC\" in " + shellWord(m) + "*|" + shellWord(m.toLowerCase(Locale.US))
+                        + "*) true ;; *) false ;; esac");
+            }
+            if (conds.isEmpty()) {
+                continue;
+            }
+            String kernel = p.kernelGlob.isEmpty() ? "*" : p.kernelGlob;
+            sb.append("if [ \"$PACK_OK\" = 0 ] && { ").append(String.join(" || ", conds)).append("; }; then\n")
+                    .append("  case \"$UNAME\" in ").append(kernel.replaceAll("[^A-Za-z0-9._*?-]", "")).append(") PACK_OK=1; PACK_HIT=")
+                    .append(shellWord(p.id)).append(" ;; esac\n")
+                    .append("fi\n");
+        }
+        return sb.toString();
+    }
+
+    /** 包字段只允许 [A-Za-z0-9._-]（构建期已拒绝引号与空白），这里再兜一次。 */
+    private static String shellWord(String s) {
+        return s.replaceAll("[^A-Za-z0-9._-]", "");
+    }
+
+    private static String buildServiceScript(String packageName, List<KernelPayload.Pack> packs) {
         return "#!/system/bin/sh\n"
                 + "# APatch / KSU / Magisk 默认把 BusyBox 目录放在 PATH 最前面，其中的 runit `svc` 会遮蔽\n"
                 + "# Android 系统 `/system/bin/svc`（导致 `svc wifi disable` 失败）。这里必须将系统目录置顶。\n"
@@ -556,14 +599,7 @@ public final class BootModuleManager {
                 + "PLAT=$(getprop ro.board.platform)\n"
                 + "SOC=$(getprop ro.soc.model)\n"
                 + "UNAME=$(uname -r)\n"
-                + "PLAT_OK=0\n"
-                + "case \"$PLAT:$SOC\" in\n"
-                + "  sun:*|*:SM8750*|*:sm8750*) PLAT_OK=1 ;;\n"
-                + "esac\n"
-                + "KERN_OK=0\n"
-                + "case \"$UNAME\" in\n"
-                + "  6.6.*-android15*) KERN_OK=1 ;;\n"
-                + "esac\n"
+                + packGuard(packs)
                 + "WIFI_OK=0\n"
                 + "for p in /sys/bus/pci/devices/*; do\n"
                 + "  [ -f \"$p/vendor\" ] && [ -f \"$p/device\" ] || continue\n"
@@ -576,8 +612,8 @@ public final class BootModuleManager {
                 + "    WIFI_OK=1\n"
                 + "  fi\n"
                 + "fi\n"
-                + "if [ \"$PLAT_OK\" != 1 ] || [ \"$KERN_OK\" != 1 ] || [ \"$WIFI_OK\" != 1 ]; then\n"
-                + "  log \"guard mismatch plat=$PLAT/$SOC($PLAT_OK) uname=$UNAME($KERN_OK) wifi=$WIFI_OK; disabling module\"\n"
+                + "if [ \"$PACK_OK\" != 1 ] || [ \"$WIFI_OK\" != 1 ]; then\n"
+                + "  log \"guard mismatch plat=$PLAT/$SOC uname=$UNAME pack=${PACK_HIT:-none} wifi=$WIFI_OK; disabling module\"\n"
                 + "  touch \"$MODDIR/disable\"\n"
                 + "  exit 0\n"
                 + "fi\n"

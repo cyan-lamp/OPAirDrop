@@ -420,7 +420,7 @@ public final class FeaturePage {
                     row, row, S.cornersBottom(),
                     BootDriver.enabled(host),
                     L10n.tr("重启后需手动点击上方「安装」加载驱动，关闭时自动清理开机模块", "重啟後需手動點擊上方「安裝」載入驅動，關閉時自動清理開機模組", "Manually tap Install after reboot; removes the boot module when disabled", "再起動後は手動でインストール（オフ時に起動モジュールを自動削除）", "재부팅 후 수동 설치(꺼짐 시 부팅 모듈 자동 삭제)"),
-                    L10n.tr("校验 SM8750 / 6.6-android15 / WCN7851 后自动部署零挂载开机模块，无管理器时自动降级为解锁后静默加载", "校驗 SM8750 / 6.6-android15 / WCN7851 後自動部署零掛載開機模組，無管理器時自動降級為解鎖後靜默載入", "Verifies SM8750 / 6.6-android15 / WCN7851 and deploys a zero-mount boot module (falls back to post-unlock loading without a Root manager)", "SM8750 / 6.6-android15 / WCN7851 を検証後にゼロマウント起動モジュールを配置（マネージャ不在時はロック解除後読込へフォールバック）", "SM8750 / 6.6-android15 / WCN7851 검증 후 제로 마운트 부팅 모듈을 배포합니다(관리자 없을 시 잠금 해제 후 로드)"),
+                    L10n.tr("按所带驱动包校验平台 / 内核 / WCN7851 后自动部署零挂载开机模块，无管理器时自动降级为解锁后静默加载", "依所附驅動包校驗平台 / 核心 / WCN7851 後自動部署零掛載開機模組，無管理器時自動降級為解鎖後靜默載入", "Checks SoC / kernel / WCN7851 against the bundled driver packs and deploys a zero-mount boot module (falls back to post-unlock loading without a Root manager)", "同梱ドライバーパックで SoC / カーネル / WCN7851 を検証後にゼロマウント起動モジュールを配置（マネージャ不在時はロック解除後読込へフォールバック）", "포함된 드라이버 팩으로 SoC / 커널 / WCN7851 검증 후 제로 마운트 부팅 모듈을 배포합니다(관리자 없을 시 잠금 해제 후 로드)"),
                     opt -> {
                         if (opt == BootDriver.enabled(host)) {
                             return;

@@ -1,0 +1,890 @@
+diff --color -ru stock/mac80211.c ported/mac80211.c
+--- a/vendor/oplus/kernel/wifi/wonder/mac80211.c	2026-12-14 15:50:23.932184014 -0500
++++ b/vendor/oplus/kernel/wifi/wonder/mac80211.c	2026-12-14 19:21:59.656189116 -0500
+@@ -15,6 +15,8 @@
+ #include <linux/slab.h>
+ #include <linux/compiler.h>
+ #include <linux/version.h>
++#include <linux/module.h>
++#include <linux/atomic.h>
+ 
+ #include "core.h"
+ #include "mac80211.h"
+@@ -34,6 +36,18 @@
+ 
+ /* Global instance of our driver data */
+ static struct wonder_data *g_wonder;
++static char *virtual_name = VDEV_NAME;
++module_param(virtual_name, charp, 0444);
++MODULE_PARM_DESC(virtual_name, "Monitor netdev owned by the real Wonder wiphy");
++static atomic64_t opairshare_wonder_rx = ATOMIC64_INIT(0);
++static atomic64_t opairshare_wonder_rx_invalid = ATOMIC64_INIT(0);
++static int opairshare_wonder_count_get(char *buf, const struct kernel_param *kp)
++{
++	return scnprintf(buf, 32, "%lld\n", (long long)atomic64_read(kp->arg));
++}
++static const struct kernel_param_ops opairshare_wonder_count_ops = { .get = opairshare_wonder_count_get };
++module_param_cb(opairshare_wonder_rx, &opairshare_wonder_count_ops, &opairshare_wonder_rx, 0444);
++module_param_cb(opairshare_wonder_rx_invalid, &opairshare_wonder_count_ops, &opairshare_wonder_rx_invalid, 0444);
+ 
+ static inline void wonder_pdev_put(struct wonder_data *wonder)
+ {
+@@ -76,6 +90,7 @@
+ 	struct ieee80211_hdr *hdr;
+ 	struct ieee80211_radiotap_header *radhdr;
+ 	struct net_device *vdev = NULL;
++	unsigned int rtlen, hdrlen;
+ 
+ 	if (!wonder || !wonder->vdev) {
+ 		wonder_error("RX received but interface not active. Dropping.\n");
+@@ -84,15 +99,23 @@
+ 
+ 	vdev = wonder->vdev;
+ 	/* --- Packet Filtering & Validation (mac80211/Wonder Driver responsibility) --- */
+-	if (skb->len < 24) { /* Basic check for 802.11 header length */
+-		wonder_error("Dropping short RX frame.\n");
+-		vdev->stats.rx_length_errors++;
+-		goto drop;
+-	}
+-
+-	/* Filtering */
+-	radhdr = (struct ieee80211_radiotap_header *)skb->data;
+-	hdr = (struct ieee80211_hdr *)(skb->data + radhdr->it_len);
++	/* rx_handler owns a private skb object; pulling fragments is safe. */
++	if (!pskb_may_pull(skb, sizeof(*radhdr)))
++		goto invalid;
++	radhdr = (void *)skb->data;
++	rtlen = le16_to_cpu(radhdr->it_len);
++	if (radhdr->it_version || rtlen < sizeof(*radhdr) || rtlen + 2 > skb->len ||
++	    !pskb_may_pull(skb, rtlen + 2))
++		goto invalid;
++	hdr = (void *)(skb->data + rtlen);
++	if (le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_VERS)
++		goto invalid;
++	hdrlen = ieee80211_hdrlen(hdr->frame_control);
++	if (rtlen + hdrlen > skb->len || !pskb_may_pull(skb, rtlen + hdrlen))
++		goto invalid;
++	/* Pulling may replace the linear buffer; refresh both pointers. */
++	radhdr = (void *)skb->data;
++	hdr = (void *)(skb->data + rtlen);
+ 	if (IS_ENABLED(CONFIG_WONDER_RX_DEBUG)) {
+ 		wonder_error("%s(): receiv packet from %s, send to mac80211, skb->protocol: %x,"
+ 			"radhdr_len: %d\n", __func__, skb->dev->name, skb->protocol, radhdr->it_len);
+@@ -107,17 +130,29 @@
+ 	}
+ 	/* Populate necessary metadata for mac80211 */
+ 	skb->dev = wonder->vdev;
++	skb->skb_iif = wonder->vdev->ifindex;
++	skb_reset_mac_header(skb);
++	if (atomic64_inc_return(&opairshare_wonder_rx) <= 3)
++		pr_info("OPAIRSHAREWONDERRX: target=%s radiotap=%u bytes=%u fc=%04x\n",
++			vdev->name, rtlen, skb->len, le16_to_cpu(hdr->frame_control));
+ 
+ 	if (wonder->data_version == WONDER_DATA_80211 ||
+ 		wonder->data_version == WONDER_DATA_80211_RADIOTAP) {
+ 		dev_sw_netstats_rx_add(vdev, skb->len);
+-		vdev->stats.rx_packets++;
+-		vdev->stats.rx_bytes += skb->len;
+ 	}
+ 	/* Pass the raw 802.11 frame into the mac80211 processing pipeline. */
+ 	/* mac80211 now handles de-AMSDU, 802.11 -> 802.3 conversion, and netif_rx(). */
+ 	switch (wonder->data_version) {
+ 	case WONDER_DATA_80211:
++		/*
++		 * ptype_all taps (e.g. awdld's AF_PACKET socket on wondertap0)
++		 * hold an skb_clone() sharing the linear data buffer.  Unclone
++		 * Data frames before mac80211 converts 802.11 -> 802.3 in place.
++		 */
++		if (skb_cloned(skb) && ieee80211_is_data(hdr->frame_control)) {
++			if (skb_unclone(skb, GFP_ATOMIC))
++				goto drop;
++		}
+ 		ieee80211_rx_ni(wonder->hw, skb);
+ 		break;
+ 	case WONDER_DATA_80211_RADIOTAP:
+@@ -129,6 +164,10 @@
+ 		goto drop;
+ 	}
+ 	return RX_HANDLER_CONSUMED;
++invalid:
++	atomic64_inc(&opairshare_wonder_rx_invalid);
++	if (vdev)
++		vdev->stats.rx_length_errors++;
+ drop:
+ 	/* Drop Frames */
+ 	if (vdev) {
+@@ -456,6 +495,21 @@
+ 	/* Populate necessary metadata for mac80211 */
+ 	skb->dev = vdev;
+ 
++	/*
++	 * ptype_all taps (e.g. awdld's AF_PACKET socket on wondertap0) hold an
++	 * skb_clone() sharing the linear data buffer.  mac80211 converts 802.11
++	 * Data frames to 802.3 in place (ieee80211_data_to_8023_exthdr), which
++	 * for Non-QoS 24-byte headers overwrites Address 2 (SA) with Address 1
++	 * (our own MAC), causing awdld to drop peer frames as rx_echo.  Unclone
++	 * after wonder_fill_rx_status() (which reads radhdr) so mac80211 gets
++	 * a private linear buffer while the tap's queued bytes remain intact.
++	 */
++	if (skb_cloned(skb) && ieee80211_is_data(hdr->frame_control)) {
++		if (skb_unclone(skb, GFP_ATOMIC))
++			goto drop;
++		hdr = (struct ieee80211_hdr_3addr *)(skb->data);
++	}
++
+ 	if (IS_ENABLED(CONFIG_WONDER_RX_DEBUG)) {
+ 		wonder_error("%s(): receiv packet from %s, send to mac80211, skb->protocol: %x,"
+ 			"radhdr_len: %d\n", __func__, skb->dev->name, skb->protocol, radhdr->it_len);
+@@ -476,8 +530,15 @@
+ static rx_handler_result_t wonder_rx_handler(struct sk_buff **pskb)
+ {
+ 	struct wonder_data *wonder = g_wonder;
+-	struct sk_buff *skb = *pskb;
++	struct sk_buff *skb;
+ 
++	if (!wonder)
++		return RX_HANDLER_PASS;
++	/* ptype_all taps may hold another reference to the original object. */
++	skb = skb_share_check(*pskb, GFP_ATOMIC);
++	if (!skb)
++		return RX_HANDLER_CONSUMED;
++	*pskb = skb;
+ 	if (IS_ENABLED(CONFIG_WONDER_RX_DEBUG))
+ 		wonder_error("%s(): receiv packet from pdev %s.\n", __func__, skb->dev->name);
+ 
+@@ -509,12 +570,16 @@
+ 	}
+ 
+ 	if (!wonder->vdev) {
+-		wonder->vdev = dev_get_by_name(&init_net, VDEV_NAME);
+-		dev_put(wonder->vdev);
++		wonder->vdev = dev_get_by_name(&init_net, virtual_name);
++		if (wonder->vdev) {
++			/* RTNL and mac80211 stop-before-delete protect its lifetime. */
++			eth_hw_addr_set(wonder->vdev, wonder->pdev->dev_addr);
++			dev_put(wonder->vdev);
++		}
+ 	}
+ 
+ 	if (!wonder->vdev) {
+-		wonder_error("Failed to get virtual device %s\n", VDEV_NAME);
++		wonder_error("Failed to get virtual device %s\n", virtual_name);
+ 		return -ENODEV;
+ 	}
+ 	/*
+@@ -579,6 +644,7 @@
+ 	/* Require head room for radiotap and wonder_txd */
+ 	skb_push(skb, WONDER_TX_ROOM);
+ 	txd = (struct wonder_txd *)skb->data;
++	memset(txd, 0, sizeof(*txd));
+ 	/* Assign wonder txd */
+ 	txd->frame_type = le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_FTYPE;
+ 	txd->is_unicast = !is_multicast_ether_addr(hdr->addr1);
+@@ -588,7 +654,9 @@
+ 	radhdr = (struct ieee80211_radiotap_header *)skb->data;
+ 	radhdr->it_version = 0;
+ 	radhdr->it_pad = 0;
+-	radhdr->it_len = sizeof(struct ieee80211_radiotap_header) + 1;
++	radhdr->it_len = cpu_to_le16(sizeof(struct ieee80211_radiotap_header) + 1);
++	radhdr->it_present = 0;
++	skb->data[sizeof(*radhdr)] = 0;
+ 	/* Assign the skb to the physical device for transmission */
+ 	skb->dev = pdev;
+ 	/* Report Fake TX status to adjust Rate and AMSDU length */
+@@ -602,21 +670,20 @@
+ 		goto drop;
+ 	} else {
+ 		dev_sw_netstats_tx_add(vdev, 1, skb->len);
+-		vdev->stats.tx_packets++;
+-		vdev->stats.tx_bytes += skb->len;
+ 		/* Call the physical device's transmit handler */
+ 		dev_queue_xmit(skb);
+ 	}
+ 	return;
+ drop:
+-	dev_core_stats_tx_dropped_inc(vdev);
++	if (vdev)
++		dev_core_stats_tx_dropped_inc(vdev);
+ 	dev_kfree_skb_any(skb);
+ }
+ 
+ static int wonder_start(struct ieee80211_hw *hw)
+ {
+ 	struct wonder_data *wonder = hw->priv;
+-	struct wondertap_init_params wondertap_init_params;
++	struct wondertap_init_params wondertap_init_params = {};
+ 	struct wondertap_capability wondertap_capabilities;
+ 	const char* pdev_name = physical_name;
+ 	int ret;
+@@ -653,8 +720,13 @@
+ 		return ret;
+ 	}
+ 
+-	/* turn on frame reception */
+-	return wonder_rx_setup(wonder);
++	/* Unwind the vendor instance and pdev reference on RX setup failure. */
++	ret = wonder_rx_setup(wonder);
++	if (ret) {
++		wonder_pdev_put(wonder);
++		wondertap_deinit(&wonder->wondertap_data);
++	}
++	return ret;
+ }
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+@@ -679,6 +751,11 @@
+ 	return 0;
+ }
+ 
++#define WONDER_SUPPORTED_FILTERS \
++	(FIF_ALLMULTI | FIF_FCSFAIL | FIF_PLCPFAIL | \
++	 FIF_BCN_PRBRESP_PROMISC | FIF_CONTROL | FIF_OTHER_BSS | \
++	 FIF_PSPOLL | FIF_PROBE_REQ)
++
+ static void wonder_configure_filter(struct ieee80211_hw *hw,
+ 					unsigned int changed_flags,
+ 					unsigned int *total_flags,
+@@ -686,13 +763,13 @@
+ {
+ 	struct wonder_data *wonder = hw->priv;
+ 	/* Configure the device's RX filter (e.g., monitor mode flags). */
+-	wonder_info("RX filter configured (changed=0x%X).\n", changed_flags);
++	wonder_debug("RX filter configured (changed=0x%X, total=0x%X).\n",
++		     changed_flags, *total_flags);
+ 
+-	/* For a Soft-MAC driver, we often acknowledge all flags requested by mac80211. */
+-	/* We assume the vendor FMAC handles the actual low-level filtering. */
+-	wonder->config_filters = changed_flags;
+-	changed_flags |= (1 << 31);
+-	*total_flags &= ~changed_flags; /* Clear the flags we received */
++	/* Acknowledge supported mac80211 filter flags so local->filter_flags converges
++	 * instead of clearing requested bits and triggering repeated reconfig loops. */
++	*total_flags &= WONDER_SUPPORTED_FILTERS;
++	wonder->config_filters = *total_flags;
+ }
+ 
+ static void wonder_handle_tx_queue(struct ieee80211_hw *hw,
+@@ -930,16 +1007,21 @@
+ 				struct ieee80211_vif *vif,
+ 				struct ieee80211_sta *sta)
+ {
+-	struct ieee80211_sta_rates *sta_rates = rcu_dereference(sta->rates);
++	struct ieee80211_sta_rates *sta_rates;
+ 	int i;
+ 
+-	if (!sta_rates)
++	rcu_read_lock();
++	sta_rates = rcu_dereference(sta->rates);
++	if (!sta_rates) {
++		rcu_read_unlock();
+ 		return;
++	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(sta_rates->rate); i++) {
+ 		if (sta_rates->rate[i].idx < 0 || !sta_rates->rate[i].count)
+ 			break;
+ 	}
++	rcu_read_unlock();
+ }
+ 
+ static void wonder_sta_statistics(struct ieee80211_hw *hw,
+@@ -1016,7 +1098,12 @@
+ 
+ 	wonder_get_regulator_domain(hw);
+ 	/* Initial tx status queue */
+-	wonder_txs_queue_init();
++	ret = wonder_txs_queue_init();
++	if (ret) {
++		wonder_error("Failed to initialize tx status queue: %d\n", ret);
++		ieee80211_unregister_hw(hw);
++		return ret;
++	}
+ 	/* Prepare wondertap structure */
+ 	wondertap_prep(&wonder->wondertap_data);
+ 	wonder_info("Wonder Virtual Soft-MAC Driver loaded successfully.\n");
+@@ -1025,8 +1112,8 @@
+ 
+ void wonder_features_exit(struct wonder_data *wonder)
+ {
+-	wonder_txs_queue_exit();
+ 	ieee80211_unregister_hw(wonder->hw);
++	wonder_txs_queue_exit();
+ 	wonder_info("Wonder Virtual Soft-MAC Driver unloaded successfully.\n");
+ }
+ 
+@@ -1083,7 +1170,7 @@
+ 	SET_IEEE80211_PERM_ADDR(hw, random_mac_addr);
+ 	wonder_info("Set MAC addrs from wlan0: %pM\n", random_mac_addr);
+ 
+-	hw->extra_tx_headroom = 0; /* The frame is fully formed by mac80211 */
++	hw->extra_tx_headroom = WONDER_TX_ROOM; /* radiotap + vendor descriptor */
+ 
+ 	/* Tell mac80211 which interface types we support by setting the bits in the wiphy structure. */
+ 	hw->wiphy->interface_modes |=
+@@ -1114,7 +1201,7 @@
+ {
+ 	struct wonder_data *wonder = g_wonder;
+ 
+-	if (!unlikely(wonder)) {
++	if (unlikely(!wonder)) {
+ 		return;
+ 	}
+ 	wonder_ssr_exit(wonder);
+diff --color -ru stock/main.c ported/main.c
+--- a/vendor/oplus/kernel/wifi/wonder/main.c	2026-12-14 15:50:23.932184014 -0500
++++ b/vendor/oplus/kernel/wifi/wonder/main.c	2026-12-14 19:22:05.302297565 -0500
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/module.h>
+ #include <linux/kernel.h>
++#include <linux/string.h>
+ #include <linux/version.h>
+ #include <linux/init.h>
+ #include <linux/netdevice.h>
+@@ -59,6 +60,89 @@
+ 	return false;
+ }
+ 
++/*
++ * No-DT product support.
++ *
++ * Some products ship no device tree node for the wonder driver, so there is
++ * no 'wondertap-provider' phandle to follow. On such machines the provider
++ * device is created by the cnss2 module as a platform device with the
++ * well-known name below, and this driver locates it by that name instead.
++ */
++#define WONDER_PROVIDER_DEV_NAME "qcom,cnss-vendor-wlan-wonder"
++
++struct wonder_provider_match {
++	struct device_node *np;    /* DT path: provider device_node */
++	const char *name;          /* No-DT path: provider device name */
++};
++
++/*
++ * Match descriptor handed to the component framework through
++ * component_match_add_release(). It lives in static storage: the match entry
++ * keeps this pointer until the master is torn down and its release callback
++ * is NULL, so the descriptor stays valid for as long as the driver is
++ * registered. A single instance is enough because only one wonder platform
++ * device exists.
++ */
++static struct wonder_provider_match wonder_provider;
++
++/*
++ * Compare a device name with the provider name. The ".N" instance suffix
++ * that the driver core appends to id-assigned devices (e.g.
++ * "qcom,cnss-vendor-wlan-wonder.0") is tolerated.
++ */
++static bool wonder_dev_name_match(struct device *dev, const char *name)
++{
++	const char *devname = dev_name(dev);
++	size_t len;
++
++	if (!devname || !name)
++		return false;
++	if (!strcmp(devname, name))
++		return true;
++
++	len = strlen(name);
++	return !strncmp(devname, name, len) && devname[len] == '.';
++}
++
++/*
++ * component compare() callback: DT products match the provider by its
++ * device_node, no-DT products by its platform device name.
++ */
++static int wonder_compare_dev(struct device *dev, void *data)
++{
++	const struct wonder_provider_match *pmatch = data;
++
++	if (pmatch->np)
++		return dev->of_node == pmatch->np;
++
++	return wonder_dev_name_match(dev, pmatch->name);
++}
++
++/* bus_find_device() match callback used by the no-DT provider lookup */
++static int wonder_bus_match_name(struct device *dev, const void *data)
++{
++	return wonder_dev_name_match(dev, data);
++}
++
++/*
++ * No-DT provider lookup: find the platform device that cnss2 registers
++ * under WONDER_PROVIDER_DEV_NAME.
++ *
++ * Returns the device with a reference held, so the caller must put_device()
++ * it; returns NULL when the provider does not exist yet (nothing to release
++ * in that case).
++ */
++static struct platform_device *wonder_find_provider_by_name(const char *name)
++{
++	struct device *dev;
++
++	dev = bus_find_device(&platform_bus_type, NULL, name, wonder_bus_match_name);
++	if (!dev)
++		return NULL;
++
++	return to_platform_device(dev);
++}
++
+ static int wonder_master_bind(struct device *dev)
+ {
+ 	struct wondertap_data *wondertap = dev_get_drvdata(dev);
+@@ -72,7 +156,18 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	wlan_pdev = of_find_device_by_node(wondertap->wlan_node);
++	/*
++	 * DT product: the provider is the device referenced by the
++	 * 'wondertap-provider' phandle kept in wlan_node.
++	 * No-DT product: wlan_node is NULL, so find the provider platform
++	 * device that cnss2 registered under WONDER_PROVIDER_DEV_NAME.
++	 * Both lookups return the device with a reference held, so each exit
++	 * path below releases it with put_device().
++	 */
++	if (wondertap->wlan_node)
++		wlan_pdev = of_find_device_by_node(wondertap->wlan_node);
++	else
++		wlan_pdev = wonder_find_provider_by_name(WONDER_PROVIDER_DEV_NAME);
+ 	if (!wlan_pdev) {
+ 		dev_err(dev, "%s(): Cannot find wlan platform device!\n", __func__);
+ 		component_unbind_all(dev, NULL);
+@@ -117,11 +212,6 @@
+ 	.unbind = wonder_master_unbind,
+ };
+ 
+-static int wonder_compare_dev(struct device *dev, void *data)
+-{
+-	return (dev->of_node == data);
+-}
+-
+ static int wonder_probe(struct platform_device *pdev)
+ {
+ 	struct wonder_data *wonder;
+@@ -136,25 +226,56 @@
+ 		return -ENODEV;
+ 
+ 	wondertap = &wonder->wondertap_data;
+-	provider_node = of_parse_phandle(pdev->dev.of_node, "wondertap-provider", 0);
+-	if (!provider_node) {
++
++	/*
++	 * Resolve the provider device this master will bind against.
++	 * DT product: follow the 'wondertap-provider' phandle as before.
++	 * No-DT product (no of_node at all, e.g. the platform device this
++	 * module registers for itself): match the provider device that
++	 * cnss2 creates, by its well-known device name.
++	 */
++	provider_node = pdev->dev.of_node ?
++		of_parse_phandle(pdev->dev.of_node, "wondertap-provider", 0) : NULL;
++
++	if (provider_node) {
++		/* DT path: the provider component is matched by its device_node. */
++		wonder_provider.np = provider_node;
++		wonder_provider.name = NULL;
++		wondertap->wlan_node = provider_node;
++	} else if (pdev->dev.of_node) {
++		/* DT product with a broken phandle: keep failing as before. */
+ 		dev_err(&pdev->dev, "%s(): Missing 'wondertap-provider' in DTS\n", __func__);
++		wonder_mac80211_exit();
+ 		return -ENODEV;
++	} else {
++		/* No-DT path: the provider component is matched by its device name. */
++		dev_info(&pdev->dev, "%s(): No DT node, matching provider by name '%s'\n",
++			__func__, WONDER_PROVIDER_DEV_NAME);
++		wonder_provider.np = NULL;
++		wonder_provider.name = WONDER_PROVIDER_DEV_NAME;
++		wondertap->wlan_node = NULL;
+ 	}
+-	wondertap->wlan_node = provider_node;
++
+ 	/* Assign wondertap interface version will be used in the match process. */
+ 	wondertap->ver = WONDER_VERSION_1_5_1;
+ 	platform_set_drvdata(pdev, wondertap);
+ 	component_match_add_release(&pdev->dev, &match, NULL,
+-							wonder_compare_dev, provider_node);
++						wonder_compare_dev, &wonder_provider);
+ 
+ 	of_node_put(provider_node);
+ 	ret = component_master_add_with_match(&pdev->dev, &wonder_comp_ops, match);
+ 	if (ret) {
+ 		dev_err(&pdev->dev, "%s(): Missing component\n", __func__);
++		wonder_mac80211_exit();
+ 		return -ENODEV;
+ 	}
+-	return wonder_debugfs_init(wonder);
++	ret = wonder_debugfs_init(wonder);
++	if (ret) {
++		component_master_del(&pdev->dev, &wonder_comp_ops);
++		wonder_mac80211_exit();
++		return ret;
++	}
++	return 0;
+ }
+ 
+ static void wonder_remove(struct platform_device *pdev)
+@@ -187,7 +308,78 @@
+ 		.of_match_table = wonder_dt_ids,
+ 	},
+ };
+-module_platform_driver(wonder_driver);
++
++/*
++ * The driver registers itself from explicit init/exit functions instead of
++ * module_platform_driver(): on no-DT products nothing creates a "wonder"
++ * platform device for us, so init creates one itself. On DT products a
++ * device may already have been populated, in which case init keeps the
++ * existing one (platform_device_add() fails with -EEXIST) and just binds
++ * the driver to it.
++ */
++static struct platform_device *wonder_device;
++
++static int __init wonder_init(void)
++{
++	struct device_node *np;
++	int ret;
++
++	/*
++	 * DT product (e.g. SM8850 'wonder-device' with compatible
++	 * "google,wonder-drv-v1"): the platform device is already populated from
++	 * the device tree. Creating a second, node-less "wonder" device here would
++	 * probe a second master against the same provider, so only bind the driver.
++	 */
++	np = of_find_compatible_node(NULL, NULL, "google,wonder-drv-v1");
++	if (np && of_device_is_available(np)) {
++		of_node_put(np);
++		pr_info("wonder: DT node present, binding to the populated device\n");
++		goto register_driver;
++	}
++	of_node_put(np);
++
++	/* Add the platform device first, then the driver that binds to it. */
++	wonder_device = platform_device_alloc("wonder", PLATFORM_DEVID_NONE);
++	if (!wonder_device)
++		return -ENOMEM;
++
++	ret = platform_device_add(wonder_device);
++	if (ret) {
++		platform_device_put(wonder_device);
++		wonder_device = NULL;
++		if (ret != -EEXIST) {
++			pr_err("wonder: failed to add platform device (%d)\n", ret);
++			return ret;
++		}
++		pr_info("wonder: using the existing 'wonder' platform device\n");
++	}
++
++register_driver:
++	ret = platform_driver_register(&wonder_driver);
++	if (ret) {
++		pr_err("wonder: failed to register platform driver (%d)\n", ret);
++		platform_device_unregister(wonder_device);
++		wonder_device = NULL;
++		return ret;
++	}
++
++	return 0;
++}
++
++static void __exit wonder_exit(void)
++{
++	/*
++	 * Unregister the driver first: it invokes wonder_remove() and the
++	 * platform device it is bound to must still exist at that point.
++	 */
++	platform_driver_unregister(&wonder_driver);
++	if (wonder_device) {
++		platform_device_unregister(wonder_device);
++		wonder_device = NULL;
++	}
++}
++module_init(wonder_init);
++module_exit(wonder_exit);
+ 
+ MODULE_DESCRIPTION("Google Wonder Virtual mac80211 Driver");
+ MODULE_LICENSE("GPL");
+diff --color -ru stock/nl80211_ven_cmd.c ported/nl80211_ven_cmd.c
+--- a/vendor/oplus/kernel/wifi/wonder/nl80211_ven_cmd.c	2026-12-14 15:50:23.932184014 -0500
++++ b/vendor/oplus/kernel/wifi/wonder/nl80211_ven_cmd.c	2026-12-14 19:21:59.657892986 -0500
+@@ -43,6 +43,12 @@
+ };
+ 
+ static const struct nla_policy
++wonder_top_filter_policy[WONDER_VEN_ATTR_TOP_FILTER_MAX + 1] = {
++	[WONDER_VEN_ATTR_TOP_FILTER_TYPE] = { .type = NLA_U32 },
++	[WONDER_VEN_ATTR_TOP_FILTER_PARAMS] = { .type = NLA_NESTED },
++};
++
++static const struct nla_policy
+ wonder_filter_params_policy[WONDER_VEN_ATTR_FILTER_PARAM_MAX + 1] = {
+ 	WONDER_POL_SCALAR(WONDER_VEN_ATTR_FILTER_BSSID_ENABLED),
+ 	WONDER_POL_BINARY(WONDER_VEN_ATTR_FILTER_BSSID_ADDR),
+@@ -116,7 +122,8 @@
+ 	int ret;
+ 
+ 	/* Parse top-level attributes */
+-	if (nla_parse(tb, WONDER_VEN_ATTR_TOP_FILTER_MAX, data, data_len, NULL, NULL) < 0) {
++	if (nla_parse(tb, WONDER_VEN_ATTR_TOP_FILTER_MAX, data, data_len,
++		      wonder_top_filter_policy, NULL) < 0) {
+ 		wonder_error("Failed to parse top-level attributes\n");
+ 		return -EINVAL;
+ 	}
+@@ -223,7 +230,7 @@
+ 
+ 	/* Populate the params struct with the received data */
+ 	params.preamble = nla_get_u32(tb[WONDER_VEN_ATTR_FIXED_TX_RATE_PREAMBLE]);
+-	params.bw = nla_get_u32(tb[WONDER_VEN_ATTR_FIXED_TX_RATE_BW]);
++	params.bw = nla_get_u16(tb[WONDER_VEN_ATTR_FIXED_TX_RATE_BW]);
+ 	params.gi = nla_get_u32(tb[WONDER_VEN_ATTR_FIXED_TX_RATE_GI]);
+ 	params.nss = nla_get_u8(tb[WONDER_VEN_ATTR_FIXED_TX_RATE_NSS]);
+ 	params.mcs = nla_get_u8(tb[WONDER_VEN_ATTR_FIXED_TX_RATE_MCS]);
+diff --color -ru stock/wondertap.c ported/wondertap.c
+--- a/vendor/oplus/kernel/wifi/wonder/wondertap.c	2026-12-14 15:50:23.932184014 -0500
++++ b/vendor/oplus/kernel/wifi/wonder/wondertap.c	2026-12-14 19:21:59.657086333 -0500
+@@ -4,11 +4,14 @@
+ #include <linux/export.h>
+ #include <linux/etherdevice.h>
+ #include <linux/delay.h>
++#include <linux/rwsem.h>
++#include <linux/string.h>
+ 
+ #include "include/wonder/wondertap.h"
+ #include "wondertap_internal.h"
+ #include "wonder_log.h"
+ 
++static DECLARE_RWSEM(wondertap_ops_rwsem);
+ static const struct wondertap_ops *wondertap_ops = NULL;
+ 
+ static bool wondertap_is_up(struct wondertap_data *wondertap)
+@@ -23,11 +26,13 @@
+ 		return -EINVAL;
+ 	}
+ 
++	down_write(&wondertap_ops_rwsem);
+ 	if (wondertap_ops) {
+ 		wonder_warn("Overwriting existing vendor operations pointer\n");
+ 	}
+ 
+ 	wondertap_ops = ops;
++	up_write(&wondertap_ops_rwsem);
+ 	wonder_info("Registered new vendor operations\n");
+ 
+ 	return 0;
+@@ -35,10 +40,13 @@
+ 
+ void wondertap_unregister_ops(const struct wondertap_ops *ops)
+ {
++	down_write(&wondertap_ops_rwsem);
+ 	if (wondertap_ops == ops) {
+ 		wondertap_ops = NULL;
++		up_write(&wondertap_ops_rwsem);
+ 		wonder_info("Unregistered vendor operations.\n");
+ 	} else {
++		up_write(&wondertap_ops_rwsem);
+ 		wonder_warn("Attempted to unregister with an incorrect ops pointer.\n");
+ 	}
+ }
+@@ -70,9 +78,8 @@
+ 
+ int wondertap_init(struct wondertap_data *wondertap, const struct wondertap_init_params *_params)
+ {
+-	struct wondertap_init_params params;
++	struct wondertap_init_params params = {};
+ 	int ret = -EOPNOTSUPP;
+-	int retry;
+ 
+ 	mutex_lock(&wondertap->lock);
+ 	if (wondertap_is_up(wondertap)) {
+@@ -91,6 +98,7 @@
+ 		goto out;
+ 	}
+ 
++	down_read(&wondertap_ops_rwsem);
+ 	if (wondertap_ops && wondertap_ops->init) {
+ 		eth_random_addr(wondertap->mac_addr);
+ 		params.channel = wondertap->cached_freq;
+@@ -99,6 +107,10 @@
+ 		memcpy(params.mac_addr, wondertap->mac_addr, ETH_ALEN);
+ 		memcpy(params.country_code, wondertap->cached_country_code, sizeof(wondertap->cached_country_code));
+ 
++		params.ampdu_enable = _params->ampdu_enable;
++		params.amsdu_enable = _params->amsdu_enable;
++		params.mgmt_retry_limit = _params->mgmt_retry_limit;
++		params.data_retry_limit = _params->data_retry_limit;
+ 		if (_params->rate_adaptation_enable) {
+ 			params.rate_adaptation_enable = _params->rate_adaptation_enable;
+ 			params.tx_rate_mask.max_preamble = wondertap->cached_tx_rate.preamble;
+@@ -108,28 +120,19 @@
+ 		}
+ 
+ 		wondertap_dump_init_params(&params);
+-		for (retry = 0; retry <= 3; retry++) {
+-			ret = wondertap_ops->init(&wondertap->vendor_handle, &params);
+-			if (ret == 0)
+-				break;
+-
+-			if (retry < 5) {
+-				wonder_warn("Vendor init failed: %d. Retrying in 1 second...(retry %d)\n",
+-					ret, retry + 1);
+-				msleep(400);
+-			}
+-		}
++		/* Initialization failure is returned; no blind hardware retries. */
++		ret = wondertap_ops->init(&wondertap->vendor_handle, &params);
+ 		if (ret == 0) {
+ 			wondertap->state = WONDERTAP_STATE_UP;
+ 			wonder_info("Vendor init successful. State set to UP.\n");
+ 		} else {
+ 			wonder_error("Vendor init failed: %d\n", ret);
+-			goto out;
+ 		}
+ 	} else {
+ 		wonder_error("Vendor operation 'init' is not implemented\n");
+ 		ret = -EOPNOTSUPP;
+ 	}
++	up_read(&wondertap_ops_rwsem);
+ 
+ out:
+ 	mutex_unlock(&wondertap->lock);
+@@ -141,6 +144,7 @@
+ 	struct wondertap_deinit_params params;
+ 
+ 	mutex_lock(&wondertap->lock);
++	down_read(&wondertap_ops_rwsem);
+ 	if (wondertap_ops && wondertap_ops->deinit) {
+ 		memset(&params, 0, sizeof(params));
+ 		memcpy(params.country_code, wondertap->cached_country_code, sizeof(wondertap->cached_country_code));
+@@ -151,6 +155,7 @@
+ 	} else {
+ 		wonder_error("Vendor operation 'deinit' is not implemented\n");
+ 	}
++	up_read(&wondertap_ops_rwsem);
+ 	wondertap->state = WONDERTAP_STATE_DOWN;
+ 	mutex_unlock(&wondertap->lock);
+ }
+@@ -160,19 +165,28 @@
+ 	int ret = -EOPNOTSUPP;
+ 
+ 	mutex_lock(&wondertap->lock);
+-	wondertap->cached_freq = *params;
+-	wondertap->cache_flags |= WONDERTAP_CACHE_FREQ_SET;
+ 	if (wondertap_is_up(wondertap)) {
+-		if (wondertap_ops && wondertap_ops->set_freq) {
+-			ret = wondertap_ops->set_freq(wondertap->vendor_handle, params);
++		if (wondertap->cached_freq.freq == params->freq &&
++		    wondertap->cached_freq.bandwidth == params->bandwidth) {
++			ret = 0; /* Already on this successfully cached channel. */
+ 		} else {
+-			wonder_error("Vendor operation 'set_freq' is not implemented\n");
+-			ret = -EOPNOTSUPP;
++			down_read(&wondertap_ops_rwsem);
++			if (wondertap_ops && wondertap_ops->set_freq) {
++				ret = wondertap_ops->set_freq(wondertap->vendor_handle, params);
++			} else {
++				wonder_error("Vendor operation 'set_freq' is not implemented\n");
++				ret = -EOPNOTSUPP;
++			}
++			up_read(&wondertap_ops_rwsem);
+ 		}
+ 	} else {
+ 		wonder_warn("wondertap is not active; caching incoming channel settings.\n");
+ 		ret = 0;
+ 	}
++	if (!ret) {
++		wondertap->cached_freq = *params;
++		wondertap->cache_flags |= WONDERTAP_CACHE_FREQ_SET;
++	}
+ 
+ 	mutex_unlock(&wondertap->lock);
+ 	return ret;
+@@ -185,6 +199,7 @@
+ 
+ 	mutex_lock(&wondertap->lock);
+ 	if (wondertap_is_up(wondertap)) {
++		down_read(&wondertap_ops_rwsem);
+ 		if (wondertap_ops && wondertap_ops->set_filter) {
+ 			ret = wondertap_ops->set_filter(wondertap->vendor_handle,
+ 				filter_type, params);
+@@ -192,6 +207,7 @@
+ 			wonder_error("Vendor operation 'set_filter' is not implemented\n");
+ 			ret = -EOPNOTSUPP;
+ 		}
++		up_read(&wondertap_ops_rwsem);
+ 	} else {
+ 		wonder_error("wondertap is invalid or not up.\n");
+ 		ret = -ENODEV;
+@@ -209,12 +225,14 @@
+ 	wondertap->cached_tx_rate = *params;
+ 	wondertap->cache_flags |= WONDERTAP_CACHE_TX_RATE_SET;
+ 	if (wondertap_is_up(wondertap)) {
++		down_read(&wondertap_ops_rwsem);
+ 		if (wondertap_ops && wondertap_ops->set_fixed_tx_rate) {
+ 			ret = wondertap_ops->set_fixed_tx_rate(wondertap->vendor_handle, params);
+ 		} else {
+ 			wonder_error("Vendor operation 'set_fixed_tx_rate' is not implemented\n");
+ 			ret = -EOPNOTSUPP;
+ 		}
++		up_read(&wondertap_ops_rwsem);
+ 	} else {
+ 		wonder_warn("wondertap is not active; caching incoming fixed TX rate settings.\n");
+ 		ret = 0;
+@@ -236,12 +254,14 @@
+ 	wondertap->cached_tx_rate.gi = WONDERTAP_RATE_GI_DEFAULT;
+ 	wondertap->cache_flags |= WONDERTAP_CACHE_TX_RATE_SET;
+ 	if (wondertap_is_up(wondertap)) {
++		down_read(&wondertap_ops_rwsem);
+ 		if (wondertap_ops && wondertap_ops->set_tx_rate_mask) {
+-			return wondertap_ops->set_tx_rate_mask(wondertap->vendor_handle, params);
++			ret = wondertap_ops->set_tx_rate_mask(wondertap->vendor_handle, params);
+ 		} else {
+ 			wonder_error("Vendor operation 'set_tx_rate_mask' is not implemented\n");
+ 			ret = -EOPNOTSUPP;
+ 		}
++		up_read(&wondertap_ops_rwsem);
+ 	} else {
+ 		wonder_warn("wondertap is not active; caching incoming TX rate settings.\n");
+ 		ret = -ENODEV;
+@@ -253,9 +273,19 @@
+ 
+ int wondertap_set_reg(struct wondertap_data *wondertap, const char *country_code)
+ {
++	ssize_t len;
++
++	if (!country_code || strnlen(country_code, sizeof(wondertap->cached_country_code)) != 2)
++		return -EINVAL;
++
+ 	mutex_lock(&wondertap->lock);
+ 
+-	memcpy(wondertap->cached_country_code, country_code, sizeof(wondertap->cached_country_code));
++	len = strscpy(wondertap->cached_country_code, country_code,
++		      sizeof(wondertap->cached_country_code));
++	if (len < 0) {
++		mutex_unlock(&wondertap->lock);
++		return -EINVAL;
++	}
+ 	wondertap->cache_flags |= WONDERTAP_CACHE_COUNTRY_CODE_SET;
+ 
+ 	wonder_error("Update country code=%s\n", wondertap->cached_country_code);
+@@ -267,12 +297,17 @@
+ 
+ int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
+ {
++	int ret = -EOPNOTSUPP;
++
++	down_read(&wondertap_ops_rwsem);
+ 	if (wondertap_ops && wondertap_ops->get_capabilities) {
+-		return wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
++		ret = wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
++	} else {
++		wonder_error("Vendor operation 'get_capabilities' is not implemented\n");
+ 	}
++	up_read(&wondertap_ops_rwsem);
+ 
+-	wonder_error("Vendor operation 'get_capabilities' is not implemented\n");
+-	return -EOPNOTSUPP;
++	return ret;
+ }
+ 
+ int wondertap_get_interface_mac_address(struct wondertap_data *wondertap, u8 (*mac_addr)[ETH_ALEN])

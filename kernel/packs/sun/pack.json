@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "sun",
+  "title": "Snapdragon 8 Elite (SM8750 / sun) + WCN7851",
+  "match": {
+    "board": ["sun"],
+    "soc_model": ["SM8750"],
+    "kernel": "6.6.*-android15*",
+    "wifi_pci": "17cb:110e"
+  },
+  "devices": {
+    "verified": ["PJZ110", "PKX110", "PKJ110", "PKU110", "PKH110", "RMX5010"]
+  },
+  "payload_dir": "../..",
+  "staged_names": "plain",
+  "modules": {
+    "provider": "opairshare_wonder_provider.ko.gz",
+    "qca": "qca_cld3_peach_v2.ko.gz",
+    "mac80211": "mac80211.ko.gz",
+    "wonder": "wonder.ko.gz"
+  },
+  "factory_wonder": "none",
+  "qca_params": ""
+}

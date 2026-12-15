@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "canoe",
+  "title": "Snapdragon 8 Elite Gen 5 (SM8850 / canoe) + WCN7851",
+  "match": {
+    "board": ["canoe"],
+    "soc_model": ["SM8850"],
+    "kernel": "6.12.*-android16*",
+    "wifi_pci": "17cb:110e"
+  },
+  "devices": {
+    "verified": ["PLZ110"]
+  },
+  "payload_dir": ".",
+  "staged_names": "suffixed",
+  "modules": {
+    "qca": "qca_cld3_peach_v2.ko.gz",
+    "wonder": "wonder.ko.gz"
+  },
+  "factory_wonder": "replace",
+  "qca_params": ""
+}

@@ -4,6 +4,7 @@
 
 OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标准 Android Wi‑Fi 驱动不提供 passthru / monitor 混杂收帧、NDI vdev 身份与 AWDL 目标过滤能力。本目录提供一组打过补丁的 WLAN 驱动，由 APK 在设备上用 `insmod` 顶掉原厂同门模块，从而得到可控的 AWDL 数据面。
 
+- **驱动包**：每种平台一套模块，描述在 `packs/<id>/pack.json`（设计与新增机型步骤见 [`docs/DRIVER-PACKS.md`](../docs/DRIVER-PACKS.md)）。下表是 `sun`（SM8750）包，模块仍放在本目录根部；`canoe`（SM8850 / 一加 15T）包见 [`packs/canoe/README.md`](packs/canoe/README.md)。
 - **载荷**：下表 5 个文件（4 个 `.ko.gz` + `wonder-ven`）是真正打进 APK、在设备上加载的字节；Gradle 的 `stageKernelAssets` 任务从本目录读取，编译期 gunzip 进 APK 的 `assets/kernel/`。
 - **源码**：`source/` 是上游驱动的覆盖层、编号补丁与构建脚本，可复现构建基线。**现役载荷字节由本仓源码树自建**（含 `dp_rx.c` REO RAW A-MSDU 多段放行与线性化修复及 `passthru_awdl_ba_amsdu`，见「重建到哪一步了」）。
 - **回滚保证**：`/vendor/lib/modules` 下的原厂模块分毫未动，`insmod` 顶替、重启即回原厂；链路起不来时 `tools/awdl-stack.sh stop` 也能恢复。

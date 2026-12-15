@@ -125,7 +125,7 @@ public final class DriverSetup {
      * 当前是否已装过驱动但内核里运行的是旧版 `.ko`（例如从 1.0.1 覆盖升级到 1.0.2 后尚未换驱动）。
      *
      * <p>纯读文件比对，不调用 {@code su}：比对 APK 内 {@code assets/kernel/SHA256SUMS} 中
-     * {@code qca_cld3_peach_v2.ko} + {@code wonder.ko} 的 SHA-256 与本次开机装驱动时落盘的
+     * 本机驱动包（见 {@link KernelPayload}）里 qca + wonder 模块的 SHA-256 与本次开机装驱动时落盘的
      * {@code files/stack-ko-sha}（1.0.1 未写该文件，因此覆盖升级后自动识别为有新驱动）。
      */
     public static boolean driverUpdateAvailable(Context context) {
@@ -161,8 +161,12 @@ public final class DriverSetup {
         try {
             Map<String, String> entries = parseManifest(
                     read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
-            String peach = entries.get("qca_cld3_peach_v2.ko");
-            String wonder = entries.get("wonder.ko");
+            KernelPayload.Pack pack = KernelPayload.forDevice(context);
+            if (pack == null) {
+                return "";
+            }
+            String peach = entries.get(pack.qca);
+            String wonder = entries.get(pack.wonder);
             if (peach != null && wonder != null) {
                 cached = peach + ":" + wonder;
                 bundledKoFingerprint = cached;
@@ -647,8 +651,8 @@ public final class DriverSetup {
         sb.append("  fi\n");
         if (cleanupLegacyPayload) {
             sb.append("  rm -rf \"$L/state\" \"$L/awdl-stack.sh\" \"$L/awdld\" \"$L/wonder-ven\" ")
-                    .append("\"$L/SHA256SUMS\" \"$L/link-freq\" \"$L/qca_cld3_peach_v2.ko\" ")
-                    .append("\"$L/mac80211.ko\" \"$L/opairshare_wonder_provider.ko\" \"$L/wonder.ko\" 2>/dev/null || true\n");
+                    .append("\"$L/SHA256SUMS\" \"$L/link-freq\" \"$L/packs.tsv\" \"$L\"/*.ko ")
+                    .append("\"$L\"/pack-*.env 2>/dev/null || true\n");
             sb.append("  rmdir \"$L\" 2>/dev/null || true\n");
         }
         sb.append("fi\n");
@@ -672,10 +676,18 @@ public final class DriverSetup {
             throw describeUnpackError(MANIFEST, local, e);
         }
         int written = 0;
+        KernelPayload.Pack pack = KernelPayload.forDevice(context);
         for (Map.Entry<String, String> e : entries.entrySet()) {
             String name = e.getKey();
             String hash = e.getValue();
             File target = new File(local, name);
+            if (!KernelPayload.wanted(name, pack)) {
+                // 别的驱动包的模块：不解包，并清掉以前可能留下的副本。
+                if (target.exists()) {
+                    target.delete();
+                }
+                continue;
+            }
             if (target.isFile() && hash.equals(sha256(target))) {
                 continue;
             }
@@ -719,7 +731,10 @@ public final class DriverSetup {
         for (Map.Entry<String, String> e : entries.entrySet()) {
             String name = e.getKey();
             String hash = e.getValue();
-            if (!"awdld".equals(name) && !"awdl-stack.sh".equals(name)) {
+            // 驱动包描述跟脚本一起更新：脚本按它们挑模块文件名。
+            boolean packMeta = "packs.tsv".equals(name)
+                    || (name.startsWith("pack-") && name.endsWith(".env"));
+            if (!"awdld".equals(name) && !"awdl-stack.sh".equals(name) && !packMeta) {
                 continue;
             }
             File target = new File(local, name);

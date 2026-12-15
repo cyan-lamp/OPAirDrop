@@ -7,6 +7,21 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../kernel"
 sha256sum -c PAYLOAD.sha256
 
+# Driver packs (docs/DRIVER-PACKS.md): every module a pack ships must be pinned above, so a
+# pack cannot slip an unreviewed binary into the APK.
+for pj in packs/*/pack.json; do
+    [ -f "$pj" ] || continue
+    dir=$(dirname "$pj")
+    for ko in "$dir"/*.ko.gz "$dir"/*.ko; do
+        [ -f "$ko" ] || continue
+        if ! grep -q "  ${ko}\$" PAYLOAD.sha256; then
+            echo "UNPINNED: $ko 不在 kernel/PAYLOAD.sha256 中" >&2
+            exit 1
+        fi
+    done
+done
+echo "driver packs: every pack module is pinned"
+
 # 权威内核构建脚本统一收归 tools/kernel/（不再维护 kernel/source/tools/ 重复副本）。
 for f in build-baseline.sh build-route-b-provider.sh build-wlan-baseline.sh build-wlan-feature-check.sh module_abi.py module_exports.py sync-source.sh apply-source.sh verify-reproduce.sh; do
     if [ ! -f "../tools/kernel/$f" ]; then

@@ -324,6 +324,73 @@ AWDL_BSSID=00:25:00:ff:94:73
 HAL=vendor.wifi_hal_legacy
 PCI=/sys/class/net
 
+# Which driver pack this phone takes (docs/DRIVER-PACKS.md).
+#
+# The app stages one `pack-<id>.env` per pack it carries, generated at build time from
+# `kernel/packs/<id>/pack.json`, next to that pack's modules. The first pack whose board
+# or SoC model and kernel glob both match this phone wins; `PACK=<id>` forces one.
+#
+#   sun   (SM8750: OnePlus 13 and siblings, kernel 6.6-android15): the factory image has
+#         no Wonder stack, so all four modules are ours -- provider, qca, a mac80211
+#         with minstrel compiled in, and wonder.
+#   canoe (SM8850: OnePlus 15T, kernel 6.12-android16): the factory image already ships
+#         Google's Wonder stack -- `wonder.ko` is loaded at boot, cnss2 creates the
+#         provider device from DT and mac80211 has minstrel. Only qca and wonder are
+#         swapped, and the factory `wonder` has to leave first (it owns the `wonder`
+#         wiphy and binds to the same provider): `PACK_FACTORY_WONDER=replace`.
+#
+# With no pack env at all (modules pushed by hand next to this script) the SM8750 file
+# names are assumed, as before packs existed. `insmod` takes the module name from
+# .modinfo, never from the file name, so a pack may stage `wonder.canoe.ko`.
+pack_matches() {
+    # $1 = env file. Runs in a subshell so a non-matching pack leaves nothing behind.
+    (
+        # shellcheck disable=SC1090
+        . "$1" || exit 1
+        [ -z "${PACK:-}" ] || { [ "$PACK" = "$PACK_ID" ]; exit $?; }
+        _hit=0
+        for _b in $PACK_BOARD; do [ "$_b" = "$PACK_HOST_BOARD" ] && _hit=1; done
+        for _s in $PACK_SOC; do [ "$_s" = "$PACK_HOST_SOC" ] && _hit=1; done
+        [ "$_hit" = 1 ] || exit 1
+        [ -n "$PACK_KERNEL" ] || exit 0
+        # shellcheck disable=SC2254  # the glob comes from pack.json on purpose
+        case "$PACK_HOST_KERNEL" in $PACK_KERNEL) exit 0 ;; esac
+        exit 1
+    )
+}
+PACK_HOST_BOARD=$(getprop ro.board.platform 2>/dev/null || true)
+PACK_HOST_SOC=$(getprop ro.soc.model 2>/dev/null || true)
+PACK_HOST_KERNEL=$(uname -r 2>/dev/null || true)
+PACK_ID=
+for _pack_env in "$BASE"/pack-*.env; do
+    [ -f "$_pack_env" ] || continue
+    if pack_matches "$_pack_env"; then
+        # shellcheck disable=SC1090
+        . "$_pack_env"
+        break
+    fi
+done
+if [ -n "$PACK_ID" ]; then
+    KO_QCA=$PACK_KO_QCA
+    KO_WONDER=$PACK_KO_WONDER
+    KO_PROVIDER=$PACK_KO_PROVIDER
+    KO_MAC=$PACK_KO_MAC
+elif ls "$BASE"/pack-*.env >/dev/null 2>&1; then
+    # Packs are present but none is for this phone: preflight says so by name.
+    KO_QCA= KO_WONDER= KO_PROVIDER= KO_MAC=
+    PACK_FACTORY_WONDER=none
+else
+    PACK_ID=legacy
+    PACK_FACTORY_WONDER=none
+    PACK_QCA_PARAMS=
+    KO_QCA=qca_cld3_peach_v2.ko
+    KO_WONDER=wonder.ko
+    KO_PROVIDER=opairshare_wonder_provider.ko
+    KO_MAC=mac80211.ko
+fi
+PACK_QCA_PARAMS=${PACK_QCA_PARAMS:-}
+replaces_factory_wonder() { [ "${PACK_FACTORY_WONDER:-none}" = replace ]; }
+
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
 # The first group of the UUID, plus a fallback word. The receipt carries this so
 # the app can tell "the stack is up" from "the stack was up last time the phone
@@ -331,6 +398,12 @@ boot_id() { cat /proc/sys/kernel/random/boot_id; }
 # phone shows the previous run's `daemon=` and calls itself ready.
 boot_short() { boot_id 2>/dev/null | cut -d- -f1 | grep . || echo unknown; }
 loaded() { grep -q "^$1 " /proc/modules; }
+# Ours vs the factory one: both are called `wonder`, only ours has `virtual_name`.
+# On sun there is no factory wonder, so this is the same as `loaded wonder`.
+our_wonder_loaded() { loaded wonder && [ -e /sys/module/wonder/parameters/virtual_name ]; }
+stock_wonder_loaded() { loaded wonder && [ ! -e /sys/module/wonder/parameters/virtual_name ]; }
+# Ours carries the passthru_* parameters; the factory qca has none.
+our_qca_loaded() { loaded qca_cld3_peach_v2 && [ -e /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype ]; }
 same_boot() { [ -r "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$(boot_id)" ]; }
 mark() { boot_id > "$STATE/$1"; }
 say() { echo "$*"; }
@@ -668,8 +741,14 @@ insmod_safe() {
 preflight_check() {
     PREFLIGHT_RC=0
     PREFLIGHT_DETAIL=
-    _plat=$(getprop ro.board.platform 2>/dev/null || true)
-    if [ -n "$_plat" ] && [ "$_plat" != sun ]; then
+    _plat=$PACK_HOST_BOARD
+    if [ -z "$PACK_ID" ]; then
+        PREFLIGHT_RC=22
+        PREFLIGHT_DETAIL="no driver pack for this phone: board=${_plat:-?} soc=${PACK_HOST_SOC:-?} kernel=${PACK_HOST_KERNEL:-?} (packs: $(ls "$BASE"/pack-*.env 2>/dev/null | sed 's|.*/pack-||; s|\.env$||' | tr '\n' ' '))"
+        say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
+        return 22
+    fi
+    if [ "$PACK_ID" = legacy ] && [ -n "$_plat" ] && [ "$_plat" != sun ]; then
         PREFLIGHT_RC=22
         PREFLIGHT_DETAIL="unsupported platform: $_plat (expected sun / SM8750)"
         say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
@@ -721,7 +800,7 @@ preflight_check() {
             say "PREFLIGHT_WARN no active Wi-Fi PCIe endpoint (pci=${_pci_list}; Wi-Fi may be off); proceeding"
         fi
     fi
-    for _ko in opairshare_wonder_provider.ko qca_cld3_peach_v2.ko mac80211.ko wonder.ko; do
+    for _ko in $KO_PROVIDER $KO_QCA $KO_MAC $KO_WONDER; do
         if [ ! -s "$BASE/$_ko" ]; then
             PREFLIGHT_RC=20
             PREFLIGHT_DETAIL="missing kernel module: $_ko"
@@ -730,7 +809,7 @@ preflight_check() {
         fi
     done
     _kver=$(uname -r 2>/dev/null || true)
-    _vm=$(grep -ao 'vermagic=[^ ]*' "$BASE/wonder.ko" 2>/dev/null | head -n 1 | sed 's/^vermagic=//')
+    _vm=$(grep -ao 'vermagic=[^ ]*' "$BASE/$KO_WONDER" 2>/dev/null | head -n 1 | sed 's/^vermagic=//')
     if [ -n "$_kver" ] && [ -n "$_vm" ] && [ "$_kver" != "$_vm" ]; then
         # Android GKI modules use a KMI vermagic (e.g. 6.6.118-android15-8-o-4k) that loads
         # on any GKI kernel sharing the same major.minor, androidXX-Y KMI, and page-size suffix.
@@ -765,6 +844,11 @@ preflight_check() {
     if [ -z "$_sm" ]; then
         say 'PREFLIGHT_WARN stock mac80211.ko not found in standard module dirs'
     fi
+    if replaces_factory_wonder; then
+        _sw=$(find_stock_ko wonder.ko || true)
+        [ -n "$_sw" ] && printf '%s\n' "$_sw" > "$STATE/stock-wonder-path" 2>/dev/null || true
+        [ -n "$_sw" ] || say 'PREFLIGHT_WARN stock wonder.ko not found in standard module dirs'
+    fi
     return 0
 }
 
@@ -774,7 +858,10 @@ preflight_check() {
 # so a partial rollback failure cannot leave the phone offline until reboot.
 restore_drivers() {
     _err=0
-    if loaded wonder; then
+    # When the pack replaces a factory wonder, that one is part of the stock state,
+    # so only ours goes.
+    if { replaces_factory_wonder && our_wonder_loaded; } || \
+       { ! replaces_factory_wonder && loaded wonder; }; then
         rmmod wonder 2>/dev/null || { say 'restore: rmmod wonder failed'; _err=10; }
     fi
     if same_boot "$STATE/qca-swapped"; then
@@ -824,6 +911,19 @@ restore_drivers() {
             rm -f "$STATE/mac-swapped"
         fi
     fi
+    # factory_wonder=replace (canoe): put the factory wonder back after the factory qca, the same state the
+    # phone booted with. Only if we took it out in this boot.
+    if same_boot "$STATE/stock-wonder-removed" && ! loaded wonder; then
+        _stock_wonder=$(find_stock_ko wonder.ko "$STATE/stock-wonder-path" || echo /vendor_dlkm/lib/modules/wonder.ko)
+        if insmod "$_stock_wonder"; then
+            rm -f "$STATE/stock-wonder-removed"
+        else
+            say "restore: insmod $_stock_wonder failed"
+            [ "$_err" = 0 ] && _err=16
+        fi
+    elif same_boot "$STATE/stock-wonder-removed" && stock_wonder_loaded; then
+        rm -f "$STATE/stock-wonder-removed"
+    fi
     resume_hal || { say 'restore: resume_hal failed'; [ "$_err" = 0 ] && _err=4; }
     desired=$(cat "$STATE/wifi-before" 2>/dev/null || echo 1)
     case "$desired" in 0|1) svc wifi "$([ "$desired" = 1 ] && echo enable || echo disable)" ;; esac
@@ -838,6 +938,18 @@ restore_drivers() {
 # The qca passthru arguments. Copied verbatim from control.sh (the values were
 # tuned on this phone; every one of them is read by the patched driver).
 load_stack() {
+    # canoe: the factory wonder holds the `wonder` wiphy and is bound to the
+    # provider component; ours cannot register next to it. It leaves first and
+    # `restore_drivers` brings it back. A refusal here is the HAL holding the
+    # wiphy, same cure as the qca gate below.
+    if replaces_factory_wonder && stock_wonder_loaded; then
+        if ! rmmod wonder; then
+            say 'factory wonder is still held; stopping the HAL and retrying once'
+            stop_hal || true
+            rmmod wonder || { say 'cannot unload the factory wonder driver'; return 17; }
+        fi
+        mark stock-wonder-removed
+    fi
     if ! rmmod qca_cld3_peach_v2; then
         # The gate. Everything the swap needs is "the factory module is gone", and
         # that is asked directly instead of being arranged for ahead of time --
@@ -848,8 +960,11 @@ load_stack() {
         rmmod qca_cld3_peach_v2 || { say 'cannot unload the factory qca driver'; return 10; }
     fi
     mark qca-swapped
-    insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
-    mark provider-added
+    # A pack without a provider (canoe): cnss2 creates `qcom,cnss-vendor-wlan-wonder` from DT.
+    if [ -n "$KO_PROVIDER" ]; then
+        insmod_safe "$BASE/$KO_PROVIDER" || return 11
+        mark provider-added
+    fi
     # --- the throughput tuning set, 2026-11-18 -----------------------------------
     #
     # This block is the measured best, not a guess. Same 24.7 MB video, same phone,
@@ -944,7 +1059,7 @@ load_stack() {
         HT_PARAM=0
     fi
     # shellcheck disable=SC2086  # word splitting is the point: one insmod argument per word
-    insmod_safe "$BASE/qca_cld3_peach_v2.ko" \
+    insmod_safe "$BASE/$KO_QCA" \
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
         passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-2} \
         passthru_mon_rings=0 passthru_dry_run=0 passthru_mon_chan_sync=1 passthru_ndi_peer=1 \
@@ -958,11 +1073,14 @@ load_stack() {
         passthru_sta_coexist=${STA_COEXIST:-5} passthru_sta_regular_rx=1 passthru_sta_action_rx=${PASSTHRU_STA_ACTION_RX:-0} \
         passthru_coex_modem_mode=${COEX_MODEM_MODE:-2} \
         passthru_pas_discovery_actions=1 \
-        $TUNE_INSMOD \
+        $TUNE_INSMOD $PACK_QCA_PARAMS \
         || return 12
-    rmmod mac80211 || return 13
-    mark mac-swapped
-    insmod_safe "$BASE/mac80211.ko" || return 14
+    # A pack without mac80211 (canoe) keeps the factory one: it already has minstrel_ht.
+    if [ -n "$KO_MAC" ]; then
+        rmmod mac80211 || return 13
+        mark mac-swapped
+        insmod_safe "$BASE/$KO_MAC" || return 14
+    fi
     # The one step that needs the HAL gone. `wonder_probe` binds to the provider
     # and then fails to register its mac80211 hardware (`Ret: -12`) while the HAL
     # holds the master device -- and `insmod` still exits 0, so the failure would
@@ -997,7 +1115,7 @@ load_stack() {
     n=0
     delay=3
     while :; do
-        insmod_safe "$BASE/wonder.ko" physical_name=wondertap0 virtual_name=wonder0 || return 15
+        insmod_safe "$BASE/$KO_WONDER" physical_name=wondertap0 virtual_name=wonder0 || return 15
         find_wonder_phy >/dev/null && break
         rmmod wonder 2>/dev/null
         n=$((n + 1))
@@ -1014,6 +1132,9 @@ load_stack() {
 }
 
 find_wonder_phy() {
+    # canoe: the factory wonder also registers a wiphy named `wonder`; that one
+    # is not ours to drive.
+    stock_wonder_loaded && return 1
     for anchor in "$AWDL_IF" wondertap0; do
         link="$PCI/$anchor/phy80211"
         [ -e "$link" ] && { basename "$(readlink -f "$link")"; return 0; }
@@ -1525,6 +1646,16 @@ link_up() {
         [ "$rc" = 0 ] && break
         LINK_UP_ERR=$err
         n=$((n + 1))
+        # canoe: after a few failed tap inits ColorOS sets
+        # sys.oplus.wifi.driver.reload=1 and init runs /odm/bin/wlan_ko_insmod.sh,
+        # which rmmods ours and insmods the factory qca under us. A later `up`
+        # then "succeeds" on the factory driver (measured 2026-12-14, PLZ110),
+        # which is not our link. Stop and say so instead of retrying into it.
+        if ! our_qca_loaded; then
+            LINK_UP_ERR='qca replaced by the factory driver (ColorOS wifiDriverReload)'
+            say "link up aborted: $LINK_UP_ERR"
+            return 1
+        fi
         if [ "$n" -ge "$max_tries" ]; then
             say "link up failed after $n tries: $err"
             say 'see dmesg for wonder_start'
@@ -1630,6 +1761,9 @@ cmd_status() {
     for m in opairshare_wonder_provider qca_cld3_peach_v2 mac80211 wonder; do
         if loaded "$m"; then say "module $m=loaded"; else say "module $m=absent"; fi
     done
+    say "pack=${PACK_ID:-none} board=${PACK_HOST_BOARD:-?} soc=${PACK_HOST_SOC:-?}"
+    if our_wonder_loaded; then say "wonder=ours"; elif stock_wonder_loaded; then say "wonder=factory"; fi
+    if our_qca_loaded; then say "qca=ours"; elif loaded qca_cld3_peach_v2; then say "qca=factory"; fi
     if [ -e "$PCI/$AWDL_IF" ]; then
         say "iface $AWDL_IF mac=$(cat "$PCI/$AWDL_IF/address") operstate=$(cat "$PCI/$AWDL_IF/operstate" 2>/dev/null) carrier=$(cat "$PCI/$AWDL_IF/carrier" 2>/dev/null)"
         iw dev "$AWDL_IF" info 2>/dev/null | grep -E 'ssid|type|channel'
@@ -1661,7 +1795,7 @@ dump_driver_diag() {
     pagesz="$(getconf PAGESIZE 2>/dev/null || echo unknown)"
     arch="$(uname -m 2>/dev/null || echo unknown)"
     say "DIAG_KERNEL uname=$krel pagesize=$pagesz arch=$arch"
-    ko_path="$BASE/qca_cld3_peach_v2.ko"
+    ko_path="$BASE/$KO_QCA"
     if [ -f "$ko_path" ]; then
         ko_sz="$(wc -c < "$ko_path" 2>/dev/null | tr -d ' ')"
         ko_sha="$(sha256sum "$ko_path" 2>/dev/null | cut -c1-16)"
@@ -1669,7 +1803,8 @@ dump_driver_diag() {
     else
         say "DIAG_KO_FILE missing"
     fi
-    vmods="$(ls /vendor/lib/modules/qca_cld3*.ko /vendor/lib/modules/*wlan*.ko 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+    say "DIAG_PACK ${PACK_ID:-none} board=${PACK_HOST_BOARD:-?} soc=${PACK_HOST_SOC:-?} kernel=${PACK_HOST_KERNEL:-?}"
+    vmods="$(ls /vendor/lib/modules/qca_cld3*.ko /vendor/lib/modules/*wlan*.ko /vendor_dlkm/lib/modules/qca_cld3*.ko /vendor_dlkm/lib/modules/wonder.ko 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
     [ -n "$vmods" ] && say "DIAG_VENDOR_MODS $vmods"
     mods="$(awk '$1 ~ /qca|wlan|mac80211|wonder|cnss/ {printf "%s(%s),",$1,$3}' /proc/modules 2>/dev/null | sed 's/,$//')"
     [ -n "$mods" ] && say "DIAG_LSMOD $mods"
@@ -1744,9 +1879,8 @@ cmd_start() {
     # swapped by something else, or a `stack-boot` marker lost with $STATE;
     # `load_stack` cannot work on top of either, and guessing which one it is
     # would be worse than saying so.
-    for m in wonder opairshare_wonder_provider; do
-        loaded "$m" && die "unexpected live module $m (a stack is already up; use link, or stop first)"
-    done
+    our_wonder_loaded && die "unexpected live module wonder (a stack is already up; use link, or stop first)"
+    loaded opairshare_wonder_provider && die "unexpected live module opairshare_wonder_provider (a stack is already up; use link, or stop first)"
 
     wifi_before=$(wifi_state) || die 'cannot read Wi-Fi state'
     echo "$wifi_before" > "$STATE/wifi-before"
@@ -2384,8 +2518,8 @@ boot_receipt() {
 # third thing a caller without a shell needs: an answer on disk, at every exit,
 # including the ones that only produce a protocol number.
 ko_fingerprint() {
-    _p=$(sha256sum "$BASE/qca_cld3_peach_v2.ko" 2>/dev/null | awk '{print $1}')
-    _w=$(sha256sum "$BASE/wonder.ko" 2>/dev/null | awk '{print $1}')
+    _p=$(sha256sum "$BASE/$KO_QCA" 2>/dev/null | awk '{print $1}')
+    _w=$(sha256sum "$BASE/$KO_WONDER" 2>/dev/null | awk '{print $1}')
     [ -n "$_p" ] && [ -n "$_w" ] && printf '%s:%s' "$_p" "$_w"
 }
 
@@ -2446,7 +2580,7 @@ cmd_boot() {
     _mod_state='/data/adb/modules/opairdrop_boot/payload/state'
     if ! same_boot "$STATE/stack-boot" && [ "$STATE" != "$_mod_state" ] \
         && same_boot "$_mod_state/stack-boot"; then
-        for _mf in stack-boot mac-swapped qca-swapped provider-added stock-mac-path stock-qca-path stack-ko-sha wifi-before; do
+        for _mf in stack-boot mac-swapped qca-swapped provider-added stock-wonder-removed stock-mac-path stock-qca-path stock-wonder-path stack-ko-sha wifi-before; do
             [ -f "$_mod_state/$_mf" ] && cp -f "$_mod_state/$_mf" "$STATE/$_mf" 2>/dev/null || true
         done
         say "ADOPTED_BOOT_MODULE_STATE from=$_mod_state"
@@ -2533,7 +2667,7 @@ cmd_boot() {
     # marker in the current `$STATE` (e.g., upgrading directly from v1.0.0 whose state lived
     # in `/data/local/tmp/opairdrop/state`), cleanly unload the legacy stack first instead of
     # failing with rc=3.
-    if loaded wonder || loaded opairshare_wonder_provider; then
+    if our_wonder_loaded || loaded opairshare_wonder_provider; then
         [ -n "$RECOVER_WIFI" ] || RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
         say "LEGACY_STACK_DETECTED live modules without current-dir marker; unloading before swap (wifi=$RECOVER_WIFI)"
         stop_daemon || true
@@ -2553,6 +2687,7 @@ cmd_boot() {
         clear_ko_fp
     fi
     for m in wonder opairshare_wonder_provider; do
+        if [ "$m" = wonder ] && ! our_wonder_loaded; then continue; fi
         if loaded "$m"; then
             say "unexpected live module $m; a stack is up without a marker for this boot"
             boot_receipt 3 precondition "module $m is live and there is no marker for this boot"
@@ -3052,7 +3187,7 @@ cmd_wake() {
         BOOT_NAME=$(cat "$STATE/boot-name" 2>/dev/null) || BOOT_NAME=
     fi
     if ! find_wonder_phy >/dev/null 2>&1; then
-        if loaded opairshare_wonder_provider || loaded wonder; then
+        if loaded opairshare_wonder_provider || our_wonder_loaded; then
             say 'WAKE_REBIND wonder phy absent while driver loaded; delegating to cmd_boot'
             cmd_boot boot "$BOOT_NAME"
             return $?
