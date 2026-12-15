@@ -38,7 +38,7 @@ import java.util.zip.ZipOutputStream;
  *   <li>{@code snapshot.txt}：脱敏设备/ROM/内核/Root/LSPosed/射频拓扑/驱动参数与模块状态</li>
  *   <li>{@code dmesg.log}：过滤并脱敏后的无线/驱动内核日志（无 Root 时记录明确提示，不阻断导出）</li>
  *   <li>{@code pstore.log}：上次异常重启的 {@code /sys/fs/pstore/} 内核崩溃日志（存在时自动附带，已脱敏）</li>
- *   <li>{@code daemon/awdld.log}、{@code daemon/guard.log}（及可选 {@code hans.log}/{@code netfix.log}）：脱敏后的守护与保活日志</li>
+ *   <li>{@code daemon/awdld.log}、{@code daemon/guard.log}（及可选 {@code boot-module.log}/{@code hans.log}/{@code netfix.log}/{@code 5g-blind.log}）：脱敏后的守护、开机模块与保活日志</li>
  *   <li>{@code settings.conf}：脱敏后的应用配置文件</li>
  *   <li>{@code logs/airdrop-YYYY-MM-DD.log}：全部留存运行日志（纯 {@code .log} 后缀，已脱敏）</li>
  * </ul>
@@ -52,6 +52,7 @@ public final class DiagBundle {
     private static final String MARKER_HANS = "===OPAIRDROP_HANS_LOG_BEGIN===";
     private static final String MARKER_NETFIX = "===OPAIRDROP_NETFIX_LOG_BEGIN===";
     private static final String MARKER_BLIND5G = "===OPAIRDROP_BLIND5G_LOG_BEGIN===";
+    private static final String MARKER_BOOTMOD = "===OPAIRDROP_BOOT_MODULE_LOG_BEGIN===";
     private static final String MARKER_PSTORE = "===OPAIRDROP_PSTORE_BEGIN===";
 
     /** 单份待打包日志。 */
@@ -428,7 +429,31 @@ public final class DiagBundle {
                 + "  case \"$v:$p\" in *17cb:*|*168c:*) echo -n \"${v#0x}:${p#0x} \" ;; esac; "
                 + "done); echo \"wlan_pci=${PCI:-none}\"; "
                 + "echo -n '已加载模块: '; "
-                + "lsmod 2>/dev/null | awk 'NR>1 && $1 ~ /^(qca_cld3|mac80211|wonder|opairshare|cfg80211)/ {printf \"%s(%s) \", $1, $3}'; echo ''; "
+                + "lsmod 2>/dev/null | awk 'NR>1 && $1 ~ /^(qca_cld3|mac80211|wonder|opairshare|cfg80211)/ {h=($4!=\"\"?\":\"$4:\"\"); printf \"%s(%s%s) \", $1, $3, h}'; echo ''; "
+                + "echo -n '权限/内核门禁: '; "
+                + "UID_INFO=$(id -u 2>/dev/null || echo -); "
+                + "SE=$(getenforce 2>/dev/null || echo -); "
+                + "MD=$(cat /proc/sys/kernel/modules_disabled 2>/dev/null || echo -); "
+                + "CAP=$(awk '/^(CapEff|NoNewPrivs):/{printf \"%s%s \", $1, $2}' /proc/self/status 2>/dev/null); "
+                + "echo \"uid=$UID_INFO selinux=$SE modules_disabled=$MD ${CAP}\"; "
+                + "echo -n 'Root模块: '; "
+                + "MODS=''; "
+                + "if [ -d /data/adb/modules ]; then "
+                + "  for d in /data/adb/modules/*; do "
+                + "    [ -d \"$d\" ] || continue; "
+                + "    bn=$(basename \"$d\"); "
+                + "    if [ -f \"$d/remove\" ]; then st='remove'; "
+                + "    elif [ -f \"$d/disable\" ]; then st='disabled'; "
+                + "    else st='active'; fi; "
+                + "    cf=''; "
+                + "    if [ \"$st\" = 'active' ] && [ \"$bn\" != 'opairdrop_boot' ]; then "
+                + "      if find \"$d\" -maxdepth 5 -type f \\( -name 'qca_cld3_peach_v2.ko*' -o -name 'wonder.ko*' \\) 2>/dev/null | grep -q .; then "
+                + "        cf='[CONFLICT:ko]'; "
+                + "      fi; "
+                + "    fi; "
+                + "    MODS=\"$MODS$bn($st)$cf \"; "
+                + "  done; "
+                + "fi; echo \"${MODS:-none}\"; "
                 + "echo -n '射频拓扑: '; "
                 + "iw dev 2>/dev/null | awk '"
                 + "/^[[:space:]]*Interface / { iface=$2; type=\"\"; next } "
@@ -443,8 +468,10 @@ public final class DiagBundle {
                 + "    printf \"%s(%s:ch%s/%sMHz/%sMHz) \", iface, type, ch, freq, width "
                 + "}'; echo ''; "
                 + "echo -n '驱动参数: '; "
-                + "for p in passthru_sta_coexist passthru_coex_modem_mode passthru_fwtype "
-                + "  passthru_tx_encap passthru_awdl_dp_tx passthru_awdl_ackfilter passthru_awdl_auto_rate passthru_awdl_ba_amsdu; do "
+                + "for p in passthru_sta_coexist passthru_sta_149_wide passthru_coex_modem_mode passthru_mcc_quota "
+                + "  passthru_fwtype passthru_tx_encap passthru_awdl_dp_tx passthru_awdl_ackfilter passthru_awdl_auto_rate "
+                + "  passthru_awdl_tx_he passthru_awdl_tx_ampdu_size passthru_awdl_tid passthru_awdl_fw_addba "
+                + "  passthru_awdl_ba_auto_reneg passthru_awdl_ba_amsdu; do "
                 + "  v=$(cat /sys/module/qca_cld3_peach_v2/parameters/$p 2>/dev/null || echo -); "
                 + "  echo -n \"$p=$v \"; "
                 + "done; echo ''; "
@@ -463,6 +490,7 @@ public final class DiagBundle {
                 + "echo \"RX乱序统计: $(cat \"$PDIR/opairshare_rx_order_stats\" 2>/dev/null | tr '\\n' ' ' || echo -)\"; "
                 + "echo \"DP_RX统计: $(cat \"$PDIR/opairshare_dp_rx_stats\" 2>/dev/null | tr '\\n' ' ' || echo -)\"; "
                 + "echo \"DP_TX统计: $(cat \"$PDIR/opairshare_dp_tx_stats\" 2>/dev/null | tr '\\n' ' ' || echo -)\"; "
+                + "echo \"聚合/转发统计: agg=[$(cat \"$PDIR/opairshare_agg_stats\" 2>/dev/null | tr '\\n' ' ' || echo -)] wmi_action_fwd=$(cat \"$PDIR/opairshare_wmi_action_fwd\" 2>/dev/null || echo -)\"; "
                 + "echo \"SNMP6错误: $(grep -E '^(Ip6In|Ip6Out|TcpIn|TcpOut)' /proc/net/snmp6 2>/dev/null | grep -iE 'Err|Drop|Discard|Trunc|Fail' | tr '\\n' ' ' || echo -)\"; "
                 + "echo \"WCNSS_INI: $(grep -iE 'dp_rx_buffer_recycle|gEnableRxThread|gEnableNAPI|gEnableLRO|gEnableGRO' /vendor/etc/wifi/WCNSS_qcom_cfg.ini /odm/etc/wifi/WCNSS_qcom_cfg.ini 2>/dev/null | head -n 10 | tr '\\n' ' ' || echo -)\"; "
                 + "echo -n '守护/路由: '; "
@@ -471,15 +499,17 @@ public final class DiagBundle {
                 + "SSTATE=$(cat '" + filesDir + "/stack-state' 2>/dev/null | tr '\\n' ' ' || echo -); "
                 + "T1087=$(ip -6 rule show 2>/dev/null | grep -c 'lookup 1087'); "
                 + "TUN=$(ip -6 addr show dev awdltun0 2>/dev/null | grep -c 'inet6'); "
-                + "echo \"awdld_pid=$APID power_state=[$PSTATE] stack_state=[$SSTATE] rule_1087=$T1087 awdltun0_v6=$TUN\"; "
+                + "KOSHA=$(head -c 12 '" + filesDir + "/stack-ko-sha' 2>/dev/null || echo -); "
+                + "BMOD='none'; [ -d /data/adb/modules/opairdrop_boot ] && { [ -f /data/adb/modules/opairdrop_boot/disable ] && BMOD='disabled' || BMOD='enabled'; }; "
+                + "echo \"awdld_pid=$APID power_state=[$PSTATE] stack_state=[$SSTATE] ko_sha=$KOSHA boot_mod=$BMOD rule_1087=$T1087 awdltun0_v6=$TUN\"; "
                 + "echo -n '原厂模块: '; "
                 + "ls /vendor/lib/modules/qca_cld3*.ko /vendor_dlkm/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''; "
                 + "echo \"上次重启原因: $(cat /proc/last_boot_reason 2>/dev/null | tr '\\n' ' ' || echo -)\"; "
                 + "echo -n '上次崩溃日志(pstore): '; "
                 + "PSLIST=$(ls /sys/fs/pstore 2>/dev/null | tr '\\n' ' '); echo \"${PSLIST:-none}\"; "
                 + "echo '" + MARKER_DMESG + "'; "
-                + "dmesg 2>/dev/null | grep -E 'OPAIRSHARE|wonder_probe|wonder:|wondertap|qca_cld3_peach|cnss|WARNING:|BUG:|Oops|Call trace:|pc :|lr :|disagrees about version|Unknown symbol|invalid module format|hung_task|soft lockup' "
-                + "  | grep -vE 'OPAIRSHAREBRIDGE(SEND|COMP)|Modules linked in:' | tail -n 400; "
+                + "dmesg 2>/dev/null | grep -E 'OPAIRSHARE|wonder_probe|wonder:|wondertap|opairshare_wonder_provider|qca_cld3_peach|cnss|WARNING:|BUG:|Oops|Kernel panic|Unable to handle kernel|KCFI|Call trace:|pc :|lr :|disagrees about version|Unknown symbol|invalid module format|vermagic|hung_task|soft lockup|mac80211:.*(fail|err|rate)' "
+                + "  | grep -vE 'OPAIRSHAREBRIDGE(SEND|COMP)|Modules linked in:' | tail -n 600; "
                 + "echo '" + MARKER_AWDLD + "'; "
                 + "tail -c 524288 '" + kState + "/awdld.log' 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_GUARD + "'; "
@@ -490,6 +520,8 @@ public final class DiagBundle {
                 + "tail -c 131072 /data/local/tmp/opairdrop-netfix.log 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_BLIND5G + "'; "
                 + "tail -c 131072 /data/local/tmp/opairdrop-5g-blind.log 2>/dev/null; "
+                + "echo ''; echo '" + MARKER_BOOTMOD + "'; "
+                + "tail -c 131072 /data/adb/modules/opairdrop_boot/boot.log 2>/dev/null; "
                 + "echo ''; echo '" + MARKER_PSTORE + "'; "
                 + "for f in /sys/fs/pstore/*; do "
                 + "  [ -f \"$f\" ] && [ -r \"$f\" ] || continue; "
@@ -498,7 +530,7 @@ public final class DiagBundle {
                 + "  echo ''; "
                 + "done; true";
 
-        Su.Result r = Su.sh(cmd, 8_000);
+        Su.Result r = Su.sh(cmd, 10_000);
         if (!r.ok()) {
             String reason = "Root 探测: 失败 (su=" + Su.suBinary()
                     + ", started=" + r.started + ", timedOut=" + r.timedOut
@@ -515,7 +547,8 @@ public final class DiagBundle {
         String guardPart = sliceBetween(out, MARKER_GUARD, MARKER_HANS).trim();
         String hansPart = sliceBetween(out, MARKER_HANS, MARKER_NETFIX).trim();
         String netfixPart = sliceBetween(out, MARKER_NETFIX, MARKER_BLIND5G).trim();
-        String blind5gPart = sliceBetween(out, MARKER_BLIND5G, MARKER_PSTORE).trim();
+        String blind5gPart = sliceBetween(out, MARKER_BLIND5G, MARKER_BOOTMOD).trim();
+        String bootModPart = sliceBetween(out, MARKER_BOOTMOD, MARKER_PSTORE).trim();
         String pstorePart = sliceAfter(out, MARKER_PSTORE).trim();
 
         boolean hasDmesg = !dmesgPart.isEmpty();
@@ -524,6 +557,7 @@ public final class DiagBundle {
         Map<String, String> daemonLogs = new LinkedHashMap<>();
         if (!awdldPart.isEmpty()) daemonLogs.put("awdld.log", awdldPart + "\n");
         if (!guardPart.isEmpty()) daemonLogs.put("guard.log", guardPart + "\n");
+        if (!bootModPart.isEmpty()) daemonLogs.put("boot-module.log", bootModPart + "\n");
         if (!hansPart.isEmpty()) daemonLogs.put("hans.log", hansPart + "\n");
         if (!netfixPart.isEmpty()) daemonLogs.put("netfix.log", netfixPart + "\n");
         if (!blind5gPart.isEmpty()) daemonLogs.put("5g-blind.log", blind5gPart + "\n");
