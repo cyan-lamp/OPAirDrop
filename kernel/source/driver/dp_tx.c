@@ -8595,6 +8595,10 @@ static uint32_t opairshare_dp_u_last_tx_cnt;
 static uint32_t opairshare_dp_u_last_mcs;
 static uint32_t opairshare_dp_u_last_bw;
 static uint32_t opairshare_dp_u_last_pt;
+static uint64_t opairshare_dp_bulk_bw_cnt[4];
+static uint32_t opairshare_dp_bulk_last_pt;
+static uint32_t opairshare_dp_bulk_last_bw;
+static uint32_t opairshare_dp_bulk_last_mcs;
 static uint32_t opairshare_dp_u_unaggr_streak;
 static uint16_t opairshare_dp_u_unaggr_peer;
 static uint8_t opairshare_dp_u_unaggr_tid;
@@ -8607,6 +8611,8 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 	uint64_t u_comp, u_ack, u_drop, u_ppdus, u_aggr_ppdus, u_aggr_mpdus;
 	uint32_t max_mpdu, st, pid, tid, ptype, bw, mcs, sgi, txcnt;
 	uint32_t u_max, u_st, u_pid, u_tid, u_txcnt, u_mcs, u_bw, u_pt;
+	uint64_t bbw0, bbw1, bbw2, bbw3;
+	uint32_t b_pt, b_bw, b_mcs;
 
 	(void)kp;
 	spin_lock_irqsave(&opairshare_dp_tx_stat_lock, flags);
@@ -8636,6 +8642,13 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 	u_mcs = opairshare_dp_u_last_mcs;
 	u_bw = opairshare_dp_u_last_bw;
 	u_pt = opairshare_dp_u_last_pt;
+	bbw0 = opairshare_dp_bulk_bw_cnt[0];
+	bbw1 = opairshare_dp_bulk_bw_cnt[1];
+	bbw2 = opairshare_dp_bulk_bw_cnt[2];
+	bbw3 = opairshare_dp_bulk_bw_cnt[3];
+	b_pt = opairshare_dp_bulk_last_pt;
+	b_bw = opairshare_dp_bulk_last_bw;
+	b_mcs = opairshare_dp_bulk_last_mcs;
 	spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
 
 	return scnprintf(buf, PAGE_SIZE,
@@ -8644,7 +8657,8 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 			 "ppdus=%llu aggr_ppdus=%llu aggr_mpdus=%llu max_mpdu=%u "
 			 "last_status=%u peer=%u tid=%u pkt_type=%u bw=%u mcs=%u sgi=%u tx_cnt=%u | "
 			 "u_comp=%llu u_ack=%llu u_drop=%llu u_ppdus=%llu u_aggr_ppdus=%llu u_aggr_mpdus=%llu "
-			 "u_max=%u u_st=%u u_peer=%u u_tid=%u u_txcnt=%u u_pt=%u u_bw=%u u_mcs=%u\n",
+			 "u_max=%u u_st=%u u_peer=%u u_tid=%u u_txcnt=%u u_pt=%u u_bw=%u u_mcs=%u | "
+			 "bulk_bw=%llu/%llu/%llu/%llu b_pt=%u b_bw=%u b_mcs=%u\n",
 			 (long long)atomic64_read(&opairshare_dp_tx_enq),
 			 (long long)atomic64_read(&opairshare_dp_tx_enq_fail),
 			 (long long)atomic64_read(&opairshare_dp_tx_remote_ast),
@@ -8663,7 +8677,10 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 			 (unsigned long long)u_ppdus,
 			 (unsigned long long)u_aggr_ppdus,
 			 (unsigned long long)u_aggr_mpdus,
-			 u_max, u_st, u_pid, u_tid, u_txcnt, u_pt, u_bw, u_mcs);
+			 u_max, u_st, u_pid, u_tid, u_txcnt, u_pt, u_bw, u_mcs,
+			 (unsigned long long)bbw0, (unsigned long long)bbw1,
+			 (unsigned long long)bbw2, (unsigned long long)bbw3,
+			 b_pt, b_bw, b_mcs);
 }
 
 static const struct kernel_param_ops opairshare_dp_tx_stats_ops = {
@@ -8955,9 +8972,17 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 			opairshare_dp_u_last_tid = ts->tid;
 			opairshare_dp_u_last_tx_cnt = ts->transmit_cnt;
 			if (ts->valid) {
+				uint32_t tx_len_b = nbuf ? dp_tx_get_pkt_len(tx_desc) : 0;
+
 				opairshare_dp_u_last_pt = ts->pkt_type;
 				opairshare_dp_u_last_bw = ts->bw;
 				opairshare_dp_u_last_mcs = ts->mcs;
+				if (tx_len_b >= 1024) {
+					opairshare_dp_bulk_bw_cnt[ts->bw < 4 ? ts->bw : 3]++;
+					opairshare_dp_bulk_last_pt = ts->pkt_type;
+					opairshare_dp_bulk_last_bw = ts->bw;
+					opairshare_dp_bulk_last_mcs = ts->mcs;
+				}
 			}
 		}
 		spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);

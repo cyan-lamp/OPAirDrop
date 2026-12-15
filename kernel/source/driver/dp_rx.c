@@ -1199,6 +1199,75 @@ module_param_cb(opairshare_native_raw_seen, &opairshare_native_count_ops, &opair
 module_param_cb(opairshare_native_raw_incomplete, &opairshare_native_count_ops, &opairshare_native_raw_incomplete, 0444);
 module_param_cb(opairshare_native_raw_wrong_vdev, &opairshare_native_count_ops, &opairshare_native_raw_wrong_vdev, 0444);
 
+static atomic64_t opairshare_rx_raw_pkts = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_raw_bytes = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_raw_max_len = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_raw_nonlinear = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_raw_fcs_err = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_raw_data_pkts = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_last_pkt_type = ATOMIC64_INIT(-1);
+static atomic64_t opairshare_rx_last_bw = ATOMIC64_INIT(-1);
+static atomic64_t opairshare_rx_last_mcs = ATOMIC64_INIT(-1);
+static atomic64_t opairshare_rx_last_nss = ATOMIC64_INIT(-1);
+static atomic64_t opairshare_rx_last_sgi = ATOMIC64_INIT(-1);
+static atomic64_t opairshare_rx_last_rssi = ATOMIC64_INIT(-128);
+static atomic64_t opairshare_rx_buf_sz = ATOMIC64_INIT(0);
+static atomic64_t opairshare_rx_recycle = ATOMIC64_INIT(0);
+
+atomic64_t opairshare_rx_err_ring_pkts = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_reo_total = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_oor_stack = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_oor_drop = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_2k_delba = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_2k_stack = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_2k_drop = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_bar_ok = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_bar_fail = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_rxdma_total = ATOMIC64_INIT(0);
+atomic64_t opairshare_rx_err_last_reo = ATOMIC64_INIT(-1);
+atomic64_t opairshare_rx_err_last_rxdma = ATOMIC64_INIT(-1);
+
+static int opairshare_dp_rx_stats_get(char *out, const struct kernel_param *kp)
+{
+	return scnprintf(out, PAGE_SIZE,
+		"raw_pkts=%lld raw_bytes=%lld max_len=%lld nl=%lld fcs_err=%lld data_pkts=%lld "
+		"type=%lld bw=%lld mcs=%lld nss=%lld sgi=%lld rssi=%lld "
+		"buf_sz=%lld recycle=%lld "
+		"err_ring=%lld reo_err=%lld last_reo=%lld "
+		"oor_stk=%lld oor_drop=%lld "
+		"j2k_delba=%lld j2k_stk=%lld j2k_drop=%lld "
+		"bar_ok=%lld bar_fail=%lld "
+		"rxdma_err=%lld last_rxdma=%lld\n",
+		(long long)atomic64_read(&opairshare_rx_raw_pkts),
+		(long long)atomic64_read(&opairshare_rx_raw_bytes),
+		(long long)atomic64_read(&opairshare_rx_raw_max_len),
+		(long long)atomic64_read(&opairshare_rx_raw_nonlinear),
+		(long long)atomic64_read(&opairshare_rx_raw_fcs_err),
+		(long long)atomic64_read(&opairshare_rx_raw_data_pkts),
+		(long long)atomic64_read(&opairshare_rx_last_pkt_type),
+		(long long)atomic64_read(&opairshare_rx_last_bw),
+		(long long)atomic64_read(&opairshare_rx_last_mcs),
+		(long long)atomic64_read(&opairshare_rx_last_nss),
+		(long long)atomic64_read(&opairshare_rx_last_sgi),
+		(long long)atomic64_read(&opairshare_rx_last_rssi),
+		(long long)atomic64_read(&opairshare_rx_buf_sz),
+		(long long)atomic64_read(&opairshare_rx_recycle),
+		(long long)atomic64_read(&opairshare_rx_err_ring_pkts),
+		(long long)atomic64_read(&opairshare_rx_err_reo_total),
+		(long long)atomic64_read(&opairshare_rx_err_last_reo),
+		(long long)atomic64_read(&opairshare_rx_err_oor_stack),
+		(long long)atomic64_read(&opairshare_rx_err_oor_drop),
+		(long long)atomic64_read(&opairshare_rx_err_2k_delba),
+		(long long)atomic64_read(&opairshare_rx_err_2k_stack),
+		(long long)atomic64_read(&opairshare_rx_err_2k_drop),
+		(long long)atomic64_read(&opairshare_rx_err_bar_ok),
+		(long long)atomic64_read(&opairshare_rx_err_bar_fail),
+		(long long)atomic64_read(&opairshare_rx_err_rxdma_total),
+		(long long)atomic64_read(&opairshare_rx_err_last_rxdma));
+}
+static const struct kernel_param_ops opairshare_dp_rx_stats_ops = { .get = opairshare_dp_rx_stats_get };
+module_param_cb(opairshare_dp_rx_stats, &opairshare_dp_rx_stats_ops, NULL, 0444);
+
 /* At most 256 observations per module load. This never changes skb ownership,
  * flags, data pointers, routing, authorization, or DMA completion behavior.
  */
@@ -1386,6 +1455,36 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 		rx_status.ofdm_flag = 1;
 	else
 		rx_status.cck_flag = 1;
+
+	{
+		unsigned int raw_len = qdf_nbuf_len(nbuf);
+		s64 prev_max = atomic64_read(&opairshare_rx_raw_max_len);
+
+		atomic64_inc(&opairshare_rx_raw_pkts);
+		atomic64_add(raw_len, &opairshare_rx_raw_bytes);
+		if (raw_len > prev_max)
+			atomic64_set(&opairshare_rx_raw_max_len, raw_len);
+		if (qdf_nbuf_is_nonlinear(nbuf))
+			atomic64_inc(&opairshare_rx_raw_nonlinear);
+		if (rx_status.rs_fcs_err)
+			atomic64_inc(&opairshare_rx_raw_fcs_err);
+		if (soc->wlan_cfg_ctx && atomic64_read(&opairshare_rx_buf_sz) == 0)
+			atomic64_set(&opairshare_rx_buf_sz,
+				     wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx));
+		if (raw_len >= 1000)
+			atomic64_inc(&opairshare_rx_raw_data_pkts);
+		if (raw_len >= 1000 || atomic64_read(&opairshare_rx_raw_data_pkts) == 0) {
+			atomic64_set(&opairshare_rx_last_pkt_type, rx_status.preamble_type);
+			atomic64_set(&opairshare_rx_last_bw,
+				     hal_rx_tlv_bw_get(soc->hal_soc, rx_pkt_tlvs));
+			atomic64_set(&opairshare_rx_last_mcs,
+				     hal_rx_tlv_rate_mcs_get(soc->hal_soc, rx_pkt_tlvs));
+			atomic64_set(&opairshare_rx_last_nss, rx_status.nr_ant);
+			atomic64_set(&opairshare_rx_last_sgi,
+				     hal_rx_tlv_sgi_get(soc->hal_soc, rx_pkt_tlvs));
+			atomic64_set(&opairshare_rx_last_rssi, rx_status.rssi_comb);
+		}
+	}
 
 	/* Multi-buffer RAW A-MSDU stitched by dp_rx_sg_create arrives with a
 	 * frag_list. Linearize after reading RX TLVs so wonder/AF_PACKET sees
@@ -2174,7 +2273,8 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 {
 	qdf_nbuf_t parent, frag_list, frag_tail, next = NULL;
 	uint16_t frag_list_len = 0;
-	uint16_t mpdu_len;
+	uint16_t mpdu_len, orig_mpdu_len;
+	uint32_t frag_cnt = 1;
 	bool last_nbuf;
 	uint32_t l3_hdr_pad_offset = 0;
 
@@ -2199,6 +2299,7 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 			QDF_NBUF_CB_RX_PKT_LEN(nbuf) = mpdu_len;
 		}
 	}
+	orig_mpdu_len = mpdu_len;
 	/*
 	 * this is a case where the complete msdu fits in one single nbuf.
 	 * in this case HW sets both start and end bit and we only need to
@@ -2258,6 +2359,7 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	 * till we hit the last_nbuf of the list.
 	 */
 	do {
+		frag_cnt++;
 		last_nbuf = dp_rx_adjust_nbuf_len(soc, nbuf, &mpdu_len, 0);
 		qdf_nbuf_pull_head(nbuf,
 				   soc->rx_pkt_tlv_size);
@@ -2267,9 +2369,19 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 			next = nbuf->next;
 			nbuf->next = NULL;
 			break;
-		} else if (qdf_nbuf_is_rx_chfrag_end(nbuf)) {
-			dp_err("Invalid packet length");
-			qdf_assert_always(0);
+		} else if (qdf_nbuf_is_rx_chfrag_end(nbuf) || !nbuf->next) {
+			dp_err_rl("Invalid SG pkt len: orig=%u rem=%u frags=%u buf=%u tlv=%u raw=%u end=%u next=%d",
+				  orig_mpdu_len, mpdu_len, frag_cnt,
+				  wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx),
+				  soc->rx_pkt_tlv_size,
+				  qdf_nbuf_is_raw_frame(parent),
+				  qdf_nbuf_is_rx_chfrag_end(nbuf),
+				  nbuf->next != NULL);
+			DP_STATS_INC_PKT(soc, rx.err.rx_invalid_pkt_len,
+					 1, orig_mpdu_len);
+			next = nbuf->next;
+			nbuf->next = NULL;
+			break;
 		}
 		nbuf = nbuf->next;
 	} while (!last_nbuf);

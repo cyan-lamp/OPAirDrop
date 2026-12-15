@@ -40,6 +40,18 @@
 #include "qdf_net_types.h"
 #include "dp_rx_buffer_pool.h"
 #ifdef DRIVER_PASSTHRU_MODE
+extern atomic64_t opairshare_rx_err_ring_pkts;
+extern atomic64_t opairshare_rx_err_reo_total;
+extern atomic64_t opairshare_rx_err_oor_stack;
+extern atomic64_t opairshare_rx_err_oor_drop;
+extern atomic64_t opairshare_rx_err_2k_delba;
+extern atomic64_t opairshare_rx_err_2k_stack;
+extern atomic64_t opairshare_rx_err_2k_drop;
+extern atomic64_t opairshare_rx_err_bar_ok;
+extern atomic64_t opairshare_rx_err_bar_fail;
+extern atomic64_t opairshare_rx_err_rxdma_total;
+extern atomic64_t opairshare_rx_err_last_reo;
+extern atomic64_t opairshare_rx_err_last_rxdma;
 void opairshare_pas_native_rx_trace(struct dp_soc *soc, qdf_nbuf_t nbuf,
 		unsigned int src, unsigned int reason, unsigned int code,
 		unsigned int peer_id);
@@ -555,6 +567,9 @@ dp_rx_oor_handle(struct dp_soc *soc,
 
 	if (dp_rx_deliver_oor_frame(soc, txrx_peer, nbuf, frame_mask,
 				    rx_tlv_hdr)) {
+#ifdef DRIVER_PASSTHRU_MODE
+		atomic64_inc(&opairshare_rx_err_oor_stack);
+#endif
 		DP_STATS_INC(soc, rx.err.reo_err_oor_to_stack, 1);
 		dp_txrx_peer_unref_delete(txrx_ref_handle, DP_MOD_ID_RX_ERR);
 		return;
@@ -564,6 +579,9 @@ free_nbuf:
 	if (txrx_peer)
 		dp_txrx_peer_unref_delete(txrx_ref_handle, DP_MOD_ID_RX_ERR);
 
+#ifdef DRIVER_PASSTHRU_MODE
+	atomic64_inc(&opairshare_rx_err_oor_drop);
+#endif
 	DP_STATS_INC(soc, rx.err.reo_err_oor_drop, 1);
 	dp_rx_nbuf_free(nbuf);
 }
@@ -651,8 +669,14 @@ void dp_rx_err_handle_bar(struct dp_soc *soc,
 					true);
 	if (status != QDF_STATUS_SUCCESS) {
 		dp_err_rl("failed to handle bar frame update rx tid");
+#ifdef DRIVER_PASSTHRU_MODE
+		atomic64_inc(&opairshare_rx_err_bar_fail);
+#endif
 		DP_STATS_INC(soc, rx.err.bar_handle_fail_count, 1);
 	} else {
+#ifdef DRIVER_PASSTHRU_MODE
+		atomic64_inc(&opairshare_rx_err_bar_ok);
+#endif
 		DP_STATS_INC(soc, rx.err.ssn_update_count, 1);
 	}
 }
@@ -813,6 +837,9 @@ void dp_2k_jump_handle(struct dp_soc *soc, qdf_nbuf_t nbuf, uint8_t *rx_tlv_hdr,
 			IEEE80211_REASON_QOS_SETUP_REQUIRED;
 		qdf_spin_unlock_bh(&rx_tid->tid_lock);
 		if (soc->cdp_soc.ol_ops->send_delba) {
+#ifdef DRIVER_PASSTHRU_MODE
+			atomic64_inc(&opairshare_rx_err_2k_delba);
+#endif
 			DP_STATS_INC(soc, rx.err.rx_2k_jump_delba_sent,
 				     1);
 			soc->cdp_soc.ol_ops->send_delba(
@@ -830,6 +857,9 @@ void dp_2k_jump_handle(struct dp_soc *soc, qdf_nbuf_t nbuf, uint8_t *rx_tlv_hdr,
 nbuf_deliver:
 	if (dp_rx_deliver_special_frame(soc, txrx_peer, nbuf, frame_mask,
 					rx_tlv_hdr)) {
+#ifdef DRIVER_PASSTHRU_MODE
+		atomic64_inc(&opairshare_rx_err_2k_stack);
+#endif
 		DP_STATS_INC(soc, rx.err.rx_2k_jump_to_stack, 1);
 		dp_peer_unref_delete(peer, DP_MOD_ID_RX_ERR);
 		return;
@@ -838,6 +868,9 @@ nbuf_deliver:
 free_nbuf:
 	if (peer)
 		dp_peer_unref_delete(peer, DP_MOD_ID_RX_ERR);
+#ifdef DRIVER_PASSTHRU_MODE
+	atomic64_inc(&opairshare_rx_err_2k_drop);
+#endif
 	DP_STATS_INC(soc, rx.err.rx_2k_jump_drop, 1);
 	dp_rx_nbuf_free(nbuf);
 }
@@ -2193,13 +2226,21 @@ more_data:
 				hal_srng_dst_peek(hal_soc,
 						  hal_ring_hdl)))) {
 
+#ifdef DRIVER_PASSTHRU_MODE
+		atomic64_inc(&opairshare_rx_err_ring_pkts);
+#endif
 		DP_STATS_INC(soc, rx.err_ring_pkts, 1);
 		err_status = hal_rx_err_status_get(hal_soc, ring_desc);
 		buf_type = hal_rx_reo_buf_type_get(hal_soc, ring_desc);
 
-		if (err_status == HAL_REO_ERROR_DETECTED)
+		if (err_status == HAL_REO_ERROR_DETECTED) {
 			error_code = hal_rx_get_reo_error_code(hal_soc,
 							       ring_desc);
+#ifdef DRIVER_PASSTHRU_MODE
+			atomic64_inc(&opairshare_rx_err_reo_total);
+			atomic64_set(&opairshare_rx_err_last_reo, error_code);
+#endif
+		}
 
 		qdf_mem_set(&mpdu_desc_info, sizeof(mpdu_desc_info), 0);
 		sw_pn_check_needed = dp_rx_err_is_pn_check_needed(soc,
@@ -3234,6 +3275,10 @@ dp_rx_err_mpdu_pop(struct dp_soc *soc, uint32_t mac_id,
 						bm_action);
 	} while (buf_info.paddr);
 
+#ifdef DRIVER_PASSTHRU_MODE
+	atomic64_inc(&opairshare_rx_err_rxdma_total);
+	atomic64_set(&opairshare_rx_err_last_rxdma, rxdma_error_code);
+#endif
 	DP_STATS_INC(soc, rx.err.rxdma_error[rxdma_error_code], 1);
 	if (pdev)
 		DP_STATS_INC(pdev, err.rxdma_error, 1);

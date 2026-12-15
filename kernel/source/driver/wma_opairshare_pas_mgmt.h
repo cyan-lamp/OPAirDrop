@@ -2260,7 +2260,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 	    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
 		return -EOPNOTSUPP;
 	mutex_lock(&opairshare_bridge_lifecycle);
-	wq = alloc_ordered_workqueue("opairshare_pas_mgmt", WQ_MEM_RECLAIM | WQ_HIGHPRI);
+	wq = alloc_ordered_workqueue("opairshare_pas_mgmt", WQ_HIGHPRI);
 	if (!wq) {
 		mutex_unlock(&opairshare_bridge_lifecycle);
 		return -ENOMEM;

@@ -55,7 +55,8 @@ public final class AppUpdater {
 
     public static final String REPO = "https://github.com/cyan-lamp/OPAirDrop";
     private static final String RELEASES_API =
-            "https://api.github.com/repos/cyan-lamp/OPAirDrop/releases?per_page=1";
+            "https://api.github.com/repos/cyan-lamp/OPAirDrop/releases/latest";
+    private static final String PLATFORM_TAG = "sm8750";
     private static final int TIMEOUT_MS = 8000;
     private static final int DOWNLOAD_TIMEOUT_MS = 20000;
     private static final int MAX_REDIRECTS = 6;
@@ -180,11 +181,10 @@ public final class AppUpdater {
                 return Release.problem("HTTP " + code);
             }
 
-            JSONArray list = new JSONArray(readAllText(link.getInputStream()));
-            if (list.length() == 0) {
+            JSONObject latest = new JSONObject(readAllText(link.getInputStream()));
+            if (latest.optBoolean("prerelease", false) || latest.optBoolean("draft", false)) {
                 return Release.EMPTY;
             }
-            JSONObject latest = list.getJSONObject(0);
             String tag = latest.optString("tag_name", "").trim();
             String name = latest.optString("name", "").trim();
             String body = latest.optString("body", "").trim();
@@ -198,21 +198,12 @@ public final class AppUpdater {
             String apkName = null;
             long apkSize = 0L;
             JSONArray assets = latest.optJSONArray("assets");
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.optJSONObject(i);
-                    if (asset == null) {
-                        continue;
-                    }
-                    String aName = asset.optString("name", "").trim();
-                    String aUrl = asset.optString("browser_download_url", "").trim();
-                    if (aName.toLowerCase(Locale.US).endsWith(".apk") && !aUrl.isEmpty()) {
-                        apkUrl = aUrl;
-                        apkName = aName;
-                        apkSize = asset.optLong("size", 0L);
-                        break;
-                    }
-                }
+            int picked = selectPlatformApkIndex(assets, PLATFORM_TAG);
+            if (picked >= 0) {
+                JSONObject asset = assets.optJSONObject(picked);
+                apkName = asset.optString("name", "").trim();
+                apkUrl = asset.optString("browser_download_url", "").trim();
+                apkSize = asset.optLong("size", 0L);
             }
             return Release.of(tag, name.isEmpty() ? tag : name, body,
                     url.isEmpty() ? REPO + "/releases" : url, apkUrl, apkName, apkSize);
@@ -225,6 +216,41 @@ public final class AppUpdater {
                 link.disconnect();
             }
         }
+    }
+
+    /** 按当前包目标平台（sm8750 / sm8850）筛选 Release 内的匹配 APK 资产下标，绝不跨平台误选。 */
+    static int selectPlatformApkIndex(JSONArray assets, String platformTag) {
+        if (assets == null || platformTag == null || platformTag.isEmpty()) {
+            return -1;
+        }
+        String dashTag = "-" + platformTag.toLowerCase(Locale.US);
+        String underTag = "_" + platformTag.toLowerCase(Locale.US);
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.optJSONObject(i);
+            if (asset == null) {
+                continue;
+            }
+            String aName = asset.optString("name", "").trim().toLowerCase(Locale.US);
+            String aUrl = asset.optString("browser_download_url", "").trim();
+            if (aName.endsWith(".apk") && !aUrl.isEmpty()
+                    && (aName.contains(dashTag) || aName.contains(underTag))) {
+                return i;
+            }
+        }
+        if ("sm8750".equalsIgnoreCase(platformTag)) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject asset = assets.optJSONObject(i);
+                if (asset == null) {
+                    continue;
+                }
+                String aName = asset.optString("name", "").trim().toLowerCase(Locale.US);
+                String aUrl = asset.optString("browser_download_url", "").trim();
+                if (aName.endsWith(".apk") && !aUrl.isEmpty() && !aName.contains("sm8850")) {
+                    return i;
+                }
+            }
+        }
+        return -1;
     }
 
     /** 弹出新版本更新对话框：展示更新日志、暂不更新 / 立即更新，下载时原位切到进度与后台下载。 */
