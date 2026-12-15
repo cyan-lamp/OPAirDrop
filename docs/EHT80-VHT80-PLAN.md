@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-15（基于 OnePlus 13 / WCN7851 / ColorOS 17 + Apple Wi-Fi 6 / 11ac 设备实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-16（基于 OnePlus 13 / WCN7851 / ColorOS 17 + Apple Wi-Fi 6 / 11ac 设备实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -116,3 +116,4 @@
 | **接收**（Apple → OnePlus 13） | 50 视频 / `2.35 GB` / `25.68 s` | `97.17 / 99.88 / 99.62 / 100.46 MB/s` | **99.3 MB/s** / **100.5 MB/s** | **91.4 MB/s** | `txerr=0 / drop=0 / rxerr=0` |
 
 - **接收落盘零拷贝验收**：50 个大视频（每个 `46.95 MB`）全部命中 `Publish.tryFastMove()` 原子重命名（0 字节搬运），单文件落盘均耗约 **102 ms**，50 个文件合计约 **7.1 s**，100% 末尾卡顿消除。
+- **`v1.0.7` 149 窄频超集 SCC 与稳定性加固（2026-12-15）**：新增 `passthru_sta_149_wide=1` 将 20/40 MHz ch 149 STA 容器升格为 `80 MHz / center1=5775` 超集而保持 AP 协商频宽不变，一加 13 在 20 MHz 149 Wi-Fi 与 5G 移动数据双在线下，9.36 GB 大文件不断网全程落盘均速 **79.19 MB/s**（空口 **85–88 MB/s**、**0 乱序**）；同步将 `awdld` `AF_PACKET` `RX_SLOT_CAP` 提至 `12288`，内核合入 `dp_rx_sg_create()` 空指针崩溃防护与 `opairshare_dp_rx_stats` / `dp_tx` `bulk_bw` 遥测。

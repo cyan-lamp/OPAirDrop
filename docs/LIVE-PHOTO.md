@@ -1,6 +1,6 @@
 # 实况照片：格式、判据与收发处理
 
-2026-12-07 修订（补充 `Publish.insert()` 跨系统版本 MediaStore 扩展列动态回退策略、基于 `ReceiverMediaCapabilities` 的老款 iPhone 实况零转码 `colr` 兼容策略，以及更新单 `mdat` 重建验收状态）。
+2026-12-16 修订（补充 `QuickTimePcm` `lpcm` → AAC-LC 音轨混流、`Publish.tryBatchFastMove()` 全量批量零拷贝落盘、跨系统版本 MediaStore 扩展列动态回退策略、基于 `ReceiverMediaCapabilities` 的老款 iPhone 实况零转码 `colr` 兼容策略，以及单 `mdat` 重建验收状态）。
 
 **当前状态一句话**
 - **接收**：iPhone 后置无损重封装、前置拍平与无 `ftyp`（`wide` 开头）MOV 自动补头均已落地，输出 ColorOS 17 相册与微信双兼容宽 `ftyp`（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）Motion Photo；`Publish.insert()` 自动识别并回退不支持的 Oplus MediaStore 扩展列，兼容不同系统版本落库；
@@ -637,6 +637,7 @@ fixed10（四家全通）  size=32  minor=512  compatible=[isom, iso2, avc1, mp4
 | `VideoMirror` | 视频：按逆矩阵重编码 `flattenTransposeBytes()` |
 | `LivePhoto` | **编排**：`fuse(图, 视频)` —— 决定「拍平 / 只换容器 / 原样」→ 打 oplus_ 标记 → 合成 → 写回 |
 | `ExifTag` | 字节级写 `UserComment`：只重建 EXIF 段、只加/换一条 `0x9286`，其余标签逐字节不动 |
+| `QuickTimePcm` | 纯字节解析 QuickTime v2 线性 PCM 音轨（`lpcm`/`sowt`/`twos`/`in24`/`in32`/`fl32`/`raw `），经 `MediaCodec` 编码为 AAC-LC（128 kbps）混流进 MP4，修复 iPhone 实况接收播放无声 |
 
 `Publish` 不再参与任何实况判断，只做「搬进公共目录 + 插媒体库」，实况那一支现在只有一句：
 `liveMotion.put(name, LivePhoto.fuse(source, new File(staged, videoName)))`。
@@ -647,10 +648,7 @@ fixed10（四家全通）  size=32  minor=512  compatible=[isom, iso2, avc1, mp4
 
 配套改了两处可见性：`com.oshare.airdrop.Log` 类与它的 `v/d/i/w/e` 改为 `public`（跨包要用）。
 
-测试跟着搬进 `app/src/test/java/com/oshare/airdrop/live/`，现在六个：
-`MirrorCoverTest` / `VideoMirrorTest` / `MotionPhotoPairTest` / `MotionPhotoTkhdTest` /
-`MotionPhotoGainTest` / `ExifTagTest` / `MotionPhotoCodecTest`。全量 88 条，1 条既有失败
-（`LivenessFloorTest`，与本目录无关，改动前就红）。
+测试跟着搬进 `app/src/test/java/com/oshare/airdrop/live/`，涵盖 `MirrorCoverTest` / `VideoMirrorTest` / `MotionPhotoPairTest` / `MotionPhotoTkhdTest` / `MotionPhotoGainTest` / `ExifTagTest` / `MotionPhotoCodecTest` / `QuickTimePcmTest`（2026-12-02 分包初期全量 88 条中 `LivenessFloorTest` 曾为既有失败，后续主线已全部修绿）。
 
 ### 8.2 配对判据（2026-12-02 改）
 

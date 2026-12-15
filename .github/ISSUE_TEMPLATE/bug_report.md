@@ -19,6 +19,6 @@ labels: bug
 - OPAirDrop 版本：
 
 ## 脱敏诊断包（必填）
-请在 **OPAirDrop → 设置 → 诊断 → 导出日志**，并将生成的 `opairdrop-diag-*.zip` 拖入下方（已自动脱敏 MAC / IP / SSID / 序列号 / 个人设备名，不含任何传输文件）：
+请在 **OPAirDrop → 设置 → 诊断 → 导出诊断包**（或「导出日志」），并将生成的 `opairdrop-diag-*.zip` 拖入下方（已自动脱敏 MAC / IP / SSID / 序列号 / 个人设备名，不含任何传输文件）：
 
 <!-- 将 opairdrop-diag-YYYYMMDD-HHmmss.zip 拖到这里 -->

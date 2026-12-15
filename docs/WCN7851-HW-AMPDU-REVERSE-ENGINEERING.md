@@ -113,7 +113,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 
 相对未修改的原厂 `qcacld-3.0` / `qca-wifi-host-cmn`，本次硬件 TX A-MPDU 突破涉及以下 9 个核心文件（均已同步至 `kernel/source/driver/` 并通过 `kernel/check-map.py` 校验）：
 1. `dp_tx.c` / `dp_be_tx.c`：`NATIVE_WIFI` 直通 DP TX 路径与硬件聚合统计（`ts->valid` 防假阳性）。
-2. `wma_opairshare_awdl_target.h`：`STA (2) + TDLS (2)` Peer 动态建表（最多 8 个并发对端）、`WMI_PEER_ASSOC` 能力注入与 `WMI_ADDBA_SEND` 触发。
+2. `wma_opairshare_awdl_target.h`：`STA (2) + TDLS (2)` Peer 动态建表（最多 16 个并发对端，含 30 s 空闲 LRU 淘汰）、`WMI_PEER_ASSOC` 能力注入与 `WMI_ADDBA_SEND` 触发。
 3. `wma_opairshare_pas_mgmt.h`：`dp_tx=2 + tx_encap=1` 下保留 `ackfilter` 同时跳过 SW A-MSDU 直交硬件聚合。
 4. `wma_mgmt.c` & `wlan_hdd_opairshare_aux_rx.h`：`WMI_MGMT_RX` 拦截 `Category=127, OUI=00:17:f2` 并通过 `opairshare_aux_inject_mgmt()` 补 radiotap 转发至 `wondertap0`。
 5. `wma_dev_if.c` / `wma_utils.c` / `wlan_hdd_wondertap.c`：STA 虚拟 vdev 生命周期、`BSSID=00:25:00:ff:94:73` 绑定与 TDLS 状态协同。
@@ -129,9 +129,9 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 - **修复与实机验证**：在 `kernel/source/wonder/mac80211.c` 对 `skb_cloned(skb) && ieee80211_is_data()` 调用 `skb_unclone(skb, GFP_ATOMIC)`（置于 `wonder_fill_rx_status(radhdr, rx_status)` 之后，避免 `radhdr` 悬垂）。热替换 `wonder.ko.gz` 后，OnePlus 13 立即发现 PC `nekodrop`（`DESKTOP-0OSMHUV`），`awdld` `rx` 跃升至 `43,194` 帧（`echo` 仅 `3` 帧），实测向 PC 发送 **939.1 MB** 文件一次完成，峰值速率 **41.8 MB/s**。
 
 
-## 七、2026-12-12–12-14 后续演进：满血 Wi-Fi 6 HE80（256 帧 BA）、零拷贝批量 DP TX、内核唤醒根治与后台高速保护
+## 七、2026-12-12–12-15 后续演进：满血 Wi-Fi 6 HE80（256 帧 BA）、零拷贝批量 DP TX、内核唤醒根治与纯驱动满速共存
 
-在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 至 12-14 完成以下关键演进（现役 `qca_cld3_peach_v2.ko` `722c26ec…`，gz `57fe985d…`）：
+在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 至 12-15 完成以下关键演进（`v1.0.7` 现役 `qca_cld3_peach_v2.ko` 裸 sha `beb4ec17…`，gz sha `ca0c2152…`）：
 1. **满血 Wi-Fi 6 HE80 + 256 帧 TX BA + 零拷贝批量 DP TX**：补齐 `16 µs` PE padding（`DEFPE=4` / `peer_ppet=0x38e38`）、`1x LTF + 0.8µs GI`、`32BITBA=1` 与 `fake_bss` 对齐；HE80 对端启用 `passthru_awdl_tx_ampdu_size=256`，`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量原地零拷贝直投 `dp_tx_send_passthru`；配合 `crates/awdl` 调优（`WINDOW_FRAMES=512`、`SEND_BATCH_MAX=128`、`SO_SNDBUFFORCE=8 MiB`）与 `awdl-stack.sh`（`wmem_max=16 MiB`、`tcp_cubic beta=870`、`awdltun0 txqueuelen 1000`）。实机稳态 **L3 69.77 MB/s / 纯 TCP goodput 66.26 MB/s**（平均 **131.8 MPDU/PPDU**，`DP_TX drop=+0`、`TCP retrans=+0`，峰值 `delivery_rate 88.2 MB/s`）；A/B 实测确认 `TID 5` 触及 `NATIVE_WIFI` 每 MPDU 1 MSDU 的同等物理天花板但 PPDU 频次翻倍（856 vs 368/s），故保持默认 `TID 0`。
 2. **按对端 MAC 动态偏移嗅探 TLV 12**：`opairshare_awdl_sniff_peer_he()` 按 Apple 47 B TLV 12 `flags` 位图动态推进偏移读取 `ext_flags` bit 8（真机 `OPAIRSHAREHECAP`：`11ax` `0x117d` → `he=1`，`11ac` iPhone XS Max `0x107d` → `he=0`），Wi-Fi 6+ 机型启用 HE80 + 256 帧 BA，11ac 老机型严格回退 VHT80 + 64 帧 BA。
 3. **TX 默认切至 `TID 0`（BE）**：实测 iPhone XS Max 忽略 `TID 5` 上的 TX BA（21.8 万帧 `aggr_ppdus=0`、仅 ~1 MB/s），切至 `TID 0` 后 3 秒内即聚出 **38.6 MPDU/PPDU**（峰值 57，≈ 45 MB/s）。`tools/awdl-stack.sh` 与 `awdld` 均已统一至 `TID 0`。
@@ -140,3 +140,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 6. **移除逐包 `qcom_rx_wakelock` 异常唤醒与后台多核提速（2026-12-14）**：
    - `wlan_dp_txrx.c` 的 `dp_rx_packet_cbk_passthru()` 原先对每个 RX 包调用 `cds_host_diag_log_work()` + `qdf_wake_lock_timeout_acquire(qcom_rx_wakelock)`，实测高负载接收产生 **1,315,108 次 / 114.6 s** PM 唤醒锁争用。由于 `wlan_passthrough` 已在 `wonder0` 存活期全程持锁，移除热路径逐包持锁后，实机接收 >4.6 GiB / >155 万包期间 `qcom_rx_wakelock` 降至 **`cnt=0, tot=0, act=0`**。
    - 同步在 `crates/awdl/src/bin/awdld.rs` 新增 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期 `RateCtl::boost_app_cgroups()`（将接收进程提权至 `top-app` CPU 0–7 与根 `blkio`）以及 `bring_up_tun()` 唤醒后重设 `rps_cpus=fe`，`tools/awdl-stack.sh` 将 `awdld` `taskset` / `rps_cpus` 扩至 CPU 1–7；实机切后台接收仍能迅速稳住 **65.0–67.5 MB/s**。
+7. **纯驱动蜂窝/149 窄频超集共存与 `v1.0.7` 稳定性加固（2026-12-15）**：
+   - 修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性并默认启用 `passthru_coex_modem_mode=2`（移动数据开启下，50 视频 2.35 GB 实测**发送 L3 86.0–91.8 MB/s / 应用层 79.5 MB/s、接收 L3 97.2–100.5 MB/s / 应用层 91.4 MB/s**，`txerr=0 / drop=0 / rxerr=0`）；
+   - 新增 `passthru_sta_149_wide=1` 将 20/40 MHz ch 149 STA 容器升格为 80 MHz 超集真 SCC（20 MHz 149 Wi-Fi + 5G 移动数据双在线，9.36 GB 不断网落盘均速 **79.19 MB/s**、空口 **85–88 MB/s**）；
+   - 合入 `dp_rx_sg_create()` 空指针崩溃防护、`opairshare_dp_rx_stats` / `dp_tx` `bulk_bw` 遥测、移除冗余 `WQ_MEM_RECLAIM`，并将 `awdld` `AF_PACKET` `RX_SLOT_CAP` 提升至 `12288`。

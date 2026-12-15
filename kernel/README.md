@@ -40,11 +40,11 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 - 同步合入 `0012-mac80211-kvcalloc-cvars.patch`，将 `ieee80211_txq_setup_flows()` 中的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`），根治长时间开机内存碎片化导致 `wonder.ko` 注册 `-ENOMEM`（`Ret: -12` / `rc=16`）。
 - 符号 CRC：317 → 319（新增 `kmalloc_large`、`param_ops_bool`），0 条不一致；导出 136 条前后相同；已通过 `llvm-strip --strip-debug` 剥离调试段（从 17.6 MB 降至 1.71 MB，APK 体积直降 5+ MB）。
 
-**`wonder` / `opairshare_wonder_provider`**：原厂无此二模块，均为全新。`wonder.ko` 有 4 个参数，装载后由它创建 `wonder0`（IBSS、ch149、20 MHz、BSSID `00:25:00:ff:94:73`）；provider 负责将 qca 与 wonder 绑定，缺少它 `wonder_probe` 找不到 wiphy。
+**`wonder` / `opairshare_wonder_provider`**：原厂无此二模块，均为全新。`wonder.ko` 有 4 个参数，装载后先创建 IBSS `wonder0`（ch149、20 MHz 发现态、BSSID `00:25:00:ff:94:73`），随后由 `tools/awdl-stack.sh` 与 `awdld` RateController 在传输期切至 `80 MHz / center1: 5775 MHz`；provider 负责将 qca 与 wonder 绑定，缺少它 `wonder_probe` 找不到 wiphy。
 
 ## 源码目录
 
-`source/` 是上游 `kernel/` 目录的覆盖层与补丁，取自 `Weverses/OPAirDrop`；各子目录的用法见
+`source/` 是本仓库维护的上游内核覆盖层与补丁目录；各子目录的用法见
 [`source/README.md`](source/README.md)。载荷与源码须一起阅读，否则这些字节只是黑盒。
 
 | 路径 | 内容 |
@@ -77,7 +77,7 @@ bash tools/kernel/sync-source.sh
 # 1. 将覆盖层与补丁铺到 pristine 树（先补丁后覆盖层，顺序不可换）
 bash tools/kernel/apply-source.sh            # 应用到真实树
 bash tools/kernel/apply-source.sh --check    # 在临时副本彩排，真实树不碰
-#   期望 applied=10 failed=0（0001 的 hunk 已并入 0003，脚本自动跳过）；--check 结尾 CHECK_OK
+#   期望 applied=11 failed=0（0001 的 hunk 已并入 0003、0007-session-dp-candidate.patch 为废弃候选，脚本均自动跳过）；--check 结尾 CHECK_OK
 # 2. 单独编 qcacld（WLAN 不在 kernel_platform 的 Kleaf workspace 内，
 #    借 kernel_platform/vendor -> ../vendor 软链引入）
 bash tools/kernel/build-wlan-baseline.sh
@@ -121,7 +121,7 @@ python3 kernel/check-map.py
 ## 重建到哪一步了
 
 - **未打补丁的基线已复现**：官方源码树可完整构建，产物能在真机 `insmod` 并正常起 Wi‑Fi。
-- **打过补丁的也已逐字节复现（114/116）**：pristine HEAD + 覆盖层 + 11 个补丁与实际构建树比较，116 个改动文件中 114 个逐字节一致、0 个不同、0 个缺失，其余 2 个为 `source/driver/legacy/` 的预期缺失死文件。
+- **打过补丁的也已逐字节复现（114/116）**：pristine HEAD + 覆盖层 + 12 个编号补丁（`0001`–`0012`，其中 `0001` 已并入 `0003`、`0007-session-dp-candidate.patch` 跳过，实际生效 11 个）与实际构建树比较，116 个改动文件中 114 个逐字节一致、0 个不同、0 个缺失，其余 2 个为原 `source/driver/legacy/` 的预期缺失死文件。
 - **2.4 GHz 真双频 DBS 彻底打通 + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX 上线（2026-12-05）**：
   1. `source/driver/dp_rx_mon_dest_1.0.c`：修复 Peach v2（`!rxdma1_enable`）双 MAC 共享 `rxdma_err_dst_ring[0]` 时，`mac=0` 将 `src_link_id=1`（5 GHz AWDL）帧全部提前丢弃的上游缺陷；先读 `src_link_id`，若归属另一已激活 monitor LMAC 则直接 `QDF_STATUS_E_INVAL` 放行。
   2. `source/driver/dp_mon_filter.c` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_policy_mgr_core.c`：精确追踪 `opairshare_mon_armed_lmac`，2.4G ↔ 5G 切换时经无锁 `opairshare_aux_dbs_work` 先清频再重设 `5745 MHz`（修复 `-EINVAL`），并在 STA RXDMA 切回时守护 4 次握手 EAPOL。
@@ -144,7 +144,7 @@ python3 kernel/check-map.py
 ```bash
 export OPAIRSHARE_BUILD_ROOT=/mnt/opairshare-build   # 必须位于 ext4 卷
 bash tools/kernel/sync-source.sh                     # 1. 拉取钉死 commit 的官方基线
-bash tools/kernel/apply-source.sh                    # 2. 先打 10 个补丁，再铺覆盖层
+bash tools/kernel/apply-source.sh                    # 2. 先打生效补丁（0002–0012），再铺覆盖层
 bash tools/kernel/verify-reproduce.sh                # 3. 门禁：total 116 same 114 diff 0 missing 0
 python3 kernel/check-map.py                          # 4. 门禁：.c listed: 26 .c dead: 0
 bash tools/kernel/build-wlan-baseline.sh             # 5. Bazel 编译 qca_cld3_peach_v2.ko

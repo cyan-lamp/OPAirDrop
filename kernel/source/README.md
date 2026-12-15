@@ -6,7 +6,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `driver/` | 52 个 WLAN 覆盖文件，`kernel_path` 逐条给出平台树落点与 sha256 |
+| `driver/` | 52 个 WLAN 覆盖文件，`source-map.json` 中的 `kernel_path` 逐条给出平台树落点与 sha256 |
 | `wonder/` | wonder 驱动与 mac80211 接口，23 个文件（`include/wonder/wondertap.h` 为唯一权威头文件） |
 | `provider/` | provider 与绑定探针，3 个文件；Bazel 目标 `//opairshare-route-b-provider:opairshare_wonder_provider`、`:opairshare_route_b_probe` |
 | `patches/` | 12 个编号补丁（`0001`–`0012`）+ 废弃候选 `0007-session-dp-candidate.patch` |
@@ -45,7 +45,7 @@ bash tools/kernel/verify-reproduce.sh
 # total 116  same 114  diff 0  missing 0  expected-absent 2
 ```
 
-脚本从 git HEAD 导出干净树 → 运行 `apply-source.sh` → 与实际构建树逐字节比较；`expected-absent` 的 2 个即 `driver/legacy/` 中归档的死文件。
+脚本从 git HEAD 导出干净树 → 运行 `apply-source.sh` → 与实际构建树逐字节比较；`expected-absent` 的 2 个为历史归档的不参与编译死文件（原 `driver/legacy/` 目录已清理，仅在 `expected-absent.txt` 保留其历史 sha256 供冷验证比对）。
 迁移到其他 SoC 或驱动版本时，先在 `source-map.json` 中修改 `kernel_path`，再在 WSL / 构建卷内运行下面命令；判据是构建树中的 `*.bzl` 清单，而非目录名，且修改 `kernel_path` 只影响下次 `apply-source.sh`，不会自动生效：
 
 ```bash
