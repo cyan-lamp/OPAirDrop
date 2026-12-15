@@ -29,8 +29,8 @@ use crate::link::Radio;
 
 /// Number of raw 802.11 frames pulled per `recvmmsg` syscall.
 const RX_BATCH: usize = 64;
-/// Per-slot receive buffer size (radiotap + 802.11 + A-MSDU <= 4096 bytes).
-const RX_SLOT_CAP: usize = 4096;
+/// Per-slot receive buffer size (radiotap + 802.11 + A-MSDU up to 11454 B Max MPDU, matching `FRAME_BUF`).
+const RX_SLOT_CAP: usize = 12288;
 
 /// A raw 802.11 socket bound to one interface.
 pub struct RawSocket {
