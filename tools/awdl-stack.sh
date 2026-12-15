@@ -1060,7 +1060,12 @@ iface_freq() {
 }
 
 sta_freq() {
-    iface_freq wlan0
+    # Wi-Fi 7 MLO (OnePlus 15T, 2026-12-14): `iw dev wlan0 info` carries no
+    # `channel` line while associated; `iw dev wlan0 link` still prints `freq:`.
+    iface_freq wlan0 && return 0
+    mhz=$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ {print int($2); exit}')
+    [ -n "$mhz" ] && [ "$mhz" != 0 ] || return 1
+    echo "$mhz"
 }
 
 # Echo `<freq> <source>` for the link to use. The frequency is always the social

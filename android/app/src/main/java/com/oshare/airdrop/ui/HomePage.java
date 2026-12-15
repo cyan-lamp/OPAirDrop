@@ -226,6 +226,23 @@ public final class HomePage {
     }
 
     private String receiveSubtitle() {
+        if (com.oshare.airdrop.net.AwdlPower.installing()) {
+            long secs = com.oshare.airdrop.net.AwdlPower.autoInstallSeconds();
+            return secs >= 0L
+                    ? L10n.fmt(
+                            "正在安装驱动… %d 秒（Wi-Fi 会短暂断开）",
+                            "正在安裝驅動… %d 秒（Wi-Fi 會短暫中斷）",
+                            "Installing driver… %ds (Wi-Fi drops briefly)",
+                            "ドライバをインストール中… %d 秒（Wi-Fi が一時切断）",
+                            "드라이버 설치 중… %d초 (Wi-Fi 잠시 끊김)",
+                            secs)
+                    : L10n.tr(
+                            "正在安装驱动…（Wi-Fi 会短暂断开）",
+                            "正在安裝驅動…（Wi-Fi 會短暫中斷）",
+                            "Installing driver… (Wi-Fi drops briefly)",
+                            "ドライバをインストール中…（Wi-Fi が一時切断）",
+                            "드라이버 설치 중… (Wi-Fi 잠시 끊김)");
+        }
         if (!isReceiveOn()) {
             return L10n.tr("不可被 Apple 设备发现", "無法被 Apple 裝置發現", "Not discoverable by Apple devices", "Apple デバイスから検出されません", "Apple 기기에서 검색되지 않음");
         }
@@ -258,7 +275,15 @@ public final class HomePage {
 
     private void scheduleReceiveTick() {
         RECEIVE_TICKER.removeCallbacks(receiveTick);
-        if (!receiveRowAttached || !isReceiveOn()) {
+        if (!receiveRowAttached) {
+            return;
+        }
+        // 驱动安装期间每秒刷新进度；装完后下一次刷新回到正常的倒计时 / 状态文字。
+        if (com.oshare.airdrop.net.AwdlPower.installing()) {
+            RECEIVE_TICKER.postDelayed(receiveTick, 1000L);
+            return;
+        }
+        if (!isReceiveOn()) {
             return;
         }
         long left = ReceiveService.remaining(host);

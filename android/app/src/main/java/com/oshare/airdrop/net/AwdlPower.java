@@ -310,7 +310,87 @@ public final class AwdlPower {
     /** 发送页到了人眼前：这是人明确要用隔空投送，因连续唤醒失败而暂停的自动唤醒就此恢复。 */
     public static void onSendOpened() {
         clearWakeBackoff("send page opened");
+        Context app = appContext;
+        if (app != null) {
+            maybeAutoInstall(app, "send page opened");
+        }
         evaluate();
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean AUTO_INSTALLING =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile long autoInstallStartedAt;
+
+    /** 自动安装（或功能页手动安装）正在进行：首页据此显示进度。 */
+    public static boolean installing() {
+        return AUTO_INSTALLING.get() || DriverSetup.running();
+    }
+
+    /** 本轮自动安装已进行的秒数；没有自动安装在跑时为 -1。 */
+    public static long autoInstallSeconds() {
+        long at = autoInstallStartedAt;
+        if (!AUTO_INSTALLING.get() || at == 0L) {
+            return -1L;
+        }
+        return (android.os.SystemClock.elapsedRealtime() - at) / 1000L;
+    }
+
+    /**
+     * App 回到前台时调用：接收是开着的、但本次开机驱动还没装（例如重启后或覆盖安装后
+     * 进程重建，开关早已是「开」，不会再有「打开接收」这个动作），就直接装上。
+     * 返回 {@code true} 表示这次真的开始了安装，调用方可以给一句提示。
+     */
+    public static boolean onForeground(Context context) {
+        if (context == null || !ReceiveService.listening(context)) {
+            return false;
+        }
+        return maybeAutoInstall(context.getApplicationContext(), "app foreground, receive on");
+    }
+    /**
+     * The user explicitly wants AirDrop now (receive switched on, or the send page opened),
+     * but the driver was never installed this boot. Install it instead of only trying to
+     * wake a stack that does not exist: the wake answers {@code WAKE_SKIPPED driver not
+     * loaded}, backs off, and the switch silently does nothing until someone finds the
+     * install button on the feature page (reported 2026-12-14 on a fresh OnePlus 15T).
+     *
+     * <p>Only explicit user actions call this. Screen-on and BLE wakes never install,
+     * because an install briefly drops Wi-Fi. A manual uninstall on the feature page is
+     * respected and is not undone here.
+     */
+    private static boolean maybeAutoInstall(Context app, String why) {
+        if (driverReadyThisBoot(app) || DriverSetup.busy() || BootDriver.uninstalled(app)) {
+            return false;
+        }
+        if (!AUTO_INSTALLING.compareAndSet(false, true)) {
+            return false;
+        }
+        autoInstallStartedAt = android.os.SystemClock.elapsedRealtime();
+        com.oshare.airdrop.AppExecutors.io().execute(() -> {
+            try {
+                String name = BootDriverJob.readPeerName(app);
+                Log.i(TAG, "power| driver not installed this boot; auto-installing (" + why + ")");
+                DriverSetup.Result result = DriverSetup.boot(app, name);
+                Log.i(TAG, "power| auto-install finished code=" + result.code()
+                        + " subtitle=" + result.subtitle());
+                if (result.code() == 0 && result.state().up()) {
+                    onBooted();
+                    Peers.nudgeAwake();
+                    StackKeeper.nudge();
+                    if (ReceiveService.running()) {
+                        Listener.of(app).rebindAnnouncing();
+                    }
+                    AirdropTile.refresh(app);
+                    MAIN.post(() -> evaluate(app));
+                }
+            } catch (Throwable failed) {
+                Log.w(TAG, "power| auto-install error", failed);
+            } finally {
+                AUTO_INSTALLING.set(false);
+                autoInstallStartedAt = 0L;
+                AirdropTile.refresh(app);
+            }
+        });
+        return true;
     }
 
     /**
@@ -517,6 +597,7 @@ public final class AwdlPower {
         clearWakeBackoff("receive switched on");
         BleWakeScanner.boost(app);
         extendBleWindow(app, MANUAL_WARM_WINDOW_MS);
+        maybeAutoInstall(app, "receive switched on");
         evaluate(app);
     }
 

@@ -436,6 +436,16 @@ public final class MainActivity extends Activity {
         // 从系统设置回来时，互传的范围可能已经变了，而设置文件也可能被改过——重新对齐一次
         // 比追着问哪一处变了便宜。重复调用只对齐、不重复注册观察者，见 ReceiveService.follow。
         ReceiveService.follow(this);
+        // 接收开着但本次开机驱动没装（重启、覆盖安装后进程重建）：人此刻在看着这台手机，
+        // 直接装上并告诉他；首页「接收文件」一行会逐秒显示进度。
+        if (com.oshare.airdrop.net.AwdlPower.onForeground(this)) {
+            showNotice(L10n.tr(
+                    "正在自动安装驱动，Wi-Fi 会短暂断开…",
+                    "正在自動安裝驅動，Wi-Fi 會短暫中斷…",
+                    "Installing the driver automatically; Wi-Fi will drop briefly…",
+                    "ドライバを自動インストール中です。Wi-Fi が一時的に切断されます…",
+                    "드라이버를 자동 설치 중입니다. Wi-Fi가 잠시 끊깁니다…"), S.accent);
+        }
         // 另一件事：人可能是刚去系统设置里把蓝牙权限勾上的。那次「允许」不经过我们的回调，
         // 而接收端启动时敲的那次广播门已经落空了——回到这一页是唯一能补上的时机。内部有两
         // 道闸（没在跑、已经发出去），所以每次进来都调是安全的。

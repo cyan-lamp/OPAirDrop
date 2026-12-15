@@ -29,8 +29,17 @@ use crate::link::Radio;
 
 /// Number of raw 802.11 frames pulled per `recvmmsg` syscall.
 const RX_BATCH: usize = 64;
-/// Per-slot receive buffer size (radiotap + 802.11 + A-MSDU <= 4096 bytes).
-const RX_SLOT_CAP: usize = 4096;
+/// Per-slot receive buffer size: radiotap + 802.11 header + the largest A-MSDU the peer
+/// may send (11454 B for a VHT/HE 11k MPDU), rounded up.
+///
+/// It was 4096. That held while the peers sent at most three AWDL subframes (3904 B), but
+/// an HE80 iPhone talking to an SM8850 OnePlus 15T sends four (5196–5244 B on the air,
+/// measured 2026-12-14). `recvmmsg` silently truncates such a frame at the slot size, so
+/// `visit_amsdu_ipv6` stopped at the cut and the fourth TCP segment of every such frame
+/// never reached the tunnel. The iPhone then saw SACK holes on ~10 % of its segments,
+/// retransmitted constantly and never opened its window: receive sat at 0.1–0.4 MB/s
+/// while sending, which never needs this buffer, ran at 20–25 MB/s.
+const RX_SLOT_CAP: usize = 16 * 1024;
 
 /// A raw 802.11 socket bound to one interface.
 pub struct RawSocket {
@@ -217,8 +226,8 @@ impl Radio for RawSocket {
                 return Ok(None);
             }
             let count = (n as usize).min(RX_BATCH);
-            for i in 0..count {
-                self.rx_lens[i] = (msgs[i].msg_len as usize).min(self.rx_bufs[i].len());
+            for (i, msg) in msgs.iter().enumerate().take(count) {
+                self.rx_lens[i] = (msg.msg_len as usize).min(self.rx_bufs[i].len());
             }
             self.rx_head = 0;
             self.rx_tail = count;

@@ -134,7 +134,7 @@ public final class BootDriverJob extends JobService {
         }
     }
 
-    private static String readPeerName(Context app) {
+    static String readPeerName(Context app) {
         try {
             SettingsScreen screen = SettingsScreen.open(SettingsFile.of(app).toPath());
             SettingsScreen.Setting setting = screen.setting("device.name");

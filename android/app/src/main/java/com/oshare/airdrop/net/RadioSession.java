@@ -321,6 +321,11 @@ public final class RadioSession {
                 }
             }
         }
+        // Wi-Fi 7 MLO 关联（一加 15T 实测 2026-12-14）时 `iw dev wlan0 info` 只有 ssid、没有
+        // channel 行；这不是「未关联」，交给调用方改读 `iw dev wlan0 link` 的 freq。
+        if (IwOutput.associatedWithoutChannel(output)) {
+            return null;
+        }
         // iw 成功返回了 wlan0 接口信息但没有 channel 行，说明当前未关联（Wi-Fi 关闭或断开）；
         // 直接判为 0 MHz，绝不能穿透去读磁盘上陈旧的 radio-state。
         if (output.contains("Interface " + STA_IF)) {
@@ -328,6 +333,7 @@ public final class RadioSession {
         }
         return null;
     }
+
 
     /** 优先实时读取 iw dev wlan0 info 的当前关联频率与频宽，拿不到时回退磁盘回执。 */
     private static StaRadio readLiveStaRadio(Context app) {
@@ -338,6 +344,13 @@ public final class RadioSession {
             StaRadio parsed = parseIwStaRadio(result.output);
             if (parsed != null) {
                 return parsed;
+            }
+            if (result.output != null && result.output.contains("ssid ")) {
+                Su.Result link = Su.shStdout("iw dev " + STA_IF + " link", 2_000);
+                int mhz = link.ok() ? IwOutput.linkFreq(link.output) : 0;
+                if (mhz > 0) {
+                    return new StaRadio(mhz, 0);
+                }
             }
         } else {
             Log.w("OPAirDrop", "实时读取 wlan0 频率失败（started=" + result.started
