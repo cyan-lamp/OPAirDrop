@@ -1413,11 +1413,19 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     batch_meta.push((head.dst, head.packet.len(), head.queued_us, h_live, sim_at));
                     sim_seq = sim_seq.wrapping_add(1);
                     sim_awdl = sim_awdl.wrapping_add(1);
-                    sim_at += if self.node.he80 {
-                        (frame_len as u64 * 8) / 1100 + 2
+                    let pace_us = if self.node.he80 {
+                        if self.schedule.has_peer_map()
+                            && !self.schedule.peer_same_next(sim_at)
+                            && self.slot_position_tu(sim_at) >= OFF_CHAN_LAST_TU.saturating_sub(4)
+                        {
+                            (frame_len as u64 * 8) / 400 + 8
+                        } else {
+                            (frame_len as u64 * 8) / 1100 + 2
+                        }
                     } else {
                         Self::air_time_us(self.rate_mbps, frame_len)
                     };
+                    sim_at += pace_us;
                 }
 
                 if !batch_frames.is_empty() {
@@ -1447,7 +1455,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                                 let flen = batch_frames[i].len();
                                 at = send_at
                                     + if self.node.he80 {
-                                        (flen as u64 * 8) / 1100 + 2
+                                        if self.schedule.has_peer_map()
+                                            && !self.schedule.peer_same_next(send_at)
+                                            && self.slot_position_tu(send_at)
+                                                >= OFF_CHAN_LAST_TU.saturating_sub(4)
+                                        {
+                                            (flen as u64 * 8) / 400 + 8
+                                        } else {
+                                            (flen as u64 * 8) / 1100 + 2
+                                        }
                                     } else {
                                         Self::air_time_us(self.rate_mbps, flen)
                                     };
@@ -1600,6 +1616,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.window_open_for(now_us, group, false)
     }
 
+    /// Whether the peer is currently expected to be listening on our channel for unicast
+    /// control/data (used by the daemon to avoid kicking FW ADDBA into off-channel slots).
+    pub fn peer_window_open(&self, now_us: u64) -> bool {
+        self.window_open_for(now_us, false, false)
+    }
+
     fn window_open_for(&self, now_us: u64, group: bool, bulk_data: bool) -> bool {
         let pos = self.slot_position_tu(now_us);
         if self.schedule.owns_now(now_us) {
@@ -1726,7 +1748,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 return;
             }
             self.note_dms_peer(sub.src, now_us);
-            self.last_data_us = now_us;
+            if self.data_peer == Some(sub.src)
+                || self.peer == Some(sub.src)
+                || (self.data_peer.is_none() && self.peer.is_none())
+                || sub.dst == self.node.addr
+            {
+                self.last_data_us = now_us;
+            }
             if self.peer == Some(sub.src) {
                 self.last_anchor_us = now_us;
             }
@@ -1787,12 +1815,16 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     return Ok(Step::Discarded);
                 }
                 self.note_dms_peer(src, now_us);
-                // Recorded before the two tests below, and for a reason that only exists
-                // because of them: a frame this node declines — addressed to somebody
-                // else, or refused by the tunnel — is still a frame that crossed this
-                // channel. What the gate wants to know is whether the radio that sent it
-                // was here, and that is already true by the time it is in hand.
-                self.last_data_us = now_us;
+                // Record liveness for our active peer, traffic addressed to us, or before any
+                // peer has been chosen, so unrelated third-party Apple traffic cannot falsely
+                // open `live_override` during an off-channel slot.
+                if self.data_peer == Some(src)
+                    || self.peer == Some(src)
+                    || (self.data_peer.is_none() && self.peer.is_none())
+                    || dst == self.node.addr
+                {
+                    self.last_data_us = now_us;
+                }
                 // 2026-11-30：**数据帧也是在场证据。**
                 //
                 // `last_anchor_us` 原来只由带时钟的 presence 帧刷新（约 113 ms 一次），
@@ -1964,11 +1996,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // guard protected its own announcement, which cannot be overwritten here, and
         // copying it would put the gate back to asking nothing — which is the state that
         // transmitted into fourteen vacant slots out of sixteen.
+        let mut map_adopted = false;
         if let Some(theirs) = action::map_of(frame) {
             match self.schedule.offer_map(theirs, now_us) {
                 MapVerdict::Refused => self.stats.maps_refused += 1,
                 MapVerdict::Held => self.stats.maps_held += 1,
-                MapVerdict::Adopted => self.stats.maps_adopted += 1,
+                MapVerdict::Adopted => {
+                    self.stats.maps_adopted += 1;
+                    map_adopted = true;
+                }
                 MapVerdict::Believed | MapVerdict::Learning(_) => {}
             }
         }
@@ -1979,13 +2015,21 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         let err = self.schedule.error_tu(now_us, next_tu, aw_counter);
         self.phase_err_tu = err;
         let abs_err = err.unsigned_abs();
+        // When an already-anchored peer with a believed map roams and adopts a NEW
+        // slot map (`maps_adopted > 1`), snap to its matching phase immediately so we
+        // never apply the new slot mask against a stale pre-roam clock for 4-8 seconds.
+        let snap_for_map =
+            map_adopted && self.stats.maps_adopted > 1 && self.stats.anchored > 0;
         let whole_slot = abs_err >= u32::from(SLOT_TU / 2);
-        if whole_slot && self.anchor_rejects < ANCHOR_REJECT_LIMIT {
+        if !snap_for_map && whole_slot && self.anchor_rejects < ANCHOR_REJECT_LIMIT {
             self.anchor_rejects += 1;
             return;
         }
-        let sub_slot_jitter =
-            !adopted && self.stats.anchored > 0 && !whole_slot && abs_err >= ANCHOR_JITTER_TU;
+        let sub_slot_jitter = !snap_for_map
+            && !adopted
+            && self.stats.anchored > 0
+            && !whole_slot
+            && abs_err >= ANCHOR_JITTER_TU;
         if sub_slot_jitter && self.anchor_rejects < ANCHOR_JITTER_LIMIT {
             self.anchor_rejects += 1;
             return;
@@ -3387,6 +3431,80 @@ mod tests {
             assert_eq!(l.stats().anchored, expected, "after {} frames", i + 1);
         }
         assert_eq!(l.schedule().next_slot_tu(at), last);
+    }
+
+    #[test]
+    fn peer_roam_with_new_map_snaps_phase_immediately_without_reject_stall() {
+        let t0 = 3_000_000u64;
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), t0, 36);
+        let mut buf = [0u8; 2048];
+        // Establish initial anchor + all-149 peer map.
+        for i in 0..3u64 {
+            let t = t0 + i * 100_000;
+            let (frame, _) = peer_frame(peer(), t0, t);
+            l.radio.inbound.push(frame);
+            l.down(&mut buf, t).expect("down");
+        }
+        assert!(l.stats().anchored >= 1);
+        assert_eq!(l.stats().maps_adopted, 1);
+
+        // Peer roams to ch 36 (keeps only slots 0 and 8 on ch 149) AND shifts its clock
+        // by 3 whole slots after the hold window.
+        let mut roamed_map = [36u8; SLOTS];
+        roamed_map[0] = 149;
+        roamed_map[8] = 149;
+        let roamed_origin = t0 + 3 * SLOT_US + 20 * TU_US;
+        let mut s = Schedule::anchored(roamed_origin, 149);
+        s.announce(roamed_map);
+        let mut peer_node = NodeInfo::master_of(peer(), "peer", 149);
+        peer_node.self_metric = 100;
+        peer_node.master_metric = 100;
+
+        let t_roam = t0 + 2_000_000;
+        let mut last_next_tu = 0u8;
+        for i in 0..3u64 {
+            let t = t_roam + i * 100_000;
+            last_next_tu = s.next_slot_tu(t);
+            let frame = action::presence(&peer_node, &s, t, i as u16 + 10, false, 36);
+            l.radio.inbound.push(frame);
+            l.down(&mut buf, t).expect("roam down");
+        }
+        assert_eq!(l.stats().maps_adopted, 2, "new roamed map adopted on 3rd frame");
+        assert_eq!(
+            l.schedule().next_slot_tu(t_roam + 200_000),
+            last_next_tu,
+            "clock snapped immediately on map adoption instead of stalling 8 frames"
+        );
+    }
+
+    #[test]
+    fn stranger_data_does_not_open_live_override_for_anchored_peer() {
+        let t0 = 3_000_000u64;
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), t0, 36);
+        let mut buf = [0u8; 2048];
+        // Anchor on peer() with only slot 0 on ch 149.
+        let mut map = [6u8; SLOTS];
+        map[0] = 149;
+        let mut ps = Schedule::anchored(t0, 149);
+        ps.announce(map);
+        let peer_node = NodeInfo::master_of(peer(), "peer", 149);
+        for i in 0..3u64 {
+            let frame = action::presence(&peer_node, &ps, t0 + i * 1000, i as u16, false, 36);
+            l.radio.inbound.push(frame);
+            l.down(&mut buf, t0 + i * 1000).expect("down");
+        }
+        // Inside unowned slot 1, an unrelated third-party Apple device talks to another MAC.
+        let in_slot1 = t0 + SLOT_US + 20 * TU_US;
+        let stranger = Mac::new([0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
+        let other_dst = Mac::new([0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+        let payload = ipv6_to(&other_dst.link_local(), 64);
+        let stranger_frame = frame::data_frame(stranger, other_dst, 1, 1, &payload, 36);
+        l.radio.inbound.push(stranger_frame);
+        l.down(&mut buf, in_slot1).expect("stranger");
+        assert!(
+            !l.window_open(in_slot1, false),
+            "third-party traffic must not open live_override for our peer"
+        );
     }
 
     #[test]

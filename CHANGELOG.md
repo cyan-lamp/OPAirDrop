@@ -1,5 +1,12 @@
 # OPAirDrop 更新日志（`sm8850` 分支）
 
+## 1.0.7-sm8850-beta17（2026-12-16，SM8850 专属线）
+
+### 固件 SSR / 卸载防死锁、全量内核审计同步与飞行模式发送修复
+- **`wonder.ko` 与 `qca_cld3_peach_v2.ko` 固件 SSR / 卸载路径加固**：`wonder_netdev_event` 响应 `NETDEV_UNREGISTER` 时同步解绑 `wondertap0`（`wonder_pdev_unregister` 解除 `rx_handler`、`synchronize_net()` 并 `dev_put(pdev)`，消除与 `unregister_netdevice` 的 RTNL AB-BA 死锁，同步加固 `wonder_tx` `READ_ONCE` 与 `NETDEV_DOWN` `vdev` 判空）；`qca_cld3_peach_v2` 在 `opairshare_pas_mgmt_abandon()` 中补齐 `hrtimer_cancel(&opairshare_collect_timer)`、在 `opairshare_pas_aux_pre_stop()` 中补齐 `cancel_delayed_work_sync(&opairshare_aux_dbs_work)`。
+- **同步 `main` 26 文件驱动数据通路与共存加固（保留全部 SM8850 `beta16`/`beta17` 修复，KMI `+0/-0` 导出符号、双段 CRC 对齐）**：稳态单播直通 DP TX 快路径（`passthru_awdl_dp_tx=2` + `NATIVE_WIFI`）并补齐 `dp_intf->stats` 激活 PCIe/DDR 总线投票；移除热路径全局自旋锁与原子争用，新增 4 槽无锁 AST 缓存（`dp_peer.c` unmap 自动失效）、批量单次 `osif_rx`、256 槽 O(1) RX 去重、16-peer × 16-TID 序列号隔离、对端 DELBA 自愈与 SSR 全量软件状态复位；修复单队列 `wondertap0` WMM pause 越界与 `wondertap_deinit` `vdev_sync` 双释放；共存侧新增 `passthru_mcc_latency`（同步关闭动态 MAS）与 `OPAIRSHAREMCC: EVT` 日志、MWS 快照成对恢复、传输活跃期 `-EBUSY` 扫描避让、`OPAIRSHARESTA149WIDE` 仅升 20/40 MHz 防误降 160/320 MHz 及反向 STA→PAS / 3-port DBS/SBS 动作。
+- **`crates/awdl` 漫游槽位追踪与飞行模式冷唤醒修复**：`action.rs` 过滤 6 GHz operating class（`131..=137`）；`schedule.rs` 改按 16-bit 本信道可达掩码去抖；`link.rs` 在已锚定对端漫游换表时即时同步新时钟相位、屏蔽旁路设备误开 `live_override` 并在离频前 4 TU 收紧步调；`awdld` 按 `peer_window_open` 门控固件 ADDBA；`Peers.java` 新增冷启动 `openWithRetry()`（最长 15s 等待 `awdltun0` 唤醒并响应 `wakeNudged`），修复飞行模式 + 关闭 Wi-Fi 时打开发送面板 `ENODEV` 导致浏览线程永久退出的问题。
+
 ## 1.0.7-sm8850-beta16（2026-12-16，SM8850 专属线）
 
 ### SM8850（`canoe` / Linux 6.12）内核移植与双向满速打通

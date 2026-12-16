@@ -606,6 +606,13 @@ pub fn map_of(frame: &[u8]) -> Option<[u8; SLOTS]> {
 /// bytes, the master's address and the two AW counters.
 const SYNC_SEQUENCE_AT: usize = 33;
 
+/// Whether an IEEE 802.11 global operating class belongs to the 6 GHz band (E-4).
+/// 6 GHz reuses channel numbers (e.g. ch 149 = 6695 MHz) that collide with 5 GHz
+/// social channel 149 (5745 MHz) if the operating class byte is ignored.
+fn is_6g_opclass(opclass: u8) -> bool {
+    matches!(opclass, 131..=137)
+}
+
 /// Read one sequence structure: `(slots, encoding, duplicates, aws, fill)` then one
 /// `(channel, operating class)` pair per slot.
 ///
@@ -623,7 +630,9 @@ fn read_sequence(body: &[u8], at: usize) -> Option<[u8; SLOTS]> {
     let start = at + 6;
     let mut map = [0u8; SLOTS];
     for (slot, channel) in map.iter_mut().enumerate() {
-        *channel = *body.get(start + slot * 2)?;
+        let ch = *body.get(start + slot * 2)?;
+        let opclass = *body.get(start + slot * 2 + 1)?;
+        *channel = if is_6g_opclass(opclass) { 0 } else { ch };
     }
     Some(map)
 }
@@ -908,6 +917,24 @@ mod tests {
         let mut body = vec![15u8, 3, 0, 3, 0xff, 0xff];
         body.extend_from_slice(&[149u8; 32]);
         assert_eq!(read_sequence(&body, 0), Some([149u8; SLOTS]));
+    }
+
+    #[test]
+    fn six_ghz_channel_149_is_not_mistaken_for_five_ghz_channel_149() {
+        let mut body = vec![15u8, 3, 0, 3, 0xff, 0xff];
+        for slot in 0..SLOTS {
+            if slot % 2 == 0 {
+                // 5 GHz channel 149 (opclass 128 = 80 MHz 5 GHz)
+                body.extend_from_slice(&[149, 128]);
+            } else {
+                // 6 GHz channel 149 (opclass 133 = 80 MHz 6 GHz = 6695 MHz)
+                body.extend_from_slice(&[149, 133]);
+            }
+        }
+        let got = read_sequence(&body, 0).expect("valid sequence");
+        for slot in 0..SLOTS {
+            assert_eq!(got[slot], if slot % 2 == 0 { 149 } else { 0 });
+        }
     }
 
     /// Remove one TLV from a frame, leaving the rest intact.
