@@ -448,8 +448,9 @@ mod device {
     /// How many TX packets to move per wakeup before returning to the poll.
     const DRAIN: usize = 512;
     /// Cap RX drain per turn so TCP ACKs generated on `awdltun0` are flushed back over the
-    /// air every ~1-2 ms instead of starving for ~20 ms behind 512 serial RX frames.
-    const RX_DRAIN: usize = 48;
+    /// air every ~1-2 ms instead of starving behind 512 serial RX frames, while halving
+    /// poll/announce syscall churn at 80+ MB/s HE80 RX.
+    const RX_DRAIN: usize = 96;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 
@@ -472,10 +473,11 @@ mod device {
         }
         let local = link_local(&args.tun).ok().flatten();
         println!(
-            "TUN_READY name={} ll={} mtu={}",
+            "TUN_READY name={} ll={} mtu={} vnet={}",
             args.tun,
             local.as_deref().unwrap_or("none"),
-            mtu(&args.tun).unwrap_or(0)
+            mtu(&args.tun).unwrap_or(0),
+            u8::from(tun.vnet_hdr())
         );
         let radio = RawSocket::open(&args.iface)
             .map_err(|err| format!("cannot open {}: {err}", args.iface))?;
@@ -674,7 +676,7 @@ mod device {
             // When `inotify` is watching `--ctl`, remove the 50 ms idle cap and sleep up
             // to the real schedule/rate timer (<= 1000 ms).
             let max_sleep_us = if ctl_fd >= 0 { 1_000_000 } else { 200_000 };
-            let wait = if active_link.has_buffered_rx() {
+            let wait = if active_link.has_buffered_rx() || active_link.has_buffered_tx() {
                 0
             } else if due == 0 {
                 if active_link.tx_backpressured() {
@@ -741,7 +743,7 @@ mod device {
             }
             // Also drain `awdltun0` immediately after an RX burst even if `ready[1]` was
             // false at poll time, so freshly generated TCP ACKs leave the host right away.
-            if ready[1] || rx_moved > 0 {
+            if ready[1] || rx_moved > 0 || active_link.has_buffered_tx() {
                 // One instant for the whole drain, for the reason the radio drain gives:
                 // every packet read here was waiting at the same moment, and stamping them
                 // one at a time would charge the later ones for the earlier ones' copies.
@@ -829,7 +831,9 @@ mod device {
             if let Some(rc) = rate_ctl.as_mut() {
                 let tick_now = now_us();
                 let win_open = active_link.peer_window_open(tick_now);
-                rc.tick(tick_now, win_open, || active_link.schedule().describe_peer());
+                rc.tick(tick_now, win_open, || {
+                    active_link.schedule().describe_peer()
+                });
             }
 
             let now = now_us();

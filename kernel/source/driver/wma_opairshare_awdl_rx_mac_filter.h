@@ -143,7 +143,7 @@ static int opairshare_rx_filter_set(const char *value, const struct kernel_param
 	    id >= wma->max_bssid || !opairshare_pas_fwtype_ok(wma->interfaces[id].type) ||
 	    !(vdev = wma->interfaces[id].vdev) ||
 	    wlan_vdev_mlme_get_opmode(vdev) != QDF_PASSTHRU_MODE ||
-	    opairshare_bridge_freq != 5745 || !opairshare_bridge_accepting ||
+	    (opairshare_bridge_freq != 5745 && opairshare_bridge_freq != 5220) || !opairshare_bridge_accepting ||
 	    opairshare_channel_busy || opairshare_channel_fault || READ_ONCE(opairshare_target_fault) ||
 	    (((passthru_awdl_target_mac && *passthru_awdl_target_mac) || passthru_awdl_target_auto) &&
 	     !opairshare_pas_native_rx_enabled()) ||

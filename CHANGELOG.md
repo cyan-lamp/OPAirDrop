@@ -1,8 +1,8 @@
 # OPAirDrop 更新日志
 
-## 1.0.7（2026-12-15）
+## 1.0.7（2026-12-16）
 
-### 内核驱动、数据通路与漫游追踪优化（2026-12-16）
+### 内核驱动、数据通路与漫游追踪优化
 - **稳态单播直通 DP TX 快路径与热路径去锁**：`wma_opairshare_pas_mgmt.h` 在 `passthru_awdl_dp_tx=2` + `NATIVE_WIFI` 下将稳态单播直接交由 `hdd_hard_start_xmit_passthru -> dp_start_xmit_passthru -> dp_tx_send_passthru`（零分配、零 kworker 跳变并补齐 `dp_intf->stats` 激活 PCIe/DDR 总线投票与 PM QoS）；`dp_tx.c` / `dp_rx.c` 移除热路径全局自旋锁与原子争用（改 per-ring / per-CPU 统计）、新增 4 槽无锁 AST 缓存（`dp_peer.c` unmap 自动失效）与批量单次 `osif_rx` 投递；同步修复单队列 `wondertap0` WMM pause 越界、`wondertap_deinit` `vdev_sync` 双释放、16-peer × 16-TID 序列号隔离、256 槽 O(1) RX 去重、对端 DELBA 自愈及 SSR 全量软件状态复位。一加 13（5745 MHz Wi-Fi + 5G 移动数据双在线）实测 **8.64 GB 接收稳态 83.1–83.9 MB/s（0 `RAW_INCOMP` / 0 `fcs_err`）**、**发送稳态 65.0–65.7 MB/s（100% HE80 MCS11、ACK 确认率 99.96%）**。
 - **共存、扫描与 MCC 调度加固**：新增 `passthru_mcc_latency`（默认 100 ms）并同步关闭 `policy_mgr` 动态 MAS、`target_if_p2p_mcc_quota.c` 新增 `OPAIRSHAREMCC: EVT` 日志、MWS 抑制改为快照成对恢复；区分扫描/同频段漫游与新增并发端口，传输活跃期 `wlan0` 后台扫描直接返回 `-EBUSY` 防离频打断；补齐反向 STA→PAS 与 3-port DBS/SBS 动作；`OPAIRSHARESTA149WIDE` 严格仅升 20/40 MHz，避免误降 160/320 MHz。
 - **`crates/awdl` 对端漫游与槽位追踪修复**：`action.rs` 过滤 6 GHz operating class（`131..=137`）避免与 5 GHz ch 149 冲突；`schedule.rs` 改按 16-bit 本信道可达掩码去抖，避免对端异频轮换卡死旧表；`link.rs` 在已锚定对端漫游换表时即时同步新时钟相位（消除 4–8 秒锁死）、屏蔽旁路设备误开 `live_override` 并在离频边界前 4 TU 收紧步调；`awdld` 按 `peer_window_open` 门控固件 ADDBA 触发。

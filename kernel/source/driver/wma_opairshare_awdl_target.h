@@ -67,6 +67,26 @@ static unsigned int passthru_awdl_tx_amsdu_size = 4;
 module_param(passthru_awdl_tx_amsdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_amsdu_size,
 	"VDEV custom hardware TQM TX A-MSDU subframe count (0=off, 1..8, default 4)");
+static int passthru_awdl_amsdu_opt = -1;
+module_param(passthru_awdl_amsdu_opt, int, 0644);
+MODULE_PARM_DESC(passthru_awdl_amsdu_opt,
+	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip default, 0=disable, 1=enable)");
+static unsigned int passthru_awdl_mpdu_density = 4;
+module_param(passthru_awdl_mpdu_density, uint, 0644);
+MODULE_PARM_DESC(passthru_awdl_mpdu_density,
+	"Peer min MPDU start spacing density (0=none, 2=0.5us, 4=2us default, 7=16us)");
+static int passthru_awdl_tx_ldpc = -1;
+module_param(passthru_awdl_tx_ldpc, int, 0644);
+MODULE_PARM_DESC(passthru_awdl_tx_ldpc,
+	"WMI_VDEV_PARAM_LDPC (-1=skip default, 0=off, 1=on)");
+static int passthru_awdl_tx_sgi = 1;
+module_param(passthru_awdl_tx_sgi, int, 0644);
+MODULE_PARM_DESC(passthru_awdl_tx_sgi,
+	"WMI_VDEV_PARAM_SGI (1=default, or explicit bitmask)");
+static int passthru_awdl_txbf = -1;
+module_param(passthru_awdl_txbf, int, 0644);
+MODULE_PARM_DESC(passthru_awdl_txbf,
+	"WMI_VDEV_PARAM_TXBF (-1=skip, or explicit bitmask)");
 unsigned int passthru_awdl_tx_he = 3;
 module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
@@ -78,6 +98,7 @@ MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
 static atomic64_t opairshare_target_full_count = ATOMIC64_INIT(0);
 static atomic64_t opairshare_target_evict_count = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_auto_reneg_count = ATOMIC64_INIT(0);
+static atomic_t opairshare_tdls_prune_req = ATOMIC_INIT(0);
 static u8 opairshare_target_id = WLAN_INVALID_VDEV_ID;
 static bool opairshare_target_fault, opairshare_target_armed;
 /* Discovery and an actual upload can use different peers concurrently.
@@ -409,9 +430,79 @@ bool opairshare_awdl_diag_target_match(const u8 *mac)
 /* Minimum idle duration before a full-table peer slot may be LRU-evicted.
  * Keeps active transfers and recently-used peers intact during nearby discovery. */
 #define OPAIRSHARE_TARGET_EVICT_IDLE_MS 30000
+/* On STA+TDLS vdevs, stale/rotated peers sitting in slot 0 can prevent a newly
+ * learned second TDLS peer (slot 1) from forming HW TX A-MPDU. Prune any idle
+ * TDLS peer (>= 2 s without traffic) before allocating a new slot so the live
+ * peer lands cleanly in slot 0. */
+#define OPAIRSHARE_TARGET_TDLS_IDLE_MS 2000
 
 static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id,
 				       struct opairshare_target_peer *t);
+
+static void opairshare_target_prune_stale_tdls(tp_wma_handle wma, u8 id)
+{
+    unsigned long flags, now = jiffies;
+    unsigned int i;
+
+    if (!wma || id >= wma->max_bssid ||
+        wma->interfaces[id].type != WMI_VDEV_TYPE_STA)
+        return;
+
+    for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
+        struct opairshare_target_peer *t;
+        u8 stale_mac[ETH_ALEN];
+        bool need_stop = false;
+
+        spin_lock_irqsave(&opairshare_target_lock, flags);
+        if (!opairshare_target_armed || opairshare_target_fault ||
+            id != opairshare_target_id) {
+            spin_unlock_irqrestore(&opairshare_target_lock, flags);
+            return;
+        }
+        t = &opairshare_targets[i];
+        if (!t->used || t->deleting ||
+            !time_after(now, t->last_used_jiffies +
+                        msecs_to_jiffies(OPAIRSHARE_TARGET_TDLS_IDLE_MS))) {
+            spin_unlock_irqrestore(&opairshare_target_lock, flags);
+            continue;
+        }
+        ether_addr_copy(stale_mac, t->mac);
+        if (!t->created) {
+            memset(t, 0, sizeof(*t));
+            atomic64_inc(&opairshare_target_evict_count);
+            pr_info("OPAIRSHARETARGET: pruned stale tdls peer %pM (uncreated) vdev=%u slot=%u\n",
+                    stale_mac, id, i);
+            spin_unlock_irqrestore(&opairshare_target_lock, flags);
+            continue;
+        }
+        t->deleting = true;
+        need_stop = true;
+        spin_unlock_irqrestore(&opairshare_target_lock, flags);
+
+        if (need_stop) {
+            if (opairshare_target_stop_peer(wma, id, &opairshare_targets[i])) {
+                if (!READ_ONCE(opairshare_target_fault)) {
+                    spin_lock_irqsave(&opairshare_target_lock, flags);
+                    if (opairshare_target_armed && id == opairshare_target_id)
+                        opairshare_targets[i].deleting = false;
+                    spin_unlock_irqrestore(&opairshare_target_lock, flags);
+                }
+                pr_warn("OPAIRSHARETARGET: stale tdls prune failed for %pM vdev=%u slot=%u\n",
+                        stale_mac, id, i);
+                continue;
+            }
+            spin_lock_irqsave(&opairshare_target_lock, flags);
+            if (opairshare_target_armed && !opairshare_target_fault &&
+                id == opairshare_target_id) {
+                memset(&opairshare_targets[i], 0, sizeof(opairshare_targets[i]));
+                atomic64_inc(&opairshare_target_evict_count);
+                pr_info("OPAIRSHARETARGET: pruned stale tdls peer %pM vdev=%u slot=%u\n",
+                        stale_mac, id, i);
+            }
+            spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        }
+    }
+}
 
 /* Only called on the ordered bridge queue, from TCP TX or a directed ADDBA.
  * When all slots are occupied, evict the least-recently-used idle peer
@@ -440,8 +531,14 @@ static void opairshare_target_reserve(tp_wma_handle wma, struct wlan_objmgr_vdev
         wlan_objmgr_peer_release_ref(existing, WLAN_MGMT_NB_ID);
         return;
     }
+    opairshare_target_prune_stale_tdls(wma, id);
     now = jiffies;
     spin_lock_irqsave(&opairshare_target_lock, flags);
+    if (!opairshare_target_armed || opairshare_target_fault ||
+        id != opairshare_target_id) {
+        spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        return;
+    }
     for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
         t = &opairshare_targets[i];
         if (t->used) continue;
@@ -616,6 +713,8 @@ static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
 
 	{
 		u32 amsdu_size = READ_ONCE(passthru_awdl_tx_amsdu_size);
+		int amsdu_opt = READ_ONCE(passthru_awdl_amsdu_opt);
+		int opt_st = -1;
 
 		if (amsdu_size > 8)
 			amsdu_size = 8;
@@ -638,8 +737,14 @@ static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
 						      WMI_VDEV_SET_CUSTOM_AGGR_SIZE_CMDID);
 			if (QDF_IS_STATUS_ERROR(status))
 				wmi_buf_free(buf);
-			pr_info("OPAIRSHARETXAMSDU: vdev=%u amsdu_size=%u status=%u\n",
-				id, amsdu_size, status);
+			if (amsdu_opt >= 0) {
+				opt_st = (int)wma_vdev_set_param(
+					wma->wmi_handle, id,
+					wmi_vdev_param_amsdu_aggregation_size_optimization,
+					amsdu_opt ? 1 : 0);
+			}
+			pr_info("OPAIRSHARETXAMSDU: vdev=%u amsdu_size=%u status=%u opt=%d opt_st=%d\n",
+				id, amsdu_size, status, amsdu_opt, opt_st);
 		}
 	}
 }
@@ -692,7 +797,7 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 				WMI_RC_SGI_FLAG | WMI_RC_DS_FLAG;
 	assoc->peer_ht_caps = 0x018c | 0x0001 | 0x0002 | 0x0020 | 0x0040;
 	assoc->peer_max_mpdu = 65535U;
-	assoc->peer_mpdu_density = 4;
+	assoc->peer_mpdu_density = min_t(u32, READ_ONCE(passthru_awdl_mpdu_density), 7U);
 	assoc->peer_nss = 2;
 	assoc->peer_phymode = WMI_HOST_MODE_11AC_VHT80;
 	/* VHT: Max MPDU 11454 (2), RX LDPC (0x10), SGI80 (0x20), Max A-MPDU exp=7 (1MB) */
@@ -750,19 +855,31 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	}
 
 	if (READ_ONCE(passthru_awdl_auto_rate) && QDF_IS_STATUS_SUCCESS(status)) {
-		QDF_STATUS r_st;
+		QDF_STATUS r_st, sgi_st;
+		int sgi_cfg = READ_ONCE(passthru_awdl_tx_sgi);
+		u32 sgi_val = (sgi_cfg >= 0) ? (u32)sgi_cfg : (t->he_active ? 0x4 : 0x1);
+		int ldpc_cfg = READ_ONCE(passthru_awdl_tx_ldpc);
+		int ldpc_st = -1;
+		int txbf_cfg = READ_ONCE(passthru_awdl_txbf);
 
 		wma_vdev_set_param(wma->wmi_handle, id,
 				   wmi_vdev_param_chwidth, 2);
 		wma_vdev_set_param(wma->wmi_handle, id,
 				   wmi_vdev_param_nss, 2);
-		wma_vdev_set_param(wma->wmi_handle, id,
-				   wmi_vdev_param_sgi, 1);
+		sgi_st = wma_vdev_set_param(wma->wmi_handle, id,
+					    wmi_vdev_param_sgi, sgi_val);
+		if (ldpc_cfg >= 0)
+			ldpc_st = (int)wma_vdev_set_param(wma->wmi_handle, id,
+							  wmi_vdev_param_ldpc,
+							  ldpc_cfg ? 1 : 0);
+		if (txbf_cfg >= 0)
+			wma_vdev_set_param(wma->wmi_handle, id,
+					   wmi_vdev_param_txbf, (u32)txbf_cfg);
 		r_st = wma_vdev_set_param(wma->wmi_handle, id,
 					  wmi_vdev_param_fixed_rate,
 					  WMI_FIXED_RATE_NONE);
-		pr_info("OPAIRSHAREAUTORATE: vdev=%u mac=%pM chwidth=2 nss=2 sgi=1 fixed_rate=0xff status=%u\n",
-			id, t->mac, r_st);
+		pr_info("OPAIRSHAREAUTORATE: vdev=%u mac=%pM chwidth=2 nss=2 sgi=0x%x(st=%u) ldpc=%d(st=%d) txbf=%d fixed_rate=0xff status=%u\n",
+			id, t->mac, sgi_val, sgi_st, ldpc_cfg, ldpc_st, txbf_cfg, r_st);
 	}
 
 	if (wma->interfaces[id].type == WMI_VDEV_TYPE_STA &&
@@ -1317,6 +1434,10 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 		add_st = wmi_unified_addba_send_cmd_send(
 			wma->wmi_handle, mac, &addba);
 		atomic64_inc(&opairshare_ba_auto_reneg_count);
+		/* If a stale TDLS peer occupies another slot, request async pruning on
+		 * the ordered bridge worker so the active peer can recover TX A-MPDU. */
+		if (slot > 0)
+			atomic_set(&opairshare_tdls_prune_req, 1);
 		pr_info("OPAIRSHAREBARENEG: vdev=%u slot=%u mac=%pM tid=%u buf=%u he=%u delba=%u addba=%u\n",
 			id, slot, mac, tid, ba_win, he_active, del_st, add_st);
 	}

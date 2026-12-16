@@ -215,7 +215,7 @@ static int opairshare_prepare_sta_dbs(struct hdd_context *hdd_ctx,
 	opairshare_trace_sta_hw(hdd_ctx, "before");
 	if (!passthru_sta_force_dbs)
 		return 0;
-	if (freq != 5745 ||
+	if ((freq != 5745 && freq != 5220) ||
 	    !policy_mgr_opairshare_sta_pcl_override(hdd_ctx->psoc, PM_PASSTHRU_MODE) ||
 	    !policy_mgr_opairshare_sta_freq_allowed(hdd_ctx->psoc, PM_PASSTHRU_MODE, freq))
 		return 0;
@@ -550,6 +550,14 @@ __wlan_hdd_create_wondertap_intf(struct hdd_context *hdd_ctx,
 	return adapter;
 }
 
+static atomic_t opairshare_passthru_active_flag = ATOMIC_INIT(0);
+
+bool opairshare_passthru_is_active(void)
+{
+	return atomic_read(&opairshare_passthru_active_flag) != 0;
+}
+EXPORT_SYMBOL_GPL(opairshare_passthru_is_active);
+
 static
 int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 				   struct hdd_adapter *adapter)
@@ -601,6 +609,8 @@ int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 		goto done;
 	hdd_deinit_adapter(hdd_ctx, adapter, true);
 	clear_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
+	atomic_set(&opairshare_passthru_active_flag, 0);
+	ucfg_dp_bus_bw_compute_timer_try_stop(hdd_ctx->psoc);
 
 	ucfg_fwol_configure_global_params(hdd_ctx->psoc, hdd_ctx->pdev);
 
@@ -766,6 +776,7 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	 * as part of close adapter so no need to explicitly invoke
 	 * ucfg_dp_bus_bw_compute_timer_try_stop API in cleanup.
 	 */
+	atomic_set(&opairshare_passthru_active_flag, 1);
 	ucfg_dp_bus_bw_compute_timer_start(hdd_ctx->psoc);
 
 	ret = opairshare_pas_mgmt_start(vdev, params->channel.freq);
@@ -813,6 +824,8 @@ delete_pe_session:
 	sme_delete_pe_session(hdd_ctx->mac_handle,
 			      adapter->deflink->vdev_id,
 			      QDF_PASSTHRU_MODE);
+	atomic_set(&opairshare_passthru_active_flag, 0);
+	ucfg_dp_bus_bw_compute_timer_try_stop(hdd_ctx->psoc);
 	ucfg_fwol_configure_global_params(hdd_ctx->psoc, hdd_ctx->pdev);
 	wma_enable_disable_imps(hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id, 1);
 	sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);

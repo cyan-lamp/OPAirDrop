@@ -108,6 +108,7 @@ public final class FeaturePage {
     private boolean autoBootBusy;
     private TextView exclusive5gValue;
     private TextView bleWakeValue;
+    private TextView socialFreqValue;
     private TextView liveAutoCloseValue;
 
     /** 卸载在跑。和安装互斥：两个都动内核模块，一起来只会把回执写乱。 */
@@ -626,6 +627,42 @@ public final class FeaturePage {
                         host.requestPermissions(
                                 new String[]{android.Manifest.permission.BLUETOOTH_SCAN}, 0x51A0);
                     }
+                }));
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        // 2b. AWDL 5G 社交信道 (149 / 44)
+        boolean ch44On = isCh44Enabled();
+        LinearLayout chTrailing = chrome.row();
+        chTrailing.setGravity(Gravity.CENTER_VERTICAL);
+        socialFreqValue = chrome.text(socialFreqLabel(ch44On), 14, false, S.textDim);
+        chTrailing.addView(socialFreqValue);
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chLp.leftMargin = chrome.dp(4);
+        chLp.gravity = Gravity.CENTER_VERTICAL;
+        chTrailing.addView(chrome.doubleChevron(), chLp);
+
+        LinearLayout chRow = chrome.featureRow(
+                IconView.NO_ICON,
+                L10n.tr("AWDL 5G 信道", "AWDL 5G 頻道", "AWDL 5G channel", "AWDL 5G チャネル", "AWDL 5G 채널"),
+                L10n.tr("默认 149；海外或日欧港版找不到设备时可切 44", "預設 149；海外或日歐港版找不到裝置時可切 44", "Default 149; switch to 44 if overseas/JP/EU/HK iPhone is not found", "標準 149。海外/日本版 iPhone が見つからない場合は 44 に切替", "기본 149. 해외/일본/유럽 iPhone 미발견 시 44로 전환"),
+                chTrailing);
+        chrome.addRow(card, chRow, chrome.rowHeight());
+        chrome.setRowAction(chRow, true, null, () -> showToggleOptionDropdown(
+                chRow, chRow, null,
+                isCh44Enabled(),
+                false,
+                L10n.tr("信道 149 (5745 MHz)，中国大陆与北美默认社交信道", "頻道 149 (5745 MHz)，中國大陸與北美預設社交頻道", "Channel 149 (5745 MHz), default social channel in CN/US", "チャネル 149 (5745 MHz)、標準のソーシャルチャネル", "채널 149 (5745 MHz), 기본 소셜 채널"),
+                L10n.tr("信道 44 (5220 MHz)，海外/日欧港版 iPhone 常用社交信道（切换后重装/重连生效）", "頻道 44 (5220 MHz)，海外/日歐港版 iPhone 常用社交頻道（切換後重裝/重連生效）", "Channel 44 (5220 MHz) for overseas/JP/EU/HK iPhones (reinstall/reconnect to apply)", "チャネル 44 (5220 MHz)、海外/日本版 iPhone 向け（再起動/再接続で反映）", "채널 44 (5220 MHz), 해외/일본/유럽 iPhone용 (재설치/재연결 시 적용)"),
+                opt -> {
+                    setCh44Enabled(opt);
+                    if (socialFreqValue != null) {
+                        socialFreqValue.setText(socialFreqLabel(opt));
+                    }
+                    chrome.say(opt
+                            ? L10n.tr("已切换为信道 44 (5220 MHz)，休眠唤醒或重装驱动后生效", "已切換為頻道 44 (5220 MHz)，休眠喚醒或重裝驅動後生效", "Switched to channel 44 (5220 MHz); takes effect on next wake or driver reinstall", "チャネル 44 (5220 MHz) に切替済み。再起動または再導入で反映されます", "채널 44 (5220 MHz)로 전환됨. 재연결 또는 드라이버 재설치 시 적용됩니다")
+                            : L10n.tr("已恢复默认信道 149 (5745 MHz)", "已恢復預設頻道 149 (5745 MHz)", "Restored default channel 149 (5745 MHz)", "標準チャネル 149 (5745 MHz) に戻しました", "기본 채널 149 (5745 MHz)로 복원됨"));
                 }));
 
         card.addView(chrome.divider(), chrome.insetDivider());
@@ -1322,5 +1359,46 @@ public final class FeaturePage {
 
     private java.io.File filesDir() {
         return host.getFilesDir();
+    }
+
+    private File socialFreqFile() {
+        return new File(new File(filesDir(), "kernel/state"), "social-freq");
+    }
+
+    private boolean isCh44Enabled() {
+        File f = socialFreqFile();
+        if (!f.isFile()) {
+            return false;
+        }
+        try {
+            String v = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            return "5220".equals(v);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private void setCh44Enabled(boolean ch44) {
+        File f = socialFreqFile();
+        File parent = f.getParentFile();
+        if (parent != null && !parent.isDirectory()) {
+            parent.mkdirs();
+        }
+        try {
+            if (ch44) {
+                java.nio.file.Files.write(f.toPath(),
+                        "5220\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } else {
+                java.nio.file.Files.deleteIfExists(f.toPath());
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static String socialFreqLabel(boolean ch44) {
+        return ch44
+                ? L10n.tr("44 (海外)", "44 (海外)", "44 (Overseas)", "44 (海外)", "44 (해외)")
+                : L10n.tr("149 (默认)", "149 (預設)", "149 (Default)", "149 (標準)", "149 (기본)");
     }
 }

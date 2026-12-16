@@ -284,8 +284,14 @@ BA_AMSDU=${BA_AMSDU:-1}
 # `link_freq=5745 source=no-sta` and the radio never moved. The override is now
 # inert by design, but the assignment is still guarded so that passing one gets a
 # message instead of a shrug.
+if [ -z "${AWDL_FREQ:-}" ] && [ -f "$STATE/social-freq" ]; then
+    AWDL_FREQ=$(tr -d ' \t\r\n' < "$STATE/social-freq" 2>/dev/null) || true
+fi
 AWDL_FREQ=${AWDL_FREQ:-}
-SOCIAL_FREQ=5745
+case "${AWDL_FREQ:-}" in
+    5220|5745) SOCIAL_FREQ=$AWDL_FREQ ;;
+    *) SOCIAL_FREQ=5745 ;;
+esac
 
 # Whether `start` puts Wi-Fi back the way it found it before bringing the link up.
 #
@@ -1136,11 +1142,8 @@ sta_freq() {
 # have moved it. What is left for this function is to say which world the STA is
 # in, so `status` and the daemon's `phy=` line can be read against each other.
 pick_freq() {
-    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != "$SOCIAL_FREQ" ]; then
-        # Left as a one-line escape hatch for a driver that does support hopping,
-        # but on today's driver obeying it can only produce a link that will not
-        # come up, so it is reported and then ignored.
-        say "AWDL_FREQ=$AWDL_FREQ ignored: fixed149 profile refuses any other frequency"
+    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != 5745 ] && [ "$AWDL_FREQ" != 5220 ]; then
+        say "AWDL_FREQ=$AWDL_FREQ ignored: only 5745 (ch149) and 5220 (ch44) are supported"
     fi
     mhz=$(sta_freq)
     if [ -z "$mhz" ]; then echo "$SOCIAL_FREQ no-sta"; return 0; fi
@@ -1325,8 +1328,12 @@ tune_tcp() {
                 printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
                 [ -e "$STATE/wmem-before" ] || cat /proc/sys/net/core/wmem_max > "$STATE/wmem-before" 2>/dev/null || true
                 [ -e "$STATE/tcp-wmem-before" ] || cat /proc/sys/net/ipv4/tcp_wmem > "$STATE/tcp-wmem-before" 2>/dev/null || true
+                [ -e "$STATE/rmem-before" ] || cat /proc/sys/net/core/rmem_max > "$STATE/rmem-before" 2>/dev/null || true
+                [ -e "$STATE/tcp-rmem-before" ] || cat /proc/sys/net/ipv4/tcp_rmem > "$STATE/tcp-rmem-before" 2>/dev/null || true
                 printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
                 printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
+                printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
+                printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
             fi
             ;;
         *)
@@ -1344,7 +1351,8 @@ tune_tcp() {
             # tunnel that never went away already has a root qdisc. Both are the
             # same command. Raise fq flow_limit from 100p -> 1000p so cubic's
             # 350-430+ segment cwnd is never dropped inside the TUN qdisc.
-            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
+            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 nopacing 2>/dev/null \
+                || tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
                 || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
             have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
             ;;
@@ -1358,7 +1366,7 @@ tune_tcp() {
     done
     # Keep awdld off CPU 0 so it does not compete with WLAN DP IRQ / softirq.
     for dpid in $(pidof awdld 2>/dev/null); do
-        taskset -p fe "$dpid" >/dev/null 2>&1 || true
+        taskset -p c0 "$dpid" >/dev/null 2>&1 || taskset -p fe "$dpid" >/dev/null 2>&1 || true
     done
     say "TCP_TUNING cc=$cc qdisc=$(printf '%s' "$have" | cut -d' ' -f2) dev=$dev rps=fe"
 }
@@ -1385,6 +1393,16 @@ restore_cc() {
         twmem_was=$(cat "$STATE/tcp-wmem-before" 2>/dev/null)
         [ -n "$twmem_was" ] && printf '%s' "$twmem_was" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
         rm -f "$STATE/tcp-wmem-before"
+    fi
+    if [ -e "$STATE/rmem-before" ]; then
+        rmem_was=$(cat "$STATE/rmem-before" 2>/dev/null)
+        [ -n "$rmem_was" ] && printf '%s' "$rmem_was" > /proc/sys/net/core/rmem_max 2>/dev/null || true
+        rm -f "$STATE/rmem-before"
+    fi
+    if [ -e "$STATE/tcp-rmem-before" ]; then
+        trmem_was=$(cat "$STATE/tcp-rmem-before" 2>/dev/null)
+        [ -n "$trmem_was" ] && printf '%s' "$trmem_was" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
+        rm -f "$STATE/tcp-rmem-before"
     fi
     was=$(cat "$STATE/cc-before" 2>/dev/null)
     [ -n "$was" ] || return 0
@@ -1468,8 +1486,8 @@ link_up() {
         if [ -n "$here" ] && [ "$here" != "$freq" ]; then
             say "refuse retune $here -> $freq: a loaded tap cannot be moved; keeping $here"
             freq=$here
-        elif [ -z "$here" ] && [ "$freq" != "$SOCIAL_FREQ" ]; then
-            say "refuse $freq: the tap only initialises on $SOCIAL_FREQ; using $SOCIAL_FREQ"
+        elif [ -z "$here" ] && [ "$freq" != 5745 ] && [ "$freq" != 5220 ]; then
+            say "refuse $freq: the tap only initialises on 5745 or 5220; using $SOCIAL_FREQ"
             freq=$SOCIAL_FREQ
         fi
     fi
@@ -2010,7 +2028,7 @@ start_daemon() {
         say "awdld did not stay up: ${DAEMON_WHY:-no output}"
         return 1
     fi
-    taskset -p fe "$DAEMON_PID" >/dev/null 2>&1 || true
+    taskset -p c0 "$DAEMON_PID" >/dev/null 2>&1 || taskset -p fe "$DAEMON_PID" >/dev/null 2>&1 || true
     say "DAEMON_STARTED pid=$DAEMON_PID"
 
     # `TUN_READY` is the daemon's own word for "the tunnel has an address", which
@@ -2294,9 +2312,14 @@ cmd_guard() {
     revive_n=0
     while :; do
         if [ ! -d "/data/data/$APP" ]; then
-            say 'GUARD_EXIT app uninstalled; stopping awdld'
-            stop_daemon || true
-            break
+            # FBE 解锁前 /data/data 尚未解密挂载；仅当安装包目录也不存在时才判定为已卸载。
+            if ! ls -d /data/app/*/"$APP"-* /data/app/"$APP"-* >/dev/null 2>&1; then
+                say 'GUARD_EXIT app uninstalled; stopping awdld'
+                stop_daemon || true
+                break
+            fi
+            sleep 2
+            continue
         fi
         if [ -e "$STATE/stack-sleeping" ]; then
             say 'GUARD_EXIT stack is sleeping (zero-poll power save)'

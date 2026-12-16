@@ -1306,6 +1306,12 @@ static int opairshare_dp_rx_stats_get(char *out, const struct kernel_param *kp)
 static const struct kernel_param_ops opairshare_dp_rx_stats_ops = { .get = opairshare_dp_rx_stats_get };
 module_param_cb(opairshare_dp_rx_stats, &opairshare_dp_rx_stats_ops, NULL, 0444);
 
+u64 opairshare_passthru_rx_count(void)
+{
+	return opairshare_rx_cpu_sum(offsetof(struct opairshare_rx_cpu_stats, raw_pkts));
+}
+EXPORT_SYMBOL_GPL(opairshare_passthru_rx_count);
+
 /* At most 256 observations per module load. This never changes skb ownership,
  * flags, data pointers, routing, authorization, or DMA completion behavior.
  */

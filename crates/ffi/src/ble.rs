@@ -37,6 +37,8 @@ const PAYLOAD_LEN: u8 = 0x12;
 const RESERVED_HEAD: u8 = 0x40;
 /// The version that is answered. Version 1 is an older, shorter format.
 const VERSION: u8 = 0x03;
+/// Legacy AirDrop BLE advertisement version for iOS 7–16 devices (e.g. iPhone 7 on iOS 15.8).
+const VERSION_LEGACY: u8 = 0x01;
 
 /// Bytes in [`manufacturer_data`].
 pub const PAYLOAD_BYTES: usize = 2 + PAYLOAD_LEN as usize;
@@ -260,6 +262,18 @@ pub fn manufacturer_data(tag: [u8; 3]) -> [u8; PAYLOAD_BYTES] {
     out
 }
 
+/// Legacy Version 1 AirDrop BLE manufacturer data for iOS 7–16 receivers (such as iPhone 7 on
+/// iOS 15.8) that ignore the iOS 17+ Version 3 payload.
+///
+/// Layout: `05 12` + 8 zero bytes + `01` (version 1) + 8 zero contact-hash bytes + `00`.
+pub fn manufacturer_data_v1() -> [u8; PAYLOAD_BYTES] {
+    let mut out = [0u8; PAYLOAD_BYTES];
+    out[0] = TLV_TYPE;
+    out[1] = PAYLOAD_LEN;
+    out[10] = VERSION_LEGACY;
+    out
+}
+
 /// A fresh tag.
 ///
 /// Drawn from `/dev/urandom`, which every Android release has. A failure falls back to the
@@ -306,6 +320,16 @@ mod tests {
         assert_eq!(&payload[3..6], &[0xa1, 0xb2, 0xc3]);
         assert_eq!(&payload[6..10], &[0, 0, 0, 0]);
         assert_eq!(payload[10], 0x03);
+    }
+
+    #[test]
+    fn legacy_v1_payload_matches_ios15_airdrop_format() {
+        let payload = manufacturer_data_v1();
+        assert_eq!(payload.len(), 20);
+        assert_eq!(&payload[..2], &[0x05, 0x12]);
+        assert_eq!(&payload[2..10], &[0u8; 8]);
+        assert_eq!(payload[10], 0x01);
+        assert_eq!(&payload[11..], &[0u8; 9]);
     }
 
     #[test]

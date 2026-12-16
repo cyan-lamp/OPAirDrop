@@ -80,12 +80,19 @@ public final class BleRadio {
     private static BluetoothLeAdvertiser advertiser;
     private static AdvertiseCallback listener;
     private static AdvertiseData activeAdvert;
+    private static AdvertiseData legacyV1Advert;
+    private static boolean showingLegacyV1;
     private static boolean activeConnectable;
     private static int activeTimeoutMs;
+    private static int activeMode;
+    private static int activeTxPower;
     private static boolean transferQuiet;
     /** 方案 E：接收待机态 BLE 广播 5 秒后自动退避到 BALANCED/MEDIUM 省电档。 */
     private static final long STEP_DOWN_DELAY_MS = 5_000L;
+    /** 活跃发现窗内 v3（iOS 17+）与 v1（iOS 7–16 / iPhone 7）交替敲门节拍。 */
+    private static final long LEGACY_ALT_INTERVAL_MS = 1_500L;
     private static Runnable pendingStepDown;
+    private static Runnable pendingLegacyAlt;
 
     /**
      * 注册与撤销都在这一条 looper 上排队。
@@ -192,6 +199,7 @@ public final class BleRadio {
                 .setIncludeTxPowerLevel(false)
                 .addManufacturerData(companyId, data)
                 .build();
+        final AdvertiseData v1Advert = buildLegacyV1Advert(companyId, data);
 
         Runnable begin = () -> {
             synchronized (LOCK) {
@@ -211,8 +219,12 @@ public final class BleRadio {
                     return;
                 }
                 activeAdvert = advert;
+                legacyV1Advert = v1Advert;
+                showingLegacyV1 = false;
                 activeConnectable = connectable;
                 activeTimeoutMs = timeoutMs;
+                activeMode = effectiveMode;
+                activeTxPower = effectiveTxPower;
                 transferQuiet = RadioSession.isTransferring();
                 listener = new AdvertiseCallback() {
                     @Override
@@ -224,9 +236,14 @@ public final class BleRadio {
                             if (inEffect.getMode() != AdvertiseSettings.ADVERTISE_MODE_LOW_POWER) {
                                 enterTransferPowerSave();
                             }
-                        } else if (effectiveMode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
-                                && !SendSession.active()) {
-                            scheduleStepDown(advert, connectable, timeoutMs);
+                        } else {
+                            if (v1Advert != null && effectiveMode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY) {
+                                scheduleLegacyAlt();
+                            }
+                            if (effectiveMode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+                                    && !SendSession.active()) {
+                                scheduleStepDown(advert, connectable, timeoutMs);
+                            }
                         }
                     }
 
@@ -235,9 +252,12 @@ public final class BleRadio {
                         if (errorCode != AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
                             synchronized (LOCK) {
                                 if (listener == this) {
+                                    cancelLegacyAltLocked();
                                     advertiser = null;
                                     listener = null;
                                     activeAdvert = null;
+                                    legacyV1Advert = null;
+                                    showingLegacyV1 = false;
                                     transferQuiet = false;
                                 }
                             }
@@ -249,9 +269,12 @@ public final class BleRadio {
                     advertiser.startAdvertising(settings, advert, listener);
                 } catch (RuntimeException immediate) {
                     // 调用线程没有 looper，或者权限在上面那次检查之后被撤了，都会变成这个。
+                    cancelLegacyAltLocked();
                     advertiser = null;
                     listener = null;
                     activeAdvert = null;
+                    legacyV1Advert = null;
+                    showingLegacyV1 = false;
                     transferQuiet = false;
                     settle(NO_ADVERTISER);
                 }
@@ -270,6 +293,7 @@ public final class BleRadio {
         Runnable end = () -> {
             synchronized (LOCK) {
                 cancelStepDownLocked();
+                cancelLegacyAltLocked();
                 if (advertiser == null) {
                     return;
                 }
@@ -281,6 +305,8 @@ public final class BleRadio {
                 advertiser = null;
                 listener = null;
                 activeAdvert = null;
+                legacyV1Advert = null;
+                showingLegacyV1 = false;
                 transferQuiet = false;
             }
         };
@@ -301,10 +327,14 @@ public final class BleRadio {
         Runnable task = () -> {
             synchronized (LOCK) {
                 cancelStepDownLocked();
+                cancelLegacyAltLocked();
                 if (advertiser == null || listener == null || activeAdvert == null || transferQuiet) {
                     return;
                 }
                 transferQuiet = true;
+                showingLegacyV1 = false;
+                activeMode = AdvertiseSettings.ADVERTISE_MODE_LOW_POWER;
+                activeTxPower = AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW;
                 switchAdvertiseProfileLocked(
                         AdvertiseSettings.ADVERTISE_MODE_LOW_POWER,
                         AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW,
@@ -328,6 +358,9 @@ public final class BleRadio {
                     return;
                 }
                 transferQuiet = false;
+                showingLegacyV1 = false;
+                activeMode = AdvertiseSettings.ADVERTISE_MODE_BALANCED;
+                activeTxPower = AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM;
                 switchAdvertiseProfileLocked(
                         AdvertiseSettings.ADVERTISE_MODE_BALANCED,
                         AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM,
@@ -338,6 +371,93 @@ public final class BleRadio {
             task.run();
         } else {
             handler.post(task);
+        }
+    }
+
+    private static AdvertiseData buildLegacyV1Advert(int companyId, byte[] v3Data) {
+        if (v3Data == null || v3Data.length != 20
+                || v3Data[0] != 0x05 || v3Data[1] != 0x12 || v3Data[10] != 0x03) {
+            return null;
+        }
+        byte[] v1 = new byte[20];
+        v1[0] = 0x05;
+        v1[1] = 0x12;
+        v1[10] = 0x01;
+        return new AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addManufacturerData(companyId, v1)
+                .build();
+    }
+
+    private static void cancelLegacyAltLocked() {
+        Runnable old = pendingLegacyAlt;
+        if (old != null) {
+            pendingLegacyAlt = null;
+            if (dispatcher != null) {
+                dispatcher.removeCallbacks(old);
+            }
+        }
+    }
+
+    /**
+     * 在活跃发现窗口内交替发送 v3（iOS 17+）与 v1（iOS 7–16 / iPhone 7）AirDrop BLE 敲门广播。
+     * 传输开始（transferQuiet）或待机退避（step-down）时自动停止交替，零额外常驻唤醒。
+     */
+    private static void scheduleLegacyAlt() {
+        Handler handler = dispatcher();
+        synchronized (LOCK) {
+            cancelLegacyAltLocked();
+            if (advertiser == null || listener == null || activeAdvert == null
+                    || legacyV1Advert == null || transferQuiet || RadioSession.isTransferring()) {
+                return;
+            }
+            Runnable task = () -> {
+                synchronized (LOCK) {
+                    pendingLegacyAlt = null;
+                    if (advertiser == null || listener == null || activeAdvert == null
+                            || legacyV1Advert == null || transferQuiet || RadioSession.isTransferring()) {
+                        return;
+                    }
+                    showingLegacyV1 = !showingLegacyV1;
+                    AdvertiseData nextData = showingLegacyV1 ? legacyV1Advert : activeAdvert;
+                    String label = showingLegacyV1 ? "alt-v1" : "alt-v3";
+                    AdvertiseSettings next = new AdvertiseSettings.Builder()
+                            .setAdvertiseMode(activeMode)
+                            .setTxPowerLevel(activeTxPower)
+                            .setConnectable(activeConnectable)
+                            .setTimeout(activeTimeoutMs)
+                            .build();
+                    BluetoothLeAdvertiser adv = advertiser;
+                    AdvertiseCallback oldCb = listener;
+                    AdvertiseCallback nextCb = new AdvertiseCallback() {
+                        @Override
+                        public void onStartSuccess(AdvertiseSettings inEffect) {
+                            Log.i(TAG, "radio| " + label + ": mode=" + inEffect.getMode()
+                                    + " tx=" + inEffect.getTxPowerLevel());
+                        }
+
+                        @Override
+                        public void onStartFailure(int errorCode) {
+                            Log.w(TAG, "radio| " + label + " failed code=" + errorCode);
+                        }
+                    };
+                    try {
+                        adv.stopAdvertising(oldCb);
+                        listener = nextCb;
+                        adv.startAdvertising(next, nextData, nextCb);
+                    } catch (RuntimeException ignored) {
+                        return;
+                    }
+                    // 仅在活跃发送发现或尚未退避的初始 LOW_LATENCY 窗内继续交替。
+                    if (SendSession.active()
+                            || activeMode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY) {
+                        scheduleLegacyAlt();
+                    }
+                }
+            };
+            pendingLegacyAlt = task;
+            handler.postDelayed(task, LEGACY_ALT_INTERVAL_MS);
         }
     }
 
@@ -391,6 +511,10 @@ public final class BleRadio {
                     if (advertiser == null || listener == null || SendSession.active()) {
                         return;
                     }
+                    cancelLegacyAltLocked();
+                    showingLegacyV1 = false;
+                    activeMode = AdvertiseSettings.ADVERTISE_MODE_BALANCED;
+                    activeTxPower = AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM;
                     BluetoothLeAdvertiser adv = advertiser;
                     AdvertiseCallback oldCb = listener;
                     AdvertiseSettings low = new AdvertiseSettings.Builder()

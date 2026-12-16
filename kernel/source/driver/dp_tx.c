@@ -8561,6 +8561,14 @@ struct opairshare_dp_tx_ring_stats {
 	uint64_t comp_all;
 	uint64_t comp_ack;
 	uint64_t comp_drop;
+	uint64_t comp_amsdu;
+	uint64_t comp_first_msdu;
+	uint64_t comp_retry;
+	uint64_t comp_retry_sum;
+	uint64_t comp_ldpc;
+	int64_t  ack_rssi_sum;
+	uint64_t ack_rssi_cnt;
+	int32_t  last_ack_rssi;
 	uint64_t ppdus;
 	uint64_t aggr_ppdus;
 	uint64_t aggr_mpdus;
@@ -8728,6 +8736,10 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 {
 	uint64_t enq = 0, enq_fail = 0, remote_ast = 0, self_ast = 0, nwifi = 0;
 	uint64_t comp_all = 0, comp_ack = 0, comp_drop = 0;
+	uint64_t comp_amsdu = 0, comp_first_msdu = 0, comp_retry = 0, comp_retry_sum = 0;
+	uint64_t comp_ldpc = 0, ack_rssi_cnt = 0;
+	int64_t ack_rssi_sum = 0;
+	int32_t last_ack_rssi = 0;
 	uint64_t ppdus = 0, aggr_ppdus = 0, aggr_mpdus = 0;
 	uint64_t u_comp = 0, u_ack = 0, u_drop = 0;
 	uint64_t u_ppdus = 0, u_aggr_ppdus = 0, u_aggr_mpdus = 0;
@@ -8754,6 +8766,13 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 		comp_all += rc;
 		comp_ack += READ_ONCE(rs->comp_ack);
 		comp_drop += READ_ONCE(rs->comp_drop);
+		comp_amsdu += READ_ONCE(rs->comp_amsdu);
+		comp_first_msdu += READ_ONCE(rs->comp_first_msdu);
+		comp_retry += READ_ONCE(rs->comp_retry);
+		comp_retry_sum += READ_ONCE(rs->comp_retry_sum);
+		comp_ldpc += READ_ONCE(rs->comp_ldpc);
+		ack_rssi_sum += READ_ONCE(rs->ack_rssi_sum);
+		ack_rssi_cnt += READ_ONCE(rs->ack_rssi_cnt);
 		ppdus += READ_ONCE(rs->ppdus);
 		aggr_ppdus += READ_ONCE(rs->aggr_ppdus);
 		aggr_mpdus += READ_ONCE(rs->aggr_mpdus);
@@ -8769,6 +8788,7 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 			mcs = READ_ONCE(rs->last_mcs);
 			sgi = READ_ONCE(rs->last_sgi);
 			txcnt = READ_ONCE(rs->last_tx_cnt);
+			last_ack_rssi = READ_ONCE(rs->last_ack_rssi);
 		}
 		ru = READ_ONCE(rs->u_comp);
 		u_comp += ru;
@@ -8806,6 +8826,7 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 	return scnprintf(buf, PAGE_SIZE,
 			 "enq=%llu enq_fail=%llu remote_ast=%llu self_ast=%llu nwifi=%llu "
 			 "comp=%llu acked=%llu drop=%llu "
+			 "amsdu=%llu first_msdu=%llu retry=%llu retry_sum=%llu ldpc=%llu ack_rssi=%d/%lld "
 			 "ppdus=%llu aggr_ppdus=%llu aggr_mpdus=%llu max_mpdu=%u "
 			 "last_status=%u peer=%u tid=%u pkt_type=%u bw=%u mcs=%u sgi=%u tx_cnt=%u | "
 			 "u_comp=%llu u_ack=%llu u_drop=%llu u_ppdus=%llu u_aggr_ppdus=%llu u_aggr_mpdus=%llu "
@@ -8819,6 +8840,13 @@ static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 			 (unsigned long long)comp_all,
 			 (unsigned long long)comp_ack,
 			 (unsigned long long)comp_drop,
+			 (unsigned long long)comp_amsdu,
+			 (unsigned long long)comp_first_msdu,
+			 (unsigned long long)comp_retry,
+			 (unsigned long long)comp_retry_sum,
+			 (unsigned long long)comp_ldpc,
+			 last_ack_rssi,
+			 ack_rssi_cnt ? (long long)(ack_rssi_sum / (int64_t)ack_rssi_cnt) : 0LL,
 			 (unsigned long long)ppdus,
 			 (unsigned long long)aggr_ppdus,
 			 (unsigned long long)aggr_mpdus,
@@ -9054,10 +9082,27 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 		&opairshare_tx_ring[ring_id & (OPAIRSHARE_TX_RING_SLOTS - 1)];
 
 	rs->comp_all++;
-	if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED)
+	if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED) {
 		rs->comp_ack++;
-	else
+		if (ts->msdu_part_of_amsdu)
+			rs->comp_amsdu++;
+		if (ts->first_msdu)
+			rs->comp_first_msdu++;
+		if (ts->ldpc)
+			rs->comp_ldpc++;
+		if (ts->ack_frame_rssi) {
+			int8_t rssi = (int8_t)ts->ack_frame_rssi;
+			rs->last_ack_rssi = rssi;
+			rs->ack_rssi_sum += rssi;
+			rs->ack_rssi_cnt++;
+		}
+		if (ts->transmit_cnt > 1) {
+			rs->comp_retry++;
+			rs->comp_retry_sum += (uint64_t)(ts->transmit_cnt - 1);
+		}
+	} else {
 		rs->comp_drop++;
+	}
 	{
 		bool kick_ba = false;
 		uint16_t kick_peer = 0;

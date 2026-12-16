@@ -230,8 +230,8 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 	else if (mode == PM_SAP_MODE)
 		sap_freq = freq;
 
-	/* AWDL matcher/session implementation is fixed149 (5745 MHz) only. */
-	if (pas_freq != 5745)
+	/* AWDL matcher/session supports social channels 149 (5745) and 44 (5220). */
+	if (pas_freq != 5745 && pas_freq != 5220)
 		return false;
 	if (!opairshare_freq_is_24g(freq) && !opairshare_freq_is_5g(freq) &&
 	    !opairshare_freq_is_6g(freq))

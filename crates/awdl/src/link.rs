@@ -94,6 +94,12 @@ pub trait Tunnel {
     /// One packet, or `None` when nothing is waiting.
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>>;
 
+    /// Whether the tunnel still has segmented GSO packets buffered in userspace
+    /// that must be drained before blocking in `poll`.
+    fn has_buffered_tx(&self) -> bool {
+        false
+    }
+
     /// Hand one packet to the kernel.
     fn send(&mut self, packet: &[u8]) -> io::Result<()>;
 }
@@ -713,6 +719,9 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// Set when the last [`Self::flush`] hit socket TX backpressure (`WouldBlock` / `ENOBUFS`)
     /// so the event loop backs off `poll()` by at least 1 ms instead of busy-spinning at 0 ms.
     tx_backpressured: bool,
+    /// Pre-allocated TX frame slab reused across `send_batch` calls to avoid 45k+/s heap allocs.
+    tx_batch_bufs: Vec<Vec<u8>>,
+    tx_batch_meta: Vec<(Mac, usize, u64, bool, u64)>,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -757,6 +766,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             dms_peers: Vec::with_capacity(DMS_PEER_CAP),
             dms_primed: Vec::with_capacity(DMS_PEER_CAP),
             tx_backpressured: false,
+            tx_batch_bufs: (0..128).map(|_| Vec::with_capacity(1600)).collect(),
+            tx_batch_meta: Vec::with_capacity(128),
         }
     }
 
@@ -769,6 +780,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// Whether the underlying radio still holds buffered RX frames from a batched receive.
     pub fn has_buffered_rx(&self) -> bool {
         self.radio.has_buffered_rx()
+    }
+
+    /// Whether the underlying tunnel still holds segmented GSO packets in userspace.
+    pub fn has_buffered_tx(&self) -> bool {
+        self.tunnel.has_buffered_tx()
     }
 
     /// Enable or disable Layer-2 Directed Multicast (wrapping `ff02::` packets in unicast
@@ -1380,12 +1396,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             }
 
             // Batch consecutive single-copy due frames (bulk TCP data & pure ACKs) into one
-            // `sendmmsg` call so steady-state TX doesn't pay 40k+ syscalls/s.
+            // `sendmmsg` call using the pre-allocated slab so steady-state TX avoids both
+            // 45k+/s syscalls and 45k+/s heap allocations.
             if copies == 1 && remaining == 1 && !self.tx_addba_enabled {
-                let cap = (WINDOW_FRAMES - frames).min(SEND_BATCH_MAX);
-                let mut batch_frames: Vec<Vec<u8>> = Vec::with_capacity(cap.min(self.queue.len()));
-                let mut batch_meta: Vec<(Mac, usize, u64, bool, u64)> =
-                    Vec::with_capacity(cap.min(self.queue.len()));
+                let cap = (WINDOW_FRAMES - frames)
+                    .min(SEND_BATCH_MAX)
+                    .min(self.tx_batch_bufs.len());
+                self.tx_batch_meta.clear();
+                let mut batch_len = 0usize;
                 let mut sim_at = at;
                 let mut sim_seq = self.seq;
                 let mut sim_awdl = self.awdl_seq;
@@ -1400,7 +1418,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         break;
                     }
                     let h_live = !self.schedule.owns_now(sim_at);
-                    let frame = frame::data_frame(
+                    frame::data_frame_into(
+                        &mut self.tx_batch_bufs[batch_len],
                         self.node.addr,
                         head.dst,
                         sim_seq,
@@ -1408,19 +1427,22 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         &head.packet,
                         self.rate_mbps,
                     );
-                    let frame_len = frame.len();
-                    batch_frames.push(frame);
-                    batch_meta.push((head.dst, head.packet.len(), head.queued_us, h_live, sim_at));
+                    let frame_len = self.tx_batch_bufs[batch_len].len();
+                    batch_len += 1;
+                    self.tx_batch_meta.push((
+                        head.dst,
+                        head.packet.len(),
+                        head.queued_us,
+                        h_live,
+                        sim_at,
+                    ));
                     sim_seq = sim_seq.wrapping_add(1);
                     sim_awdl = sim_awdl.wrapping_add(1);
                     let pace_us = if self.node.he80 {
-                        if self.schedule.has_peer_map()
-                            && !self.schedule.peer_same_next(sim_at)
-                            && self.slot_position_tu(sim_at) >= OFF_CHAN_LAST_TU.saturating_sub(4)
-                        {
-                            (frame_len as u64 * 8) / 400 + 8
+                        if self.schedule.has_peer_map() && !self.schedule.peer_same_next(sim_at) {
+                            (frame_len as u64 * 8) / 1100
                         } else {
-                            (frame_len as u64 * 8) / 1100 + 2
+                            0
                         }
                     } else {
                         Self::air_time_us(self.rate_mbps, frame_len)
@@ -1428,13 +1450,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     sim_at += pace_us;
                 }
 
-                if !batch_frames.is_empty() {
-                    let want = batch_frames.len();
-                    match self.radio.send_batch(&batch_frames) {
+                if batch_len > 0 {
+                    let want = batch_len;
+                    match self.radio.send_batch(&self.tx_batch_bufs[..batch_len]) {
                         Ok(sent) => {
-                            for (i, &(dst, pkt_len, q_us, h_live, send_at)) in
-                                batch_meta.iter().take(sent).enumerate()
-                            {
+                            for i in 0..sent {
+                                let (dst, pkt_len, q_us, h_live, send_at) = self.tx_batch_meta[i];
                                 let _ = self.queue.pop_front();
                                 if !dst.is_group() {
                                     self.note_data_peer(dst, pkt_len, send_at);
@@ -1452,17 +1473,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                                     self.stats.record_wait(send_at.saturating_sub(q_us));
                                 }
                                 self.stats.tx_frames += 1;
-                                let flen = batch_frames[i].len();
+                                let flen = self.tx_batch_bufs[i].len();
                                 at = send_at
                                     + if self.node.he80 {
                                         if self.schedule.has_peer_map()
                                             && !self.schedule.peer_same_next(send_at)
-                                            && self.slot_position_tu(send_at)
-                                                >= OFF_CHAN_LAST_TU.saturating_sub(4)
                                         {
-                                            (flen as u64 * 8) / 400 + 8
+                                            (flen as u64 * 8) / 1100
                                         } else {
-                                            (flen as u64 * 8) / 1100 + 2
+                                            0
                                         }
                                     } else {
                                         Self::air_time_us(self.rate_mbps, flen)
@@ -2018,8 +2037,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // When an already-anchored peer with a believed map roams and adopts a NEW
         // slot map (`maps_adopted > 1`), snap to its matching phase immediately so we
         // never apply the new slot mask against a stale pre-roam clock for 4-8 seconds.
-        let snap_for_map =
-            map_adopted && self.stats.maps_adopted > 1 && self.stats.anchored > 0;
+        let snap_for_map = map_adopted && self.stats.maps_adopted > 1 && self.stats.anchored > 0;
         let whole_slot = abs_err >= u32::from(SLOT_TU / 2);
         if !snap_for_map && whole_slot && self.anchor_rejects < ANCHOR_REJECT_LIMIT {
             self.anchor_rejects += 1;
@@ -3469,7 +3487,11 @@ mod tests {
             l.radio.inbound.push(frame);
             l.down(&mut buf, t).expect("roam down");
         }
-        assert_eq!(l.stats().maps_adopted, 2, "new roamed map adopted on 3rd frame");
+        assert_eq!(
+            l.stats().maps_adopted,
+            2,
+            "new roamed map adopted on 3rd frame"
+        );
         assert_eq!(
             l.schedule().next_slot_tu(t_roam + 200_000),
             last_next_tu,

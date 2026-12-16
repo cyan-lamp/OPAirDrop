@@ -1,3 +1,4 @@
+kernel/driver/wlan_dp_bus_bandwidth.c
 kernel_platform/opairshare-route-b-provider/BUILD.bazel
 kernel_platform/opairshare-route-b-provider/probe.c
 kernel_platform/opairshare-route-b-provider/provider.c

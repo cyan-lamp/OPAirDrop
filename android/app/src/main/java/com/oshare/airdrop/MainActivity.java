@@ -178,6 +178,12 @@ public final class MainActivity extends Activity {
     private Lsp.Listener lspListener;
     private HotspotState.Watcher hotspotWatcher;
     private Runnable bootReceiptListener;
+    private android.os.FileObserver stackStateObserver;
+    private final Runnable debouncedStackRefresh = () -> {
+        if (!isDestroyed() && !com.oshare.airdrop.net.DriverSetup.running()) {
+            refresh();
+        }
+    };
 
     private boolean lightMode;
 
@@ -247,6 +253,24 @@ public final class MainActivity extends Activity {
             }
         });
         com.oshare.airdrop.net.BootModuleManager.addReceiptListener(bootReceiptListener);
+        stackStateObserver = new android.os.FileObserver(
+                getFilesDir(),
+                android.os.FileObserver.CLOSE_WRITE
+                        | android.os.FileObserver.MOVED_TO
+                        | android.os.FileObserver.DELETE) {
+            @Override
+            public void onEvent(int event, String path) {
+                if ("stack-state".equals(path) || "stack-ko-sha".equals(path)) {
+                    runOnUiThread(() -> {
+                        if (root != null && !isDestroyed()) {
+                            root.removeCallbacks(debouncedStackRefresh);
+                            root.postDelayed(debouncedStackRefresh, 150);
+                        }
+                    });
+                }
+            }
+        };
+        stackStateObserver.startWatching();
         if (state == null) {
             getSplashScreen().setOnExitAnimationListener(
                     android.window.SplashScreenView::remove);
@@ -676,6 +700,13 @@ public final class MainActivity extends Activity {
         if (bootReceiptListener != null) {
             com.oshare.airdrop.net.BootModuleManager.removeReceiptListener(bootReceiptListener);
             bootReceiptListener = null;
+        }
+        if (stackStateObserver != null) {
+            stackStateObserver.stopWatching();
+            stackStateObserver = null;
+        }
+        if (root != null) {
+            root.removeCallbacks(debouncedStackRefresh);
         }
         super.onDestroy();
     }

@@ -592,8 +592,8 @@ static QDF_STATUS target_if_vdev_mgr_start_send(
 	} else if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE &&
 		   opairshare_passthru_sta_149_wide() &&
 		   opairshare_passthru_want_wide() &&
-		   param->channel.mhz == 5745 &&
-		   param->channel.cfreq1 != 5775) {
+		   ((param->channel.mhz == 5745 && param->channel.cfreq1 != 5775) ||
+		    (param->channel.mhz == 5220 && param->channel.cfreq1 != 5210))) {
 		enum wlan_phymode old_phy = param->channel.phy_mode;
 		uint32_t old_cf1 = param->channel.cfreq1;
 		enum wlan_phymode new_phy = old_phy;
@@ -625,7 +625,8 @@ static QDF_STATUS target_if_vdev_mgr_start_send(
 			break;
 		}
 		if (promote) {
-			param->channel.cfreq1 = 5775;
+			param->channel.cfreq1 =
+				(param->channel.mhz == 5220) ? 5210 : 5775;
 			param->channel.phy_mode = new_phy;
 			param->channel.allow_ht = 1;
 			param->channel.allow_vht = 1;

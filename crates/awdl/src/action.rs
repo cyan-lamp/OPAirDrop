@@ -932,8 +932,8 @@ mod tests {
             }
         }
         let got = read_sequence(&body, 0).expect("valid sequence");
-        for slot in 0..SLOTS {
-            assert_eq!(got[slot], if slot % 2 == 0 { 149 } else { 0 });
+        for (slot, &val) in got.iter().enumerate().take(SLOTS) {
+            assert_eq!(val, if slot % 2 == 0 { 149 } else { 0 });
         }
     }
 

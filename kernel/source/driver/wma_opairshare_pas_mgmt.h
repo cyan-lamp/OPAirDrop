@@ -1181,7 +1181,7 @@ int opairshare_pas_rx_fixed_channel(u8 id, u16 freq, unsigned int bandwidth)
 
 	if (!passthru_awdl_rx_auto)
 		return 0;
-	if (freq != 5745) {
+	if (freq != 5745 && freq != 5220) {
 		pr_info("OPAIRSHARERXAUTO: unsupported request freq=%u bandwidth_enum=%u\n", freq, bandwidth);
 		return -EOPNOTSUPP;
 	}
@@ -1750,6 +1750,12 @@ static void opairshare_bridge_worker(struct work_struct *work)
 	LIST_HEAD(batch);
 
 	/* No RTNL or osif transaction lock: stop drains us while holding them. */
+	if (atomic_cmpxchg(&opairshare_tdls_prune_req, 1, 0) == 1) {
+		wma = cds_get_context(QDF_MODULE_ID_WMA);
+		id = READ_ONCE(opairshare_target_id);
+		if (wma && id != WLAN_INVALID_VDEV_ID)
+			opairshare_target_prune_stale_tdls(wma, id);
+	}
 	for (;;) {
 		unsigned int batch_n = 0;
 		bool batch_ok = (READ_ONCE(passthru_awdl_collect_us) == 0 &&
