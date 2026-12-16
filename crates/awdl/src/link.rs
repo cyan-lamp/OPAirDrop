@@ -1439,10 +1439,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     sim_seq = sim_seq.wrapping_add(1);
                     sim_awdl = sim_awdl.wrapping_add(1);
                     let pace_us = if self.node.he80 {
-                        if self.schedule.has_peer_map() && !self.schedule.peer_same_next(sim_at) {
-                            (frame_len as u64 * 8) / 1100
+                        if self.schedule.has_peer_map()
+                            && !self.schedule.peer_same_next(sim_at)
+                            && self.slot_position_tu(sim_at) >= OFF_CHAN_LAST_TU.saturating_sub(4)
+                        {
+                            (frame_len as u64 * 8) / 400 + 8
                         } else {
-                            0
+                            (frame_len as u64 * 8) / 1100 + 2
                         }
                     } else {
                         Self::air_time_us(self.rate_mbps, frame_len)
@@ -1478,10 +1481,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                                     + if self.node.he80 {
                                         if self.schedule.has_peer_map()
                                             && !self.schedule.peer_same_next(send_at)
+                                            && self.slot_position_tu(send_at)
+                                                >= OFF_CHAN_LAST_TU.saturating_sub(4)
                                         {
-                                            (flen as u64 * 8) / 1100
+                                            (flen as u64 * 8) / 400 + 8
                                         } else {
-                                            0
+                                            (flen as u64 * 8) / 1100 + 2
                                         }
                                     } else {
                                         Self::air_time_us(self.rate_mbps, flen)
