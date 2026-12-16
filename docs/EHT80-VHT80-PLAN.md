@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-16（基于 OnePlus 13 / WCN7851 / ColorOS 17 + Apple Wi-Fi 6 / 11ac 设备实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-17（基于 OnePlus 13 / WCN7851 / ColorOS 17 + Apple Wi-Fi 6 / 11ac 设备实机验证；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -117,3 +117,13 @@
 
 - **接收落盘零拷贝验收**：50 个大视频（每个 `46.95 MB`）全部命中 `Publish.tryFastMove()` 原子重命名（0 字节搬运），单文件落盘均耗约 **102 ms**，50 个文件合计约 **7.1 s**，100% 末尾卡顿消除。
 - **`v1.0.7` 149 窄频超集 SCC 与稳定性加固（2026-12-15）**：新增 `passthru_sta_149_wide=1` 将 20/40 MHz ch 149 STA 容器升格为 `80 MHz / center1=5775` 超集而保持 AP 协商频宽不变，一加 13 在 20 MHz 149 Wi-Fi 与 5G 移动数据双在线下，9.36 GB 大文件不断网全程落盘均速 **79.19 MB/s**（空口 **85–88 MB/s**、**0 乱序**）；同步将 `awdld` `AF_PACKET` `RX_SLOT_CAP` 提至 `12288`，内核合入 `dp_rx_sg_create()` 空指针崩溃防护与 `opairshare_dp_rx_stats` / `dp_tx` `bulk_bw` 遥测。
+
+## 十、2026-12-17 SG REO OOR 上游缺陷根治、传输期多信道扫描避让与 HE80 稳态复测
+
+- **根因定位与修复**：
+  1. **SG REO OOR `peer_id=0` 丢包根治**：`dp_rx_err.c` 在 2-buffer SG RAW A-MSDU（`3006 B`）拼包路径中误传 `tail_nbuf` 给 `dp_rx_err_populate_mpdu_desc_info()` 导致 `peer_id=0`、全部多缓冲 OOR 帧静默丢弃；改传 `head_nbuf`（保留 `orig_peer_id`）并合入 `dp_rx.c` `opairshare_pas_deliver_rx_err_frame()`（`passthru_rx_err_deliver=1`，SG 分片由 `dp_rx_sg_create()` 已剥离 TLV 不再二次 `pull_head`，屏蔽 PASSTHRU `DELBA`）。
+  2. **选择性传输期后台扫描避让**：`wlan_dp_bus_bandwidth.c` 导出 `opairshare_passthru_bulk_active()`，`wlan_hdd_scan.c` 仅在高速传输期对多信道（`>4` 信道）后台扫描返回 `-EBUSY`，消除 Android 定位每 ~52s 触发的 26 信道全扫离频跌速，同时不拦截空闲扫描与 `<=4` 信道连网/漫游扫描。
+  3. **脚本与 `awdld` 负优化清理**：`tools/awdl-stack.sh` 用 `dd | tr` 替换 3 处 `tr < /proc/$pid/cmdline` 消除 toybox 98% CPU 死循环，移除 `fq nopacing` 恢复 `fq flow_limit 4000 pacing`，`awdld` 恢复 `taskset fe` 与 `RX_DRAIN=48`。
+- **一加 13 实机复测（连 20 MHz 149 信道 Wi-Fi 共存，对端 2 帧 `3006 B` A-MSDU iPhone，9.36 GB 单文件）**：
+  - **接收（RX）**：L3 稳态 **84.8–85.3 MB/s**（`awdld` 5s 均速 **84.64 MB/s**），应用层解密落盘正文 **80.3–82.2 MB/s**；SG OOR **`oor_stk=330`**（10s 内 `+195` 帧 100% 救回，AWDL `oor_drop=+0`、`bad=0 / txerr=0 / drop=0 / rxerr=0`），全程 0 次后台 26 信道扫描打断。
+  - **发送（TX）**：`TID=0` + 真 `fq pacing` + `taskset fe` 由回退基线 `60.15 MB/s` 升至 **`awdld` L3 71.24 MB/s**（`wait` 延迟由 `5300 → 2800 µs`，TCP `delivery_rate` 峰值 **90.1 MB/s**，`drop=0`）；运行时切 `TID=5` 可达 **72.80 MB/s**（重传率 `36.6% → 19.2%`，RTT `22.2 → 12.7 ms`）。默认保持 `tx_he=3 / amsdu=4 / tid=0` 兼顾支持 4 帧 A-MSDU 对端的 90+ MB/s 峰值。
