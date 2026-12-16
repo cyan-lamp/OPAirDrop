@@ -11,13 +11,12 @@ static atomic64_t opairshare_awdl_rx_duplicates = ATOMIC64_INIT(0);
 module_param_cb(opairshare_awdl_rx_duplicates, &opairshare_aux_count_ops,
 		&opairshare_awdl_rx_duplicates, 0444);
 
-/* Compact L1-friendly duplicate cache: IEEE 802.11 tuple (TA, SeqCtrl, TID)
- * plus AWDL sequence, IPv6 total length, and first 16 bytes of L4 header
- * (TCP src/dst port + 32-bit seq + 32-bit ack + flags). Only Retry frames
- * scan the 64-entry ring (~2.5 KB total); non-Retry frames do an O(1) insert
- * without copying 1500B payloads under IRQ-off spinlock.
+/* Direct-mapped 256-entry cache indexed by 802.11 sequence number (seq & 255),
+ * matching OPAIRSHARE_BA_WINDOW_MAX=256. O(1) lookup even for Retry frames
+ * under IRQ-off spinlock, preventing 64+ MPDU A-MPDU bursts from evicting
+ * recent retransmissions.
  */
-#define OPAIRSHARE_AWDL_RX_CACHE 64
+#define OPAIRSHARE_AWDL_RX_CACHE 256
 #define OPAIRSHARE_AWDL_RX_MAX 2300
 #define OPAIRSHARE_AWDL_RX_L4_BYTES 16
 struct opairshare_awdl_rx_entry {
@@ -32,7 +31,6 @@ struct opairshare_awdl_rx_entry {
 };
 static struct opairshare_awdl_rx_entry opairshare_awdl_rx_cache[OPAIRSHARE_AWDL_RX_CACHE];
 static DEFINE_SPINLOCK(opairshare_awdl_rx_lock);
-static unsigned int opairshare_awdl_rx_next;
 
 static void opairshare_awdl_rx_reset(void)
 {
@@ -41,7 +39,6 @@ static void opairshare_awdl_rx_reset(void)
 	spin_lock_irqsave(&opairshare_awdl_rx_lock, flags);
 	for (i = 0; i < OPAIRSHARE_AWDL_RX_CACHE; i++)
 		opairshare_awdl_rx_cache[i].len = 0;
-	opairshare_awdl_rx_next = 0;
 	spin_unlock_irqrestore(&opairshare_awdl_rx_lock, flags);
 }
 
@@ -53,7 +50,7 @@ static bool opairshare_awdl_rx_duplicate(struct sk_buff *skb,
 	u8 l4[OPAIRSHARE_AWDL_RX_L4_BYTES];
 	u16 fc, seq_ctrl, awdl_seq;
 	u8 tid, l4_len = 0;
-	unsigned int bytes, ip_payload, i;
+	unsigned int bytes, ip_payload, slot;
 	unsigned long flags, now = jiffies;
 	bool duplicate = false;
 
@@ -86,26 +83,23 @@ static bool opairshare_awdl_rx_duplicate(struct sk_buff *skb,
 			l4_len = 0;
 	}
 
+	slot = (seq_ctrl >> 4) & (OPAIRSHARE_AWDL_RX_CACHE - 1);
 	spin_lock_irqsave(&opairshare_awdl_rx_lock, flags);
 	if (fc & 0x0800) {
-		for (i = 0; i < OPAIRSHARE_AWDL_RX_CACHE; i++) {
-			struct opairshare_awdl_rx_entry *c = &opairshare_awdl_rx_cache[i];
-			if (c->len != bytes || c->seq_ctrl != seq_ctrl ||
-			    c->awdl_seq != awdl_seq || c->tid != tid ||
-			    c->l4_len != l4_len ||
-			    time_after(now, c->stamp + msecs_to_jiffies(500)) ||
-			    memcmp(c->ta, header + 10, 6) ||
-			    (l4_len && memcmp(c->l4, l4, l4_len)))
-				continue;
+		struct opairshare_awdl_rx_entry *c = &opairshare_awdl_rx_cache[slot];
+		if (c->len == bytes && c->seq_ctrl == seq_ctrl &&
+		    c->awdl_seq == awdl_seq && c->tid == tid &&
+		    c->l4_len == l4_len &&
+		    !time_after(now, c->stamp + msecs_to_jiffies(500)) &&
+		    !memcmp(c->ta, header + 10, 6) &&
+		    (!l4_len || !memcmp(c->l4, l4, l4_len))) {
 			duplicate = true;
 			/* Keep the first-arrival deadline: retries cannot extend it. */
 			atomic64_inc(&opairshare_awdl_rx_duplicates);
-			break;
 		}
 	}
 	if (!duplicate) {
-		struct opairshare_awdl_rx_entry *e =
-			&opairshare_awdl_rx_cache[opairshare_awdl_rx_next++ & (OPAIRSHARE_AWDL_RX_CACHE - 1)];
+		struct opairshare_awdl_rx_entry *e = &opairshare_awdl_rx_cache[slot];
 		e->stamp = now;
 		e->len = (u16)bytes;
 		e->seq_ctrl = seq_ctrl;

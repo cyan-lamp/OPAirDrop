@@ -117,7 +117,7 @@ bool opairshare_passthru_want_wide(void)
 int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev, struct net_device *dev);
 int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq);
 int opairshare_pas_mgmt_pause(uint8_t id);
-int opairshare_pas_channel_begin(uint8_t id, u64 *cookie);
+int opairshare_pas_channel_begin(uint8_t id, uint16_t freq, u64 *cookie);
 int opairshare_pas_channel_end(uint8_t id, u64 cookie, uint16_t freq, int error);
 void opairshare_pas_mgmt_resume(uint8_t id, uint16_t freq);
 int opairshare_pas_mgmt_stop(uint8_t id);
@@ -301,14 +301,16 @@ __wlan_hdd_set_wondertap_channel(struct hdd_context *hdd_ctx,
 						 0, ch_width);
 	if (ret)
 		return QDF_STATUS_E_INVAL;
-	/* Read back by the vdev-start hook, which has no width of its own. */
-	WRITE_ONCE(opairshare_wt_req_bw, (unsigned int)params->bandwidth);
 	ret = opairshare_pas_rx_fixed_channel(adapter->deflink->vdev_id,
 			params->freq, params->bandwidth);
 	if (ret < 0)
 		return qdf_status_from_os_return(ret);
 	if (ret == 1)
 		return QDF_STATUS_SUCCESS; /* Exact no-op, existing radio/filter retained. */
+	/* Read back by the vdev-start hook, which has no width of its own.
+	 * Only publish after channel/width validation succeeds.
+	 */
+	WRITE_ONCE(opairshare_wt_req_bw, (unsigned int)params->bandwidth);
 
 	req.vdev_id = adapter->deflink->vdev_id;
 	req.target_chan_freq = params->freq;
@@ -361,7 +363,7 @@ __wlan_hdd_set_wondertap_channel(struct hdd_context *hdd_ctx,
 	if (QDF_IS_STATUS_ERROR(status))
 		return status;
 
-	ret = opairshare_pas_channel_begin(req.vdev_id, &cookie);
+	ret = opairshare_pas_channel_begin(req.vdev_id, params->freq, &cookie);
 	if (ret)
 		return qdf_status_from_os_return(ret);
 	/* A failed hardware-mode request may already have changed radio state.
@@ -795,10 +797,11 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	return 0;
 
 delete_pe_session:
-	if (aux_started)
-		opairshare_aux_stop(hdd_ctx);
+	/* Stop bridge before aux monitor so native_rx_worker drains cleanly. */
 	if (mgmt_started)
 		opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
+	if (aux_started)
+		opairshare_aux_stop(hdd_ctx);
 	if (session_added)
 		policy_mgr_decr_session_set_pcl(hdd_ctx->psoc,
 						QDF_PASSTHRU_MODE,
@@ -810,6 +813,14 @@ delete_pe_session:
 	sme_delete_pe_session(hdd_ctx->mac_handle,
 			      adapter->deflink->vdev_id,
 			      QDF_PASSTHRU_MODE);
+	ucfg_fwol_configure_global_params(hdd_ctx->psoc, hdd_ctx->pdev);
+	wma_enable_disable_imps(hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id, 1);
+	sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+	if (sta_adapter) {
+		hdd_adapter_for_each_active_link_info(sta_adapter,
+						      sta_link_info)
+			wlan_hdd_set_powersave(sta_link_info, true, 0);
+	}
 
 stop_adapter:
 	wt_reset_diagnostic_monitor_rx();
@@ -1044,8 +1055,10 @@ void wlan_hdd_wondertap_deinit(void *handle,
 		return;
 
 	errno = wlan_hdd_validate_context(hdd_ctx);
-	if (errno)
-		goto destroy_sync;
+	if (errno) {
+		osif_vdev_sync_trans_stop(vdev_sync);
+		return;
+	}
 
 	if (g_wt_ctx->is_frame_filter_set) {
 		filter_req.filter_action = HDD_RCV_FILTER_CLEAR;
@@ -1099,7 +1112,6 @@ void wlan_hdd_wondertap_deinit(void *handle,
 	qdf_mem_free(g_wt_ctx);
 	g_wt_ctx = NULL;
 
-destroy_sync:
 	osif_vdev_sync_trans_stop(vdev_sync);
 	osif_vdev_sync_destroy(vdev_sync);
 	if (rx_retire)
@@ -1236,6 +1248,8 @@ int wlan_hdd_wondertap_set_filter(void *handle,
 		hdd_debug("clear frame type/subtype based filter status:%d",
 			  status);
 		if (!filter_params->enabled || status) {
+			if (!status)
+				g_wt_ctx->is_frame_filter_set = false;
 			errno = qdf_status_to_os_return(status);
 			goto stop_op;
 		}
@@ -1458,6 +1472,7 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 		 * __wlan_hdd_stop_wondertap_intf(), so it has to do it here.
 		 */
 		opairshare_pas_aux_pre_stop(adapter);
+		opairshare_aux_abandon_state();
 
 		/* Same reason, different owner.  The flow-control bind takes a
 		 * dev_hold() that only opairshare_flow_forget_locked() returns,

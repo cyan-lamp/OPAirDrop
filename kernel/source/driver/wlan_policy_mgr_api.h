@@ -6202,6 +6202,9 @@ bool policy_mgr_opairshare_sta_pcl_override(struct wlan_objmgr_psoc *psoc,
 bool policy_mgr_opairshare_sta_freq_allowed(struct wlan_objmgr_psoc *psoc,
 				     enum policy_mgr_con_mode mode,
 				     uint32_t freq);
+bool policy_mgr_opairshare_sta_scan_freq_allowed(struct wlan_objmgr_psoc *psoc,
+					  enum policy_mgr_con_mode mode,
+					  uint32_t freq);
 /**
  * policy_mgr_is_chan_change_allowed_for_passthru() - check if channel change
  *  is allowed for passthru vdev

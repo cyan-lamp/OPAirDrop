@@ -3,12 +3,23 @@
  * Opt-in host ownership was verified at original wonder0 injection: native
  * radiotap RATE-only, Sequence Control zero, no TX_FLAGS/NOSEQ directive.
  * Wonder can rebuild radiotap; its later absence alone is not that proof.
+ *
+ * Tracked per-peer (up to 16 peers) x 16 TIDs so concurrent peers do not
+ * interleave sequence numbers and induce artificial receiver gaps.
  */
-static u16 opairshare_awdl_sequences[16];
+#define OPAIRSHARE_SEQ_PEERS 16
+struct opairshare_seq_peer {
+	bool used;
+	u8 mac[6];
+	u16 seq[16];
+};
+static struct opairshare_seq_peer opairshare_awdl_seq_peers[OPAIRSHARE_SEQ_PEERS];
+static unsigned int opairshare_awdl_seq_next_evict;
 
 static void opairshare_awdl_sequence_reset(void)
 {
-	memset(opairshare_awdl_sequences, 0, sizeof(opairshare_awdl_sequences));
+	memset(opairshare_awdl_seq_peers, 0, sizeof(opairshare_awdl_seq_peers));
+	opairshare_awdl_seq_next_evict = 0;
 }
 
 static bool opairshare_awdl_sequence_scope(const u8 *rt, u16 fc, const u8 *hdr)
@@ -23,10 +34,31 @@ static bool opairshare_awdl_sequence_scope(const u8 *rt, u16 fc, const u8 *hdr)
 		!hdr[22] && !hdr[23];
 }
 
-static u16 opairshare_awdl_sequence_allocate(u8 tid)
+static u16 opairshare_awdl_sequence_allocate(const u8 *ra, u8 tid)
 {
-	u16 seq = opairshare_awdl_sequences[tid & 15];
-	opairshare_awdl_sequences[tid & 15] = (seq + 1) & 0x0fff;
+	unsigned int i, slot = OPAIRSHARE_SEQ_PEERS;
+	u16 seq;
+
+	for (i = 0; i < OPAIRSHARE_SEQ_PEERS; i++) {
+		if (opairshare_awdl_seq_peers[i].used &&
+		    !memcmp(opairshare_awdl_seq_peers[i].mac, ra, 6)) {
+			slot = i;
+			break;
+		}
+		if (!opairshare_awdl_seq_peers[i].used && slot == OPAIRSHARE_SEQ_PEERS)
+			slot = i;
+	}
+	if (slot == OPAIRSHARE_SEQ_PEERS) {
+		slot = opairshare_awdl_seq_next_evict++ & (OPAIRSHARE_SEQ_PEERS - 1);
+		memset(&opairshare_awdl_seq_peers[slot], 0,
+		       sizeof(opairshare_awdl_seq_peers[slot]));
+	}
+	if (!opairshare_awdl_seq_peers[slot].used) {
+		opairshare_awdl_seq_peers[slot].used = true;
+		memcpy(opairshare_awdl_seq_peers[slot].mac, ra, 6);
+	}
+	seq = opairshare_awdl_seq_peers[slot].seq[tid & 15];
+	opairshare_awdl_seq_peers[slot].seq[tid & 15] = (seq + 1) & 0x0fff;
 	return seq << 4;
 }
 

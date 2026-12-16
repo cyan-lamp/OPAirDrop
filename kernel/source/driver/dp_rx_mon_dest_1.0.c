@@ -725,7 +725,8 @@ void dp_rx_mon_dest_process(struct dp_soc *soc, struct dp_intr *int_ctx,
 
 	mon_pdev = pdev->monitor_pdev;
 	mon_mac = dp_get_mon_mac(pdev, mac_id);
-	atomic64_inc(&opairshare_rx_dst_calls);
+	if (opairshare_rx_audit_enabled())
+		atomic64_inc(&opairshare_rx_dst_calls);
 	mon_dst_srng = dp_rxdma_get_mon_dst_ring(pdev, mac_for_pdev);
 
 	if (!mon_dst_srng || !hal_srng_initialized(mon_dst_srng)) {
@@ -756,7 +757,8 @@ void dp_rx_mon_dest_process(struct dp_soc *soc, struct dp_intr *int_ctx,
 			buf_ring->num_entries - 1 - free_slots : 0;
 		opairshare_audit_ring(hal_srng_dst_num_valid(hal_soc, mon_dst_srng, 0), posted);
 	}
-	atomic64_inc(&opairshare_rx_dst_ready);
+	if (opairshare_rx_audit_enabled())
+		atomic64_inc(&opairshare_rx_dst_ready);
 	pdev_id = pdev->pdev_id;
 	ppdu_id = mon_mac->ppdu_info.com_info.ppdu_id;
 	rx_bufs_used = 0;
@@ -768,7 +770,8 @@ void dp_rx_mon_dest_process(struct dp_soc *soc, struct dp_intr *int_ctx,
 		uint32_t npackets;
 		uint32_t rx_bufs_dropped;
 
-		atomic64_inc(&opairshare_rx_dst_entries);
+		if (opairshare_rx_audit_enabled())
+			atomic64_inc(&opairshare_rx_dst_entries);
 		rx_bufs_dropped = 0;
 		head_msdu = (qdf_nbuf_t)NULL;
 		tail_msdu = (qdf_nbuf_t)NULL;

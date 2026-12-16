@@ -518,6 +518,7 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 	} else if (policy_mgr_mode_specific_connection_count(hdd_ctx->psoc,
 						     PM_PASSTHRU_MODE, NULL)) {
 #ifdef DRIVER_PASSTHRU_MODE
+		extern bool opairshare_coex_transfer_active(void);
 		uint32_t i, kept = 0, before = request->n_channels;
 
 		if ((adapter->device_mode == QDF_STA_MODE ||
@@ -528,8 +529,13 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 				adapter->device_mode == QDF_SAP_MODE ?
 				PM_SAP_MODE : PM_STA_MODE;
 
+			if (opairshare_coex_transfer_active()) {
+				pr_info_ratelimited("OPAIRSHARECOEXSCAN: deferring vdev=%u scan during active transfer\n",
+						    link_info->vdev_id);
+				return -EBUSY;
+			}
 			for (i = 0; i < before; i++) {
-				if (policy_mgr_opairshare_sta_freq_allowed(hdd_ctx->psoc,
+				if (policy_mgr_opairshare_sta_scan_freq_allowed(hdd_ctx->psoc,
 					pm_mode, request->channels[i]->center_freq))
 					request->channels[kept++] = request->channels[i];
 			}

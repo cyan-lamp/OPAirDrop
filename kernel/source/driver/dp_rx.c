@@ -1177,34 +1177,72 @@ qdf_export_symbol(__dp_rx_buffers_replenish);
 static bool passthru_native_data_rx;
 module_param(passthru_native_data_rx, bool, 0444);
 MODULE_PARM_DESC(passthru_native_data_rx, "Opt-in PAS-only linear RAW from native data rings");
-static atomic64_t opairshare_native_raw_admitted = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_ampdu = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_delivered = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_bad_headroom = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_to_stack = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_seen = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_incomplete = ATOMIC64_INIT(0);
-static atomic64_t opairshare_native_raw_wrong_vdev = ATOMIC64_INIT(0);
+
+#define OPAIRSHARE_RX_CPU_SLOTS 8
+struct opairshare_rx_cpu_stats {
+	uint64_t admitted;
+	uint64_t ampdu;
+	uint64_t delivered;
+	uint64_t bad_headroom;
+	uint64_t to_stack;
+	uint64_t seen;
+	uint64_t incomplete;
+	uint64_t wrong_vdev;
+	uint64_t raw_pkts;
+	uint64_t raw_bytes;
+	uint64_t raw_max_len;
+	uint64_t raw_nonlinear;
+	uint64_t raw_fcs_err;
+	uint64_t raw_data_pkts;
+} ____cacheline_aligned_in_smp;
+
+static struct opairshare_rx_cpu_stats opairshare_rx_cpu[OPAIRSHARE_RX_CPU_SLOTS];
+
+static inline struct opairshare_rx_cpu_stats *opairshare_rx_cpu_cur(void)
+{
+	return &opairshare_rx_cpu[qdf_get_cpu() & (OPAIRSHARE_RX_CPU_SLOTS - 1)];
+}
+
+static uint64_t opairshare_rx_cpu_sum(size_t offset)
+{
+	uint64_t sum = 0;
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_RX_CPU_SLOTS; i++)
+		sum += READ_ONCE(*(uint64_t *)((char *)&opairshare_rx_cpu[i] + offset));
+	return sum;
+}
+
+static uint64_t opairshare_rx_cpu_max(size_t offset)
+{
+	uint64_t m = 0;
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_RX_CPU_SLOTS; i++) {
+		uint64_t v = READ_ONCE(*(uint64_t *)((char *)&opairshare_rx_cpu[i] + offset));
+		if (v > m)
+			m = v;
+	}
+	return m;
+}
+
 static int opairshare_native_count_get(char *out, const struct kernel_param *kp)
 {
-	return scnprintf(out, 32, "%lld\n", (long long)atomic64_read(kp->arg));
+	size_t off = (size_t)(uintptr_t)kp->arg;
+
+	return scnprintf(out, 32, "%llu\n",
+			 (unsigned long long)opairshare_rx_cpu_sum(off));
 }
 static const struct kernel_param_ops opairshare_native_count_ops = { .get = opairshare_native_count_get };
-module_param_cb(opairshare_native_raw_admitted, &opairshare_native_count_ops, &opairshare_native_raw_admitted, 0444);
-module_param_cb(opairshare_native_raw_ampdu, &opairshare_native_count_ops, &opairshare_native_raw_ampdu, 0444);
-module_param_cb(opairshare_native_raw_delivered, &opairshare_native_count_ops, &opairshare_native_raw_delivered, 0444);
-module_param_cb(opairshare_native_raw_bad_headroom, &opairshare_native_count_ops, &opairshare_native_raw_bad_headroom, 0444);
-module_param_cb(opairshare_native_raw_to_stack, &opairshare_native_count_ops, &opairshare_native_raw_to_stack, 0444);
-module_param_cb(opairshare_native_raw_seen, &opairshare_native_count_ops, &opairshare_native_raw_seen, 0444);
-module_param_cb(opairshare_native_raw_incomplete, &opairshare_native_count_ops, &opairshare_native_raw_incomplete, 0444);
-module_param_cb(opairshare_native_raw_wrong_vdev, &opairshare_native_count_ops, &opairshare_native_raw_wrong_vdev, 0444);
+module_param_cb(opairshare_native_raw_admitted, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, admitted), 0444);
+module_param_cb(opairshare_native_raw_ampdu, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, ampdu), 0444);
+module_param_cb(opairshare_native_raw_delivered, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, delivered), 0444);
+module_param_cb(opairshare_native_raw_bad_headroom, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, bad_headroom), 0444);
+module_param_cb(opairshare_native_raw_to_stack, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, to_stack), 0444);
+module_param_cb(opairshare_native_raw_seen, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, seen), 0444);
+module_param_cb(opairshare_native_raw_incomplete, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, incomplete), 0444);
+module_param_cb(opairshare_native_raw_wrong_vdev, &opairshare_native_count_ops, (void *)(uintptr_t)offsetof(struct opairshare_rx_cpu_stats, wrong_vdev), 0444);
 
-static atomic64_t opairshare_rx_raw_pkts = ATOMIC64_INIT(0);
-static atomic64_t opairshare_rx_raw_bytes = ATOMIC64_INIT(0);
-static atomic64_t opairshare_rx_raw_max_len = ATOMIC64_INIT(0);
-static atomic64_t opairshare_rx_raw_nonlinear = ATOMIC64_INIT(0);
-static atomic64_t opairshare_rx_raw_fcs_err = ATOMIC64_INIT(0);
-static atomic64_t opairshare_rx_raw_data_pkts = ATOMIC64_INIT(0);
 static atomic64_t opairshare_rx_last_pkt_type = ATOMIC64_INIT(-1);
 static atomic64_t opairshare_rx_last_bw = ATOMIC64_INIT(-1);
 static atomic64_t opairshare_rx_last_mcs = ATOMIC64_INIT(-1);
@@ -1230,7 +1268,7 @@ atomic64_t opairshare_rx_err_last_rxdma = ATOMIC64_INIT(-1);
 static int opairshare_dp_rx_stats_get(char *out, const struct kernel_param *kp)
 {
 	return scnprintf(out, PAGE_SIZE,
-		"raw_pkts=%lld raw_bytes=%lld max_len=%lld nl=%lld fcs_err=%lld data_pkts=%lld "
+		"raw_pkts=%llu raw_bytes=%llu max_len=%llu nl=%llu fcs_err=%llu data_pkts=%llu "
 		"type=%lld bw=%lld mcs=%lld nss=%lld sgi=%lld rssi=%lld "
 		"buf_sz=%lld recycle=%lld "
 		"err_ring=%lld reo_err=%lld last_reo=%lld "
@@ -1238,12 +1276,12 @@ static int opairshare_dp_rx_stats_get(char *out, const struct kernel_param *kp)
 		"j2k_delba=%lld j2k_stk=%lld j2k_drop=%lld "
 		"bar_ok=%lld bar_fail=%lld "
 		"rxdma_err=%lld last_rxdma=%lld\n",
-		(long long)atomic64_read(&opairshare_rx_raw_pkts),
-		(long long)atomic64_read(&opairshare_rx_raw_bytes),
-		(long long)atomic64_read(&opairshare_rx_raw_max_len),
-		(long long)atomic64_read(&opairshare_rx_raw_nonlinear),
-		(long long)atomic64_read(&opairshare_rx_raw_fcs_err),
-		(long long)atomic64_read(&opairshare_rx_raw_data_pkts),
+		(unsigned long long)opairshare_rx_cpu_sum(offsetof(struct opairshare_rx_cpu_stats, raw_pkts)),
+		(unsigned long long)opairshare_rx_cpu_sum(offsetof(struct opairshare_rx_cpu_stats, raw_bytes)),
+		(unsigned long long)opairshare_rx_cpu_max(offsetof(struct opairshare_rx_cpu_stats, raw_max_len)),
+		(unsigned long long)opairshare_rx_cpu_sum(offsetof(struct opairshare_rx_cpu_stats, raw_nonlinear)),
+		(unsigned long long)opairshare_rx_cpu_sum(offsetof(struct opairshare_rx_cpu_stats, raw_fcs_err)),
+		(unsigned long long)opairshare_rx_cpu_sum(offsetof(struct opairshare_rx_cpu_stats, raw_data_pkts)),
 		(long long)atomic64_read(&opairshare_rx_last_pkt_type),
 		(long long)atomic64_read(&opairshare_rx_last_bw),
 		(long long)atomic64_read(&opairshare_rx_last_mcs),
@@ -1315,27 +1353,20 @@ bool opairshare_pas_native_rx_enabled(void)
 
 bool opairshare_pas_raw_admit(struct dp_soc *soc, qdf_nbuf_t nbuf)
 {
+	struct opairshare_rx_cpu_stats *st;
 	struct dp_vdev *vdev;
 	bool admit;
 	unsigned int capacity;
 	if (!passthru_native_data_rx || !qdf_nbuf_is_raw_frame(nbuf))
 		return false;
-	atomic64_inc(&opairshare_native_raw_seen);
-	/* An A-MSDU does not arrive as one buffer. REO splits it into a chain with
-	 * one MSDU per buffer, and it sets `start` on the head and `end` on the tail
-	 * only -- every middle link carries neither. The old test here demanded
-	 * `start && end` on the same buffer, so an aggregated frame was refused
-	 * link by link: head (no `end`), middles (no flags), tail (`cont`). That is
-	 * the whole reason advertising A-MSDU made receive slower instead of
-	 * faster (2026-11-22), and why `native_raw_incomplete` sat at 17-41%.
-	 *
-	 * Admitting each link is the correct delivery, not a workaround: the caller
-	 * walks the chain nbuf by nbuf (dp_be_rx.c, `nbuf = nbuf->next`) and
-	 * `dp_rx_deliver_raw_passthru()` takes exactly one MSDU per call.
-	 *
-	 * What still has to be refused is a buffer that is not an MSDU boundary at
-	 * all -- a fragment or a non-linear one -- and an orphan that is neither the
-	 * head nor a continuation, which is what a truncated PPDU looks like.
+	st = opairshare_rx_cpu_cur();
+	st->seen++;
+	/* In BE REO hardware, a multi-buffer RAW A-MSDU arrives with cont=1
+	 * (and start=0, len=0) on the first buffer and start=1, end=1, cont=0
+	 * on the final buffer, then dp_rx_sg_create() stitches the chain into
+	 * one nonlinear skb. Admit both single-buffer frames (start=1) and
+	 * scatter-gather heads (cont=1); reject fragments, already-nonlinear
+	 * skbs, and orphans with neither start nor cont.
 	 */
 	if (qdf_nbuf_is_frag(nbuf) || qdf_nbuf_is_nonlinear(nbuf) ||
 	    (!qdf_nbuf_is_rx_chfrag_start(nbuf) &&
@@ -1347,29 +1378,19 @@ bool opairshare_pas_raw_admit(struct dp_soc *soc, qdf_nbuf_t nbuf)
 				    qdf_nbuf_is_frag(nbuf),
 				    qdf_nbuf_is_nonlinear(nbuf),
 				    QDF_NBUF_CB_RX_PKT_LEN(nbuf));
-		atomic64_inc(&opairshare_native_raw_incomplete);
+		st->incomplete++;
 		return false;
 	}
-	/* Fresh RX buffers have skb->len == 0 until the normal loop sets
-	 * pktlen. Bound single-buffer frames against actual skb linear room
-	 * using the real L3 pad from the RX TLV (never a worst-case "- 7"
-	 * margin on wlan_cfg_rx_buffer_size, which falsely dropped valid
-	 * 1541 B RAW frames on a 1664 B RX buffer and triggered TCP SACK
-	 * sawtooth drops). For scattered RAW A-MSDU chains (chfrag_cont=1,
-	 * stitched by dp_rx_sg_create into a single skb),
-	 * QDF_NBUF_CB_RX_PKT_LEN carries the full MPDU length (up to
-	 * 11454 B + header) or 0 on the head.
-	 */
 	capacity = qdf_nbuf_len(nbuf) + qdf_nbuf_tailroom(nbuf);
 	if (capacity < soc->rx_pkt_tlv_size) {
-		atomic64_inc(&opairshare_native_raw_incomplete);
+		st->incomplete++;
 		return false;
 	}
 	if (qdf_nbuf_is_rx_chfrag_cont(nbuf)) {
 		if (QDF_NBUF_CB_RX_PKT_LEN(nbuf) > 12288) {
 			pr_info_ratelimited("OPAIRSHARERAWDROP: why=cont_len len=%u cap=%u\n",
 					    QDF_NBUF_CB_RX_PKT_LEN(nbuf), capacity);
-			atomic64_inc(&opairshare_native_raw_incomplete);
+			st->incomplete++;
 			return false;
 		}
 	} else {
@@ -1386,57 +1407,57 @@ bool opairshare_pas_raw_admit(struct dp_soc *soc, qdf_nbuf_t nbuf)
 					    QDF_NBUF_CB_RX_PKT_LEN(nbuf),
 					    l3_pad, soc->rx_pkt_tlv_size,
 					    capacity);
-			atomic64_inc(&opairshare_native_raw_incomplete);
+			st->incomplete++;
 			return false;
 		}
 	}
 	vdev = dp_vdev_get_ref_by_id(soc, QDF_NBUF_CB_RX_VDEV_ID(nbuf), DP_MOD_ID_RX);
 	if (!vdev) {
-		atomic64_inc(&opairshare_native_raw_wrong_vdev);
+		st->wrong_vdev++;
 		return false;
 	}
 	admit = vdev->opmode == wlan_op_mode_passthru &&
 		vdev->rx_decap_type == htt_cmn_pkt_type_raw && !vdev->delete.pending;
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_RX);
 	if (admit) {
-		atomic64_inc(&opairshare_native_raw_admitted);
+		st->admitted++;
 		if (hal_rx_mpdu_info_ampdu_flag_get(soc->hal_soc, qdf_nbuf_data(nbuf)))
-			atomic64_inc(&opairshare_native_raw_ampdu);
+			st->ampdu++;
+	} else {
+		st->wrong_vdev++;
 	}
-	else
-		atomic64_inc(&opairshare_native_raw_wrong_vdev);
 	return admit;
 }
 
 
-static
-int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
-			       qdf_nbuf_t nbuf)
+static qdf_nbuf_t
+dp_rx_prepare_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			   qdf_nbuf_t nbuf)
 {
+	struct opairshare_rx_cpu_stats *st = opairshare_rx_cpu_cur();
 	uint8_t *rx_pkt_tlvs;
 	struct mon_rx_status rx_status = {0};
 	uint8_t l3_pad = QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf);
+	unsigned int tlv_offset = l3_pad + soc->rx_pkt_tlv_size;
+	unsigned int raw_len;
 
-	if (passthru_native_data_rx &&
-	    (qdf_nbuf_headroom(nbuf) < l3_pad + soc->rx_pkt_tlv_size ||
-	     qdf_nbuf_is_frag(nbuf) ||
-	     !qdf_nbuf_is_rx_chfrag_start(nbuf))) {
+	if (qdf_nbuf_headroom(nbuf) < tlv_offset ||
+	    qdf_nbuf_is_frag(nbuf) ||
+	    !qdf_nbuf_is_rx_chfrag_start(nbuf)) {
 		pr_info_ratelimited("OPAIRSHARERAWBAD: hr=%u need=%u frag=%u nl=%u start=%u cont=%u end=%u len=%lu\n",
 				    qdf_nbuf_headroom(nbuf),
-				    l3_pad + soc->rx_pkt_tlv_size,
+				    tlv_offset,
 				    qdf_nbuf_is_frag(nbuf),
 				    qdf_nbuf_is_nonlinear(nbuf),
 				    qdf_nbuf_is_rx_chfrag_start(nbuf),
 				    qdf_nbuf_is_rx_chfrag_cont(nbuf),
 				    qdf_nbuf_is_rx_chfrag_end(nbuf),
 				    (unsigned long)qdf_nbuf_len(nbuf));
-		atomic64_inc(&opairshare_native_raw_bad_headroom);
+		st->bad_headroom++;
 		qdf_nbuf_free(nbuf);
-		return 0;
+		return NULL;
 	}
-	qdf_nbuf_push_head(nbuf, l3_pad + soc->rx_pkt_tlv_size);
-	rx_pkt_tlvs = qdf_nbuf_data(nbuf);
-	qdf_nbuf_pull_head(nbuf, l3_pad + soc->rx_pkt_tlv_size);
+	rx_pkt_tlvs = qdf_nbuf_data(nbuf) - tlv_offset;
 
 	rx_status.tsft = qdf_get_log_timestamp();
 	rx_status.rs_fcs_err = hal_rx_tlv_mpdu_fcs_err_get(soc->hal_soc,
@@ -1456,24 +1477,21 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 	else
 		rx_status.cck_flag = 1;
 
-	{
-		unsigned int raw_len = qdf_nbuf_len(nbuf);
-		s64 prev_max = atomic64_read(&opairshare_rx_raw_max_len);
-
-		atomic64_inc(&opairshare_rx_raw_pkts);
-		atomic64_add(raw_len, &opairshare_rx_raw_bytes);
-		if (raw_len > prev_max)
-			atomic64_set(&opairshare_rx_raw_max_len, raw_len);
-		if (qdf_nbuf_is_nonlinear(nbuf))
-			atomic64_inc(&opairshare_rx_raw_nonlinear);
-		if (rx_status.rs_fcs_err)
-			atomic64_inc(&opairshare_rx_raw_fcs_err);
-		if (soc->wlan_cfg_ctx && atomic64_read(&opairshare_rx_buf_sz) == 0)
-			atomic64_set(&opairshare_rx_buf_sz,
-				     wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx));
-		if (raw_len >= 1000)
-			atomic64_inc(&opairshare_rx_raw_data_pkts);
-		if (raw_len >= 1000 || atomic64_read(&opairshare_rx_raw_data_pkts) == 0) {
+	raw_len = qdf_nbuf_len(nbuf);
+	st->raw_pkts++;
+	st->raw_bytes += raw_len;
+	if (raw_len > st->raw_max_len)
+		st->raw_max_len = raw_len;
+	if (qdf_nbuf_is_nonlinear(nbuf))
+		st->raw_nonlinear++;
+	if (rx_status.rs_fcs_err)
+		st->raw_fcs_err++;
+	if (unlikely(soc->wlan_cfg_ctx && atomic64_read(&opairshare_rx_buf_sz) == 0))
+		atomic64_set(&opairshare_rx_buf_sz,
+			     wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx));
+	if (raw_len >= 1000) {
+		uint64_t dp = ++st->raw_data_pkts;
+		if ((dp & 15) == 1) {
 			atomic64_set(&opairshare_rx_last_pkt_type, rx_status.preamble_type);
 			atomic64_set(&opairshare_rx_last_bw,
 				     hal_rx_tlv_bw_get(soc->hal_soc, rx_pkt_tlvs));
@@ -1484,6 +1502,16 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 				     hal_rx_tlv_sgi_get(soc->hal_soc, rx_pkt_tlvs));
 			atomic64_set(&opairshare_rx_last_rssi, rx_status.rssi_comb);
 		}
+	} else if (unlikely(st->raw_data_pkts == 0 && (st->raw_pkts & 15) == 1)) {
+		atomic64_set(&opairshare_rx_last_pkt_type, rx_status.preamble_type);
+		atomic64_set(&opairshare_rx_last_bw,
+			     hal_rx_tlv_bw_get(soc->hal_soc, rx_pkt_tlvs));
+		atomic64_set(&opairshare_rx_last_mcs,
+			     hal_rx_tlv_rate_mcs_get(soc->hal_soc, rx_pkt_tlvs));
+		atomic64_set(&opairshare_rx_last_nss, rx_status.nr_ant);
+		atomic64_set(&opairshare_rx_last_sgi,
+			     hal_rx_tlv_sgi_get(soc->hal_soc, rx_pkt_tlvs));
+		atomic64_set(&opairshare_rx_last_rssi, rx_status.rssi_comb);
 	}
 
 	/* Multi-buffer RAW A-MSDU stitched by dp_rx_sg_create arrives with a
@@ -1491,22 +1519,33 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 	 * one contiguous 802.11 A-MSDU frame with room for the radiotap head.
 	 */
 	if (qdf_nbuf_is_nonlinear(nbuf) && skb_linearize(nbuf)) {
-		atomic64_inc(&opairshare_native_raw_bad_headroom);
+		st->bad_headroom++;
 		qdf_nbuf_free(nbuf);
-		return 0;
+		return NULL;
 	}
 	if (qdf_nbuf_headroom(nbuf) < 64 &&
 	    pskb_expand_head(nbuf, 64 - qdf_nbuf_headroom(nbuf), 0, GFP_ATOMIC)) {
-		atomic64_inc(&opairshare_native_raw_bad_headroom);
+		st->bad_headroom++;
 		qdf_nbuf_free(nbuf);
-		return 0;
+		return NULL;
 	}
 
 	if (!qdf_nbuf_update_radiotap(&rx_status, nbuf, qdf_nbuf_headroom(nbuf))) {
 		qdf_nbuf_free(nbuf);
-		return 0;
+		return NULL;
 	}
-	atomic64_inc(&opairshare_native_raw_delivered);
+	st->delivered++;
+	return nbuf;
+}
+
+static
+int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			       qdf_nbuf_t nbuf)
+{
+	qdf_nbuf_set_next(nbuf, NULL);
+	nbuf = dp_rx_prepare_raw_passthru(soc, vdev, nbuf);
+	if (!nbuf)
+		return 0;
 	if (vdev->osif_rx)
 		vdev->osif_rx(vdev->osif_vdev, nbuf);
 	else
@@ -1531,21 +1570,35 @@ dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
 	qdf_nbuf_t deliver_list_tail = NULL;
 	qdf_nbuf_t nbuf;
 
+#ifdef DRIVER_PASSTHRU_MODE
+	if (vdev->opmode == wlan_op_mode_passthru) {
+		struct dp_soc *soc = vdev->pdev->soc;
+
+		nbuf = nbuf_list;
+		while (nbuf) {
+			qdf_nbuf_t next = qdf_nbuf_next(nbuf);
+			qdf_nbuf_t ready;
+
+			qdf_nbuf_set_next(nbuf, NULL);
+			ready = dp_rx_prepare_raw_passthru(soc, vdev, nbuf);
+			if (ready)
+				DP_RX_LIST_APPEND(deliver_list_head,
+						  deliver_list_tail, ready);
+			nbuf = next;
+		}
+		if (deliver_list_head) {
+			if (vdev->osif_rx)
+				vdev->osif_rx(vdev->osif_vdev, deliver_list_head);
+			else
+				qdf_nbuf_list_free(deliver_list_head);
+		}
+		return;
+	}
+#endif
+
 	nbuf = nbuf_list;
 	while (nbuf) {
 		qdf_nbuf_t next = qdf_nbuf_next(nbuf);
-
-		if (vdev->opmode == wlan_op_mode_passthru) {
-			if (next)
-				qdf_nbuf_set_next(nbuf, NULL);
-
-			dp_rx_deliver_raw_passthru(vdev->pdev->soc, vdev, nbuf);
-
-			if (next)
-				goto next_nbuf;
-
-			return;
-		}
 
 		DP_RX_LIST_APPEND(deliver_list_head, deliver_list_tail, nbuf);
 
@@ -1553,7 +1606,6 @@ dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
 		DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, rx.raw, 1,
 					      qdf_nbuf_len(nbuf), link_id);
 
-next_nbuf:
 		nbuf = next;
 	}
 
@@ -2059,30 +2111,46 @@ uint8_t dp_rx_process_invalid_peer(struct dp_soc *soc, qdf_nbuf_t mpdu,
 		goto free;
 	}
 
-	qdf_spin_lock_bh(&pdev->vdev_list_lock);
-	DP_PDEV_ITERATE_VDEV_LIST(pdev, vdev) {
-		if (vdev->opmode != wlan_op_mode_passthru &&
-		    qdf_mem_cmp(wh->i_addr1, vdev->mac_addr.raw,
-				QDF_MAC_ADDR_SIZE) == 0) {
-			qdf_spin_unlock_bh(&pdev->vdev_list_lock);
-			goto out;
-		} else if (vdev->opmode == wlan_op_mode_passthru) {
-			uint32_t l3_hdr_pad;
+	{
+		struct dp_vdev *pas_vdev = NULL;
 
-			qdf_spin_unlock_bh(&pdev->vdev_list_lock);
+		qdf_spin_lock_bh(&pdev->vdev_list_lock);
+		DP_PDEV_ITERATE_VDEV_LIST(pdev, vdev) {
+			if (vdev->opmode != wlan_op_mode_passthru &&
+			    qdf_mem_cmp(wh->i_addr1, vdev->mac_addr.raw,
+					QDF_MAC_ADDR_SIZE) == 0) {
+				qdf_spin_unlock_bh(&pdev->vdev_list_lock);
+				goto out;
+			}
+			if (!pas_vdev && vdev->opmode == wlan_op_mode_passthru &&
+			    !vdev->delete.pending)
+				pas_vdev = vdev;
+		}
+		if (pas_vdev &&
+		    dp_vdev_get_ref(soc, pas_vdev, DP_MOD_ID_RX_ERR) != QDF_STATUS_SUCCESS)
+			pas_vdev = NULL;
+		qdf_spin_unlock_bh(&pdev->vdev_list_lock);
 
-			l3_hdr_pad =
+		if (pas_vdev) {
+			uint32_t l3_hdr_pad =
 				hal_rx_msdu_end_l3_hdr_padding_get(soc->hal_soc,
 								   rx_tlv_hdr);
+			qdf_nbuf_t rest = qdf_nbuf_next(mpdu);
 
+			qdf_nbuf_set_next(mpdu, NULL);
+			pdev->invalid_peer_head_msdu = NULL;
+			pdev->invalid_peer_tail_msdu = NULL;
 			dp_rx_skip_tlvs(soc, mpdu, l3_hdr_pad);
-			if (dp_rx_deliver_raw_passthru(soc, vdev, mpdu))
-				goto free;
-			else
-				return 0;
+			dp_rx_deliver_raw_passthru(soc, pas_vdev, mpdu);
+			dp_vdev_unref_delete(soc, pas_vdev, DP_MOD_ID_RX_ERR);
+			while (rest) {
+				next_nbuf = qdf_nbuf_next(rest);
+				dp_rx_nbuf_free(rest);
+				rest = next_nbuf;
+			}
+			return 0;
 		}
 	}
-	qdf_spin_unlock_bh(&pdev->vdev_list_lock);
 
 	if (!vdev) {
 		dp_rx_info_rl("%pK: VDEV not found", soc);
@@ -2297,6 +2365,21 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 		if (frag_tail) {
 			mpdu_len = QDF_NBUF_CB_RX_PKT_LEN(frag_tail);
 			QDF_NBUF_CB_RX_PKT_LEN(nbuf) = mpdu_len;
+		} else {
+			/* Truncated scatter chain (no tail with cont=0): drop all
+			 * remaining fragments and keep parent length 0 with no stale
+			 * continuation links so caller won't deliver garbage.
+			 */
+			DP_STATS_INC(soc, rx.err.msdu_continuation_err, 1);
+			frag_list = nbuf->next;
+			nbuf->next = NULL;
+			while (frag_list) {
+				qdf_nbuf_t nxt = frag_list->next;
+				dp_rx_nbuf_free(frag_list);
+				frag_list = nxt;
+			}
+			qdf_nbuf_set_pktlen(nbuf, 0);
+			return nbuf;
 		}
 	}
 	orig_mpdu_len = mpdu_len;
@@ -2898,7 +2981,7 @@ QDF_STATUS dp_rx_deliver_to_stack(struct dp_soc *soc,
 	 */
 	if (passthru_native_data_rx && vdev->opmode == wlan_op_mode_passthru &&
 	    vdev->rx_decap_type == htt_cmn_pkt_type_raw) {
-		atomic64_inc(&opairshare_native_raw_to_stack);
+		opairshare_rx_cpu_cur()->to_stack++;
 		dp_rx_deliver_raw(vdev, nbuf_head, txrx_peer, 0);
 		return QDF_STATUS_SUCCESS;
 	}
@@ -3470,8 +3553,7 @@ void dp_rx_skip_tlvs(struct dp_soc *soc, qdf_nbuf_t nbuf, uint32_t l3_padding)
 void dp_rx_skip_tlvs(struct dp_soc *soc, qdf_nbuf_t nbuf, uint32_t l3_padding)
 {
 #ifdef DRIVER_PASSTHRU_MODE
-	if (passthru_native_data_rx)
-		QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf) = l3_padding;
+	QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf) = l3_padding;
 #endif
 	qdf_nbuf_pull_head(nbuf, l3_padding + soc->rx_pkt_tlv_size);
 }

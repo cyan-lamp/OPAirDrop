@@ -690,7 +690,8 @@ more_data:
 					     &tail[rx_desc->chip_id][rx_desc->pool_id],
 					     old_rx_desc);
 				}
-				quota -= 1;
+				if (quota)
+					quota -= 1;
 				num_pending -= 1;
 				num_rx_bufs_reaped++;
 			}
@@ -796,16 +797,39 @@ done:
 		opairshare_pas_native_rx_trace(soc, nbuf, 8, 0, 0,
 				dp_rx_get_peer_id_be(nbuf));
 #endif
-		if (qdf_unlikely(
 #ifdef DRIVER_PASSTHRU_MODE
-		    !opairshare_pas_raw_admit(soc, nbuf) &&
-#endif
-		    dp_rx_is_raw_frame_dropped(nbuf))) {
+		{
+			bool raw_was_cont = qdf_nbuf_is_rx_chfrag_cont(nbuf);
+
+			if (qdf_unlikely(!opairshare_pas_raw_admit(soc, nbuf) &&
+					 dp_rx_is_raw_frame_dropped(nbuf))) {
+				/* If a scattered RAW chain head (cont=1) was dropped,
+				 * drain its remaining continuation buffers through the
+				 * tail (cont=0) so trailing chunks aren't orphaned.
+				 */
+				while (raw_was_cont && next &&
+				       qdf_nbuf_is_raw_frame(next)) {
+					qdf_nbuf_t cont_next = next->next;
+
+					raw_was_cont = qdf_nbuf_is_rx_chfrag_cont(next);
+					dp_rx_nbuf_free(next);
+					DP_STATS_INC(soc, rx.err.raw_frm_drop, 1);
+					next = cont_next;
+				}
+				nbuf = next;
+				dp_verbose_debug("drop raw frame");
+				DP_STATS_INC(soc, rx.err.raw_frm_drop, 1);
+				continue;
+			}
+		}
+#else
+		if (qdf_unlikely(dp_rx_is_raw_frame_dropped(nbuf))) {
 			nbuf = next;
 			dp_verbose_debug("drop raw frame");
 			DP_STATS_INC(soc, rx.err.raw_frm_drop, 1);
 			continue;
 		}
+#endif
 
 		rx_tlv_hdr = qdf_nbuf_data(nbuf);
 		vdev_id = QDF_NBUF_CB_RX_VDEV_ID(nbuf);
@@ -2693,7 +2717,7 @@ dp_rx_null_q_desc_handle_be(struct dp_soc *soc, qdf_nbuf_t nbuf,
 	 * pre-header TLV's
 	 */
 #ifdef DRIVER_PASSTHRU_MODE
-	if (opairshare_pas_native_rx_enabled() && vdev->opmode == wlan_op_mode_passthru)
+	if (vdev->opmode == wlan_op_mode_passthru)
 		QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf) =
 			qdf_nbuf_is_frag(nbuf) ? 0 : msdu_metadata.l3_hdr_pad;
 #endif

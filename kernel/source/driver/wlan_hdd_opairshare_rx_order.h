@@ -120,20 +120,31 @@ void opairshare_pas_rx_order_start(const u8 *peer, u16 ssn)
 	opairshare_order_flush(&out);
 	opairshare_order_deadline = 0;
 	ether_addr_copy(opairshare_order_peer, peer);
-	opairshare_order_next = opairshare_order_observed &&
-		ether_addr_equal(peer, opairshare_order_last_peer) ?
-		(opairshare_order_last + 1) & 4095 : ssn;
+	/* Trust the ADDBA-negotiated SSN unless we observed a strictly newer
+	 * sequence within the forward BA window (handles peer reconnect/reset).
+	 */
+	if (opairshare_order_observed &&
+	    ether_addr_equal(peer, opairshare_order_last_peer) &&
+	    (((opairshare_order_last - ssn) & 4095) < OPAIRSHARE_ORDER_WINDOW))
+		opairshare_order_next = (opairshare_order_last + 1) & 4095;
+	else
+		opairshare_order_next = ssn;
 	opairshare_order_active = true;
 	spin_unlock_irqrestore(&opairshare_order_lock, flags);
 	opairshare_order_emit(&out);
 }
 
-void opairshare_pas_rx_order_end(void)
+void opairshare_pas_rx_order_end(const u8 *peer)
 {
 	struct sk_buff_head out;
 	unsigned long flags;
 	__skb_queue_head_init(&out);
 	spin_lock_irqsave(&opairshare_order_lock, flags);
+	if (peer && opairshare_order_active &&
+	    !ether_addr_equal(opairshare_order_peer, peer)) {
+		spin_unlock_irqrestore(&opairshare_order_lock, flags);
+		return;
+	}
 	opairshare_order_active = false;
 	opairshare_order_observed = false;
 	opairshare_order_deadline = 0;
@@ -169,6 +180,11 @@ static bool opairshare_order_receive(struct sk_buff *skb, struct net_device *tar
 	struct sk_buff_head out;
 	unsigned long flags;
 	bool consumed = false;
+	/* Fast path when software monitor reorder is disabled and empty: avoid
+	 * per-packet skb_copy_bits, IRQ-off spinlock, and 256-slot scan.
+	 */
+	if (!READ_ONCE(passthru_awdl_rx_order_ms) && !READ_ONCE(opairshare_order_pending))
+		return false;
 	if (skb_copy_bits(skb, rtlen, hdr, sizeof(hdr)))
 		return false;
 	fc = hdr[0] | (hdr[1] << 8);

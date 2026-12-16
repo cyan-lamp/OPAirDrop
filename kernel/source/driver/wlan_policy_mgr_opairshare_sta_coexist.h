@@ -160,9 +160,20 @@ bool policy_mgr_opairshare_sta_pcl_override(struct wlan_objmgr_psoc *psoc,
 	return total == 1 || total == 2;
 }
 
+static bool opairshare_same_band(uint32_t a, uint32_t b)
+{
+	if (opairshare_freq_is_24g(a) && opairshare_freq_is_24g(b))
+		return true;
+	if (opairshare_freq_is_5g(a) && opairshare_freq_is_5g(b))
+		return true;
+	if (opairshare_freq_is_6g(a) && opairshare_freq_is_6g(b))
+		return true;
+	return false;
+}
+
 static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 					     enum policy_mgr_con_mode mode,
-					     uint32_t freq)
+					     uint32_t freq, bool for_scan)
 {
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 	uint32_t freqs[MAX_NUMBER_OF_CONC_CONNECTIONS + 1];
@@ -170,7 +181,7 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 	uint32_t n_freqs = 0, n_unique = 0, i, j;
 	uint32_t pas_freq = 0, sap_freq = 0;
 	uint32_t n_5g_non149 = 0, n_24g = 0, n_6g = 0;
-	bool has_dbs, has_sbs;
+	bool has_dbs, has_sbs, skipped_roam_sta = false;
 
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx)
@@ -191,10 +202,24 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 			qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
 			return false;
 		}
-		if (cmode == PM_PASSTHRU_MODE)
+		if (cmode == PM_PASSTHRU_MODE) {
 			pas_freq = cfreq;
-		else if (cmode == PM_SAP_MODE)
+		} else if (cmode == PM_SAP_MODE) {
+			if (for_scan && mode == PM_SAP_MODE)
+				continue;
 			sap_freq = cfreq;
+		} else if (cmode == PM_STA_MODE && mode == PM_STA_MODE) {
+			/* Scanning does not add a permanent concurrent port;
+			 * same-band STA roam/PCL replaces the existing channel.
+			 */
+			if (for_scan)
+				continue;
+			if (!skipped_roam_sta && cfreq &&
+			    opairshare_same_band(cfreq, freq)) {
+				skipped_roam_sta = true;
+				continue;
+			}
+		}
 		if (cfreq && n_freqs < ARRAY_SIZE(freqs) - 1)
 			freqs[n_freqs++] = cfreq;
 	}
@@ -270,9 +295,9 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 	return false;
 }
 
-bool policy_mgr_opairshare_sta_freq_allowed(struct wlan_objmgr_psoc *psoc,
-				     enum policy_mgr_con_mode mode,
-				     uint32_t freq)
+static bool opairshare_sta_freq_allowed_common(struct wlan_objmgr_psoc *psoc,
+					       enum policy_mgr_con_mode mode,
+					       uint32_t freq, bool for_scan)
 {
 	uint32_t other, total, sta, pas;
 	unsigned int coex;
@@ -281,7 +306,7 @@ bool policy_mgr_opairshare_sta_freq_allowed(struct wlan_objmgr_psoc *psoc,
 		return false;
 	coex = READ_ONCE(passthru_sta_coexist);
 	if (coex == 5)
-		return opairshare_full_topology_allowed(psoc, mode, freq);
+		return opairshare_full_topology_allowed(psoc, mode, freq, for_scan);
 
 	sta = mode == PM_STA_MODE ? freq : other;
 	pas = mode == PM_PASSTHRU_MODE ? freq : other;
@@ -305,4 +330,18 @@ bool policy_mgr_opairshare_sta_freq_allowed(struct wlan_objmgr_psoc *psoc,
 	if (coex == 4 && sta >= 5180 && sta <= 5885)
 		return true;
 	return false;
+}
+
+bool policy_mgr_opairshare_sta_freq_allowed(struct wlan_objmgr_psoc *psoc,
+				     enum policy_mgr_con_mode mode,
+				     uint32_t freq)
+{
+	return opairshare_sta_freq_allowed_common(psoc, mode, freq, false);
+}
+
+bool policy_mgr_opairshare_sta_scan_freq_allowed(struct wlan_objmgr_psoc *psoc,
+					  enum policy_mgr_con_mode mode,
+					  uint32_t freq)
+{
+	return opairshare_sta_freq_allowed_common(psoc, mode, freq, true);
 }

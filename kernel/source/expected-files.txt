@@ -51,6 +51,7 @@ vendor/qcom/opensource/wlan/qcacld-3.0/Kbuild
 vendor/qcom/opensource/wlan/qcacld-3.0/Kconfig
 vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/inc/wlan_policy_mgr_api.h
 vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/inc/wlan_policy_mgr_public_struct.h
+vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_action.c
 vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_core.c
 vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_get_set_utils.c
 vendor/qcom/opensource/wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_opairshare_sta_coexist.h
@@ -62,6 +63,7 @@ vendor/qcom/opensource/wlan/qcacld-3.0/components/dp/dispatcher/inc/wlan_dp_ucfg
 vendor/qcom/opensource/wlan/qcacld-3.0/components/dp/dispatcher/src/wlan_dp_ucfg_api.c
 vendor/qcom/opensource/wlan/qcacld-3.0/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
 vendor/qcom/opensource/wlan/qcacld-3.0/components/target_if/p2p/src/target_if_p2p.c
+vendor/qcom/opensource/wlan/qcacld-3.0/components/target_if/p2p/src/target_if_p2p_mcc_quota.c
 vendor/qcom/opensource/wlan/qcacld-3.0/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
 vendor/qcom/opensource/wlan/qcacld-3.0/configs/config_to_feature.h
 vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_peach-v2_defconfig

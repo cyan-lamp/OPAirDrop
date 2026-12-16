@@ -144,6 +144,14 @@ void wlan_hdd_process_peer_unauthorised_pause(struct hdd_adapter *adapter)
 	uint8_t i;
 
 #ifdef DRIVER_PASSTHRU_MODE
+	if (adapter->dev->real_num_tx_queues < NUM_TX_QUEUES) {
+		if (adapter->device_mode == QDF_PASSTHRU_MODE &&
+		    (adapter->pause_map & OPAIRSHARE_PAS_PAUSE_BIT))
+			netif_stop_queue(adapter->dev);
+		else
+			netif_wake_queue(adapter->dev);
+		return;
+	}
 	if (adapter->device_mode != QDF_PASSTHRU_MODE ||
 	    !(adapter->pause_map & OPAIRSHARE_PAS_PAUSE_BIT))
 #endif

@@ -4935,6 +4935,11 @@ static void opairshare_sta_create_fake_bss(tp_wma_handle wma, uint8_t vdev_id)
 	pr_info("OPAIRSHARESTABSS: assoc vdev=%u status=%u\n", vdev_id, st);
 }
 
+void opairshare_sta_bss_abandon(void)
+{
+	opairshare_sta_bss_vdev_id = -1;
+}
+
 QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 				     uint16_t data_len, void *data)
 {
@@ -4972,6 +4977,13 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 	status = vdev_mgr_up_send(vdev_mlme);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		wma_err("Failed to send vdev up cmd: vdev %d", vdev_id);
+		if (is_pas_sta && opairshare_sta_bss_vdev_id == (int)vdev_id) {
+			wma_remove_peer(wma, (uint8_t *)opairshare_awdl_bssid,
+					vdev_id,
+					cds_is_driver_recovering() ||
+					cds_is_driver_unloading());
+			opairshare_sta_bss_vdev_id = -1;
+		}
 	} else if (is_pas_sta) {
 		struct tdls_info tdls_param = {0};
 		QDF_STATUS tdls_st;

@@ -1137,17 +1137,37 @@ policy_mgr_get_next_action(struct wlan_objmgr_psoc *psoc,
 			psoc, session_id, ch_freq, reason);
 		*next_action = (*second_conn_table)[second_index][band];
 #ifdef DRIVER_PASSTHRU_MODE
-		if (policy_mgr_opairshare_sta_coexist_enabled() &&
-		    second_index == PM_PASSTHRU_5_1x1_2x2) {
-			if (band == POLICY_MGR_BAND_24 &&
-			    policy_mgr_is_hw_dbs_capable(psoc) &&
-			    !policy_mgr_is_current_hwmode_dbs(psoc))
-				*next_action = PM_DBS;
-			else if (policy_mgr_opairshare_is_full_coexist() &&
-				 policy_mgr_is_hw_sbs_capable(psoc) &&
-				 !policy_mgr_is_current_hwmode_sbs(psoc) &&
-				 policy_mgr_are_sbs_chan(psoc, ch_freq, 5745))
-				*next_action = PM_SBS;
+		if (policy_mgr_opairshare_sta_coexist_enabled()) {
+			if (second_index == PM_PASSTHRU_5_1x1_2x2) {
+				if (band == POLICY_MGR_BAND_24 &&
+				    policy_mgr_is_hw_dbs_capable(psoc) &&
+				    !policy_mgr_is_current_hwmode_dbs(psoc))
+					*next_action = PM_DBS;
+				else if (policy_mgr_opairshare_is_full_coexist() &&
+					 policy_mgr_is_hw_sbs_capable(psoc) &&
+					 !policy_mgr_is_current_hwmode_sbs(psoc) &&
+					 policy_mgr_are_sbs_chan(psoc, ch_freq, 5745))
+					*next_action = PM_SBS;
+			} else if (pm_ctx->hdd_cbacks.hdd_get_device_mode &&
+				   pm_ctx->hdd_cbacks.hdd_get_device_mode(session_id) ==
+				   QDF_PASSTHRU_MODE) {
+				uint32_t first_freq = 0;
+
+				qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+				if (pm_conc_connection_list[0].in_use)
+					first_freq = pm_conc_connection_list[0].freq;
+				qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+				if (first_freq && WLAN_REG_IS_24GHZ_CH_FREQ(first_freq) &&
+				    policy_mgr_is_hw_dbs_capable(psoc) &&
+				    !policy_mgr_is_current_hwmode_dbs(psoc))
+					*next_action = PM_DBS;
+				else if (first_freq &&
+					 policy_mgr_opairshare_is_full_coexist() &&
+					 policy_mgr_is_hw_sbs_capable(psoc) &&
+					 !policy_mgr_is_current_hwmode_sbs(psoc) &&
+					 policy_mgr_are_sbs_chan(psoc, first_freq, ch_freq))
+					*next_action = PM_SBS;
+			}
 		}
 #endif
 		break;
@@ -1155,6 +1175,43 @@ policy_mgr_get_next_action(struct wlan_objmgr_psoc *psoc,
 		third_index =
 			policy_mgr_get_third_connection_pcl_table_index(psoc);
 		if (PM_MAX_TWO_CONNECTION_MODE == third_index) {
+#ifdef DRIVER_PASSTHRU_MODE
+			if (policy_mgr_opairshare_is_full_coexist() &&
+			    (policy_mgr_mode_specific_connection_count(psoc,
+			     PM_PASSTHRU_MODE, NULL) ||
+			     (pm_ctx->hdd_cbacks.hdd_get_device_mode &&
+			      pm_ctx->hdd_cbacks.hdd_get_device_mode(session_id) ==
+			      QDF_PASSTHRU_MODE))) {
+				uint32_t f0 = 0, f1 = 0;
+				bool has_24g, has_high;
+
+				qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+				if (pm_conc_connection_list[0].in_use)
+					f0 = pm_conc_connection_list[0].freq;
+				if (pm_conc_connection_list[1].in_use)
+					f1 = pm_conc_connection_list[1].freq;
+				qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+				has_24g = WLAN_REG_IS_24GHZ_CH_FREQ(ch_freq) ||
+					  (f0 && WLAN_REG_IS_24GHZ_CH_FREQ(f0)) ||
+					  (f1 && WLAN_REG_IS_24GHZ_CH_FREQ(f1));
+				has_high = !WLAN_REG_IS_24GHZ_CH_FREQ(ch_freq) ||
+					   (f0 && !WLAN_REG_IS_24GHZ_CH_FREQ(f0)) ||
+					   (f1 && !WLAN_REG_IS_24GHZ_CH_FREQ(f1));
+				if (has_24g && has_high &&
+				    policy_mgr_is_hw_dbs_capable(psoc) &&
+				    !policy_mgr_is_current_hwmode_dbs(psoc))
+					*next_action = PM_DBS;
+				else if (!has_24g &&
+					 policy_mgr_is_hw_sbs_capable(psoc) &&
+					 !policy_mgr_is_current_hwmode_sbs(psoc) &&
+					 ((f0 && policy_mgr_are_sbs_chan(psoc, f0, ch_freq)) ||
+					  (f1 && policy_mgr_are_sbs_chan(psoc, f1, ch_freq))))
+					*next_action = PM_SBS;
+				else
+					*next_action = PM_NOP;
+				break;
+			}
+#endif
 			policy_mgr_err(
 			"couldn't find index for 3rd connection next action table");
 			return QDF_STATUS_E_FAILURE;

@@ -197,6 +197,7 @@ static int opairshare_rx_filter_set(const char *value, const struct kernel_param
 	opairshare_rx_filter_active = !rc;
 	opairshare_rx_filter_fault = !resume;
 	if (resume && rc) {
+		opairshare_rx_filter_used = false;
 		opairshare_rx_filter_armed = false;
 		opairshare_rx_filter_pending = false;
 	}
@@ -306,5 +307,27 @@ int opairshare_pas_rx_session_retire(u8 id)
 	pr_info("OPAIRSHARERXSESSION: retire vdev=%u rc=%d generation=%u used=%u\n",
 		id, rc, opairshare_rx_filter_generation, opairshare_rx_filter_used);
 	return rc;
+}
+
+static void opairshare_rx_filter_abandon_locked(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&opairshare_rx_filter_lock, flags);
+	opairshare_rx_filter_used = false;
+	opairshare_rx_filter_armed = false;
+	opairshare_rx_filter_pending = false;
+	opairshare_rx_filter_active = false;
+	opairshare_rx_filter_fault = false;
+	opairshare_rx_filter_clear_submitted = false;
+	opairshare_rx_filter_delete_acked = false;
+	opairshare_rx_filter_id = WLAN_INVALID_VDEV_ID;
+	opairshare_rx_filter_freq = 0;
+	opairshare_rx_filter_psoc = NULL;
+	opairshare_rx_filter_reply_status = -1;
+	opairshare_rx_filter_error = 0;
+	qdf_mem_zero(opairshare_rx_filter_mac, sizeof(opairshare_rx_filter_mac));
+	opairshare_rx_filter_generation++;
+	spin_unlock_irqrestore(&opairshare_rx_filter_lock, flags);
 }
 

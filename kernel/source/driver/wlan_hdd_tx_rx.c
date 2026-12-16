@@ -1181,8 +1181,10 @@ int opairshare_pas_flow_queue_control(struct net_device *dev, unsigned int actio
 	 * deliberately does not do.
 	 */
 	if (dev->real_num_tx_queues < NUM_TX_QUEUES) {
-		netif_wake_queue(dev);
-		woke = 1;
+		if (!global) {
+			netif_wake_queue(dev);
+			woke = 1;
+		}
 		goto out;
 	}
 	if (!global) {

@@ -87,7 +87,57 @@ struct opairshare_ba_event {
 	bool prepared;
 };
 void opairshare_pas_rx_order_start(const u8 *peer, u16 ssn);
-void opairshare_pas_rx_order_end(void);
+void opairshare_pas_rx_order_end(const u8 *peer);
+
+#define OPAIRSHARE_BA_DEDUP_SLOTS 16
+struct opairshare_ba_dedup_entry {
+	u8 peer[ETH_ALEN];
+	u8 tid;
+	u8 token;
+	unsigned long jiffies;
+	bool valid;
+};
+static struct opairshare_ba_dedup_entry opairshare_ba_dedup[OPAIRSHARE_BA_DEDUP_SLOTS];
+static unsigned int opairshare_ba_dedup_next;
+
+static void opairshare_ba_dedup_clear_peer_tid(const u8 *peer, u8 tid)
+{
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_BA_DEDUP_SLOTS; i++) {
+		if (opairshare_ba_dedup[i].valid &&
+		    opairshare_ba_dedup[i].tid == tid &&
+		    ether_addr_equal(opairshare_ba_dedup[i].peer, peer))
+			opairshare_ba_dedup[i].valid = false;
+	}
+}
+
+static bool opairshare_ba_dedup_seen(const u8 *peer, u8 tid, u8 token)
+{
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_BA_DEDUP_SLOTS; i++) {
+		if (opairshare_ba_dedup[i].valid &&
+		    opairshare_ba_dedup[i].tid == tid &&
+		    opairshare_ba_dedup[i].token == token &&
+		    ether_addr_equal(opairshare_ba_dedup[i].peer, peer) &&
+		    time_before(jiffies, opairshare_ba_dedup[i].jiffies +
+					 msecs_to_jiffies(500)))
+			return true;
+	}
+	return false;
+}
+
+static void opairshare_ba_dedup_record(const u8 *peer, u8 tid, u8 token)
+{
+	unsigned int idx = opairshare_ba_dedup_next++ & (OPAIRSHARE_BA_DEDUP_SLOTS - 1);
+
+	memcpy(opairshare_ba_dedup[idx].peer, peer, ETH_ALEN);
+	opairshare_ba_dedup[idx].tid = tid;
+	opairshare_ba_dedup[idx].token = token;
+	opairshare_ba_dedup[idx].jiffies = jiffies;
+	opairshare_ba_dedup[idx].valid = true;
+}
 
 static void opairshare_ba_release(struct opairshare_ba_event *e)
 {
@@ -100,10 +150,11 @@ static void opairshare_ba_release(struct opairshare_ba_event *e)
 
 static void opairshare_ba_finish(struct opairshare_ba_event *e, int status)
 {
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	int rc = 0;
 	if (e->prepared)
-		rc = cdp_addba_resp_tx_completion(cds_get_context(QDF_MODULE_ID_SOC),
-			e->frame + 10, wlan_vdev_get_id(e->vdev), e->tid, status);
+		rc = soc ? cdp_addba_resp_tx_completion(soc,
+			e->frame + 10, wlan_vdev_get_id(e->vdev), e->tid, status) : -ENODEV;
 	if (!status && !rc)
 		atomic64_inc(&opairshare_ba_tx_ok);
 	else
@@ -140,11 +191,6 @@ static void opairshare_ba_worker(struct work_struct *work)
 	u16 param, window, ssn, timeout, code;
 	qdf_nbuf_t buf;
 	int rc;
-	static u8 last_peer[ETH_ALEN];
-	static u8 last_tid;
-	static u8 last_token;
-	static unsigned long last_jiffies;
-	static bool last_valid;
 
 	if (!READ_ONCE(opairshare_bridge_accepting) || !wma || !soc ||
 	    !READ_ONCE(passthru_awdl_addba))
@@ -152,26 +198,36 @@ static void opairshare_ba_worker(struct work_struct *work)
 	if (f[25] == 2) {
 		param = f[26] | (f[27] << 8);
 		e->tid = param >> 12;
-		last_valid = false;
-		/* Initiator=1: the sender is tearing down our receive agreement. */
-		if ((param & BIT(11)) && opairshare_awdl_target_match(id, f + 10)) {
-			if (e->tid == 0)
-				opairshare_pas_rx_order_end();
-			rc = cdp_delba_process(soc, f + 10, id, e->tid,
-				f[28] | (f[29] << 8));
-			atomic64_inc(&opairshare_ba_delba);
-			pr_info("OPAIRSHAREBA: delba peer=%pM tid=%u rc=%d\n", f + 10, e->tid, rc);
+		opairshare_ba_dedup_clear_peer_tid(f + 10, e->tid);
+		if (opairshare_awdl_target_match(id, f + 10)) {
+			if (param & BIT(11)) {
+				/* Initiator=1: sender tearing down our RX BA agreement. */
+				if (e->tid == 0)
+					opairshare_pas_rx_order_end(f + 10);
+				rc = cdp_delba_process(soc, f + 10, id, e->tid,
+					f[28] | (f[29] << 8));
+				atomic64_inc(&opairshare_ba_delba);
+				pr_info("OPAIRSHAREBA: delba-rx peer=%pM tid=%u rc=%d\n",
+					f + 10, e->tid, rc);
+			} else {
+				/* Initiator=0: recipient tearing down our TX BA agreement;
+				 * schedule TX BA renegotiation so HW A-MPDU recovers.
+				 */
+				atomic64_inc(&opairshare_ba_delba);
+				pr_info("OPAIRSHAREBA: delba-tx peer=%pM tid=%u -> reneg\n",
+					f + 10, e->tid);
+				opairshare_awdl_ba_reneg_kick_mac(id, f + 10, e->tid);
+			}
 		}
 		goto out;
 	}
 	param = f[27] | (f[28] << 8);
 	e->tid = (param >> 2) & 15;
 	/* WMI RX and native monitor RX can both deliver the same ADDBA Request;
-	 * skip duplicate (peer, tid, token) within 500 ms so it cannot race
-	 * against the in-flight ADDBA Response TX completion. */
-	if (last_valid && e->tid == last_tid && f[26] == last_token &&
-	    ether_addr_equal(f + 10, last_peer) &&
-	    time_before(jiffies, last_jiffies + msecs_to_jiffies(500)))
+	 * skip duplicate (peer, tid, token) within 500 ms across a 16-entry ring
+	 * so concurrent TID 0/5/6 negotiations cannot race with in-flight replies.
+	 */
+	if (opairshare_ba_dedup_seen(f + 10, e->tid, f[26]))
 		goto out;
 	opairshare_target_reserve(wma, e->vdev, id, f + 10);
 	rc = -ENOENT;
@@ -196,11 +252,7 @@ static void opairshare_ba_worker(struct work_struct *work)
 		timeout, window, ssn);
 	if (rc)
 		goto failed;
-	memcpy(last_peer, f + 10, ETH_ALEN);
-	last_tid = e->tid;
-	last_token = f[26];
-	last_jiffies = jiffies;
-	last_valid = true;
+	opairshare_ba_dedup_record(f + 10, e->tid, f[26]);
 	e->prepared = true;
 	rc = cdp_addba_responsesetup(soc, f + 10, id, e->tid, &token,
 		&code, &window, &timeout);
@@ -300,8 +352,8 @@ bool opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen)
 		return false;
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	id = opairshare_bridge_id;
-	if (!opairshare_bridge_accepting || !opairshare_bridge_wq || id >= wma->max_bssid ||
-	    atomic64_read(&opairshare_bridge_pending) >= READ_ONCE(passthru_awdl_capacity))
+	/* Never drop ADDBA/DELBA control frames due to TX data backpressure. */
+	if (!opairshare_bridge_accepting || !opairshare_bridge_wq || id >= wma->max_bssid)
 		goto unlock;
 	vdev = wma->interfaces[id].vdev;
 	if (!vdev || !ether_addr_equal(f + 4, wlan_vdev_mlme_get_macaddr(vdev)) ||

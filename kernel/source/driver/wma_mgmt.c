@@ -4377,7 +4377,10 @@ static int wma_mgmt_rx_process(void *handle, uint8_t *data,
 		opairshare_aux_inject_mgmt(qdf_nbuf_data(wbuf),
 					   mgmt_rx_params->buf_len,
 					   (uint16_t)mgmt_rx_params->chan_freq,
-					   (int8_t)mgmt_rx_params->rssi);
+					   (int8_t)(mgmt_rx_params->rssi ?
+						    mgmt_rx_params->rssi :
+						    (mgmt_rx_params->snr +
+						     WMA_NOISE_FLOOR_DBM_DEFAULT)));
 		if (opairshare_ba_claimed) {
 			qdf_nbuf_free(wbuf);
 			qdf_mem_free(mgmt_rx_params);

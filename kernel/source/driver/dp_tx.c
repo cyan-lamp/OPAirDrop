@@ -8556,117 +8556,269 @@ void dp_tx_set_metadata_passthru(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 }
 
 #ifdef DRIVER_PASSTHRU_MODE
-static atomic64_t opairshare_dp_tx_enq = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_enq_fail = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_remote_ast = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_self_ast = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_nwifi_strip = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_comp_all = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_comp_ack = ATOMIC64_INIT(0);
-static atomic64_t opairshare_dp_tx_comp_drop = ATOMIC64_INIT(0);
-static DEFINE_SPINLOCK(opairshare_dp_tx_stat_lock);
-static uint32_t opairshare_dp_last_ppdu_id;
-static uint32_t opairshare_dp_cur_ppdu_mpdus;
-static uint64_t opairshare_dp_ppdus;
-static uint64_t opairshare_dp_aggr_ppdus;
-static uint64_t opairshare_dp_aggr_mpdus;
-static uint32_t opairshare_dp_max_mpdu_per_ppdu;
-static uint32_t opairshare_dp_last_status;
-static uint32_t opairshare_dp_last_peer_id;
-static uint32_t opairshare_dp_last_tid;
-static uint32_t opairshare_dp_last_pkt_type;
-static uint32_t opairshare_dp_last_bw;
-static uint32_t opairshare_dp_last_mcs;
-static uint32_t opairshare_dp_last_sgi;
-static uint32_t opairshare_dp_last_tx_cnt;
-static uint64_t opairshare_dp_u_comp;
-static uint64_t opairshare_dp_u_ack;
-static uint64_t opairshare_dp_u_drop;
-static uint64_t opairshare_dp_u_ppdus;
-static uint64_t opairshare_dp_u_aggr_ppdus;
-static uint64_t opairshare_dp_u_aggr_mpdus;
-static uint32_t opairshare_dp_u_last_ppdu_id;
-static uint32_t opairshare_dp_u_cur_ppdu_mpdus;
-static uint32_t opairshare_dp_u_max_mpdu;
-static uint32_t opairshare_dp_u_last_status;
-static uint32_t opairshare_dp_u_last_peer;
-static uint32_t opairshare_dp_u_last_tid;
-static uint32_t opairshare_dp_u_last_tx_cnt;
-static uint32_t opairshare_dp_u_last_mcs;
-static uint32_t opairshare_dp_u_last_bw;
-static uint32_t opairshare_dp_u_last_pt;
-static uint64_t opairshare_dp_bulk_bw_cnt[4];
-static uint32_t opairshare_dp_bulk_last_pt;
-static uint32_t opairshare_dp_bulk_last_bw;
-static uint32_t opairshare_dp_bulk_last_mcs;
-static uint32_t opairshare_dp_u_unaggr_streak;
-static uint16_t opairshare_dp_u_unaggr_peer;
-static uint8_t opairshare_dp_u_unaggr_tid;
+#define OPAIRSHARE_TX_RING_SLOTS 8
+struct opairshare_dp_tx_ring_stats {
+	uint64_t comp_all;
+	uint64_t comp_ack;
+	uint64_t comp_drop;
+	uint64_t ppdus;
+	uint64_t aggr_ppdus;
+	uint64_t aggr_mpdus;
+	uint32_t last_ppdu_id;
+	uint32_t cur_ppdu_mpdus;
+	uint32_t max_mpdu_per_ppdu;
+	uint32_t last_status;
+	uint32_t last_peer_id;
+	uint32_t last_tid;
+	uint32_t last_pkt_type;
+	uint32_t last_bw;
+	uint32_t last_mcs;
+	uint32_t last_sgi;
+	uint32_t last_tx_cnt;
+	uint64_t u_comp;
+	uint64_t u_ack;
+	uint64_t u_drop;
+	uint64_t u_ppdus;
+	uint64_t u_aggr_ppdus;
+	uint64_t u_aggr_mpdus;
+	uint32_t u_last_ppdu_id;
+	uint32_t u_cur_ppdu_mpdus;
+	bool     u_cur_ppdu_bulk;
+	uint16_t u_cur_ppdu_peer;
+	uint8_t  u_cur_ppdu_tid;
+	uint32_t u_max_mpdu;
+	uint32_t u_last_status;
+	uint32_t u_last_peer;
+	uint32_t u_last_tid;
+	uint32_t u_last_tx_cnt;
+	uint32_t u_last_mcs;
+	uint32_t u_last_bw;
+	uint32_t u_last_pt;
+	uint64_t bulk_bw_cnt[4];
+	uint32_t bulk_last_pt;
+	uint32_t bulk_last_bw;
+	uint32_t bulk_last_mcs;
+	uint32_t u_unaggr_streak;
+	uint16_t u_unaggr_peer;
+	uint8_t  u_unaggr_tid;
+} ____cacheline_aligned_in_smp;
+
+struct opairshare_dp_tx_enq_cpu_stats {
+	uint64_t enq;
+	uint64_t enq_fail;
+	uint64_t remote_ast;
+	uint64_t self_ast;
+	uint64_t nwifi_strip;
+} ____cacheline_aligned_in_smp;
+
+static struct opairshare_dp_tx_ring_stats opairshare_tx_ring[OPAIRSHARE_TX_RING_SLOTS];
+static struct opairshare_dp_tx_enq_cpu_stats opairshare_tx_enq_cpu[OPAIRSHARE_TX_RING_SLOTS];
+
+#define OPAIRSHARE_AST_CACHE_SLOTS 4
+struct opairshare_ast_cache_entry {
+	uint32_t seq;
+	bool valid;
+	uint8_t vdev_id;
+	uint8_t mac[QDF_MAC_ADDR_SIZE];
+	uint16_t peer_id;
+	uint16_t ast_idx;
+	uint32_t ast_hash;
+};
+static struct opairshare_ast_cache_entry opairshare_ast_cache[OPAIRSHARE_AST_CACHE_SLOTS];
+static DEFINE_SPINLOCK(opairshare_ast_cache_lock);
+static unsigned int opairshare_ast_cache_next;
+
+static bool opairshare_dp_tx_ast_cache_lookup(uint8_t vdev_id, const uint8_t *mac,
+					      uint16_t *peer_id, uint16_t *ast_idx,
+					      uint32_t *ast_hash)
+{
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_AST_CACHE_SLOTS; i++) {
+		struct opairshare_ast_cache_entry *e = &opairshare_ast_cache[i];
+		uint32_t s1, s2;
+		bool valid;
+		uint8_t evdev;
+		uint8_t emac[QDF_MAC_ADDR_SIZE];
+		uint16_t epid, eidx;
+		uint32_t ehash;
+
+		s1 = READ_ONCE(e->seq);
+		if (s1 & 1)
+			continue;
+		smp_rmb();
+		valid = e->valid;
+		evdev = e->vdev_id;
+		memcpy(emac, e->mac, QDF_MAC_ADDR_SIZE);
+		epid = e->peer_id;
+		eidx = e->ast_idx;
+		ehash = e->ast_hash;
+		smp_rmb();
+		s2 = READ_ONCE(e->seq);
+		if (s1 == s2 && valid && evdev == vdev_id &&
+		    !memcmp(emac, mac, QDF_MAC_ADDR_SIZE)) {
+			*peer_id = epid;
+			*ast_idx = eidx;
+			*ast_hash = ehash;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void opairshare_dp_tx_ast_cache_insert(uint8_t vdev_id, const uint8_t *mac,
+					      uint16_t peer_id, uint16_t ast_idx,
+					      uint32_t ast_hash)
+{
+	unsigned long flags;
+	unsigned int i, slot;
+	struct opairshare_ast_cache_entry *e;
+
+	spin_lock_irqsave(&opairshare_ast_cache_lock, flags);
+	slot = opairshare_ast_cache_next & (OPAIRSHARE_AST_CACHE_SLOTS - 1);
+	for (i = 0; i < OPAIRSHARE_AST_CACHE_SLOTS; i++) {
+		if (!opairshare_ast_cache[i].valid ||
+		    (opairshare_ast_cache[i].vdev_id == vdev_id &&
+		     !memcmp(opairshare_ast_cache[i].mac, mac, QDF_MAC_ADDR_SIZE))) {
+			slot = i;
+			break;
+		}
+	}
+	if (i == OPAIRSHARE_AST_CACHE_SLOTS)
+		opairshare_ast_cache_next++;
+	e = &opairshare_ast_cache[slot];
+	WRITE_ONCE(e->seq, e->seq + 1);
+	smp_wmb();
+	e->valid = true;
+	e->vdev_id = vdev_id;
+	memcpy(e->mac, mac, QDF_MAC_ADDR_SIZE);
+	e->peer_id = peer_id;
+	e->ast_idx = ast_idx;
+	e->ast_hash = ast_hash;
+	smp_wmb();
+	WRITE_ONCE(e->seq, e->seq + 1);
+	spin_unlock_irqrestore(&opairshare_ast_cache_lock, flags);
+}
+
+void opairshare_dp_tx_ast_cache_invalidate(uint8_t vdev_id, const uint8_t *mac)
+{
+	unsigned long flags;
+	unsigned int i;
+
+	spin_lock_irqsave(&opairshare_ast_cache_lock, flags);
+	for (i = 0; i < OPAIRSHARE_AST_CACHE_SLOTS; i++) {
+		struct opairshare_ast_cache_entry *e = &opairshare_ast_cache[i];
+		if (!e->valid)
+			continue;
+		if (!mac || (e->vdev_id == vdev_id &&
+			     !memcmp(e->mac, mac, QDF_MAC_ADDR_SIZE))) {
+			WRITE_ONCE(e->seq, e->seq + 1);
+			smp_wmb();
+			e->valid = false;
+			smp_wmb();
+			WRITE_ONCE(e->seq, e->seq + 1);
+		}
+	}
+	spin_unlock_irqrestore(&opairshare_ast_cache_lock, flags);
+}
+
 extern void opairshare_awdl_ba_reneg_kick(uint16_t peer_id, uint8_t tid);
 
 static int opairshare_dp_tx_stats_get(char *buf, const struct kernel_param *kp)
 {
-	unsigned long flags;
-	uint64_t ppdus, aggr_ppdus, aggr_mpdus;
-	uint64_t u_comp, u_ack, u_drop, u_ppdus, u_aggr_ppdus, u_aggr_mpdus;
-	uint32_t max_mpdu, st, pid, tid, ptype, bw, mcs, sgi, txcnt;
-	uint32_t u_max, u_st, u_pid, u_tid, u_txcnt, u_mcs, u_bw, u_pt;
-	uint64_t bbw0, bbw1, bbw2, bbw3;
-	uint32_t b_pt, b_bw, b_mcs;
+	uint64_t enq = 0, enq_fail = 0, remote_ast = 0, self_ast = 0, nwifi = 0;
+	uint64_t comp_all = 0, comp_ack = 0, comp_drop = 0;
+	uint64_t ppdus = 0, aggr_ppdus = 0, aggr_mpdus = 0;
+	uint64_t u_comp = 0, u_ack = 0, u_drop = 0;
+	uint64_t u_ppdus = 0, u_aggr_ppdus = 0, u_aggr_mpdus = 0;
+	uint32_t max_mpdu = 0, st = 0, pid = 0, tid = 0, ptype = 0, bw = 0, mcs = 0, sgi = 0, txcnt = 0;
+	uint32_t u_max = 0, u_st = 0, u_pid = 0, u_tid = 0, u_txcnt = 0, u_mcs = 0, u_bw = 0, u_pt = 0;
+	uint64_t bbw0 = 0, bbw1 = 0, bbw2 = 0, bbw3 = 0;
+	uint32_t b_pt = 0, b_bw = 0, b_mcs = 0;
+	uint64_t best_comp = 0, best_u = 0, best_bulk = 0;
+	unsigned int i;
 
 	(void)kp;
-	spin_lock_irqsave(&opairshare_dp_tx_stat_lock, flags);
-	ppdus = opairshare_dp_ppdus;
-	aggr_ppdus = opairshare_dp_aggr_ppdus;
-	aggr_mpdus = opairshare_dp_aggr_mpdus;
-	max_mpdu = opairshare_dp_max_mpdu_per_ppdu;
-	st = opairshare_dp_last_status;
-	pid = opairshare_dp_last_peer_id;
-	tid = opairshare_dp_last_tid;
-	ptype = opairshare_dp_last_pkt_type;
-	bw = opairshare_dp_last_bw;
-	mcs = opairshare_dp_last_mcs;
-	sgi = opairshare_dp_last_sgi;
-	txcnt = opairshare_dp_last_tx_cnt;
-	u_comp = opairshare_dp_u_comp;
-	u_ack = opairshare_dp_u_ack;
-	u_drop = opairshare_dp_u_drop;
-	u_ppdus = opairshare_dp_u_ppdus;
-	u_aggr_ppdus = opairshare_dp_u_aggr_ppdus;
-	u_aggr_mpdus = opairshare_dp_u_aggr_mpdus;
-	u_max = opairshare_dp_u_max_mpdu;
-	u_st = opairshare_dp_u_last_status;
-	u_pid = opairshare_dp_u_last_peer;
-	u_tid = opairshare_dp_u_last_tid;
-	u_txcnt = opairshare_dp_u_last_tx_cnt;
-	u_mcs = opairshare_dp_u_last_mcs;
-	u_bw = opairshare_dp_u_last_bw;
-	u_pt = opairshare_dp_u_last_pt;
-	bbw0 = opairshare_dp_bulk_bw_cnt[0];
-	bbw1 = opairshare_dp_bulk_bw_cnt[1];
-	bbw2 = opairshare_dp_bulk_bw_cnt[2];
-	bbw3 = opairshare_dp_bulk_bw_cnt[3];
-	b_pt = opairshare_dp_bulk_last_pt;
-	b_bw = opairshare_dp_bulk_last_bw;
-	b_mcs = opairshare_dp_bulk_last_mcs;
-	spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
+	for (i = 0; i < OPAIRSHARE_TX_RING_SLOTS; i++) {
+		struct opairshare_dp_tx_enq_cpu_stats *ec = &opairshare_tx_enq_cpu[i];
+		struct opairshare_dp_tx_ring_stats *rs = &opairshare_tx_ring[i];
+		uint64_t rc, ru, rb;
+
+		enq += READ_ONCE(ec->enq);
+		enq_fail += READ_ONCE(ec->enq_fail);
+		remote_ast += READ_ONCE(ec->remote_ast);
+		self_ast += READ_ONCE(ec->self_ast);
+		nwifi += READ_ONCE(ec->nwifi_strip);
+
+		rc = READ_ONCE(rs->comp_all);
+		comp_all += rc;
+		comp_ack += READ_ONCE(rs->comp_ack);
+		comp_drop += READ_ONCE(rs->comp_drop);
+		ppdus += READ_ONCE(rs->ppdus);
+		aggr_ppdus += READ_ONCE(rs->aggr_ppdus);
+		aggr_mpdus += READ_ONCE(rs->aggr_mpdus);
+		if (READ_ONCE(rs->max_mpdu_per_ppdu) > max_mpdu)
+			max_mpdu = READ_ONCE(rs->max_mpdu_per_ppdu);
+		if (rc > best_comp) {
+			best_comp = rc;
+			st = READ_ONCE(rs->last_status);
+			pid = READ_ONCE(rs->last_peer_id);
+			tid = READ_ONCE(rs->last_tid);
+			ptype = READ_ONCE(rs->last_pkt_type);
+			bw = READ_ONCE(rs->last_bw);
+			mcs = READ_ONCE(rs->last_mcs);
+			sgi = READ_ONCE(rs->last_sgi);
+			txcnt = READ_ONCE(rs->last_tx_cnt);
+		}
+		ru = READ_ONCE(rs->u_comp);
+		u_comp += ru;
+		u_ack += READ_ONCE(rs->u_ack);
+		u_drop += READ_ONCE(rs->u_drop);
+		u_ppdus += READ_ONCE(rs->u_ppdus);
+		u_aggr_ppdus += READ_ONCE(rs->u_aggr_ppdus);
+		u_aggr_mpdus += READ_ONCE(rs->u_aggr_mpdus);
+		if (READ_ONCE(rs->u_max_mpdu) > u_max)
+			u_max = READ_ONCE(rs->u_max_mpdu);
+		if (ru > best_u) {
+			best_u = ru;
+			u_st = READ_ONCE(rs->u_last_status);
+			u_pid = READ_ONCE(rs->u_last_peer);
+			u_tid = READ_ONCE(rs->u_last_tid);
+			u_txcnt = READ_ONCE(rs->u_last_tx_cnt);
+			u_mcs = READ_ONCE(rs->u_last_mcs);
+			u_bw = READ_ONCE(rs->u_last_bw);
+			u_pt = READ_ONCE(rs->u_last_pt);
+		}
+		rb = READ_ONCE(rs->bulk_bw_cnt[0]) + READ_ONCE(rs->bulk_bw_cnt[1]) +
+		     READ_ONCE(rs->bulk_bw_cnt[2]) + READ_ONCE(rs->bulk_bw_cnt[3]);
+		bbw0 += READ_ONCE(rs->bulk_bw_cnt[0]);
+		bbw1 += READ_ONCE(rs->bulk_bw_cnt[1]);
+		bbw2 += READ_ONCE(rs->bulk_bw_cnt[2]);
+		bbw3 += READ_ONCE(rs->bulk_bw_cnt[3]);
+		if (rb > best_bulk) {
+			best_bulk = rb;
+			b_pt = READ_ONCE(rs->bulk_last_pt);
+			b_bw = READ_ONCE(rs->bulk_last_bw);
+			b_mcs = READ_ONCE(rs->bulk_last_mcs);
+		}
+	}
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "enq=%lld enq_fail=%lld remote_ast=%lld self_ast=%lld nwifi=%lld "
-			 "comp=%lld acked=%lld drop=%lld "
+			 "enq=%llu enq_fail=%llu remote_ast=%llu self_ast=%llu nwifi=%llu "
+			 "comp=%llu acked=%llu drop=%llu "
 			 "ppdus=%llu aggr_ppdus=%llu aggr_mpdus=%llu max_mpdu=%u "
 			 "last_status=%u peer=%u tid=%u pkt_type=%u bw=%u mcs=%u sgi=%u tx_cnt=%u | "
 			 "u_comp=%llu u_ack=%llu u_drop=%llu u_ppdus=%llu u_aggr_ppdus=%llu u_aggr_mpdus=%llu "
 			 "u_max=%u u_st=%u u_peer=%u u_tid=%u u_txcnt=%u u_pt=%u u_bw=%u u_mcs=%u | "
 			 "bulk_bw=%llu/%llu/%llu/%llu b_pt=%u b_bw=%u b_mcs=%u\n",
-			 (long long)atomic64_read(&opairshare_dp_tx_enq),
-			 (long long)atomic64_read(&opairshare_dp_tx_enq_fail),
-			 (long long)atomic64_read(&opairshare_dp_tx_remote_ast),
-			 (long long)atomic64_read(&opairshare_dp_tx_self_ast),
-			 (long long)atomic64_read(&opairshare_dp_tx_nwifi_strip),
-			 (long long)atomic64_read(&opairshare_dp_tx_comp_all),
-			 (long long)atomic64_read(&opairshare_dp_tx_comp_ack),
-			 (long long)atomic64_read(&opairshare_dp_tx_comp_drop),
+			 (unsigned long long)enq,
+			 (unsigned long long)enq_fail,
+			 (unsigned long long)remote_ast,
+			 (unsigned long long)self_ast,
+			 (unsigned long long)nwifi,
+			 (unsigned long long)comp_all,
+			 (unsigned long long)comp_ack,
+			 (unsigned long long)comp_drop,
 			 (unsigned long long)ppdus,
 			 (unsigned long long)aggr_ppdus,
 			 (unsigned long long)aggr_mpdus,
@@ -8773,55 +8925,78 @@ qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 
 	/* Route unicast AWDL frames to the mapped remote peer's AST/TID queue
 	 * so hardware TQM can aggregate MPDUs into A-MPDUs instead of sending
-	 * through the self-peer AST.
+	 * through the self-peer AST. Fast-path through lockless seqlock cache.
 	 */
-	if (qdf_nbuf_len(nbuf) >= 24) {
-		uint8_t *hdr = qdf_nbuf_data(nbuf);
+	{
+		struct opairshare_dp_tx_enq_cpu_stats *ec =
+			&opairshare_tx_enq_cpu[qdf_get_cpu() & (OPAIRSHARE_TX_RING_SLOTS - 1)];
 
-		if (!(hdr[4] & 1)) {
-			struct dp_peer *rpeer = dp_peer_find_hash_find(
-				soc, (uint8_t *)(hdr + 4), 0, vdev_id,
-				DP_MOD_ID_TX);
-			if (rpeer) {
-				if (rpeer->peer_id != HTT_INVALID_PEER) {
-					peer_id = rpeer->peer_id;
+		if (qdf_nbuf_len(nbuf) >= 24) {
+			uint8_t *hdr = qdf_nbuf_data(nbuf);
+
+			if (!(hdr[4] & 1)) {
+				uint16_t c_pid, c_idx;
+				uint32_t c_hash;
+
+				if (likely(opairshare_dp_tx_ast_cache_lookup(
+						vdev_id, hdr + 4, &c_pid,
+						&c_idx, &c_hash))) {
+					peer_id = c_pid;
 					msdu_info.passthru_ast_override = true;
-					msdu_info.passthru_ast_idx = rpeer->ast_idx;
-					msdu_info.passthru_ast_hash = rpeer->ast_hash;
-					atomic64_inc(&opairshare_dp_tx_remote_ast);
+					msdu_info.passthru_ast_idx = c_idx;
+					msdu_info.passthru_ast_hash = c_hash;
+					ec->remote_ast++;
 				} else {
-					atomic64_inc(&opairshare_dp_tx_self_ast);
+					struct dp_peer *rpeer = dp_peer_find_hash_find(
+						soc, (uint8_t *)(hdr + 4), 0, vdev_id,
+						DP_MOD_ID_TX);
+					if (rpeer) {
+						if (rpeer->peer_id != HTT_INVALID_PEER) {
+							peer_id = rpeer->peer_id;
+							msdu_info.passthru_ast_override = true;
+							msdu_info.passthru_ast_idx = rpeer->ast_idx;
+							msdu_info.passthru_ast_hash = rpeer->ast_hash;
+							opairshare_dp_tx_ast_cache_insert(
+								vdev_id, hdr + 4,
+								rpeer->peer_id,
+								rpeer->ast_idx,
+								rpeer->ast_hash);
+							ec->remote_ast++;
+						} else {
+							ec->self_ast++;
+						}
+						dp_peer_unref_delete(rpeer, DP_MOD_ID_TX);
+					} else {
+						ec->self_ast++;
+					}
 				}
-				dp_peer_unref_delete(rpeer, DP_MOD_ID_TX);
-			} else {
-				atomic64_inc(&opairshare_dp_tx_self_ast);
+			}
+			/* For NATIVE_WIFI TX encap (HAL_TX_ENCAP_TYPE_NWIFI), TCL expects
+			 * a 24-byte non-QoS 802.11 header (QoS control stripped, subtype
+			 * QoS bit cleared) followed directly by the 8-byte LLC/SNAP header.
+			 * Hardware inserts QoS control (using msdu_info.tid), sequence
+			 * number, and TQM A-MPDU aggregation.
+			 */
+			if (vdev->tx_encap_type == htt_cmn_pkt_type_native_wifi &&
+			    qdf_nbuf_len(nbuf) >= 26 && (hdr[0] & 0xfc) == 0x88) {
+				if (hdr[24] & 0x80)
+					pr_warn_ratelimited("OPAIRSHARENWIFI: unexpected A-MSDU bit in NATIVE_WIFI frame\n");
+				if (skb_ensure_writable(nbuf, 26))
+					return nbuf;
+				hdr = qdf_nbuf_data(nbuf);
+				memmove(hdr + 2, hdr, 24);
+				qdf_nbuf_pull_head(nbuf, 2);
+				qdf_nbuf_data(nbuf)[0] &= ~0x80;
+				ec->nwifi_strip++;
 			}
 		}
-		/* For NATIVE_WIFI TX encap (HAL_TX_ENCAP_TYPE_NWIFI), TCL expects
-		 * a 24-byte non-QoS 802.11 header (QoS control stripped, subtype
-		 * QoS bit cleared) followed directly by the 8-byte LLC/SNAP header.
-		 * Hardware inserts QoS control (using msdu_info.tid), sequence
-		 * number, and TQM A-MPDU aggregation.
-		 */
-		if (vdev->tx_encap_type == htt_cmn_pkt_type_native_wifi &&
-		    qdf_nbuf_len(nbuf) >= 26 && (hdr[0] & 0xfc) == 0x88) {
-			if (hdr[24] & 0x80)
-				pr_warn_ratelimited("OPAIRSHARENWIFI: unexpected A-MSDU bit in NATIVE_WIFI frame\n");
-			if (skb_ensure_writable(nbuf, 26))
-				return nbuf;
-			hdr = qdf_nbuf_data(nbuf);
-			memmove(hdr + 2, hdr, 24);
-			qdf_nbuf_pull_head(nbuf, 2);
-			qdf_nbuf_data(nbuf)[0] &= ~0x80;
-			atomic64_inc(&opairshare_dp_tx_nwifi_strip);
-		}
-	}
 
-	nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info, peer_id, NULL);
-	if (nbuf)
-		atomic64_inc(&opairshare_dp_tx_enq_fail);
-	else
-		atomic64_inc(&opairshare_dp_tx_enq);
+		nbuf = dp_tx_send_msdu_single(vdev, nbuf, &msdu_info, peer_id, NULL);
+		if (nbuf)
+			ec->enq_fail++;
+		else
+			ec->enq++;
+	}
 
 	return nbuf;
 }
@@ -8850,12 +9025,16 @@ dp_tx_comp_process_desc_passthru(struct dp_soc *soc,
 	desc->flags |= DP_TX_DESC_FLAG_COMPLETED_TX;
 }
 
-static atomic64_t opairshare_tx_all = ATOMIC64_INIT(0);
-static atomic64_t opairshare_tx_ok = ATOMIC64_INIT(0);
-
 u64 opairshare_passthru_tx_count(bool success_only)
 {
-	return atomic64_read(success_only ? &opairshare_tx_ok : &opairshare_tx_all);
+	u64 total = 0;
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_TX_RING_SLOTS; i++)
+		total += success_only ?
+			 READ_ONCE(opairshare_tx_ring[i].comp_ack) :
+			 READ_ONCE(opairshare_tx_ring[i].comp_all);
+	return total;
 }
 EXPORT_SYMBOL_GPL(opairshare_passthru_tx_count);
 
@@ -8871,121 +9050,114 @@ void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
 	enum qdf_dp_tx_rx_status dp_status;
 	uint8_t link_id = 0;
 	enum QDF_OPMODE op_mode = QDF_MAX_NO_OF_MODE;
+	struct opairshare_dp_tx_ring_stats *rs =
+		&opairshare_tx_ring[ring_id & (OPAIRSHARE_TX_RING_SLOTS - 1)];
 
-	atomic64_inc(&opairshare_tx_all);
-	atomic64_inc(&opairshare_dp_tx_comp_all);
-	if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED) {
-		atomic64_inc(&opairshare_tx_ok);
-		atomic64_inc(&opairshare_dp_tx_comp_ack);
-	} else {
-		atomic64_inc(&opairshare_dp_tx_comp_drop);
-	}
+	rs->comp_all++;
+	if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED)
+		rs->comp_ack++;
+	else
+		rs->comp_drop++;
 	{
-		unsigned long flags;
 		bool kick_ba = false;
 		uint16_t kick_peer = 0;
 		uint8_t kick_tid = 0;
+		uint32_t tx_len = nbuf ? dp_tx_get_pkt_len(tx_desc) : 0;
 
-		spin_lock_irqsave(&opairshare_dp_tx_stat_lock, flags);
 		if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
-			if (ts->ppdu_id != opairshare_dp_last_ppdu_id ||
-			    !opairshare_dp_cur_ppdu_mpdus) {
-				opairshare_dp_last_ppdu_id = ts->ppdu_id;
-				opairshare_dp_cur_ppdu_mpdus = 1;
-				opairshare_dp_ppdus++;
+			if (ts->ppdu_id != rs->last_ppdu_id ||
+			    !rs->cur_ppdu_mpdus) {
+				rs->last_ppdu_id = ts->ppdu_id;
+				rs->cur_ppdu_mpdus = 1;
+				rs->ppdus++;
 			} else {
-				opairshare_dp_cur_ppdu_mpdus++;
-				if (opairshare_dp_cur_ppdu_mpdus == 2) {
-					opairshare_dp_aggr_ppdus++;
-					opairshare_dp_aggr_mpdus += 2;
+				rs->cur_ppdu_mpdus++;
+				if (rs->cur_ppdu_mpdus == 2) {
+					rs->aggr_ppdus++;
+					rs->aggr_mpdus += 2;
 				} else {
-					opairshare_dp_aggr_mpdus++;
+					rs->aggr_mpdus++;
 				}
-				if (opairshare_dp_cur_ppdu_mpdus >
-				    opairshare_dp_max_mpdu_per_ppdu)
-					opairshare_dp_max_mpdu_per_ppdu =
-						opairshare_dp_cur_ppdu_mpdus;
+				if (rs->cur_ppdu_mpdus > rs->max_mpdu_per_ppdu)
+					rs->max_mpdu_per_ppdu = rs->cur_ppdu_mpdus;
 			}
 		}
-		opairshare_dp_last_status = ts->status;
-		opairshare_dp_last_peer_id = ts->peer_id;
-		opairshare_dp_last_tid = ts->tid;
+		rs->last_status = ts->status;
+		rs->last_peer_id = ts->peer_id;
+		rs->last_tid = ts->tid;
 		if (ts->valid) {
-			opairshare_dp_last_pkt_type = ts->pkt_type;
-			opairshare_dp_last_bw = ts->bw;
-			opairshare_dp_last_mcs = ts->mcs;
-			opairshare_dp_last_sgi = ts->sgi;
+			rs->last_pkt_type = ts->pkt_type;
+			rs->last_bw = ts->bw;
+			rs->last_mcs = ts->mcs;
+			rs->last_sgi = ts->sgi;
 		}
-		opairshare_dp_last_tx_cnt = ts->transmit_cnt;
+		rs->last_tx_cnt = ts->transmit_cnt;
 		if (ts->tid != 16) {
-			opairshare_dp_u_comp++;
+			rs->u_comp++;
 			if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED)
-				opairshare_dp_u_ack++;
+				rs->u_ack++;
 			else
-				opairshare_dp_u_drop++;
+				rs->u_drop++;
 			if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED && ts->ppdu_id != 0) {
-				if (ts->ppdu_id != opairshare_dp_u_last_ppdu_id ||
-				    !opairshare_dp_u_cur_ppdu_mpdus) {
-					uint32_t tx_len = nbuf ? dp_tx_get_pkt_len(tx_desc) : 0;
-
-					/* Only count bulk data frames (>=1024B) toward
-					 * unaggregated BA-reneg streaks; sparse TCP ACKs
-					 * during RX are naturally 1-MPDU and must not
-					 * trigger periodic DELBA+ADDBA every 10s. */
-					if (tx_len >= 1024) {
-						if (opairshare_dp_u_cur_ppdu_mpdus == 1 &&
-						    ts->peer_id == opairshare_dp_u_unaggr_peer &&
-						    ts->tid == opairshare_dp_u_unaggr_tid) {
-							opairshare_dp_u_unaggr_streak++;
-							if (opairshare_dp_u_unaggr_streak >= 64) {
+				if (ts->ppdu_id != rs->u_last_ppdu_id ||
+				    !rs->u_cur_ppdu_mpdus) {
+					/* Close out the PREVIOUS PPDU: only count it as an
+					 * unaggregated bulk PPDU if the PREVIOUS PPDU itself
+					 * was a single bulk (>=1024B) MPDU on the same peer/TID.
+					 */
+					if (rs->u_cur_ppdu_mpdus == 1 && rs->u_cur_ppdu_bulk) {
+						if (rs->u_cur_ppdu_peer == rs->u_unaggr_peer &&
+						    rs->u_cur_ppdu_tid == rs->u_unaggr_tid) {
+							rs->u_unaggr_streak++;
+							if (rs->u_unaggr_streak >= 64) {
 								kick_ba = true;
-								kick_peer = ts->peer_id;
-								kick_tid = ts->tid;
-								opairshare_dp_u_unaggr_streak = 0;
+								kick_peer = rs->u_cur_ppdu_peer;
+								kick_tid = rs->u_cur_ppdu_tid;
+								rs->u_unaggr_streak = 0;
 							}
 						} else {
-							opairshare_dp_u_unaggr_peer = ts->peer_id;
-							opairshare_dp_u_unaggr_tid = ts->tid;
-							opairshare_dp_u_unaggr_streak = 1;
+							rs->u_unaggr_peer = rs->u_cur_ppdu_peer;
+							rs->u_unaggr_tid = rs->u_cur_ppdu_tid;
+							rs->u_unaggr_streak = 1;
 						}
 					}
-					opairshare_dp_u_last_ppdu_id = ts->ppdu_id;
-					opairshare_dp_u_cur_ppdu_mpdus = 1;
-					opairshare_dp_u_ppdus++;
+					rs->u_last_ppdu_id = ts->ppdu_id;
+					rs->u_cur_ppdu_mpdus = 1;
+					rs->u_cur_ppdu_bulk = (tx_len >= 1024);
+					rs->u_cur_ppdu_peer = ts->peer_id;
+					rs->u_cur_ppdu_tid = ts->tid;
+					rs->u_ppdus++;
 				} else {
-					opairshare_dp_u_unaggr_streak = 0;
-					opairshare_dp_u_cur_ppdu_mpdus++;
-					if (opairshare_dp_u_cur_ppdu_mpdus == 2) {
-						opairshare_dp_u_aggr_ppdus++;
-						opairshare_dp_u_aggr_mpdus += 2;
+					rs->u_unaggr_streak = 0;
+					rs->u_cur_ppdu_mpdus++;
+					if (tx_len >= 1024)
+						rs->u_cur_ppdu_bulk = true;
+					if (rs->u_cur_ppdu_mpdus == 2) {
+						rs->u_aggr_ppdus++;
+						rs->u_aggr_mpdus += 2;
 					} else {
-						opairshare_dp_u_aggr_mpdus++;
+						rs->u_aggr_mpdus++;
 					}
-					if (opairshare_dp_u_cur_ppdu_mpdus >
-					    opairshare_dp_u_max_mpdu)
-						opairshare_dp_u_max_mpdu =
-							opairshare_dp_u_cur_ppdu_mpdus;
+					if (rs->u_cur_ppdu_mpdus > rs->u_max_mpdu)
+						rs->u_max_mpdu = rs->u_cur_ppdu_mpdus;
 				}
 			}
-			opairshare_dp_u_last_status = ts->status;
-			opairshare_dp_u_last_peer = ts->peer_id;
-			opairshare_dp_u_last_tid = ts->tid;
-			opairshare_dp_u_last_tx_cnt = ts->transmit_cnt;
+			rs->u_last_status = ts->status;
+			rs->u_last_peer = ts->peer_id;
+			rs->u_last_tid = ts->tid;
+			rs->u_last_tx_cnt = ts->transmit_cnt;
 			if (ts->valid) {
-				uint32_t tx_len_b = nbuf ? dp_tx_get_pkt_len(tx_desc) : 0;
-
-				opairshare_dp_u_last_pt = ts->pkt_type;
-				opairshare_dp_u_last_bw = ts->bw;
-				opairshare_dp_u_last_mcs = ts->mcs;
-				if (tx_len_b >= 1024) {
-					opairshare_dp_bulk_bw_cnt[ts->bw < 4 ? ts->bw : 3]++;
-					opairshare_dp_bulk_last_pt = ts->pkt_type;
-					opairshare_dp_bulk_last_bw = ts->bw;
-					opairshare_dp_bulk_last_mcs = ts->mcs;
+				rs->u_last_pt = ts->pkt_type;
+				rs->u_last_bw = ts->bw;
+				rs->u_last_mcs = ts->mcs;
+				if (tx_len >= 1024) {
+					rs->bulk_bw_cnt[ts->bw < 4 ? ts->bw : 3]++;
+					rs->bulk_last_pt = ts->pkt_type;
+					rs->bulk_last_bw = ts->bw;
+					rs->bulk_last_mcs = ts->mcs;
 				}
 			}
 		}
-		spin_unlock_irqrestore(&opairshare_dp_tx_stat_lock, flags);
 		if (kick_ba)
 			opairshare_awdl_ba_reneg_kick(kick_peer, kick_tid);
 	}

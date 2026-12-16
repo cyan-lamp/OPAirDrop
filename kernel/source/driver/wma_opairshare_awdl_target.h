@@ -86,7 +86,7 @@ static bool opairshare_target_fault, opairshare_target_armed;
 #define OPAIRSHARE_TARGET_SLOTS 16
 struct opairshare_target_peer {
     u8 mac[ETH_ALEN];
-    bool used, created, mapped, associated, deleting, unmapped, delete_response;
+    bool used, created, mapped, ready, associated, deleting, unmapped, delete_response;
     bool he_active;
     u16 peer_id;
     int auth_error;
@@ -280,7 +280,7 @@ static bool opairshare_awdl_target_dp_ready(u8 id, const u8 *mac)
 	if (opairshare_target_armed && !opairshare_target_fault &&
 	    id == opairshare_target_id) {
 		t = opairshare_target_find(mac);
-		if (t && t->created && t->mapped && !t->deleting &&
+		if (t && t->created && t->mapped && t->ready && !t->deleting &&
 		    t->auth_error == 0) {
 			if (time_after(jiffies, t->last_used_jiffies + HZ))
 				t->last_used_jiffies = jiffies;
@@ -674,7 +674,8 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	memcpy(assoc->peer_mac, t->mac, ETH_ALEN);
 	assoc->vdev_id = id;
 	assoc->peer_new_assoc = 1;
-	assoc->peer_associd = slot_idx + 1;
+	/* Reserve assoc_id=1 for the synthetic STA BSS peer (00:25:00:ff:94:73). */
+	assoc->peer_associd = slot_idx + 2;
 	assoc->peer_caps = 0x0421;
 	assoc->peer_listen_intval = 1;
 	assoc->is_wme_set = 1;
@@ -928,6 +929,12 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 		opairshare_target_set_tx_aggr(wma, id);
 		opairshare_target_send_assoc(wma, id, t);
 	}
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	if (opairshare_target_armed && !opairshare_target_fault &&
+	    id == opairshare_target_id && t->used && t->created && t->mapped &&
+	    !t->deleting && t->auth_error == 0)
+		WRITE_ONCE(t->ready, true);
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
 	return 0;
 }
 
@@ -1257,9 +1264,15 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 		tid = opairshare_ba_reneg_tid;
 		slot = opairshare_ba_reneg_slot;
 		ether_addr_copy(mac, opairshare_ba_reneg_mac);
-		if (slot < OPAIRSHARE_TARGET_SLOTS)
+		if (slot < OPAIRSHARE_TARGET_SLOTS &&
+		    opairshare_targets[slot].used &&
+		    opairshare_targets[slot].created &&
+		    opairshare_targets[slot].mapped &&
+		    !opairshare_targets[slot].deleting &&
+		    ether_addr_equal(opairshare_targets[slot].mac, mac)) {
 			he_active = opairshare_targets[slot].he_active;
-		active = true;
+			active = true;
+		}
 	}
 	opairshare_ba_reneg_pending = false;
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
@@ -1284,9 +1297,23 @@ static void opairshare_ba_reneg_work_fn(struct work_struct *work)
 		};
 		QDF_STATUS del_st = wmi_unified_delba_send_cmd_send(
 			wma->wmi_handle, mac, &delba);
-		QDF_STATUS add_st;
+		QDF_STATUS add_st = QDF_STATUS_E_ABORTED;
+		bool still_valid = false;
 
 		msleep(10);
+		spin_lock_irqsave(&opairshare_target_lock, flags);
+		if (opairshare_target_armed && !opairshare_target_fault &&
+		    id == opairshare_target_id &&
+		    slot < OPAIRSHARE_TARGET_SLOTS &&
+		    opairshare_targets[slot].used &&
+		    opairshare_targets[slot].created &&
+		    opairshare_targets[slot].mapped &&
+		    !opairshare_targets[slot].deleting &&
+		    ether_addr_equal(opairshare_targets[slot].mac, mac))
+			still_valid = true;
+		spin_unlock_irqrestore(&opairshare_target_lock, flags);
+		if (!still_valid || cds_is_driver_recovering())
+			return;
 		add_st = wmi_unified_addba_send_cmd_send(
 			wma->wmi_handle, mac, &addba);
 		atomic64_inc(&opairshare_ba_auto_reneg_count);
@@ -1332,17 +1359,48 @@ void opairshare_awdl_ba_reneg_kick(uint16_t peer_id, uint8_t tid)
 		schedule_work(&opairshare_ba_reneg_work);
 }
 
+static void opairshare_awdl_ba_reneg_kick_mac(u8 id, const u8 *mac, uint8_t tid)
+{
+	unsigned long flags, now = jiffies;
+	struct opairshare_target_peer *t;
+	bool sched = false;
+
+	if (!READ_ONCE(passthru_awdl_ba_auto_reneg) ||
+	    !READ_ONCE(passthru_awdl_fw_addba) || tid > 7)
+		return;
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	if (opairshare_target_armed && !opairshare_target_fault &&
+	    id == opairshare_target_id && !opairshare_ba_reneg_pending) {
+		t = opairshare_target_find(mac);
+		if (t && t->created && t->mapped && !t->deleting &&
+		    (!t->last_ba_reneg_jiffies ||
+		     !time_before(now, t->last_ba_reneg_jiffies +
+				       msecs_to_jiffies(2000)))) {
+			t->last_ba_reneg_jiffies = now;
+			opairshare_ba_reneg_vdev = id;
+			opairshare_ba_reneg_tid = tid;
+			opairshare_ba_reneg_slot = (unsigned int)(t - opairshare_targets);
+			ether_addr_copy(opairshare_ba_reneg_mac, t->mac);
+			opairshare_ba_reneg_pending = true;
+			sched = true;
+		}
+	}
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (sched)
+		schedule_work(&opairshare_ba_reneg_work);
+}
+
 static int opairshare_target_stop(tp_wma_handle wma, u8 id)
 {
     unsigned int i;
     unsigned long flags;
     int rc;
-    if (READ_ONCE(opairshare_target_fault)) return -EIO;
     spin_lock_irqsave(&opairshare_target_lock, flags);
     opairshare_target_armed = false;
     opairshare_ba_reneg_pending = false;
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     cancel_work_sync(&opairshare_ba_reneg_work);
+    if (READ_ONCE(opairshare_target_fault)) return -EIO;
     for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
         rc = opairshare_target_stop_peer(wma, id, &opairshare_targets[i]);
         if (rc) return rc;
@@ -1368,11 +1426,12 @@ static void opairshare_target_abandon(tp_wma_handle wma, u8 id)
 		}
 	}
 	opairshare_target_armed = false;
+	opairshare_target_fault = false;
 	opairshare_target_id = WLAN_INVALID_VDEV_ID;
 	opairshare_ba_reneg_pending = false;
 	memset(opairshare_targets, 0, sizeof(opairshare_targets));
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
-	cancel_work(&opairshare_ba_reneg_work);
+	cancel_work_sync(&opairshare_ba_reneg_work);
 
 	if (!wma || id >= wma->max_bssid)
 		return;

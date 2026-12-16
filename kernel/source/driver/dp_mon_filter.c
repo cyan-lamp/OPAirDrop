@@ -865,6 +865,8 @@ QDF_STATUS dp_mon_filter_update(struct dp_pdev *pdev)
 
 
 #ifdef DRIVER_PASSTHRU_MODE
+static DEFINE_MUTEX(opairshare_coex_mon_lock);
+
 int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 {
 	struct dp_soc *soc = handle;
@@ -872,21 +874,31 @@ int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 	struct dp_vdev *vdev;
 	uint8_t cur_mac = 0;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	int ret;
 
-	if (!soc || !opairshare_aux_monitor_coexist_owned())
-		return -EPERM;
+	mutex_lock(&opairshare_coex_mon_lock);
+	if (!soc || !opairshare_aux_monitor_coexist_owned()) {
+		ret = -EPERM;
+		goto out_unlock;
+	}
 	pdev = soc->pdev_list[0];
-	if (!pdev)
-		return -ENODEV;
+	if (!pdev) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 	vdev = dp_mon_opairshare_find_mvdev(pdev, &cur_mac);
-	if (!vdev)
-		return -ENODEV;
+	if (!vdev) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 	pr_info("OPAIRSHARECOEXPROBE: action=%u mon_vdev=%u mac=%u lmac=%u full_mon=%u configured=%u\n",
 		action, vdev->vdev_id, cur_mac, vdev->lmac_id,
 		soc->monitor_soc->full_mon_mode, pdev->monitor_pdev->monitor_configured);
 	if (action == 1) {
-		if (!soc->arch_ops.dp_rxdma_ring_sel_cfg)
-			return -EOPNOTSUPP;
+		if (!soc->arch_ops.dp_rxdma_ring_sel_cfg) {
+			ret = -EOPNOTSUPP;
+			goto out_unlock;
+		}
 		/* Only regular RX ring selection: preserve mvdev, status rings,
 		 * channel, hardware mode, and native monitor destination binding.
 		 */
@@ -894,13 +906,19 @@ int opairshare_coexist_rx_probe(void *handle, unsigned int action)
 	} else if (action == 2) {
 		status = dp_mon_filter_update(pdev);
 	} else if (action != 0) {
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 	pr_info("OPAIRSHARECOEXPROBE: action=%u host_status=%u mvdev_retained=%u\n",
 		action, status, dp_mon_opairshare_find_mvdev(pdev, NULL) == vdev);
-	if (dp_mon_opairshare_find_mvdev(pdev, NULL) != vdev)
-		return -EIO;
-	return qdf_status_to_os_return(status);
+	if (dp_mon_opairshare_find_mvdev(pdev, NULL) != vdev) {
+		ret = -EIO;
+		goto out_unlock;
+	}
+	ret = qdf_status_to_os_return(status);
+out_unlock:
+	mutex_unlock(&opairshare_coex_mon_lock);
+	return ret;
 }
 
 int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
@@ -917,24 +935,32 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 	QDF_STATUS st_reset = QDF_STATUS_SUCCESS;
 	QDF_STATUS st_rxdma = QDF_STATUS_SUCCESS;
 	QDF_STATUS st_update = QDF_STATUS_SUCCESS;
+	int ret = 0;
 
+	mutex_lock(&opairshare_coex_mon_lock);
 	if (!soc || !opairshare_aux_monitor_coexist_owned())
-		return 0;
+		goto out_unlock;
 	pdev = soc->pdev_list[0];
-	if (!pdev || !pdev->monitor_pdev)
-		return -ENODEV;
+	if (!pdev || !pdev->monitor_pdev) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 	vdev = dp_mon_opairshare_find_mvdev(pdev, &cur_mac);
-	if (!vdev)
-		return -ENODEV;
+	if (!vdev) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 	old_lmac = READ_ONCE(vdev->lmac_id);
 	armed_lmac = READ_ONCE(opairshare_mon_armed_lmac);
 	if (target_lmac == 0xff)
 		target_lmac = old_lmac;
-	if (target_lmac >= MAX_NUM_LMAC_HW)
-		return -EINVAL;
+	if (target_lmac >= MAX_NUM_LMAC_HW) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
 	if (cur_mac == target_lmac && old_lmac == target_lmac &&
 	    armed_lmac == target_lmac && !force_rearm)
-		return 0;
+		goto out_unlock;
 
 	if (vdev->monitor_vdev) {
 		saved_band = vdev->monitor_vdev->mon_chan_band;
@@ -1001,7 +1027,10 @@ int opairshare_coexist_sync_lmac(void *handle, uint8_t target_lmac,
 	pr_info("OPAIRSHARECOEXLMAC: done mon_vdev=%u lmac=%u reset=%u rxdma=%u update=%u native=%u\n",
 		vdev->vdev_id, target_lmac, st_reset, st_rxdma, st_update,
 		opairshare_aux_native_ring_active());
-	return qdf_status_to_os_return(st_update);
+	ret = qdf_status_to_os_return(st_update);
+out_unlock:
+	mutex_unlock(&opairshare_coex_mon_lock);
+	return ret;
 }
 
 int opairshare_coexist_reset_rxdma(void *handle)

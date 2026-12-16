@@ -70,6 +70,7 @@ bool opairshare_passthru_sta_149_wide(void)
 }
 
 static unsigned int passthru_mcc_quota;
+static unsigned int passthru_mcc_latency = 100;
 static bool passthru_mcc_rtscts;
 module_param(passthru_mcc_rtscts, bool, 0644);
 MODULE_PARM_DESC(passthru_mcc_rtscts,
@@ -79,12 +80,31 @@ static bool passthru_coex_modem_active;
 static atomic_t opairshare_coex_modem_suppressed = ATOMIC_INIT(0);
 static atomic_t opairshare_mcc_quota_applied = ATOMIC_INIT(0);
 static uint8_t opairshare_mcc_rtscts_vdev = WLAN_INVALID_VDEV_ID;
+static uint32_t opairshare_mcc_lat_freq;
+static bool opairshare_mcc_mas_saved;
+static bool opairshare_mcc_mas_prev = true;
+
+struct opairshare_coex_snap {
+	unsigned int mode;
+	bool disable_mcc_tdm;
+	unsigned int chavd_delay;
+	unsigned int pwr_limit;
+	uint8_t vdev_id;
+};
+static struct opairshare_coex_snap opairshare_coex_saved;
+
+bool opairshare_coex_transfer_active(void)
+{
+	return READ_ONCE(passthru_coex_modem_active);
+}
 
 static void opairshare_find_active_vdevs(tp_wma_handle wma,
 					 uint8_t *pas_vdev, uint32_t *pas_freq,
 					 uint8_t *sta_vdev, uint32_t *sta_freq)
 {
 	uint32_t i;
+	uint8_t fallback_sta = WLAN_INVALID_VDEV_ID;
+	uint32_t fallback_freq = 0;
 
 	*pas_vdev = WLAN_INVALID_VDEV_ID;
 	*pas_freq = 0;
@@ -94,29 +114,56 @@ static void opairshare_find_active_vdevs(tp_wma_handle wma,
 		return;
 	for (i = 0; i < wma->max_bssid; i++) {
 		struct wlan_objmgr_vdev *vdev = wma->interfaces[i].vdev;
-		enum QDF_OPMODE opmode;
 		uint32_t freq;
 
 		if (!vdev)
 			continue;
-		opmode = wlan_vdev_mlme_get_opmode(vdev);
-		freq = wma->interfaces[i].ch_freq;
-		if (opmode == QDF_PASSTHRU_MODE && *pas_vdev == WLAN_INVALID_VDEV_ID) {
+		if (wlan_vdev_mlme_get_opmode(vdev) == QDF_PASSTHRU_MODE) {
+			freq = wma->interfaces[i].ch_freq;
 			*pas_vdev = (uint8_t)i;
 			*pas_freq = freq ? freq : 5745;
-		} else if (opmode == QDF_STA_MODE && freq && *sta_vdev == WLAN_INVALID_VDEV_ID) {
+			break;
+		}
+	}
+	for (i = 0; i < wma->max_bssid; i++) {
+		struct wlan_objmgr_vdev *vdev = wma->interfaces[i].vdev;
+		uint32_t freq;
+
+		if (!vdev)
+			continue;
+		if (wlan_vdev_mlme_get_opmode(vdev) != QDF_STA_MODE)
+			continue;
+		freq = wma->interfaces[i].ch_freq;
+		if (!freq)
+			continue;
+		if (fallback_sta == WLAN_INVALID_VDEV_ID) {
+			fallback_sta = (uint8_t)i;
+			fallback_freq = freq;
+		}
+		/* Prefer a high-band non-same-channel STA that actually shares
+		 * the radio MAC with PAS (i.e. MCC, not SBS).
+		 */
+		if (*pas_freq >= 5180 && freq >= 5180 && freq != *pas_freq &&
+		    (!wma->psoc || !policy_mgr_are_sbs_chan(wma->psoc, *pas_freq, freq))) {
 			*sta_vdev = (uint8_t)i;
 			*sta_freq = freq;
+			return;
 		}
+	}
+	if (fallback_sta != WLAN_INVALID_VDEV_ID) {
+		*sta_vdev = fallback_sta;
+		*sta_freq = fallback_freq;
 	}
 }
 
 static int opairshare_mcc_quota_apply(unsigned int quota)
 {
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
-	uint8_t pas_vdev, sta_vdev;
+	uint8_t pas_vdev, sta_vdev, prev_rts_vdev;
 	uint32_t pas_freq, sta_freq;
-	QDF_STATUS s_sched, s_quota, s_rts = QDF_STATUS_SUCCESS;
+	unsigned int lat;
+	bool mas_prev = true;
+	QDF_STATUS s_sched, s_quota, s_lat = QDF_STATUS_SUCCESS, s_rts = QDF_STATUS_SUCCESS;
 
 	if (!wma || !wma->wmi_handle)
 		return -ENODEV;
@@ -126,49 +173,99 @@ static int opairshare_mcc_quota_apply(unsigned int quota)
 	opairshare_find_active_vdevs(wma, &pas_vdev, &pas_freq,
 				     &sta_vdev, &sta_freq);
 	if (pas_vdev == WLAN_INVALID_VDEV_ID || sta_vdev == WLAN_INVALID_VDEV_ID ||
-	    pas_freq < 5180 || sta_freq < 5180 || pas_freq == sta_freq) {
+	    pas_freq < 5180 || sta_freq < 5180 || pas_freq == sta_freq ||
+	    (wma->psoc && policy_mgr_are_sbs_chan(wma->psoc, pas_freq, sta_freq))) {
 		pr_info("OPAIRSHAREMCC: SKIP pas_vdev=%u(%u) sta_vdev=%u(%u) quota=%u\n",
 			pas_vdev, pas_freq, sta_vdev, sta_freq, quota);
 		return 0;
 	}
 
+	if (wma->psoc) {
+		if (!opairshare_mcc_mas_saved) {
+			if (QDF_IS_STATUS_SUCCESS(
+			    policy_mgr_get_dynamic_mcc_adaptive_sch(wma->psoc, &mas_prev)))
+				opairshare_mcc_mas_prev = mas_prev;
+			else
+				opairshare_mcc_mas_prev = true;
+			opairshare_mcc_mas_saved = true;
+		}
+		policy_mgr_set_dynamic_mcc_adaptive_sch(wma->psoc, false);
+	}
 	s_sched = wma_set_enable_disable_mcc_adaptive_scheduler(0);
 	s_quota = wmi_unified_set_mcc_channel_time_quota_cmd(wma->wmi_handle,
 							     pas_freq, quota,
 							     sta_freq);
+	lat = READ_ONCE(passthru_mcc_latency);
+	if (lat >= 30 && lat <= 200) {
+		s_lat = wmi_unified_set_mcc_channel_time_latency_cmd(wma->wmi_handle,
+								     pas_freq, lat);
+		WRITE_ONCE(opairshare_mcc_lat_freq, pas_freq);
+	} else if (READ_ONCE(opairshare_mcc_lat_freq)) {
+		s_lat = wmi_unified_set_mcc_channel_time_latency_cmd(wma->wmi_handle,
+								     READ_ONCE(opairshare_mcc_lat_freq),
+								     0);
+		WRITE_ONCE(opairshare_mcc_lat_freq, 0);
+	}
+	prev_rts_vdev = READ_ONCE(opairshare_mcc_rtscts_vdev);
 	if (READ_ONCE(passthru_mcc_rtscts)) {
 		s_rts = wma_vdev_set_param(wma->wmi_handle, pas_vdev,
 					   WMI_VDEV_PARAM_MCC_RTSCTS_PROTECTION_ENABLE,
 					   1);
 		WRITE_ONCE(opairshare_mcc_rtscts_vdev, pas_vdev);
+	} else if (prev_rts_vdev != WLAN_INVALID_VDEV_ID) {
+		WRITE_ONCE(opairshare_mcc_rtscts_vdev, WLAN_INVALID_VDEV_ID);
+		if (wma->interfaces && prev_rts_vdev < wma->max_bssid &&
+		    wma->interfaces[prev_rts_vdev].vdev)
+			s_rts = wma_vdev_set_param(wma->wmi_handle, prev_rts_vdev,
+						   WMI_VDEV_PARAM_MCC_RTSCTS_PROTECTION_ENABLE,
+						   0);
 	}
 	atomic_set(&opairshare_mcc_quota_applied, 1);
-	pr_info("OPAIRSHAREMCC: APPLY pas=%u(vdev=%u) sta=%u(vdev=%u) quota=%u/%u sched_rc=%d quota_rc=%d rts_rc=%d\n",
-		pas_freq, pas_vdev, sta_freq, sta_vdev, quota, 100 - quota,
-		s_sched, s_quota, s_rts);
+	pr_info("OPAIRSHAREMCC: APPLY pas=%u(vdev=%u) sta=%u(vdev=%u) quota=%u/%u lat=%u sched_rc=%d quota_rc=%d lat_rc=%d rts_rc=%d\n",
+		pas_freq, pas_vdev, sta_freq, sta_vdev, quota, 100 - quota, lat,
+		s_sched, s_quota, s_lat, s_rts);
 	return QDF_IS_STATUS_ERROR(s_quota) ? -EIO : 0;
 }
 
 static void opairshare_mcc_quota_restore(void)
 {
 	tp_wma_handle wma;
-	QDF_STATUS s_sched, s_rts = QDF_STATUS_SUCCESS;
+	QDF_STATUS s_sched, s_lat = QDF_STATUS_SUCCESS, s_rts = QDF_STATUS_SUCCESS;
 	uint8_t rts_vdev;
+	uint32_t lat_freq;
+	bool mas_en;
 
 	if (atomic_xchg(&opairshare_mcc_quota_applied, 0) != 1)
 		return;
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
-	if (!wma || !wma->wmi_handle)
+	if (!wma || !wma->wmi_handle) {
+		WRITE_ONCE(opairshare_mcc_rtscts_vdev, WLAN_INVALID_VDEV_ID);
+		WRITE_ONCE(opairshare_mcc_lat_freq, 0);
+		opairshare_mcc_mas_saved = false;
 		return;
+	}
 	rts_vdev = READ_ONCE(opairshare_mcc_rtscts_vdev);
 	if (rts_vdev != WLAN_INVALID_VDEV_ID) {
 		WRITE_ONCE(opairshare_mcc_rtscts_vdev, WLAN_INVALID_VDEV_ID);
-		s_rts = wma_vdev_set_param(wma->wmi_handle, rts_vdev,
-					   WMI_VDEV_PARAM_MCC_RTSCTS_PROTECTION_ENABLE,
-					   0);
+		if (wma->interfaces && rts_vdev < wma->max_bssid &&
+		    wma->interfaces[rts_vdev].vdev)
+			s_rts = wma_vdev_set_param(wma->wmi_handle, rts_vdev,
+						   WMI_VDEV_PARAM_MCC_RTSCTS_PROTECTION_ENABLE,
+						   0);
 	}
-	s_sched = wma_set_enable_disable_mcc_adaptive_scheduler(1);
-	pr_info("OPAIRSHAREMCC: RESTORE sched_rc=%d rts_rc=%d\n", s_sched, s_rts);
+	lat_freq = READ_ONCE(opairshare_mcc_lat_freq);
+	if (lat_freq) {
+		WRITE_ONCE(opairshare_mcc_lat_freq, 0);
+		s_lat = wmi_unified_set_mcc_channel_time_latency_cmd(wma->wmi_handle,
+								     lat_freq, 0);
+	}
+	mas_en = opairshare_mcc_mas_saved ? opairshare_mcc_mas_prev : true;
+	opairshare_mcc_mas_saved = false;
+	if (wma->psoc)
+		policy_mgr_set_dynamic_mcc_adaptive_sch(wma->psoc, mas_en);
+	s_sched = wma_set_enable_disable_mcc_adaptive_scheduler(mas_en ? 1 : 0);
+	pr_info("OPAIRSHAREMCC: RESTORE mas=%u sched_rc=%d lat_rc=%d rts_rc=%d\n",
+		mas_en, s_sched, s_lat, s_rts);
 }
 
 static int opairshare_mcc_quota_set(const char *value,
@@ -184,8 +281,10 @@ static int opairshare_mcc_quota_set(const char *value,
 	WRITE_ONCE(*(unsigned int *)kp->arg, val);
 	if (val == 0) {
 		opairshare_mcc_quota_restore();
-	} else {
-		/* Allow immediate live apply during an ongoing transfer or test. */
+	} else if (READ_ONCE(passthru_coex_modem_active)) {
+		/* Apply immediately only when a transfer is currently active;
+		 * otherwise keep idle STA adaptive until transfer begins.
+		 */
 		opairshare_mcc_quota_apply(val);
 	}
 	return 0;
@@ -199,6 +298,36 @@ module_param_cb(passthru_mcc_quota, &opairshare_mcc_quota_ops,
 		&passthru_mcc_quota, 0644);
 MODULE_PARM_DESC(passthru_mcc_quota,
 		 "5G MCC channel time quota for AWDL (0=adaptive/off, 20..80=fixed % during transfer)");
+
+static int opairshare_mcc_latency_set(const char *value,
+				      const struct kernel_param *kp)
+{
+	unsigned int val;
+	int rc = kstrtouint(value, 0, &val);
+
+	if (rc)
+		return rc;
+	if (val != 0 && (val < 30 || val > 200))
+		return -EINVAL;
+	WRITE_ONCE(*(unsigned int *)kp->arg, val);
+	if (READ_ONCE(passthru_coex_modem_active) &&
+	    atomic_read(&opairshare_mcc_quota_applied) == 1) {
+		unsigned int q = READ_ONCE(passthru_mcc_quota);
+
+		if (q >= 20 && q <= 80)
+			opairshare_mcc_quota_apply(q);
+	}
+	return 0;
+}
+
+static const struct kernel_param_ops opairshare_mcc_latency_ops = {
+	.set = opairshare_mcc_latency_set,
+	.get = param_get_uint,
+};
+module_param_cb(passthru_mcc_latency, &opairshare_mcc_latency_ops,
+		&passthru_mcc_latency, 0644);
+MODULE_PARM_DESC(passthru_mcc_latency,
+		 "5G MCC channel time latency for AWDL in ms (0=FW default, 30..200=dwell cycle; default 100)");
 
 static int opairshare_coex_mws_query_set(const char *value,
 					 const struct kernel_param *kp)
@@ -258,13 +387,15 @@ module_param_cb(passthru_coex_mws_query, &opairshare_coex_mws_query_ops,
 MODULE_PARM_DESC(passthru_coex_mws_query,
 		 "Write 1 (PAS vdev) or 2 (STA vdev) to dump all 5 FW MWS coex states to dmesg");
 
-static int opairshare_send_modem_power_state(uint32_t state, unsigned int mode)
+static int opairshare_send_modem_power_state(uint32_t state,
+					     const struct opairshare_coex_snap *snap)
 {
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
 	wmi_modem_power_state_cmd_param *cmd;
 	wmi_buf_t buf;
 	uint16_t len = sizeof(*cmd);
 	bool off = (state == WMI_MODEM_STATE_OFF);
+	unsigned int mode = snap ? snap->mode : 0;
 	QDF_STATUS status;
 	QDF_STATUS s_ftdm = QDF_STATUS_SUCCESS;
 	QDF_STATUS s_shape = QDF_STATUS_SUCCESS;
@@ -306,21 +437,22 @@ static int opairshare_send_modem_power_state(uint32_t state, unsigned int mode)
 
 	if (mode >= 3) {
 		struct coex_config_params cfg = {0};
-		uint8_t pas_vdev, sta_vdev;
-		uint32_t pas_freq, sta_freq;
+		uint8_t vdev_id = snap->vdev_id;
 
-		opairshare_find_active_vdevs(wma, &pas_vdev, &pas_freq,
-					     &sta_vdev, &sta_freq);
-		cfg.vdev_id = (pas_vdev != WLAN_INVALID_VDEV_ID) ? pas_vdev : 0;
-		cfg.config_type = WMI_COEX_SET_TRAFFIC_SHAPING_MODE;
-		cfg.config_arg1 = off ? 0 : 1;
-		s_shape = wmi_unified_send_coex_config_cmd(wma->wmi_handle, &cfg);
+		if (wma->interfaces && vdev_id < wma->max_bssid &&
+		    wma->interfaces[vdev_id].vdev) {
+			cfg.vdev_id = vdev_id;
+			cfg.config_type = WMI_COEX_SET_TRAFFIC_SHAPING_MODE;
+			cfg.config_arg1 = off ? 0 : 1;
+			s_shape = wmi_unified_send_coex_config_cmd(wma->wmi_handle, &cfg);
+		}
 
 		s_ca = wma_enable_disable_caevent_ind(wma, off ? 0 : 1);
 
-		if (READ_ONCE(passthru_coex_disable_mcc_tdm)) {
+		if (snap->disable_mcc_tdm && wma->interfaces &&
+		    vdev_id < wma->max_bssid && wma->interfaces[vdev_id].vdev) {
 			memset(&cfg, 0, sizeof(cfg));
-			cfg.vdev_id = (pas_vdev != WLAN_INVALID_VDEV_ID) ? pas_vdev : 0;
+			cfg.vdev_id = vdev_id;
 			cfg.config_type = WMI_COEX_CONFIG_COEX_ENABLE_MCC_TDM;
 			cfg.config_arg1 = off ? 0 : 1;
 			s_mcctdm = wmi_unified_send_coex_config_cmd(wma->wmi_handle,
@@ -329,8 +461,8 @@ static int opairshare_send_modem_power_state(uint32_t state, unsigned int mode)
 	}
 
 	if (mode >= 4) {
-		unsigned int delay = READ_ONCE(passthru_coex_chavd_delay);
-		unsigned int pwr = READ_ONCE(passthru_coex_5gnr_pwr_limit);
+		unsigned int delay = snap->chavd_delay;
+		unsigned int pwr = snap->pwr_limit;
 		struct pdev_params pparam = {0};
 
 		if (delay > 0) {
@@ -366,9 +498,10 @@ static void opairshare_coex_modem_restore(void)
 {
 	opairshare_mcc_quota_restore();
 	if (atomic_xchg(&opairshare_coex_modem_suppressed, 0) == 1) {
+		struct opairshare_coex_snap snap = opairshare_coex_saved;
+
 		WRITE_ONCE(passthru_coex_modem_active, false);
-		opairshare_send_modem_power_state(WMI_MODEM_STATE_ON,
-						  READ_ONCE(passthru_coex_modem_mode));
+		opairshare_send_modem_power_state(WMI_MODEM_STATE_ON, &snap);
 	}
 }
 
@@ -389,16 +522,29 @@ static int opairshare_coex_modem_active_set(const char *value,
 		return 0;
 	}
 	if (mode > 0 && atomic_xchg(&opairshare_coex_modem_suppressed, 1) == 0) {
-		rc = opairshare_send_modem_power_state(WMI_MODEM_STATE_OFF, mode);
+		tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+		uint8_t pas_vdev = WLAN_INVALID_VDEV_ID, sta_vdev = WLAN_INVALID_VDEV_ID;
+		uint32_t pas_freq = 0, sta_freq = 0;
+
+		if (wma)
+			opairshare_find_active_vdevs(wma, &pas_vdev, &pas_freq,
+						     &sta_vdev, &sta_freq);
+		opairshare_coex_saved.mode = mode;
+		opairshare_coex_saved.disable_mcc_tdm = READ_ONCE(passthru_coex_disable_mcc_tdm);
+		opairshare_coex_saved.chavd_delay = READ_ONCE(passthru_coex_chavd_delay);
+		opairshare_coex_saved.pwr_limit = READ_ONCE(passthru_coex_5gnr_pwr_limit);
+		opairshare_coex_saved.vdev_id = (pas_vdev != WLAN_INVALID_VDEV_ID) ? pas_vdev : 0;
+		rc = opairshare_send_modem_power_state(WMI_MODEM_STATE_OFF,
+						       &opairshare_coex_saved);
 		if (rc) {
 			atomic_set(&opairshare_coex_modem_suppressed, 0);
 			WRITE_ONCE(*(bool *)kp->arg, false);
 			return rc;
 		}
 	}
+	WRITE_ONCE(*(bool *)kp->arg, true);
 	if (quota >= 20 && quota <= 80)
 		opairshare_mcc_quota_apply(quota);
-	WRITE_ONCE(*(bool *)kp->arg, true);
 	return 0;
 }
 
@@ -1012,7 +1158,7 @@ MODULE_PARM_DESC(passthru_awdl_rx_rearm, "Reuse normal RX sessions after real de
 #include "wma_opairshare_awdl_rx_mac_filter.h"
 
 /* Fixed149 profile: this does not establish general hopping support. */
-void opairshare_pas_rx_order_end(void);
+void opairshare_pas_rx_order_end(const u8 *peer);
 int opairshare_pas_mgmt_stop(uint8_t id);
 void opairshare_pas_mgmt_abandon(uint8_t id);
 static unsigned int opairshare_rx_fixed_bandwidth;
@@ -1029,7 +1175,10 @@ int opairshare_pas_rx_setup_abort(u8 id)
 int opairshare_pas_rx_fixed_channel(u8 id, u16 freq, unsigned int bandwidth)
 {
 	unsigned long flags;
+	bool bridge_ok = false, armed = false, bw_match = false;
+	bool filter_ok = false;
 	int rc = 0;
+
 	if (!passthru_awdl_rx_auto)
 		return 0;
 	if (freq != 5745) {
@@ -1042,28 +1191,22 @@ int opairshare_pas_rx_fixed_channel(u8 id, u16 freq, unsigned int bandwidth)
 		rc = -EINVAL;
 	else if (opairshare_channel_fault || opairshare_channel_busy || READ_ONCE(opairshare_target_fault))
 		rc = -EIO;
-	else if (opairshare_rx_filter_armed) {
-		/* No radio operation is needed for this exact already-active channel.
-		 * Never use this shortcut for another frequency or a bad gate.
-		 *
-		 * A different width on the same frequency is *not* an error: the
-		 * caller reads 0 as "no shortcut available" and goes on to perform
-		 * the real channel change, while only 1 means "the radio is already
-		 * there".  Answering -EOPNOTSUPP here is what pinned the tap to
-		 * 20 MHz on 2026-11-20: `wonder-ven wonder0 freq 5745 2` (80 MHz)
-		 * came back -95 before the radio was ever asked, so a wider chandef
-		 * could not even be attempted.
-		 */
-		if (opairshare_rx_filter_active && !opairshare_rx_filter_fault &&
-		    !opairshare_rx_filter_pending && opairshare_rx_filter_id == id &&
-		    opairshare_rx_filter_freq == freq && opairshare_bridge_freq == freq &&
-		    opairshare_bridge_accepting)
-			rc = (opairshare_rx_fixed_bandwidth_valid &&
-			      bandwidth == opairshare_rx_fixed_bandwidth) ? 1 : 0;
-		else
-			rc = -EIO;
+	else {
+		bridge_ok = (opairshare_bridge_freq == freq && opairshare_bridge_accepting);
+		bw_match = (opairshare_rx_fixed_bandwidth_valid &&
+			    bandwidth == opairshare_rx_fixed_bandwidth);
 	}
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+	if (!rc) {
+		spin_lock_irqsave(&opairshare_rx_filter_lock, flags);
+		armed = opairshare_rx_filter_armed;
+		filter_ok = opairshare_rx_filter_active && !opairshare_rx_filter_fault &&
+			    !opairshare_rx_filter_pending && opairshare_rx_filter_id == id &&
+			    opairshare_rx_filter_freq == freq;
+		spin_unlock_irqrestore(&opairshare_rx_filter_lock, flags);
+		if (armed)
+			rc = (bridge_ok && filter_ok) ? (bw_match ? 1 : 0) : -EIO;
+	}
 	mutex_unlock(&opairshare_bridge_lifecycle);
 	return rc;
 }
@@ -1225,19 +1368,20 @@ static void opairshare_bridge_requeue(struct opairshare_bridge_item *item)
 {
 	unsigned long flags;
 	bool ok;
-	/* Re-enter the queue accounting so the next dequeue balances and a later
-	 * drop still settles processing. Telemetry only.
-	 */
-	opairshare_metric_accept(item, item->metric_data);
-	item->metric_native = false;
+
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	ok = opairshare_bridge_accepting && opairshare_bridge_wq;
-	if (ok)
+	if (ok) {
+		/* Re-enter the queue accounting only when actually requeued, and
+		 * submit work while holding bridge_lock so stop cannot destroy wq.
+		 */
+		opairshare_metric_accept(item, item->metric_data);
+		item->metric_native = false;
 		list_add(&item->list, &opairshare_bridge_queue);
-	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
-	if (ok)
 		queue_work(opairshare_bridge_wq, &opairshare_bridge_work);
-	else
+	}
+	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+	if (!ok)
 		opairshare_bridge_finish(item, false);
 }
 
@@ -1785,6 +1929,9 @@ static void opairshare_bridge_worker(struct work_struct *work)
 							consume_skb(skb);
 							item->skb = NULL;
 						}
+						opairshare_metric_coalesced(item);
+						if (item->trace_id)
+							opairshare_trace_pre_drop(item);
 						if (pack_bulk)
 							atomic64_inc(&opairshare_bulk_packs[1]);
 						wlan_objmgr_vdev_release_ref(item->vdev, WLAN_MGMT_NB_ID);
@@ -1906,6 +2053,9 @@ static void opairshare_bridge_worker(struct work_struct *work)
 				qdf_nbuf_free(dp_skb);
 				goto drop;
 			}
+			opairshare_metric_coalesced(item);
+			if (item->trace_id)
+				opairshare_trace_pre_drop(item);
 			if (pack_bulk) {
 				atomic64_inc(&opairshare_bulk_packs[min_t(unsigned int, nfol + 1,
 									 OPAIRSHARE_AGG_HARD_MAX)]);
@@ -2032,6 +2182,7 @@ static void opairshare_bridge_worker(struct work_struct *work)
 				 * already settled this item: it owns buf and the terminal.
 				 * Never free buf or settle pending a second time here.
 				 */
+				opairshare_metric_return(item);
 				pr_err_ratelimited("OPAIRSHAREBRIDGERETRY: submit rc=%d settled by completion\n",
 						   status);
 				continue;
@@ -2142,15 +2293,41 @@ int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev,
 		trace_eligible = !(seqhdr[4] & 1);
 		have_hdr = true;
 		/* Opt-in hardware DP TX (TCL/TQM A-MPDU): hand unicast QoS
-		 * AWDL data frames for an already-mapped remote NDI peer back
-		 * to hdd_hard_start_xmit_passthru -> ucfg_dp_start_xmit.
-		 * Management frames, multicast, and the initial peer-learning
-		 * frame stay on the WMI bridge.
+		 * AWDL data frames for an already-mapped remote peer directly
+		 * back to hdd_hard_start_xmit_passthru -> ucfg_dp_start_xmit
+		 * -> dp_start_xmit_passthru (zero alloc, zero kworker hop,
+		 * updates dp_intf->stats for PCIe/DDR bus voting & PM QoS).
+		 * Management frames, multicast, and initial peer-learning
+		 * frames stay on the WMI bridge.
 		 */
-		if (READ_ONCE(passthru_awdl_dp_tx) == 1 && trace_eligible && vdev &&
+		if (READ_ONCE(passthru_awdl_dp_tx) && trace_eligible && vdev &&
+		    !sequence_requested &&
+		    (READ_ONCE(passthru_awdl_dp_tx) == 1 ||
+		     (READ_ONCE(passthru_awdl_dp_tx) == 2 &&
+		      READ_ONCE(passthru_tx_encap) == htt_cmn_pkt_type_native_wifi &&
+		      !READ_ONCE(passthru_awdl_collect_us) &&
+		      !READ_ONCE(opairshare_trace_budget))) &&
 		    opairshare_awdl_target_dp_ready(wlan_vdev_get_id(vdev),
-						    seqhdr + 4))
-			return false;
+						    seqhdr + 4)) {
+			int t = READ_ONCE(passthru_awdl_tid);
+			unsigned int ap = READ_ONCE(passthru_awdl_ack_policy);
+
+			if (t < 0 && !ap)
+				return false;
+			if (!skb_cloned(skb) && !skb_shared(skb) &&
+			    skb_headlen(skb) >= rtlen + 26) {
+				uint8_t *mac = skb->data + rtlen;
+
+				if (t >= 0) {
+					if (t == 100)
+						t = atomic_inc_return(&opairshare_awdl_tid_rr) & 7;
+					mac[24] = (mac[24] & 0xf0) | (t & 0xf);
+				}
+				if (ap)
+					mac[24] = (mac[24] & 0x9f) | ((ap & 0x3) << 5);
+				return false;
+			}
+		}
 	}
 	memset(&nm, 0, sizeof(nm));
 	if (have_hdr && (READ_ONCE(passthru_awdl_amsdu) || READ_ONCE(passthru_awdl_ackfilter)))
@@ -2227,7 +2404,8 @@ int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev,
 	opairshare_trace_accept(item, trace_eligible);
 	item->sequence_valid = sequence_requested;
 	if (sequence_requested)
-		item->sequence_control = opairshare_awdl_sequence_allocate(seqhdr[24] & 15);
+		item->sequence_control = opairshare_awdl_sequence_allocate(seqhdr + 4,
+									   seqhdr[24] & 15);
 	atomic64_inc(&opairshare_bridge_pending);
 	if (passthru_awdl_backpressure && atomic64_read(&opairshare_bridge_pending) >= READ_ONCE(passthru_awdl_capacity))
 		opairshare_flow_stop_locked();
@@ -2273,7 +2451,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 		return -EBUSY;
 	}
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
-	opairshare_pas_rx_order_end();
+	opairshare_pas_rx_order_end(NULL);
 	target_rc = opairshare_target_prepare(wma, vdev, id);
 	if (target_rc) {
 		destroy_workqueue(wq);
@@ -2382,7 +2560,7 @@ int opairshare_pas_mgmt_stop(uint8_t id)
 		mutex_unlock(&opairshare_bridge_lifecycle);
 		return ret;
 	}
-	opairshare_pas_rx_order_end();
+	opairshare_pas_rx_order_end(NULL);
 	ret = opairshare_target_stop(cds_get_context(QDF_MODULE_ID_WMA), id);
 	if (ret) {
 		mutex_unlock(&opairshare_bridge_lifecycle);
@@ -2430,19 +2608,28 @@ int opairshare_pas_mgmt_stop(uint8_t id)
  */
 void opairshare_pas_mgmt_abandon(uint8_t id)
 {
+	extern void opairshare_sta_bss_abandon(void);
 	unsigned long flags;
 	unsigned int held;
 
 	/* Firmware is gone during SSR; only reset software state without WMI send. */
 	atomic_set(&opairshare_coex_modem_suppressed, 0);
+	atomic_set(&opairshare_mcc_quota_applied, 0);
+	WRITE_ONCE(opairshare_mcc_rtscts_vdev, WLAN_INVALID_VDEV_ID);
+	WRITE_ONCE(opairshare_mcc_lat_freq, 0);
+	opairshare_mcc_mas_saved = false;
 	WRITE_ONCE(passthru_coex_modem_active, false);
 	mutex_lock(&opairshare_bridge_lifecycle);
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	opairshare_bridge_accepting = false;
+	opairshare_channel_reset();
 	opairshare_flow_force_forget_locked();
 	held = !!opairshare_flow_dev;
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+	opairshare_rx_filter_abandon_locked();
+	opairshare_pas_rx_order_end(NULL);
 	opairshare_target_abandon(cds_get_context(QDF_MODULE_ID_WMA), id);
+	opairshare_sta_bss_abandon();
 	mutex_unlock(&opairshare_bridge_lifecycle);
 	pr_info("OPAIRSHAREABANDON: vdev=%u pending=%lld still_held=%u puts=%llu\n",
 		id, (long long)atomic64_read(&opairshare_bridge_pending), held,

@@ -131,7 +131,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 
 ## 七、2026-12-12–12-15 后续演进：满血 Wi-Fi 6 HE80（256 帧 BA）、零拷贝批量 DP TX、内核唤醒根治与纯驱动满速共存
 
-在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 至 12-15 完成以下关键演进（`v1.0.7` 现役 `qca_cld3_peach_v2.ko` 裸 sha `beb4ec17…`，gz sha `ca0c2152…`）：
+在 12-09 硬件 TX A-MPDU 突破的基础上，2026-12-12 至 12-16 完成以下关键演进（`v1.0.7` 现役 `qca_cld3_peach_v2.ko` 裸 sha `861ab6ce…`，gz sha `31b3941e…`）：
 1. **满血 Wi-Fi 6 HE80 + 256 帧 TX BA + 零拷贝批量 DP TX**：补齐 `16 µs` PE padding（`DEFPE=4` / `peer_ppet=0x38e38`）、`1x LTF + 0.8µs GI`、`32BITBA=1` 与 `fake_bss` 对齐；HE80 对端启用 `passthru_awdl_tx_ampdu_size=256`，`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量原地零拷贝直投 `dp_tx_send_passthru`；配合 `crates/awdl` 调优（`WINDOW_FRAMES=512`、`SEND_BATCH_MAX=128`、`SO_SNDBUFFORCE=8 MiB`）与 `awdl-stack.sh`（`wmem_max=16 MiB`、`tcp_cubic beta=870`、`awdltun0 txqueuelen 1000`）。实机稳态 **L3 69.77 MB/s / 纯 TCP goodput 66.26 MB/s**（平均 **131.8 MPDU/PPDU**，`DP_TX drop=+0`、`TCP retrans=+0`，峰值 `delivery_rate 88.2 MB/s`）；A/B 实测确认 `TID 5` 触及 `NATIVE_WIFI` 每 MPDU 1 MSDU 的同等物理天花板但 PPDU 频次翻倍（856 vs 368/s），故保持默认 `TID 0`。
 2. **按对端 MAC 动态偏移嗅探 TLV 12**：`opairshare_awdl_sniff_peer_he()` 按 Apple 47 B TLV 12 `flags` 位图动态推进偏移读取 `ext_flags` bit 8（真机 `OPAIRSHAREHECAP`：`11ax` `0x117d` → `he=1`，`11ac` iPhone XS Max `0x107d` → `he=0`），Wi-Fi 6+ 机型启用 HE80 + 256 帧 BA，11ac 老机型严格回退 VHT80 + 64 帧 BA。
 3. **TX 默认切至 `TID 0`（BE）**：实测 iPhone XS Max 忽略 `TID 5` 上的 TX BA（21.8 万帧 `aggr_ppdus=0`、仅 ~1 MB/s），切至 `TID 0` 后 3 秒内即聚出 **38.6 MPDU/PPDU**（峰值 57，≈ 45 MB/s）。`tools/awdl-stack.sh` 与 `awdld` 均已统一至 `TID 0`。
@@ -144,3 +144,5 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
    - 修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性并默认启用 `passthru_coex_modem_mode=2`（移动数据开启下，50 视频 2.35 GB 实测**发送 L3 86.0–91.8 MB/s / 应用层 79.5 MB/s、接收 L3 97.2–100.5 MB/s / 应用层 91.4 MB/s**，`txerr=0 / drop=0 / rxerr=0`）；
    - 新增 `passthru_sta_149_wide=1` 将 20/40 MHz ch 149 STA 容器升格为 80 MHz 超集真 SCC（20 MHz 149 Wi-Fi + 5G 移动数据双在线，9.36 GB 不断网落盘均速 **79.19 MB/s**、空口 **85–88 MB/s**）；
    - 合入 `dp_rx_sg_create()` 空指针崩溃防护、`opairshare_dp_rx_stats` / `dp_tx` `bulk_bw` 遥测、移除冗余 `WQ_MEM_RECLAIM`，并将 `awdld` `AF_PACKET` `RX_SLOT_CAP` 提升至 `12288`。
+8. **直通 DP TX 快路径、无锁热路径与全盘共存/漫游加固（2026-12-16）**：
+   - `passthru_awdl_dp_tx=2` + `NATIVE_WIFI` 稳态单播直通 `hdd_hard_start_xmit_passthru -> dp_start_xmit_passthru -> dp_tx_send_passthru`（零分配/零 kworker 跳变并补齐 `dp_intf->stats` 激活 PCIe/DDR 总线投票与 PM QoS）；`dp_tx.c` / `dp_rx.c` 改无锁 per-ring/per-CPU 统计、新增 4 槽 AST 缓存与批量 `osif_rx` 投递；同步加固单队列 WMM/流控、256 槽 O(1) RX 去重、16-peer 序列号隔离、对端 DELBA 自愈、传输期后台扫描 `-EBUSY` 延后、`passthru_mcc_latency` + MAS 同步及 `crates/awdl` 6 GHz 过滤 / 16-bit 掩码去抖 / 漫游即时相位对齐。一加 13（5745 MHz Wi-Fi + 5G 移动数据双在线）实测 **8.64 GB 接收稳态 83.1–83.9 MB/s（0 `RAW_INCOMP`）**、**发送稳态 65.0–65.7 MB/s（100% HE80 MCS11、ACK 确认率 99.96%）**。

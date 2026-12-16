@@ -31,7 +31,7 @@ static int opairshare_channel_get(char *out, const struct kernel_param *kp)
 static const struct kernel_param_ops opairshare_channel_ops = { .get = opairshare_channel_get };
 module_param_cb(opairshare_channel_state, &opairshare_channel_ops, NULL, 0444);
 
-int opairshare_pas_channel_begin(uint8_t id, u64 *cookie)
+int opairshare_pas_channel_begin(uint8_t id, uint16_t freq, u64 *cookie)
 {
 	unsigned long flags;
 	int rc = 0;
@@ -47,8 +47,10 @@ int opairshare_pas_channel_begin(uint8_t id, u64 *cookie)
 		rc = -EIO;
 		goto unlock;
 	}
-	/* This one-shot diagnostic owns a fixed-frequency RX entry. */
-	if (READ_ONCE(opairshare_rx_filter_armed)) {
+	/* Allow same-frequency bandwidth retune while RX filter is armed;
+	 * only block cross-frequency changes against the fixed-frequency filter.
+	 */
+	if (READ_ONCE(opairshare_rx_filter_armed) && freq != opairshare_bridge_freq) {
 		rc = -EBUSY;
 		goto unlock;
 	}

@@ -3020,6 +3020,7 @@ dp_tx_ppeds_cfg_astidx_cache_mapping(struct dp_soc *soc, struct dp_vdev *vdev,
 extern bool opairshare_awdl_target_match(uint8_t id, const uint8_t *mac);
 extern void opairshare_awdl_target_map(uint8_t id, const uint8_t *mac, uint16_t peer_id);
 extern void opairshare_awdl_target_unmap(uint8_t id, const uint8_t *mac, uint16_t peer_id);
+extern void opairshare_dp_tx_ast_cache_invalidate(uint8_t vdev_id, const uint8_t *mac);
 #else
 static inline bool opairshare_awdl_target_match(uint8_t id, const uint8_t *mac)
 {
@@ -3320,6 +3321,7 @@ dp_rx_peer_unmap_handler(struct dp_soc *soc, uint16_t peer_id,
 	 */
 	dp_peer_unref_delete(peer, DP_MOD_ID_CONFIG);
 #ifdef DRIVER_PASSTHRU_MODE
+	opairshare_dp_tx_ast_cache_invalidate(target_vdev, target_mac);
 	opairshare_awdl_target_unmap(target_vdev, target_mac, peer_id);
 #endif
 }

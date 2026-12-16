@@ -596,8 +596,12 @@ static QDF_STATUS target_if_vdev_mgr_start_send(
 		   param->channel.cfreq1 != 5775) {
 		enum wlan_phymode old_phy = param->channel.phy_mode;
 		uint32_t old_cf1 = param->channel.cfreq1;
-		enum wlan_phymode new_phy;
+		enum wlan_phymode new_phy = old_phy;
+		bool promote = true;
 
+		/* Only promote narrow 20/40 MHz STA starts to 80 MHz superset;
+		 * never downgrade 80/160/320 MHz STA channels.
+		 */
 		switch ((uint32_t)old_phy) {
 #ifdef WLAN_FEATURE_11BE
 		case WMI_HOST_MODE_11BE_EHT20:
@@ -609,18 +613,27 @@ static QDF_STATUS target_if_vdev_mgr_start_send(
 		case WMI_HOST_MODE_11AX_HE40:
 			new_phy = (enum wlan_phymode)WMI_HOST_MODE_11AX_HE80;
 			break;
-		default:
+		case WMI_HOST_MODE_11A:
+		case WMI_HOST_MODE_11NA_HT20:
+		case WMI_HOST_MODE_11NA_HT40:
+		case WMI_HOST_MODE_11AC_VHT20:
+		case WMI_HOST_MODE_11AC_VHT40:
 			new_phy = (enum wlan_phymode)WMI_HOST_MODE_11AC_VHT80;
 			break;
+		default:
+			promote = false;
+			break;
 		}
-		param->channel.cfreq1 = 5775;
-		param->channel.phy_mode = new_phy;
-		param->channel.allow_ht = 1;
-		param->channel.allow_vht = 1;
-		mlme_info("OPAIRSHARESTA149WIDE: vdev=%u freq=%u cfreq1=%u->%u phy=%u->%u restart=%u",
-			  param->vdev_id, param->channel.mhz, old_cf1,
-			  param->channel.cfreq1, old_phy, new_phy,
-			  param->is_restart);
+		if (promote) {
+			param->channel.cfreq1 = 5775;
+			param->channel.phy_mode = new_phy;
+			param->channel.allow_ht = 1;
+			param->channel.allow_vht = 1;
+			mlme_info("OPAIRSHARESTA149WIDE: vdev=%u freq=%u cfreq1=%u->%u phy=%u->%u restart=%u",
+				  param->vdev_id, param->channel.mhz, old_cf1,
+				  param->channel.cfreq1, old_phy, new_phy,
+				  param->is_restart);
+		}
 	}
 #endif
 

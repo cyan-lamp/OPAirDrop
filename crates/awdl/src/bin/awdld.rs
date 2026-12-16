@@ -827,7 +827,9 @@ mod device {
             }
 
             if let Some(rc) = rate_ctl.as_mut() {
-                rc.tick(now_us(), || active_link.schedule().describe_peer());
+                let tick_now = now_us();
+                let win_open = active_link.peer_window_open(tick_now);
+                rc.tick(tick_now, win_open, || active_link.schedule().describe_peer());
             }
 
             let now = now_us();
@@ -1106,6 +1108,7 @@ mod device {
         narrow_args: Vec<String>,
         busy_bytes: u64,
         wide: bool,
+        pending_addba_kick: bool,
         quiet_ticks: u32,
         last_bytes: Option<u64>,
         last_tick_us: u64,
@@ -1148,6 +1151,7 @@ mod device {
                 narrow_args,
                 busy_bytes,
                 wide: false,
+                pending_addba_kick: false,
                 quiet_ticks: 0,
                 last_bytes: None,
                 last_tick_us: now_us,
@@ -1215,7 +1219,11 @@ mod device {
             }
         }
 
-        fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, peer_map: F) {
+        fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, window_open: bool, peer_map: F) {
+            if self.pending_addba_kick && window_open {
+                let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
+                self.pending_addba_kick = false;
+            }
             if now_us.saturating_sub(self.last_tick_us) < Self::TICK_US {
                 return;
             }
@@ -1239,7 +1247,12 @@ mod device {
                 if ok {
                     self.wide = true;
                     self.quiet_ticks = 0;
-                    let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
+                    if window_open {
+                        let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
+                        self.pending_addba_kick = false;
+                    } else {
+                        self.pending_addba_kick = true;
+                    }
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
                     Self::boost_app_cgroups();
                 }
@@ -1263,6 +1276,7 @@ mod device {
                     let ok = self.apply_rate(&self.narrow_args);
                     if ok {
                         self.wide = false;
+                        self.pending_addba_kick = false;
                         self.quiet_ticks = 0;
                         let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
                     }
@@ -1279,6 +1293,7 @@ mod device {
                 let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
             }
             self.wide = false;
+            self.pending_addba_kick = false;
             self.quiet_ticks = 0;
             self.last_bytes = None;
         }
