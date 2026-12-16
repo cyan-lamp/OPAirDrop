@@ -55,6 +55,12 @@ static u64 opairshare_prev_pas_rx;
 static bool opairshare_pas_primed;
 static int opairshare_pas_bw_hold;
 
+bool opairshare_passthru_bulk_active(void)
+{
+	return opairshare_passthru_is_active() &&
+	       READ_ONCE(opairshare_pas_bw_hold) > 0;
+}
+
 #ifdef FEATURE_BUS_BANDWIDTH_MGR
 /*
  * bus_bw_table_default: default table which provides bus

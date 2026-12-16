@@ -518,6 +518,8 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 	} else if (policy_mgr_mode_specific_connection_count(hdd_ctx->psoc,
 						     PM_PASSTHRU_MODE, NULL)) {
 #ifdef DRIVER_PASSTHRU_MODE
+		extern bool opairshare_coex_transfer_active(void);
+		extern bool opairshare_passthru_bulk_active(void);
 		uint32_t i, kept = 0, before = request->n_channels;
 
 		if ((adapter->device_mode == QDF_STA_MODE ||
@@ -528,6 +530,20 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 				adapter->device_mode == QDF_SAP_MODE ?
 				PM_SAP_MODE : PM_STA_MODE;
 
+			/*
+			 * Defer wide multi-channel background scans (e.g. Android
+			 * Location 26-ch scans even with Wi-Fi off) during active
+			 * bulk AWDL transfers so the radio does not leave ch 149
+			 * for ~3.5 s mid-stream. Single/targeted connect or roam
+			 * scans (<= 4 channels) and idle scans are never blocked.
+			 */
+			if (before > 4 &&
+			    (opairshare_coex_transfer_active() ||
+			     opairshare_passthru_bulk_active())) {
+				pr_info_ratelimited("OPAIRSHARECOEXSCAN: deferring vdev=%u bg scan (%u ch) during bulk transfer\n",
+						    link_info->vdev_id, before);
+				return -EBUSY;
+			}
 			for (i = 0; i < before; i++) {
 				if (policy_mgr_opairshare_sta_scan_freq_allowed(hdd_ctx->psoc,
 					pm_mode, request->channels[i]->center_freq))

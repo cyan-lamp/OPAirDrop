@@ -360,6 +360,14 @@ STACK_LOCK=$STATE/stack.lock
 STACK_LOCK_HELD=
 STACK_LOCK_BUSY=
 
+# Safely read a process's /proc/<pid>/cmdline without directly redirecting
+# toybox `tr`'s stdin from procfs (on Android toybox, `tr < /proc/$pid/cmdline`
+# can spin at 100% CPU forever if the target exits and read() returns ESRCH).
+proc_cmdline() {
+    [ -r "/proc/$1/cmdline" ] || return 1
+    dd if="/proc/$1/cmdline" bs=4096 count=1 2>/dev/null | tr '\0' ' '
+}
+
 # 打印仍然活着的持锁者「pid 入口」；锁空闲、或持有者已经不在时什么都不打印。
 stack_lock_holder() {
     [ -r "$STACK_LOCK/pid" ] || return 0
@@ -371,7 +379,7 @@ stack_lock_holder() {
     [ "$_lk_pid" = "$$" ] && [ -z "$STACK_LOCK_HELD" ] && return 0
     kill -0 "$_lk_pid" 2>/dev/null || return 0
     # pid 可能已被别的进程复用：只认还在跑本脚本的进程。
-    tr '\0' ' ' < "/proc/$_lk_pid/cmdline" 2>/dev/null | grep -q 'awdl-stack' || return 0
+    proc_cmdline "$_lk_pid" | grep -q 'awdl-stack' || return 0
     echo "$_lk_pid ${_lk_cmd:-?}"
 }
 
@@ -1344,19 +1352,22 @@ tune_tcp() {
     command -v tc >/dev/null 2>&1 || { say "TCP_TUNING cc=$cc qdisc=no-tc"; return 0; }
     dev=$(tun_dev) || { say "TCP_TUNING cc=$cc qdisc=no-tun"; return 0; }
     have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
+    need_qdisc=0
     case "$have" in
+        "qdisc $TUNE_QDISC "*"nopacing"*) need_qdisc=1 ;;
         "qdisc $TUNE_QDISC "*) ;;
-        *)
-            # `replace`, not `add`: a tunnel that came back keeps nothing, and a
-            # tunnel that never went away already has a root qdisc. Both are the
-            # same command. Raise fq flow_limit from 100p -> 1000p so cubic's
-            # 350-430+ segment cwnd is never dropped inside the TUN qdisc.
-            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 nopacing 2>/dev/null \
-                || tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
-                || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
-            have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
-            ;;
+        *) need_qdisc=1 ;;
     esac
+    if [ "$need_qdisc" = 1 ]; then
+        # Keep fq pacing enabled (`nopacing` regressed HE80 TX by -6.7 MB/s and
+        # doubled awdld TX queue wait). Use `del` + `add` when replacing an old
+        # `nopacing` instance because `tc qdisc replace` preserves existing flags.
+        tc qdisc del dev "$dev" root 2>/dev/null || true
+        tc qdisc add dev "$dev" root "$TUNE_QDISC" flow_limit 4000 pacing 2>/dev/null \
+            || tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
+            || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
+        have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
+    fi
     ip link set dev "$dev" txqueuelen 2500 2>/dev/null || true
     # Offload softirq / TCP stack processing off CPU 0 (100% WLAN DP IRQ) onto CPUs 1-7 (including Prime cores 6-7).
     for rps_if in wondertap0 "$dev"; do
@@ -1364,9 +1375,10 @@ tune_tcp() {
             [ -w "$rps_f" ] && printf 'fe' > "$rps_f" 2>/dev/null || true
         done
     done
-    # Keep awdld off CPU 0 so it does not compete with WLAN DP IRQ / softirq.
+    # Keep awdld off CPU 0 without pinning it solely to Prime cores 6-7 (`c0`),
+    # which contend directly with top-app AirDrop TLS/IO threads.
     for dpid in $(pidof awdld 2>/dev/null); do
-        taskset -p c0 "$dpid" >/dev/null 2>&1 || taskset -p fe "$dpid" >/dev/null 2>&1 || true
+        taskset -p fe "$dpid" >/dev/null 2>&1 || true
     done
     say "TCP_TUNING cc=$cc qdisc=$(printf '%s' "$have" | cut -d' ' -f2) dev=$dev rps=fe"
 }
@@ -2028,7 +2040,7 @@ start_daemon() {
         say "awdld did not stay up: ${DAEMON_WHY:-no output}"
         return 1
     fi
-    taskset -p c0 "$DAEMON_PID" >/dev/null 2>&1 || taskset -p fe "$DAEMON_PID" >/dev/null 2>&1 || true
+    taskset -p fe "$DAEMON_PID" >/dev/null 2>&1 || true
     say "DAEMON_STARTED pid=$DAEMON_PID"
 
     # `TUN_READY` is the daemon's own word for "the tunnel has an address", which
@@ -2190,7 +2202,7 @@ guard_alive() {
     pid=$(cat "$GUARD_PID" 2>/dev/null)
     [ -n "$pid" ] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
-    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'awdl-stack\.sh guard'
+    proc_cmdline "$pid" | grep -q 'awdl-stack\.sh guard'
 }
 
 # Idempotent: a second `boot` in the same session keeps the guard it has and
@@ -2822,7 +2834,7 @@ radio_state_line() {
 # 25 s for an answer that was never coming.
 ctl_daemon() {
     for pid in $(pidof awdld 2>/dev/null); do
-        if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- '--ctl'; then
+        if proc_cmdline "$pid" | grep -q -- '--ctl'; then
             echo "$pid"
             return 0
         fi

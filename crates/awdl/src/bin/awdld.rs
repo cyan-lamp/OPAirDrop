@@ -448,9 +448,8 @@ mod device {
     /// How many TX packets to move per wakeup before returning to the poll.
     const DRAIN: usize = 512;
     /// Cap RX drain per turn so TCP ACKs generated on `awdltun0` are flushed back over the
-    /// air every ~1-2 ms instead of starving behind 512 serial RX frames, while halving
-    /// poll/announce syscall churn at 80+ MB/s HE80 RX.
-    const RX_DRAIN: usize = 96;
+    /// air every ~1 ms instead of starving behind 512 serial RX frames.
+    const RX_DRAIN: usize = 48;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 

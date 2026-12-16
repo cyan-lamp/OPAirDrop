@@ -1177,6 +1177,10 @@ qdf_export_symbol(__dp_rx_buffers_replenish);
 static bool passthru_native_data_rx;
 module_param(passthru_native_data_rx, bool, 0444);
 MODULE_PARM_DESC(passthru_native_data_rx, "Opt-in PAS-only linear RAW from native data rings");
+static bool passthru_rx_err_deliver = true;
+module_param(passthru_rx_err_deliver, bool, 0644);
+MODULE_PARM_DESC(passthru_rx_err_deliver,
+	"Deliver valid PASSTHRU RAW frames from REO OOR/2K-jump error ring instead of dropping");
 
 #define OPAIRSHARE_RX_CPU_SLOTS 8
 struct opairshare_rx_cpu_stats {
@@ -1558,6 +1562,106 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 		qdf_nbuf_free(nbuf);
 
 	return 0;
+}
+
+bool opairshare_pas_rx_err_enabled(struct dp_txrx_peer *txrx_peer)
+{
+	struct dp_vdev *vdev;
+
+	if (!passthru_native_data_rx || !READ_ONCE(passthru_rx_err_deliver) ||
+	    !txrx_peer)
+		return false;
+	vdev = txrx_peer->vdev;
+	return vdev && vdev->opmode == wlan_op_mode_passthru &&
+	       vdev->rx_decap_type == htt_cmn_pkt_type_raw &&
+	       !vdev->delete.pending;
+}
+
+bool opairshare_pas_deliver_rx_err_frame(struct dp_soc *soc,
+					 struct dp_txrx_peer *txrx_peer,
+					 qdf_nbuf_t nbuf,
+					 uint8_t *rx_tlv_hdr)
+{
+	uint32_t l2_hdr_offset;
+	uint32_t skip_len;
+
+	if (!soc || !nbuf || !rx_tlv_hdr)
+		return false;
+	if (!opairshare_pas_rx_err_enabled(txrx_peer)) {
+		struct dp_vdev *v = txrx_peer ? txrx_peer->vdev : NULL;
+
+		pr_info_ratelimited("OPAIRSHAREOORNOP: why=disabled peer=%u vdev=%d op=%d decap=%d del=%u nat=%u err=%u\n",
+				    txrx_peer ? txrx_peer->peer_id : 0xffff,
+				    v ? (int)v->vdev_id : -1,
+				    v ? (int)v->opmode : -1,
+				    v ? (int)v->rx_decap_type : -1,
+				    v ? (unsigned int)v->delete.pending : 0,
+				    (unsigned int)passthru_native_data_rx,
+				    (unsigned int)READ_ONCE(passthru_rx_err_deliver));
+		return false;
+	}
+	if (qdf_unlikely(nbuf->next)) {
+		pr_info_ratelimited("OPAIRSHAREOORDROP: why=next frag=%u nl=%u len=%lu mlen=%u\n",
+				    qdf_nbuf_is_frag(nbuf),
+				    qdf_nbuf_is_nonlinear(nbuf),
+				    (unsigned long)qdf_nbuf_len(nbuf),
+				    QDF_NBUF_CB_RX_PKT_LEN(nbuf));
+		return false;
+	}
+	if (hal_rx_tlv_mpdu_fcs_err_get(soc->hal_soc, rx_tlv_hdr)) {
+		pr_info_ratelimited("OPAIRSHAREOORDROP: why=fcs frag=%u nl=%u len=%lu mlen=%u\n",
+				    qdf_nbuf_is_frag(nbuf),
+				    qdf_nbuf_is_nonlinear(nbuf),
+				    (unsigned long)qdf_nbuf_len(nbuf),
+				    QDF_NBUF_CB_RX_PKT_LEN(nbuf));
+		return false;
+	}
+
+	if (qdf_unlikely(qdf_nbuf_is_frag(nbuf))) {
+		/*
+		 * dp_rx_sg_create() already pulled (rx_pkt_tlv_size + l3_pad)
+		 * from the parent skb and recorded l3_pad in
+		 * QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf). Never pull again.
+		 */
+		uint8_t sg_l3_pad = QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf);
+		unsigned int sg_tlv_off = soc->rx_pkt_tlv_size + sg_l3_pad;
+
+		if (qdf_nbuf_headroom(nbuf) < sg_tlv_off ||
+		    qdf_nbuf_len(nbuf) < 24 ||
+		    qdf_nbuf_len(nbuf) > 12288) {
+			pr_info_ratelimited("OPAIRSHAREOORDROP: why=frag_len hr=%u need=%u len=%lu mlen=%u\n",
+					    qdf_nbuf_headroom(nbuf),
+					    sg_tlv_off,
+					    (unsigned long)qdf_nbuf_len(nbuf),
+					    QDF_NBUF_CB_RX_PKT_LEN(nbuf));
+			return false;
+		}
+	} else {
+		unsigned int msdu_len = QDF_NBUF_CB_RX_PKT_LEN(nbuf);
+		unsigned int capacity = qdf_nbuf_len(nbuf) +
+					qdf_nbuf_tailroom(nbuf);
+
+		l2_hdr_offset = hal_rx_msdu_end_l3_hdr_padding_get(soc->hal_soc,
+								   rx_tlv_hdr);
+		skip_len = soc->rx_pkt_tlv_size + l2_hdr_offset;
+		if (msdu_len < 24 || msdu_len > 12288 ||
+		    msdu_len + skip_len > capacity) {
+			pr_info_ratelimited("OPAIRSHAREOORDROP: why=lin_len mlen=%u skip=%u l2=%u cap=%u len=%lu\n",
+					    msdu_len, skip_len, l2_hdr_offset,
+					    capacity,
+					    (unsigned long)qdf_nbuf_len(nbuf));
+			return false;
+		}
+		qdf_nbuf_set_pktlen(nbuf, msdu_len + skip_len);
+		qdf_nbuf_pull_head(nbuf, skip_len);
+		QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf) = l2_hdr_offset;
+	}
+
+	qdf_nbuf_set_is_frag(nbuf, 0);
+	qdf_nbuf_set_rx_chfrag_start(nbuf, 1);
+
+	dp_rx_deliver_raw_passthru(soc, txrx_peer->vdev, nbuf);
+	return true;
 }
 #else
 static

@@ -48,6 +48,11 @@ extern atomic64_t opairshare_rx_err_2k_delba;
 extern atomic64_t opairshare_rx_err_2k_stack;
 extern atomic64_t opairshare_rx_err_2k_drop;
 extern atomic64_t opairshare_rx_err_bar_ok;
+extern bool opairshare_pas_rx_err_enabled(struct dp_txrx_peer *txrx_peer);
+extern bool opairshare_pas_deliver_rx_err_frame(struct dp_soc *soc,
+						struct dp_txrx_peer *txrx_peer,
+						qdf_nbuf_t nbuf,
+						uint8_t *rx_tlv_hdr);
 extern atomic64_t opairshare_rx_err_bar_fail;
 extern atomic64_t opairshare_rx_err_rxdma_total;
 extern atomic64_t opairshare_rx_err_last_reo;
@@ -561,10 +566,27 @@ dp_rx_oor_handle(struct dp_soc *soc,
 						   &txrx_ref_handle,
 						   DP_MOD_ID_RX_ERR);
 	if (!txrx_peer) {
+#ifdef DRIVER_PASSTHRU_MODE
+		pr_info_ratelimited("OPAIRSHAREOORNOP: why=no_peer peer_id=%u frag=%u nl=%u len=%lu mlen=%u\n",
+				    peer_id,
+				    qdf_nbuf_is_frag(nbuf),
+				    qdf_nbuf_is_nonlinear(nbuf),
+				    (unsigned long)qdf_nbuf_len(nbuf),
+				    QDF_NBUF_CB_RX_PKT_LEN(nbuf));
+#endif
 		dp_info_rl("peer not found");
 		goto free_nbuf;
 	}
 
+#ifdef DRIVER_PASSTHRU_MODE
+	if (opairshare_pas_deliver_rx_err_frame(soc, txrx_peer, nbuf,
+						rx_tlv_hdr)) {
+		atomic64_inc(&opairshare_rx_err_oor_stack);
+		DP_STATS_INC(soc, rx.err.reo_err_oor_to_stack, 1);
+		dp_txrx_peer_unref_delete(txrx_ref_handle, DP_MOD_ID_RX_ERR);
+		return;
+	}
+#endif
 	if (dp_rx_deliver_oor_frame(soc, txrx_peer, nbuf, frame_mask,
 				    rx_tlv_hdr)) {
 #ifdef DRIVER_PASSTHRU_MODE
@@ -816,6 +838,10 @@ void dp_2k_jump_handle(struct dp_soc *soc, qdf_nbuf_t nbuf, uint8_t *rx_tlv_hdr,
 		goto free_nbuf;
 	}
 
+#ifdef DRIVER_PASSTHRU_MODE
+	if (opairshare_pas_rx_err_enabled(txrx_peer))
+		goto nbuf_deliver;
+#endif
 	if (tid >= DP_MAX_TIDS) {
 		dp_info_rl("invalid tid");
 		goto nbuf_deliver;
@@ -855,6 +881,15 @@ void dp_2k_jump_handle(struct dp_soc *soc, qdf_nbuf_t nbuf, uint8_t *rx_tlv_hdr,
 	}
 
 nbuf_deliver:
+#ifdef DRIVER_PASSTHRU_MODE
+	if (opairshare_pas_deliver_rx_err_frame(soc, txrx_peer, nbuf,
+						rx_tlv_hdr)) {
+		atomic64_inc(&opairshare_rx_err_2k_stack);
+		DP_STATS_INC(soc, rx.err.rx_2k_jump_to_stack, 1);
+		dp_peer_unref_delete(peer, DP_MOD_ID_RX_ERR);
+		return;
+	}
+#endif
 	if (dp_rx_deliver_special_frame(soc, txrx_peer, nbuf, frame_mask,
 					rx_tlv_hdr)) {
 #ifdef DRIVER_PASSTHRU_MODE
@@ -1090,7 +1125,7 @@ dp_rx_reo_err_entry_process(struct dp_soc *soc,
 	uint8_t *rx_tlv_hdr_first;
 	uint8_t *rx_tlv_hdr_last;
 	uint32_t tid = DP_MAX_TIDS;
-	uint16_t peer_id;
+	uint16_t peer_id, orig_peer_id;
 	struct dp_rx_desc *rx_desc;
 	struct rx_desc_pool *rx_desc_pool;
 	qdf_nbuf_t nbuf;
@@ -1117,6 +1152,7 @@ dp_rx_reo_err_entry_process(struct dp_soc *soc,
 
 	peer_id = dp_rx_peer_metadata_peer_id_get(soc,
 					mpdu_desc_info->peer_meta_data);
+	orig_peer_id = peer_id;
 	is_pn_check_needed = dp_rx_err_is_pn_check_needed(soc,
 							  HAL_REO_ERROR_DETECTED,
 							  err_code);
@@ -1196,7 +1232,13 @@ more_msdu_link_desc:
 		if (is_pn_check_needed) {
 			if (msdu_list.msdu_info[i].msdu_flags &
 			    HAL_MSDU_F_FIRST_MSDU_IN_MPDU) {
-				dp_rx_err_populate_mpdu_desc_info(soc, nbuf,
+				/*
+				 * For scatter-gather MPDUs (head_nbuf != tail_nbuf),
+				 * HAL_RX_MPDU_START TLVs (including peer_meta_data)
+				 * live on head_nbuf, not the continuation tail_nbuf.
+				 */
+				dp_rx_err_populate_mpdu_desc_info(soc,
+						head_nbuf ? head_nbuf : nbuf,
 						mpdu_desc_info,
 						first_msdu_in_mpdu_processed);
 				first_msdu_in_mpdu_processed = true;
@@ -1233,8 +1275,11 @@ more_msdu_link_desc:
 				goto process_next_msdu;
 			}
 
-			peer_id = dp_rx_peer_metadata_peer_id_get(soc,
-					mpdu_desc_info->peer_meta_data);
+			if (mpdu_desc_info->peer_meta_data)
+				peer_id = dp_rx_peer_metadata_peer_id_get(soc,
+						mpdu_desc_info->peer_meta_data);
+			else if (orig_peer_id)
+				peer_id = orig_peer_id;
 
 			if (mpdu_desc_info->bar_frame)
 				_dp_rx_bar_frame_handle(soc, nbuf,

@@ -33,11 +33,11 @@
   },
   "kernel/driver/dp_rx.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_rx.c",
-    "sha256": "35923d807863b2940c179bcc43e84045366206d4d0474faac7db6543711f72c4"
+    "sha256": "802937c3d6bcc5a38caca00303137393ddb79e25f8a36692b4f1d3276aa16170"
   },
   "kernel/driver/dp_rx_err.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_rx_err.c",
-    "sha256": "4e181209e9aa1f7c17870545d92cd5980659d3c69333e559d4d9d7287bdf50e2"
+    "sha256": "ed391ce8b77b8cf8a5a204f424a1c7c30c335a33b1d81f0fbd895c5f058e2abc"
   },
   "kernel/driver/dp_rx_mon_dest_1.0.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c",
@@ -86,7 +86,7 @@
   },
   "kernel/driver/wlan_dp_bus_bandwidth.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/dp/core/src/wlan_dp_bus_bandwidth.c",
-    "sha256": "deb592e3da7b4ab70bfc97a609909daf892a61747dfc5c00404c7ef84ca31470"
+    "sha256": "9dd76d64a0c22ad266e94ef05cceca0008102c0e672b31204bf01b8a4a513f50"
   },
   "kernel/driver/wlan_dp_txrx.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/components/dp/core/src/wlan_dp_txrx.c",
@@ -118,7 +118,7 @@
   },
   "kernel/driver/wlan_hdd_scan.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_scan.c",
-    "sha256": "7779936536efdba633620335f984330c6dfc67823041551517102e28b38f2abb"
+    "sha256": "73f9c4def5905b199a44378bbe3a86d17f12ba5d12b210abb62f1f16718cb11b"
   },
   "kernel/driver/wlan_hdd_tx_rx.c": {
     "kernel_path": "vendor/qcom/opensource/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c",
