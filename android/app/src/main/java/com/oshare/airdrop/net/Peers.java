@@ -757,6 +757,13 @@ private Thread thread;
     /** 尚未绑上 awdltun0（例如刚打开发送面板、AWDL 正在唤醒）时，按 200 ms 快速探测网卡就绪。 */
     private static final long REBIND_WAIT_AWDL_MS = 200;
 
+    /**
+     * 飞行模式 / 关闭 Wi-Fi 且 AWDL 刚休眠时，打开发送面板的瞬间可能一块 UP 组播网卡都没有，
+     * {@code joinGroup} 会立即抛 {@code ENODEV}。这里等待 {@code AwdlPower.wake()} 拉起
+     * {@code awdltun0} 的最长容忍时间（正常唤醒约 1 秒）。
+     */
+    private static final long OPEN_RETRY_MS = 15_000L;
+
     /** 连续几次发不出去就认定这块 socket 已经不属于这条链路。 */
     private static final int REBIND_FAILS = 3;
 
@@ -993,17 +1000,31 @@ private Thread thread;
     private void loop() {
         String problem = null;
         try {
-            open();
+            // 先把「此刻还没有对端」记一笔。下面只在收到包时才 announce，缺了这一句，
+            // 一台身边什么都没有的手机，在日志里和「根本没开始问」长得一模一样；
+            // 同时在飞行模式 + 关闭 Wi-Fi 等待 AWDL 唤醒期间保持空白搜索态，不闪错。
+            feed.publish(snapshot(), null);
+            int openAttempts = openWithRetry();
+            if (!running) {
+                return;
+            }
             byte[] query = Native.mdnsQuery();
             long nextAsk = 0;
             int asked = 0;
             int heard = 0;
-            // 先把「此刻还没有对端」记一笔。下面只在收到包时才 announce，缺了这一句，
-            // 一台身边什么都没有的手机，在日志里和「根本没开始问」长得一模一样。
-            feed.publish(snapshot(), null);
             startedAt = System.currentTimeMillis();
             // 冷启动先按上一次的名单并行敲一遍门：不阻塞 knocker，mDNS 得等对方开口，敲门不用。
             launchRecall();
+            if (openAttempts > 1 && MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                // 等待 AWDL 唤醒期间初始 BLE 敲门可能已白发到空网卡，网卡刚就绪补发一次新 tag + 600ms 二次 recall。
+                watcher.onPortRefused();
+                schedule(knocker, () -> {
+                    if (running && MdnsLink.AWDL_TUN.equals(channel.bound())) {
+                        prober.resetRecallCooldown();
+                        launchRecall();
+                    }
+                }, 600L);
+            }
             // 守望和询问同时起步：mDNS 那两个沿看不见的部分全靠它，见 {@link #watch}。
             submit(watchdog, this::watch);
             // 一次浏览一套账。这两个是字段而不是局部变量，因为它们要跨 socket 活下来；但跨
@@ -1169,6 +1190,54 @@ private Thread thread;
      * socket；但「本次浏览听见过没有」（{@code heardEver}）不能跟着清零，重开之后的沉默和
      * 启动时的沉默是两件事，前者有底、后者没有。
      */
+    /**
+     * 冷启动开组播 socket，遇到无可用组播网卡（如飞行模式 + 关 Wi-Fi 且 AWDL 正被唤醒时的
+     * {@code ENODEV}）时按 200 ms 节拍重试，{@link #wakeNudged} 到来立刻打断重试。
+     *
+     * @return 成功时的尝试次数（1 表示首次即通，>1 表示经历过等待链路唤醒）；若期间
+     *         {@link #running} 变假提前取消，返回 0。
+     */
+    private int openWithRetry() throws Exception {
+        long deadline = System.currentTimeMillis() + OPEN_RETRY_MS;
+        int attempts = 0;
+        while (running) {
+            attempts++;
+            try {
+                open();
+                if (attempts > 1) {
+                    trace("open succeeded on attempt " + attempts + " after link wake");
+                }
+                return attempts;
+            } catch (IOException transientFail) {
+                close();
+                long remaining = deadline - System.currentTimeMillis();
+                if (!running) {
+                    return 0;
+                }
+                if (remaining <= 0) {
+                    throw transientFail;
+                }
+                if (attempts == 1) {
+                    trace("open deferred (" + transientFail.getMessage() + "), waiting for link wake");
+                }
+                long waitUntil = System.currentTimeMillis() + Math.min(REBIND_WAIT_AWDL_MS, remaining);
+                while (running && System.currentTimeMillis() < waitUntil) {
+                    if (wakeNudged) {
+                        wakeNudged = false;
+                        break;
+                    }
+                    try {
+                        Thread.sleep(40L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return 0;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
     private void open() throws Exception {
         trace(channel.open(context));
         collectOwnAddresses();
@@ -1210,7 +1279,7 @@ private Thread thread;
         }
         int index = nic == null ? 0 : nic.getIndex();
         boolean moved = index != channel.nicIndex();
-        boolean deaf = sendFails >= REBIND_FAILS;
+        boolean deaf = sendFails >= REBIND_FAILS || (channel.socket() == null && nic != null);
         if (!moved && !deaf) {
             return false;
         }
