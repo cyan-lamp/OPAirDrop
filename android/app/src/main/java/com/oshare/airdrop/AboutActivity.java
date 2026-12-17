@@ -94,7 +94,7 @@ public final class AboutActivity extends Activity {
             FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.START);
-            headerLp.leftMargin = chrome.dp(18);
+            headerLp.leftMargin = chrome.dp(Chrome.PAGE_SIDE_DP);
             root.addView(header, headerLp);
         } else {
             root.addView(header, new FrameLayout.LayoutParams(

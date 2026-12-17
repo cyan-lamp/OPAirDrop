@@ -66,11 +66,12 @@ import java.io.IOException;
  * 是两种材料。璃光的标题胶囊不在这一组：它和子页的圆形返回键是同一块玻璃
  * （{@link GlassDialog#applyGalleryCapsule}），从主页进子页，左上角那块玻璃的材质不变。
  *
- * <p># 跟着滚动的只有霜面
+ * <p># 一切边界都跟着滚动
  *
- * <p>标题胶囊和返回键一样常驻，页顶也是一颗完整的玻璃。跟着滚动的是它身后那块全宽霜面：
- * 正文往上滚过 28dp 的过程中长出来，滚回顶部再退掉。这不是装饰：一页正文顶到状态栏下面时，
- * 没有这层霜，字会从时钟底下穿过去。
+ * <p>静止在页顶时，标题胶囊只有文字，没有玻璃、没有边光、没有阴影；正文往上滚过 28dp 的
+ * 过程中，胶囊那块玻璃（模糊、混合色、边光与内阴影、焦散外阴影）和身后的全宽霜面一起长出来，
+ * 滚回顶部再一起退掉（{@link GlassDialog#setGalleryGlassStrength}）。这不是装饰：一页正文
+ * 顶到状态栏下面时，没有这层霜，字会从时钟底下穿过去。
  *
  * <p># 只有两页会重画
  *
@@ -145,6 +146,10 @@ public final class MainActivity extends Activity {
     private RealtimeBlurView noticeBlur;
 
     private FrameLayout topBar;
+    /** 璃光标题胶囊身后那块玻璃（只在开了模糊时有）：随滚动长出来，页顶整块藏起。 */
+    private View topGlass;
+    /** {@link #topGlass} 当前的强度级（0..64），用来跳过重复写入；-1 表示还没写过。 */
+    private int topGlassStep = -1;
     private View topDivider;
     private FrameLayout navBar;
     private LinearLayout navContent;
@@ -532,6 +537,8 @@ public final class MainActivity extends Activity {
         frostVeil = null;
         navBlur = null;
         noticeBlur = null;
+        topGlass = null;
+        topGlassStep = -1;
         topDivider = null;
         navContent = null;
         tabIndicators = null;
@@ -743,7 +750,10 @@ public final class MainActivity extends Activity {
         root.setClipChildren(false);
         root.setClipToPadding(false);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            // 与子页（AboutActivity.layoutHeader 的调用方）取同一种 inset：刘海比状态栏高的机型上，
+            // 只取系统栏的话主页正文会比子页高出一截
+            android.graphics.Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             insetTop = bars.top;
             insetBottom = bars.bottom;
             applyInsets();
@@ -1040,25 +1050,58 @@ public final class MainActivity extends Activity {
         }
         // 璃光：一颗浮动胶囊。高度钉在子页圆形返回键的直径上（Chrome.capsuleHeight），文字在里面
         // 垂直居中——两页左上角那块玻璃一样大。
-        topBar = new FrameLayout(this);
-        topBar.setMinimumHeight(chrome.capsuleHeight());
         if (S.useBlur) {
+            // 玻璃单独一层，垫在字后面：它要随滚动整块藏起、再长出来，字不能跟着消失。
+            // 它只认确切尺寸——在 wrap_content 的胶囊里按 MATCH_PARENT 去量，会把胶囊撑成整屏
+            // 宽——所以先让字决定胶囊多大，再按胶囊的确切尺寸量一次玻璃。
+            View glass = new View(this) {
+                @Override
+                protected void onMeasure(int widthSpec, int heightSpec) {
+                    setMeasuredDimension(exactOrZero(widthSpec), exactOrZero(heightSpec));
+                }
+            };
+            topBar = new FrameLayout(this) {
+                @Override
+                protected void onMeasure(int widthSpec, int heightSpec) {
+                    super.onMeasure(widthSpec, heightSpec);
+                    glass.measure(
+                            MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY));
+                }
+            };
+            // 玻璃的 16dp 投影与焦散要落到胶囊外面
+            topBar.setClipChildren(false);
+            topBar.setClipToPadding(false);
             // 子页圆形返回键那块玻璃，参数逐项照搬：ColorOS 原生背景模糊 20 + 两层混合、
             // TYPE_FRAMEWORK_CIRCLE_1 边光与内阴影、圆角权重 2.0、上方光源焦散外阴影（16dp）。
-            // 和返回键一样常驻，不随滚动长出来。
-            GlassDialog.applyGalleryCapsule(topBar, lightMode);
+            GlassDialog.applyGalleryCapsule(glass, lightMode);
+            // 页顶起步：只有字。updateTopEdge 随滚动把玻璃长出来
+            GlassDialog.setGalleryGlassStrength(glass, lightMode, 0f);
+            topBar.addView(glass, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            topGlass = glass;
+            topGlassStep = -1;
         } else {
+            topGlass = null;
+            topBar = new FrameLayout(this);
             GradientDrawable pillBg = new GradientDrawable();
             pillBg.setCornerRadius(dp(999));
             pillBg.setColor(android.graphics.Color.TRANSPARENT);
             topBar.setBackground(pillBg);
             topBar.setElevation(0f);
         }
+        topBar.setMinimumHeight(chrome.capsuleHeight());
 
         LinearLayout line = chrome.row();
         // 紧凑：标题字号不变，四周只留一点点
         line.setPadding(dp(11), dp(4), dp(11), dp(4));
         line.addView(chrome.titleText("OPAirDrop"));
+        if (topGlass != null) {
+            // 玻璃长出来时带着最高 16dp 的 elevation，同一个父容器里 Z 高的后画；字得压在玻璃上，
+            // 所以给它一层比玻璃高的 Z。它没有背景、轮廓置空，不投影。
+            line.setOutlineProvider(null);
+            line.setTranslationZ(dp(17));
+        }
         topBar.addView(line, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_VERTICAL));
@@ -1066,8 +1109,8 @@ public final class MainActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP);
-        // 左缘与卡片对齐（正文左右内边距 18dp）
-        lp.leftMargin = dp(18);
+        // 左缘与卡片对齐（正文左右内边距 Chrome.PAGE_SIDE_DP）
+        lp.leftMargin = dp(Chrome.PAGE_SIDE_DP);
         topBar.setLayoutParams(lp);
         // 霜面的高度和渐隐带挂在胶囊的几何上，位置一变就要重新对
         topBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncFrostVeil());
@@ -1660,10 +1703,18 @@ public final class MainActivity extends Activity {
             return;
         }
         if (S.useBlur) {
-            // 标题胶囊是返回键那块玻璃，常驻不动；跟着滚动的只剩身后那块全宽霜面。
-            // 霜面强度是独立的量，不是 view alpha：半透明的霜会让正文透上来变成一块灰浆
+            // 标题胶囊那块玻璃和身后的全宽霜面一起跟着滚动长出来、滚回页顶再退掉。两者都按强度
+            // 变，不是 view alpha：半透明的霜会让正文透上来变成一块灰浆
             if (frostVeil != null) {
                 frostVeil.setFrostStrength(t);
+            }
+            if (topGlass != null) {
+                // 按 1/64 分级：每变一级要重建几个 RenderEffect、走几次反射
+                int step = Math.round(t * 64f);
+                if (step != topGlassStep) {
+                    topGlassStep = step;
+                    GlassDialog.setGalleryGlassStrength(topGlass, lightMode, step / 64f);
+                }
             }
             return;
         }
@@ -1671,6 +1722,13 @@ public final class MainActivity extends Activity {
             pillBg.setColor(blendColor(0x00000000, S.card, t));
         }
         topBar.setElevation(dp(8) * t);
+    }
+
+    /** 只认确切尺寸，其余一律报 0（标题胶囊的玻璃层用，见 buildTopCapsule）。 */
+    private static int exactOrZero(int spec) {
+        return View.MeasureSpec.getMode(spec) == View.MeasureSpec.EXACTLY
+                ? View.MeasureSpec.getSize(spec)
+                : 0;
     }
 
     private static int blendColor(int from, int to, float t) {
