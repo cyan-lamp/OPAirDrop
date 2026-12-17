@@ -3,6 +3,13 @@
 ## 1.0.7（2026-12-17）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **根治冷启动接收爬坡（持久化 AWDL MAC）+ `/Ask` 预切 80 MHz 满槽 + 消除接收中途窄频打断（2026-12-17）**：
+  - **根因**：① `wonder.ko` `wondertap_init()` 每次重建 `wonder0`/`wondertap0` 都调用 `eth_random_addr()` 生成新 MAC，导致冷唤醒/重启后 `awdltun0` IPv6 `fe80::` 改变，iPhone XNU 路由度量缓存（`rt_metrics`）失效并重新走 12–15 s LEDBAT 慢爬坡；② 传输开始前处于 `4/16` 稀疏发现槽 + `20 MHz` 窄频，直到 `/Upload` 首批数据到达后才切换；③ `awdld` `RATECTL_RECOVER_WIDE` 在纯 RX 期间误把 `tx_delta == 0` 判为宽态停滞，中途切回 `bw=0 nss=1` 打断高吞吐接收；④ `tcp_rmem` 默认窗较一加 13 原厂偏小。
+  - **修复**：
+    - **持久化 AWDL MAC（`tools/awdl-stack.sh` + `kernel/source/wonder/{mac80211.c,wondertap.c}`）**：`awdl-stack.sh` 在 `files/awdl-mac` 持久化本地单播 MAC 并在创建 `wonder0` 后立即写入；`wonder.ko` `wonder_start()` 读取 `wonder0->dev_addr` 透传给 `wondertap_init()`（有合法 MAC 时直接沿用，不再无条件随机化），确保 `wonder0` / `wondertap0` / `awdltun0` 的 MAC 与 EUI-64 `fe80::` IPv6 跨冷唤醒与重启永久稳定，持续命中 iPhone `rt_metrics` 热缓存（重编 `wonder.ko` `87,936 B`，KMI `__versions` `92/92` 零变动、`vermagic` 原生对齐）。
+    - **`/Ask` 预升宽与预满槽（`RadioSession.java` + `awdld.rs`）**：`RadioSession.enterTransfer()` 免 `su` 写入 `files/transfer-prep`，`awdld` 通过 `CtlWatch` inotify 零延迟唤醒，调用 `set_sparse_discovery(false)` + `IDLE_MCC_QUOTA=0` + `RateController::pre_widen()` 在 `/Upload` 到达前即就绪 `16/16` 满槽与 `80 MHz` 宽频（且不误踢出站 `TX_ADDBA`）。
+    - **接收稳态保护与低延迟 ACK（`awdld.rs` + `tools/awdl-stack.sh`）**：`RATECTL_RECOVER_WIDE` 改为仅在已触发出站 `tx_addba_kicked && tx_delta == 0 && rx_delta == 0` 的真实 TX 停滞时执行，彻底杜绝纯 RX 中途切回 20 MHz 1SS；`RX_DRAIN` 由 `48` 收紧至 `32` 降低 TCP ACK 排队延迟；`tcp_rmem` 恢复至一加 13 原厂 `2097152 6291456 16777216`。
+  - **实机验证（一加 13 `646e00bd`）**：`cargo test -p opairdrop-awdl` 126/126、Gradle `:app:testDebugUnitTest :app:assembleDebug`、`tools/verify-payload.sh` 5/5 与开机模块 `sha256sum -c` 7/7 全部通过；热换装新 `wonder.ko` 后连续 2 轮 `sleep-iface` + `wake` 完整拆口重建，`wonder0`/`wondertap0` MAC（`3e:bc:6d:54:2d:11`）与 `awdltun0` IPv6（`fe80::3cbc:6dff:fe54:2d11`）100% 保持不变，`tcp_rmem` 与 `TRANSFER_PREP` 预升宽均实时生效（待配对 iPhone 复测冷/热起速）。
 - **休眠期驱动漂移自愈（根治 `wlan_passthrough` 异常持锁与唤醒后 iPhone 不可见）+ 并发 `prepare` 同名碰撞修复（2026-12-17）**：
   - **根因（`wlan_passthrough` 持锁 3h25m + 唤醒后隐身）**：热挂起休眠期间，若 Wi-Fi 框架/驱动重置并重建 `wondertap0`，`wlan_hdd_wondertap_init()` 会重新持锁 `wlan_passthrough` 并将 `passthru_hot_suspend` 复位为 `0`，但 `awdld` 仅阻塞在 `poll([ctl_fd], -1)` 无法感知，导致唤醒锁一直持有；后续热唤醒时 `try_hot_resume()` 见 `passthru_hot_suspend=0` 直接 `2 ms` 空返回并复用旧 `awdltun0`（旧 MAC 派生的 IPv6 `fe80::`），造成 `wondertap0` 新 MAC 与 `awdltun0` IPv6 EUI-64 不一致，iPhone 侧丢弃全部 mDNS 帧而不可见。同时发现 `awdl-stack.sh` `find_wonder_phy()` 在 `wonder0` 被拆后误回退至 `wondertap0/phy80211`（`phy25` 而非 `wonder`），导致 `wake-iface` 重建失败（`rc=-95`）。
   - **修复**：

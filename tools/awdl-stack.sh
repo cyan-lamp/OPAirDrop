@@ -1345,7 +1345,8 @@ tune_tcp() {
                 printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
                 printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
                 printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
-                printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
+                # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
+                printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
             fi
             ;;
         *)
@@ -1480,10 +1481,38 @@ link_up() {
         say "link_freq=$freq source=$freq_source"
     fi
 
+# 持久化本机随机本地管理单播 MAC，供 wonder0 / wondertap0 跨休眠与冷重启复用，
+# 保持 awdltun0 的 EUI-64 link-local IPv6 稳定，使对端 iPhone XNU rt_metrics 路由缓存长期命中。
+ensure_awdl_mac() {
+    mac_file="$(dirname "$BASE")/awdl-mac"
+    mac=$(cat "$mac_file" 2>/dev/null | tr -d '\r\n ' || true)
+    case "$mac" in
+        [0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+            echo "$mac"
+            return 0
+            ;;
+    esac
+    set -- $(od -An -N6 -tx1 /dev/urandom 2>/dev/null)
+    [ "$#" -ge 6 ] || return 1
+    b0=$(printf '%02x' $(( (0x$1 | 0x02) & 0xfe )))
+    mac="$b0:$2:$3:$4:$5:$6"
+    printf '%s\n' "$mac" > "$mac_file" 2>/dev/null && chmod 0644 "$mac_file" 2>/dev/null || true
+    echo "$mac"
+}
+
+apply_awdl_mac() {
+    dev=$1
+    mac=$(ensure_awdl_mac) || return 0
+    if ip link set dev "$dev" address "$mac" 2>/dev/null; then
+        say "awdl_mac=$mac dev=$dev"
+    fi
+}
+
     if [ ! -e "$PCI/$AWDL_IF" ]; then
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
             || iw phy "$phy" interface add "$AWDL_IF" type managed 2>/dev/null \
             || { LINK_UP_ERR='interface add failed'; say "$LINK_UP_ERR"; return 1; }
+        apply_awdl_mac "$AWDL_IF"
         say "created $AWDL_IF"
     else
         # A vif that already exists is left exactly where it is. It has to be:
@@ -1523,6 +1552,7 @@ link_up() {
         iw dev "$AWDL_IF" del 2>/dev/null
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
             || { LINK_UP_ERR='interface add failed on retry'; say "$LINK_UP_ERR"; return 1; }
+        apply_awdl_mac "$AWDL_IF"
         echo 0 > "/proc/sys/net/ipv6/conf/$AWDL_IF/accept_dad" 2>/dev/null
         "$BASE/wonder-ven" "$AWDL_IF" feed "$freq" "$AWDL_BSSID" || {
             LINK_UP_ERR='wonder-ven feed failed'

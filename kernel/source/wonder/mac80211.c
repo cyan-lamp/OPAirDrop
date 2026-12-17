@@ -733,6 +733,14 @@ static int wonder_start(struct ieee80211_hw *hw)
 	wondertap_init_params.ampdu_enable = wondertap_capabilities.bits.ampdu_aggregation;
 	wondertap_init_params.amsdu_enable = wondertap_capabilities.bits.amsdu_aggregation;
 	wondertap_init_params.rate_adaptation_enable = wondertap_capabilities.bits.rate_adaptation;
+	{
+		struct net_device *vdev = dev_get_by_name(&init_net, virtual_name);
+		if (vdev) {
+			if (is_valid_ether_addr(vdev->dev_addr))
+				memcpy(wondertap_init_params.mac_addr, vdev->dev_addr, ETH_ALEN);
+			dev_put(vdev);
+		}
+	}
 	ret = wondertap_init(&wonder->wondertap_data, &wondertap_init_params);
 	if (ret) {
 		wonder_error("Failed to initialize wondertap0, error: %d\n", ret);

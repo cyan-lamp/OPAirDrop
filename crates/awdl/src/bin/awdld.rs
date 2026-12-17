@@ -458,8 +458,8 @@ mod device {
     /// How many TX packets to move per wakeup before returning to the poll.
     const DRAIN: usize = 512;
     /// Cap RX drain per turn so TCP ACKs generated on `awdltun0` are flushed back over the
-    /// air every ~1 ms instead of starving behind 512 serial RX frames.
-    const RX_DRAIN: usize = 48;
+    /// air quickly instead of starving behind a large serial RX batch.
+    const RX_DRAIN: usize = 32;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 
@@ -673,12 +673,22 @@ mod device {
             .ctl
             .as_deref()
             .map(|dir| std::path::Path::new(dir).join("service-state"));
-        // Event-driven inotify watcher on `--ctl` so `service-state` and `radio-share`
-        // changes wake `poll()` immediately without a 50 ms busy-poll timer.
+        let transfer_prep_path = args
+            .ctl
+            .as_deref()
+            .map(|dir| std::path::Path::new(dir).join("transfer-prep"));
+        // Event-driven inotify watcher on `--ctl` so `service-state`, `transfer-prep`, and
+        // `radio-share` changes wake `poll()` immediately without a 50 ms busy-poll timer.
         let ctl_watch = args.ctl.as_deref().and_then(CtlWatch::open);
         let ctl_fd: RawFd = ctl_watch.as_ref().map(|w| w.fd()).unwrap_or(-1);
         let mut last_service_poll = 0u64;
         let mut last_service_raw = String::new();
+        // Ignore any stale `transfer-prep` left on disk before this daemon started.
+        let mut last_transfer_prep_raw = transfer_prep_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let mut rate_ctl = args.wonder_ven.as_deref().map(|bin| {
             RateController::new(
                 bin,
@@ -899,6 +909,29 @@ mod device {
                             }
                             let (on, sui) = active_link.set_service_state(active, poll_now);
                             println!("SERVICE_STATE active={on} sui=0x{sui:04x} raw='{trimmed}'");
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                }
+            }
+
+            if let Some(path) = transfer_prep_path.as_ref() {
+                if ctl_event {
+                    if let Ok(raw) = std::fs::read_to_string(path) {
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() && trimmed != last_transfer_prep_raw {
+                            last_transfer_prep_raw = trimmed.to_string();
+                            let prep_now = now_us();
+                            last_traffic_us = prep_now;
+                            let exited_sparse = active_link.set_sparse_discovery(false, prep_now);
+                            let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
+                            let widened = rate_ctl
+                                .as_mut()
+                                .map(|rc| rc.pre_widen())
+                                .unwrap_or(false);
+                            println!(
+                                "TRANSFER_PREP seq={trimmed} exited_sparse={exited_sparse} widened={widened}"
+                            );
                             let _ = io::stdout().flush();
                         }
                     }
@@ -1650,7 +1683,12 @@ mod device {
                     self.quiet_ticks = 0;
                     Self::boost_app_cgroups();
                 }
-                if self.quiet_ticks == 2 && slots_149 >= 10 {
+                if self.quiet_ticks == 2
+                    && slots_149 >= 10
+                    && self.tx_addba_kicked
+                    && tx_delta == 0
+                    && rx_delta == 0
+                {
                     let _ = self.apply_rate(&self.narrow_args);
                     let ok = self.apply_rate(&self.wide_args);
                     println!(
@@ -1672,6 +1710,25 @@ mod device {
                     let _ = io::stdout().flush();
                 }
             }
+        }
+
+        /// Proactively enters wide 80 MHz mode when `/Ask` is received/accepted (before
+        /// `/Upload` data starts), without kicking outbound `TX_ADDBA`.
+        fn pre_widen(&mut self) -> bool {
+            let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
+            self.quiet_ticks = 0;
+            if self.wide {
+                Self::boost_app_cgroups();
+                return true;
+            }
+            let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
+            if ok {
+                self.wide = true;
+                self.tx_addba_kicked = false;
+                let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+                Self::boost_app_cgroups();
+            }
+            ok
         }
 
         fn reset(&mut self) {

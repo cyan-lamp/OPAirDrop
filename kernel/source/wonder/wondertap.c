@@ -100,7 +100,10 @@ int wondertap_init(struct wondertap_data *wondertap, const struct wondertap_init
 
 	down_read(&wondertap_ops_rwsem);
 	if (wondertap_ops && wondertap_ops->init) {
-		eth_random_addr(wondertap->mac_addr);
+		if (_params && is_valid_ether_addr(_params->mac_addr))
+			memcpy(wondertap->mac_addr, _params->mac_addr, ETH_ALEN);
+		else
+			eth_random_addr(wondertap->mac_addr);
 		params.channel = wondertap->cached_freq;
 		params.tx_rate = wondertap->cached_tx_rate;
 		memcpy(params.bssid, wondertap->cached_bssid, ETH_ALEN);

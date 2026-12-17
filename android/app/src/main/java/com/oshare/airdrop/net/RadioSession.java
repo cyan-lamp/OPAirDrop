@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -324,6 +325,9 @@ public final class RadioSession {
         if (count == 1) {
             BleRadio.enterTransferPowerSave();
         }
+        // 零 su 通知 awdld 提前退出发现态 4/16 稀疏槽并预切 80 MHz WIDE，
+        // 避免 /Upload 首包撞在稀疏槽边界拉高初始 RTT。
+        signalTransferPrep(app);
         if (!transferExclusive5gEnabled(app)) {
             return;
         }
@@ -338,6 +342,23 @@ public final class RadioSession {
             }
             evaluateTransferConflict(app, true);
         });
+    }
+
+    /** 零 su 写 {@code files/transfer-prep} 通知常驻 {@code awdld} 提前切满槽与 80 MHz WIDE。 */
+    private static void signalTransferPrep(Context app) {
+        try {
+            File dir = app.getFilesDir();
+            if (dir == null) {
+                return;
+            }
+            File f = new File(dir, "transfer-prep");
+            byte[] data = (System.currentTimeMillis() + "\n").getBytes(StandardCharsets.UTF_8);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                out.write(data);
+            }
+        } catch (Throwable ignored) {
+            // Best effort: awdld 仍会在首包数据到达时自动切满槽与 WIDE。
+        }
     }
 
     /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后延迟恢复 Wi-Fi。 */
