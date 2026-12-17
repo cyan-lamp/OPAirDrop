@@ -648,7 +648,7 @@ public final class FeaturePage {
         LinearLayout chRow = chrome.featureRow(
                 IconView.NO_ICON,
                 L10n.tr("AWDL 5G 信道", "AWDL 5G 頻道", "AWDL 5G channel", "AWDL 5G チャネル", "AWDL 5G 채널"),
-                L10n.tr("默认 149；海外或日欧港版找不到设备时可切 44", "預設 149；海外或日歐港版找不到裝置時可切 44", "Default 149; switch to 44 if overseas/JP/EU/HK iPhone is not found", "標準 149。海外/日本版 iPhone が見つからない場合は 44 に切替", "기본 149. 해외/일본/유럽 iPhone 미발견 시 44로 전환"),
+                L10n.tr("切换 AWDL 社交信道", "切換 AWDL 社交頻道", "Switch AWDL social channel", "AWDL ソーシャルチャネルを切替", "AWDL 소셜 채널 전환"),
                 chTrailing);
         chrome.addRow(card, chRow, chrome.rowHeight());
         chrome.setRowAction(chRow, true, null, () -> {
@@ -674,9 +674,10 @@ public final class FeaturePage {
             showToggleOptionDropdown(
                     chRow, chRow, null,
                     isCh44Enabled(),
-                    false,
-                    L10n.tr("信道 149 (5745 MHz)，中国大陆与北美默认社交信道", "頻道 149 (5745 MHz)，中國大陸與北美預設社交頻道", "Channel 149 (5745 MHz), default social channel in CN/US", "チャネル 149 (5745 MHz)、標準のソーシャルチャネル", "채널 149 (5745 MHz), 기본 소셜 채널"),
-                    L10n.tr("信道 44 (5220 MHz)，海外/日欧港版 iPhone 常用社交信道", "頻道 44 (5220 MHz)，海外/日歐港版 iPhone 常用社交頻道", "Channel 44 (5220 MHz), common social channel for overseas/JP/EU/HK iPhones", "チャネル 44 (5220 MHz)、海外/日本版 iPhone 向けソーシャルチャネル", "채널 44 (5220 MHz), 해외/일본/유럽 iPhone용 소셜 채널"),
+                    L10n.tr("149 信道", "149 頻道", "Channel 149", "チャネル 149", "채널 149"),
+                    L10n.tr("44 信道", "44 頻道", "Channel 44", "チャネル 44", "채널 44"),
+                    L10n.tr("5745 MHz，中国大陆与北美默认社交信道", "5745 MHz，中國大陸與北美預設社交頻道", "5745 MHz, default social channel in CN/US", "5745 MHz、標準のソーシャルチャネル", "5745 MHz, 기본 소셜 채널"),
+                    L10n.tr("5220 MHz，海外/日欧港版 iPhone 常用社交信道", "5220 MHz，海外/日歐港版 iPhone 常用社交頻道", "5220 MHz, common social channel for overseas/JP/EU/HK iPhones", "5220 MHz、海外/日本版 iPhone 向けソーシャルチャネル", "5220 MHz, 해외/일본/유럽 iPhone용 소셜 채널"),
                     this::onSelectSocialChannel);
         });
 
@@ -761,6 +762,19 @@ public final class FeaturePage {
 
     private void showToggleOptionDropdown(View anchor, View rowView, float[] rowCorners, boolean current,
                                           boolean defaultOn,
+                                          String offDesc, String onDesc,
+                                          BooleanConsumer onSelect) {
+        String offLabel = defaultOn
+                ? L10n.tr("关闭", "關閉", "Off", "オフ", "꺼짐")
+                : L10n.tr("关闭（默认）", "關閉（預設）", "Off (default)", "オフ（デフォルト）", "꺼짐(기본값)");
+        String onLabel = defaultOn
+                ? L10n.tr("打开（默认）", "開啟（預設）", "On (default)", "オン（デフォルト）", "켜짐(기본값)")
+                : L10n.tr("打开", "開啟", "On", "オン", "켜짐");
+        showToggleOptionDropdown(anchor, rowView, rowCorners, current, offLabel, onLabel, offDesc, onDesc, onSelect);
+    }
+
+    private void showToggleOptionDropdown(View anchor, View rowView, float[] rowCorners, boolean current,
+                                          String offLabel, String onLabel,
                                           String offDesc, String onDesc,
                                           BooleanConsumer onSelect) {
         if (host.isFinishing() || host.isDestroyed()) {
@@ -879,13 +893,7 @@ public final class FeaturePage {
         closeRef[0] = closePopup;
 
         boolean[] values = {false, true};
-        String[] labels = defaultOn
-                ? new String[]{
-                        L10n.tr("关闭", "關閉", "Off", "オフ", "꺼짐"),
-                        L10n.tr("打开（默认）", "開啟（預設）", "On (default)", "オン（デフォルト）", "켜짐(기본값)")}
-                : new String[]{
-                        L10n.tr("关闭（默认）", "關閉（預設）", "Off (default)", "オフ（デフォルト）", "꺼짐(기본값)"),
-                        L10n.tr("打开", "開啟", "On", "オン", "켜짐")};
+        String[] labels = {offLabel, onLabel};
         String[] descs = {offDesc, onDesc};
 
         for (int i = 0; i < values.length; i++) {
@@ -1377,7 +1385,9 @@ public final class FeaturePage {
     }
 
     private File socialFreqFile() {
-        return new File(new File(filesDir(), "kernel/state"), "social-freq");
+        // 放在应用自有的 files/ 目录（与 power-req / stack-state 同级，u0_a* 可读写，root 可读），
+        // 避免写入 root 专有的 files/kernel/state/ 触发 AccessDeniedException 静默失效。
+        return new File(filesDir(), "social-freq");
     }
 
     private boolean isCh44Enabled() {
@@ -1389,7 +1399,8 @@ public final class FeaturePage {
             String v = new String(java.nio.file.Files.readAllBytes(f.toPath()),
                     java.nio.charset.StandardCharsets.UTF_8).trim();
             return "5220".equals(v);
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            Log.w(TAG, "channel| read social-freq failed: " + e.getMessage());
             return false;
         }
     }
@@ -1407,7 +1418,8 @@ public final class FeaturePage {
             } else {
                 java.nio.file.Files.deleteIfExists(f.toPath());
             }
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            Log.w(TAG, "channel| write social-freq failed: " + e.getMessage());
         }
     }
 

@@ -325,6 +325,17 @@ public final class DriverSetup {
         return runRuntime("heal-5g", context, "heal-5g");
     }
 
+    /** 仅增量同步脚本与守护进程（不动 `.ko`），确保零 su 控制通道调用的是新版 {@code awdl-stack.sh}。 */
+    public static void syncRuntimeScripts(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            unpackRuntimeOnly(context.getApplicationContext(), dir(context.getApplicationContext()));
+        } catch (IOException ignored) {
+        }
+    }
+
     /** Lightweight suspend: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
     public static Result sleep(Context context) {
         Result fast = tryCtlPower(context, "sleep");

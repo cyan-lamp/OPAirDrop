@@ -917,6 +917,7 @@ public final class AwdlPower {
                 }
                 return;
             }
+            DriverSetup.syncRuntimeScripts(app);
             if (!StackKeeper.link()) {
                 Log.i(TAG, "power| social channel updated while sleeping; takes effect on next wake");
                 if (callback != null) {

@@ -284,8 +284,13 @@ BA_AMSDU=${BA_AMSDU:-1}
 # `link_freq=5745 source=no-sta` and the radio never moved. The override is now
 # inert by design, but the assignment is still guarded so that passing one gets a
 # message instead of a shrug.
-if [ -z "${AWDL_FREQ:-}" ] && [ -f "$STATE/social-freq" ]; then
-    AWDL_FREQ=$(tr -d ' \t\r\n' < "$STATE/social-freq" 2>/dev/null) || true
+if [ -z "${AWDL_FREQ:-}" ]; then
+    _sf_app="$(dirname "$BASE")/social-freq"
+    if [ -f "$_sf_app" ]; then
+        AWDL_FREQ=$(tr -d ' \t\r\n' < "$_sf_app" 2>/dev/null) || true
+    elif [ -f "$STATE/social-freq" ]; then
+        AWDL_FREQ=$(tr -d ' \t\r\n' < "$STATE/social-freq" 2>/dev/null) || true
+    fi
 fi
 AWDL_FREQ=${AWDL_FREQ:-}
 case "${AWDL_FREQ:-}" in
