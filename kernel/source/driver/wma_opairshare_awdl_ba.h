@@ -51,6 +51,7 @@ static atomic64_t opairshare_ba_prepared = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_tx_ok = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_tx_failed = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_setup_failed = ATOMIC64_INIT(0);
+static atomic64_t opairshare_ba_superseded = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_delba = ATOMIC64_INIT(0);
 /* The window the DP actually ended up with, not the one we asked for.
  * cdp_addba_responsesetup() hands back the value it programmed, so this is the
@@ -63,7 +64,7 @@ static int opairshare_ba_stats_get(char *out, const struct kernel_param *kp)
 {
 	(void)kp;
 	return scnprintf(out, 256,
-		"enabled=%u window=%u window_eff=%lld amsdu=%u requests=%lld prepared=%lld tx_ok=%lld tx_failed=%lld setup_failed=%lld delba=%lld\n",
+		"enabled=%u window=%u window_eff=%lld amsdu=%u requests=%lld prepared=%lld tx_ok=%lld tx_failed=%lld setup_failed=%lld superseded=%lld delba=%lld\n",
 		READ_ONCE(passthru_awdl_addba), READ_ONCE(passthru_awdl_ba_window),
 		(long long)atomic64_read(&opairshare_ba_window_eff),
 		READ_ONCE(passthru_awdl_ba_amsdu),
@@ -72,6 +73,7 @@ static int opairshare_ba_stats_get(char *out, const struct kernel_param *kp)
 		(long long)atomic64_read(&opairshare_ba_tx_ok),
 		(long long)atomic64_read(&opairshare_ba_tx_failed),
 		(long long)atomic64_read(&opairshare_ba_setup_failed),
+		(long long)atomic64_read(&opairshare_ba_superseded),
 		(long long)atomic64_read(&opairshare_ba_delba));
 }
 static const struct kernel_param_ops opairshare_ba_stats_ops = { .get = opairshare_ba_stats_get };
@@ -84,6 +86,7 @@ struct opairshare_ba_event {
 	u8 frame[33];
 	u16 freq;
 	u8 tid;
+	u32 ba_gen;
 	bool prepared;
 };
 void opairshare_pas_rx_order_start(const u8 *peer, u16 ssn);
@@ -139,6 +142,88 @@ static void opairshare_ba_dedup_record(const u8 *peer, u8 tid, u8 token)
 	opairshare_ba_dedup[idx].valid = true;
 }
 
+/* Tracks the active in-flight DP RX BA negotiation generation per (peer, tid).
+ * Serializes DP BA state transitions between opairshare_ba_worker (ordered wq)
+ * and opairshare_ba_complete (WMI mgmt TX completion callback): if a peer
+ * retries ADDBA Request with a fresh dialog token while our earlier ADDBA
+ * Response is still stalled in firmware (~1 s), we abort the stale
+ * DP_RX_BA_IN_PROGRESS state, immediately process the newer request, and bump
+ * the generation so the delayed completion of the superseded frame becomes a
+ * harmless no-op instead of corrupting active_ba_session_cnt or tearing down
+ * the newer BA session.
+ */
+#define OPAIRSHARE_BA_GEN_SLOTS 32
+struct opairshare_ba_gen_entry {
+	u8 peer[ETH_ALEN];
+	u8 tid;
+	u32 gen;
+	bool in_progress;
+	bool valid;
+};
+static DEFINE_SPINLOCK(opairshare_ba_dp_lock);
+static struct opairshare_ba_gen_entry opairshare_ba_gens[OPAIRSHARE_BA_GEN_SLOTS];
+static u32 opairshare_ba_gen_seq;
+static unsigned int opairshare_ba_gen_next;
+
+static u32 opairshare_ba_next_gen_locked(void)
+{
+	if (!++opairshare_ba_gen_seq)
+		++opairshare_ba_gen_seq;
+	return opairshare_ba_gen_seq;
+}
+
+static struct opairshare_ba_gen_entry *
+opairshare_ba_gen_find_locked(const u8 *peer, u8 tid)
+{
+	unsigned int i;
+
+	for (i = 0; i < OPAIRSHARE_BA_GEN_SLOTS; i++) {
+		if (opairshare_ba_gens[i].valid &&
+		    opairshare_ba_gens[i].tid == tid &&
+		    ether_addr_equal(opairshare_ba_gens[i].peer, peer))
+			return &opairshare_ba_gens[i];
+	}
+	return NULL;
+}
+
+static struct opairshare_ba_gen_entry *
+opairshare_ba_gen_acquire_locked(const u8 *peer, u8 tid)
+{
+	struct opairshare_ba_gen_entry *entry;
+	unsigned int i, idx;
+
+	entry = opairshare_ba_gen_find_locked(peer, tid);
+	if (!entry) {
+		for (i = 0; i < OPAIRSHARE_BA_GEN_SLOTS; i++) {
+			if (!opairshare_ba_gens[i].valid) {
+				entry = &opairshare_ba_gens[i];
+				break;
+			}
+		}
+	}
+	if (!entry) {
+		for (i = 0; i < OPAIRSHARE_BA_GEN_SLOTS; i++) {
+			idx = (opairshare_ba_gen_next + i) &
+			      (OPAIRSHARE_BA_GEN_SLOTS - 1);
+			if (!opairshare_ba_gens[idx].in_progress) {
+				opairshare_ba_gen_next = idx + 1;
+				entry = &opairshare_ba_gens[idx];
+				break;
+			}
+		}
+	}
+	if (!entry) {
+		idx = opairshare_ba_gen_next++ & (OPAIRSHARE_BA_GEN_SLOTS - 1);
+		entry = &opairshare_ba_gens[idx];
+	}
+	memcpy(entry->peer, peer, ETH_ALEN);
+	entry->tid = tid;
+	entry->gen = opairshare_ba_next_gen_locked();
+	entry->in_progress = true;
+	entry->valid = true;
+	return entry;
+}
+
 static void opairshare_ba_release(struct opairshare_ba_event *e)
 {
 	wlan_objmgr_vdev_release_ref(e->vdev, WLAN_MGMT_NB_ID);
@@ -151,10 +236,31 @@ static void opairshare_ba_release(struct opairshare_ba_event *e)
 static void opairshare_ba_finish(struct opairshare_ba_event *e, int status)
 {
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	struct opairshare_ba_gen_entry *entry;
+	bool stale = false;
+	u32 cur_gen = 0;
 	int rc = 0;
-	if (e->prepared)
-		rc = soc ? cdp_addba_resp_tx_completion(soc,
-			e->frame + 10, wlan_vdev_get_id(e->vdev), e->tid, status) : -ENODEV;
+
+	if (e->prepared) {
+		spin_lock_bh(&opairshare_ba_dp_lock);
+		entry = opairshare_ba_gen_find_locked(e->frame + 10, e->tid);
+		if (entry && entry->in_progress && entry->gen == e->ba_gen) {
+			entry->in_progress = false;
+			rc = soc ? cdp_addba_resp_tx_completion(soc,
+				e->frame + 10, wlan_vdev_get_id(e->vdev),
+				e->tid, status) : -ENODEV;
+		} else {
+			stale = true;
+			cur_gen = entry ? entry->gen : 0;
+		}
+		spin_unlock_bh(&opairshare_ba_dp_lock);
+	}
+	if (stale) {
+		pr_info("OPAIRSHAREBA: complete-stale peer=%pM tid=%u gen=%u cur=%u status=%d\n",
+			e->frame + 10, e->tid, e->ba_gen, cur_gen, status);
+		opairshare_ba_release(e);
+		return;
+	}
 	if (!status && !rc)
 		atomic64_inc(&opairshare_ba_tx_ok);
 	else
@@ -162,8 +268,8 @@ static void opairshare_ba_finish(struct opairshare_ba_event *e, int status)
 	if (e->prepared && !status && !rc && e->tid == 0)
 		opairshare_pas_rx_order_start(e->frame + 10,
 			(e->frame[31] | (e->frame[32] << 8)) >> 4);
-	pr_info("OPAIRSHAREBA: complete peer=%pM tid=%u status=%d dp=%d\n",
-		e->frame + 10, e->tid, status, rc);
+	pr_info("OPAIRSHAREBA: complete peer=%pM tid=%u gen=%u status=%d dp=%d\n",
+		e->frame + 10, e->tid, e->ba_gen, status, rc);
 	if (e->prepared && !status && !rc && opairshare_native_rx_queue(e))
 		return;
 	opairshare_ba_release(e);
@@ -185,10 +291,12 @@ static void opairshare_ba_worker(struct work_struct *work)
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	struct wlan_objmgr_peer *self;
+	struct opairshare_ba_gen_entry *entry;
 	struct wmi_mgmt_params mgmt = {0};
 	u8 *f = e->frame, *data, token;
 	u8 id = wlan_vdev_get_id(e->vdev);
 	u16 param, window, ssn, timeout, code;
+	bool superseded = false;
 	qdf_nbuf_t buf;
 	int rc;
 
@@ -204,8 +312,19 @@ static void opairshare_ba_worker(struct work_struct *work)
 				/* Initiator=1: sender tearing down our RX BA agreement. */
 				if (e->tid == 0)
 					opairshare_pas_rx_order_end(f + 10);
-				rc = cdp_delba_process(soc, f + 10, id, e->tid,
-					f[28] | (f[29] << 8));
+				spin_lock_bh(&opairshare_ba_dp_lock);
+				entry = opairshare_ba_gen_find_locked(f + 10, e->tid);
+				if (entry && entry->in_progress) {
+					entry->in_progress = false;
+					entry->gen = opairshare_ba_next_gen_locked();
+					rc = cdp_addba_resp_tx_completion(soc,
+						f + 10, id, e->tid,
+						WMI_MGMT_TX_COMP_TYPE_DISCARD);
+				} else {
+					rc = cdp_delba_process(soc, f + 10, id,
+						e->tid, f[28] | (f[29] << 8));
+				}
+				spin_unlock_bh(&opairshare_ba_dp_lock);
 				atomic64_inc(&opairshare_ba_delba);
 				pr_info("OPAIRSHAREBA: delba-rx peer=%pM tid=%u rc=%d\n",
 					f + 10, e->tid, rc);
@@ -245,17 +364,40 @@ static void opairshare_ba_worker(struct work_struct *work)
 	ssn = (f[31] | (f[32] << 8)) >> 4;
 	timeout = f[29] | (f[30] << 8);
 	/* Tear down any active BA session on this TID before re-setup so REO
-	 * always transitions cleanly from INACTIVE -> IN_PROGRESS -> ACTIVE
-	 * (no-op if already INACTIVE or IN_PROGRESS). */
+	 * always transitions cleanly from INACTIVE -> IN_PROGRESS -> ACTIVE.
+	 * If a previous ADDBA Response mgmt TX for this (peer, tid) is still
+	 * stalled in firmware (leaving DP stuck in DP_RX_BA_IN_PROGRESS while
+	 * the peer retries with a newer dialog token), abort the stale
+	 * IN_PROGRESS state and retry immediately under opairshare_ba_dp_lock.
+	 */
+	spin_lock_bh(&opairshare_ba_dp_lock);
+	entry = opairshare_ba_gen_find_locked(f + 10, e->tid);
 	cdp_delba_process(soc, f + 10, id, e->tid, 0);
 	rc = cdp_addba_requestprocess(soc, f + 10, id, f[26], e->tid,
 		timeout, window, ssn);
-	if (rc)
+	if (rc && entry && entry->in_progress) {
+		entry->in_progress = false;
+		entry->gen = opairshare_ba_next_gen_locked();
+		cdp_addba_resp_tx_completion(soc, f + 10, id, e->tid,
+			WMI_MGMT_TX_COMP_TYPE_DISCARD);
+		rc = cdp_addba_requestprocess(soc, f + 10, id, f[26], e->tid,
+			timeout, window, ssn);
+		if (!rc)
+			superseded = true;
+	}
+	if (!rc) {
+		entry = opairshare_ba_gen_acquire_locked(f + 10, e->tid);
+		e->ba_gen = entry->gen;
+		e->prepared = true;
+		rc = cdp_addba_responsesetup(soc, f + 10, id, e->tid, &token,
+			&code, &window, &timeout);
+	}
+	spin_unlock_bh(&opairshare_ba_dp_lock);
+	if (!e->prepared)
 		goto failed;
+	if (superseded)
+		atomic64_inc(&opairshare_ba_superseded);
 	opairshare_ba_dedup_record(f + 10, e->tid, f[26]);
-	e->prepared = true;
-	rc = cdp_addba_responsesetup(soc, f + 10, id, e->tid, &token,
-		&code, &window, &timeout);
 	if (rc || code)
 		goto abort;
 	atomic64_set(&opairshare_ba_window_eff, window);
@@ -299,8 +441,9 @@ static void opairshare_ba_worker(struct work_struct *work)
 	mgmt.qdf_ctx = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
 	mgmt.use_6mbps = true;
 	mgmt.tx_type = GENERIC_NODOWLOAD_ACK_COMP_INDEX;
-	pr_info("OPAIRSHAREBA: response peer=%pM token=%u tid=%u window=%u ssn=%u\n",
-		f + 10, token, e->tid, window, ssn);
+	pr_info("OPAIRSHAREBA: response peer=%pM token=%u tid=%u window=%u ssn=%u gen=%u%s\n",
+		f + 10, token, e->tid, window, ssn, e->ba_gen,
+		superseded ? " (superseded)" : "");
 	/* The management framework stores e as the completion context. On
 	 * submission failure it returns the buffer to us without a callback. */
 	rc = wlan_mgmt_txrx_mgmt_frame_tx(self, e, buf, NULL, opairshare_ba_complete,

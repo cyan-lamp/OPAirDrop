@@ -3,6 +3,10 @@
 ## 1.0.7（2026-12-16）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **修复内核 RX ADDBA 固件滞留 `setup_failed rc=16` 竞态（2026-12-17）**：
+  - 根因：对端发出的 ADDBA Request 获应答后，若我方 ADDBA Response 管理帧在固件侧滞留（约 0.5–1.0 s），`dp_rx_tid.ba_status` 会停留在 `DP_RX_BA_IN_PROGRESS`；期间对端每 ~200 ms 换新 dialog token 重试时，`cdp_delba_process()` 忽略 `IN_PROGRESS`，而 `cdp_addba_requestprocess()` 直接返回 `rc=16`（`QDF_STATUS_E_FAILURE`），导致 RX BA 建链失败或退化至小窗口。
+  - 修复：`kernel/source/driver/wma_opairshare_awdl_ba.h` 新增 32 槽 `(peer, tid)` 代次追踪表与 `opairshare_ba_dp_lock`（`spin_lock_bh`），串行化 `cdp_delba_process` / `cdp_addba_requestprocess` / `cdp_addba_responsesetup` / `cdp_addba_resp_tx_completion`；当 `IN_PROGRESS` 期间收到新 token 请求时，立即递增代次、以 `WMI_MGMT_TX_COMP_TYPE_DISCARD` 复位旧挂起状态并重试新请求（新增 `opairshare_ba_stats` `superseded` 计数），并在 `opairshare_ba_finish()` 严格校验代次丢弃迟到的旧帧回调（`complete-stale`），同步修复 `IN_PROGRESS` 期收到 `DELBA(Initiator=1)` 漏清状态的风险。
+  - 验证：SM8750 重编 `qca_cld3_peach_v2.ko`（`20,175,784 B`，KMI `__versions` `604/604` 零差异），一加 13 实机现场触发并成功拦截 `gen=4 (superseded)` + `complete-stale gen=2 cur=4`，`setup_failed=0 / window_eff=64 / oor_drop=0`，11ac VHT80 对端实测 TX L3 **65.5–66.0 MB/s** / RX L3 **70.1–72.8 MB/s**（正文 **68.6–70.2 MB/s**）。
 - **Rust 发送管线零压缩 / TLS 帧对齐与 `awdld` 双向稳态提速（2026-12-17）**：
   - **消除可压缩大文件发送 `APP_LIM` 瓶颈与 TLS 小尾包**：`crates/cpio/src/dvzip.rs` 新增 `Encoder::new_stored()`（`128 KiB` 零拷贝直出 DVZip stored 帧）并由 `crates/ffi/src/send.rs` 启用，跳过 `< 8 GiB` 可压缩镜像/文档在移动端的单线程实时 DEFLATE 压缩开销；`crates/cpio/src/zip.rs` 以直写 RFC 1951 stored-block 替代 `DeflateEncoder(Compression::none())`；`crates/cpio/src/lib.rs` 读块由 `16 KiB` 扩至 `256 KiB`；`crates/http/src/lib.rs` 将 `UPLOAD_CHUNK` 对齐为 `262,135 B`（含 chunked 帧头尾精确 `256 KiB = 16 × 16 KiB` TLS 1.3 记录），`crates/ffi/src/jni.rs` 同步升至 `256 KiB` 单次 JNI 写出，消除 `TCP_NODELAY` 下 9 B 尾记录小包并减少 8× JNI 跨界。
   - **收发双向空口隔离优化**：`crates/awdl/src/link.rs` 将离频前硬件 TQM 排空护栏 `OFF_CHAN_LAST_TU` 收紧至 `40` 且仅作用于批量数据帧（纯 TCP ACK 与控制帧保持 `WINDOW_LAST_TU=56` 不提前阻塞），并对已建连批量上传中的 TCP 小尾段降为单份发射；`crates/awdl/src/bin/awdld.rs` `RateController` 改为按出站 `tx_delta >= 512 KiB/s && tx_delta >= rx_delta` 触发固件 TX ADDBA，彻底消除纯接收传输中途误发 `FWDELBA` 造成的 35 秒跌速。
