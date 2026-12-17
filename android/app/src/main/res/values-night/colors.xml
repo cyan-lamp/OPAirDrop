@@ -30,9 +30,10 @@
     <color name="home_icon_lsp">#FFA78BFA</color>
     <color name="home_icon_root">#FFFB7185</color>
     <color name="home_icon_phone">#FF38BDF8</color>
+    <color name="home_icon_chip">#FF818CF8</color>
     <color name="home_icon_build">#FF2DD4BF</color>
     <color name="home_icon_kernel">#FFFB923C</color>
-    <color name="home_icon_coloros">#FF818CF8</color>
+    <color name="home_icon_coloros">#FFF472B6</color>
     <color name="home_icon_android">#FF4ADE80</color>
     <color name="home_icon_patch">#FF22D3EE</color>
     <color name="home_icon_update">#FFE879F9</color>

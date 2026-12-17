@@ -6,22 +6,27 @@
     android:viewportHeight="24">
     <path
         android:fillColor="@color/home_icon_coloros"
-        android:fillAlpha="0.18"
-        android:pathData="M7.6,6.0 H16.4 C17.28,6.0 18.0,6.72 18.0,7.6 V16.4 C18.0,17.28 17.28,18.0 16.4,18.0 H7.6 C6.72,18.0 6.0,17.28 6.0,16.4 V7.6 C6.0,6.72 6.72,6.0 7.6,6.0 Z" />
+        android:fillAlpha="0.20"
+        android:pathData="M10.8,4.2 Q12.0,3.6 13.2,4.2 L19.4,7.3 Q20.6,7.9 19.4,8.5 L13.2,11.6 Q12.0,12.2 10.8,11.6 L4.6,8.5 Q3.4,7.9 4.6,7.3 Z" />
     <path
         android:fillColor="#00000000"
         android:strokeColor="@color/home_icon_coloros"
-        android:strokeWidth="1.9"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M7.6,6.0 H16.4 C17.28,6.0 18.0,6.72 18.0,7.6 V16.4 C18.0,17.28 17.28,18.0 16.4,18.0 H7.6 C6.72,18.0 6.0,17.28 6.0,16.4 V7.6 C6.0,6.72 6.72,6.0 7.6,6.0 Z" />
+        android:pathData="M10.8,4.2 Q12.0,3.6 13.2,4.2 L19.4,7.3 Q20.6,7.9 19.4,8.5 L13.2,11.6 Q12.0,12.2 10.8,11.6 L4.6,8.5 Q3.4,7.9 4.6,7.3 Z" />
     <path
         android:fillColor="#00000000"
         android:strokeColor="@color/home_icon_coloros"
-        android:strokeWidth="1.8"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round"
-        android:pathData="M9.6,3.3 V5.8 M14.4,3.3 V5.8 M9.6,18.2 V20.7 M14.4,18.2 V20.7 M3.3,9.6 H5.8 M3.3,14.4 H5.8 M18.2,9.6 H20.7 M18.2,14.4 H20.7" />
+        android:strokeLineJoin="round"
+        android:pathData="M4.4,12.5 L10.8,15.7 Q12.0,16.3 13.2,15.7 L19.6,12.5" />
     <path
-        android:fillColor="@color/home_icon_coloros"
-        android:pathData="M10.4,9.6 H13.6 C14.04,9.6 14.4,9.96 14.4,10.4 V13.6 C14.4,14.04 14.04,14.4 13.6,14.4 H10.4 C9.96,14.4 9.6,14.04 9.6,13.6 V10.4 C9.6,9.96 9.96,9.6 10.4,9.6 Z" />
+        android:fillColor="#00000000"
+        android:strokeColor="@color/home_icon_coloros"
+        android:strokeWidth="1.85"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.4,16.6 L10.8,19.8 Q12.0,20.4 13.2,19.8 L19.6,16.6" />
 </vector>

@@ -30,7 +30,8 @@
 - **冲突 Root 模块前置拦截（`rc=24`）**：`tools/awdl-stack.sh` 在清理旧栈与预检阶段扫描 `/data/adb/modules/*`（跳过自身 `opairdrop_boot` 及已禁用/待移除模块），发现竞品模块（如 `owly`）包含 `qca_cld3_peach_v2.ko` 或 `wonder.ko` 时立即安全中止（`CONFLICTING_MODULE_DETECTED`），避免直接卸载竞品驱动引发内核崩溃或 `rc=12`；应用内五语言提示自动点名冲突模块并指引禁用重启。
 - **`rmmod EPERM` 精准区分（`rc=18`）与深度诊断采集升级**：`load_stack()` 捕获 `rmmod qca_cld3_peach_v2` 的 `Operation not permitted` / `Permission denied` 并上报专用 `rc=18`（不再误判为 HAL 占用 `rc=10`），五语言文案指引检查 Root 完整 Capabilities 与限制模块装卸的安全/隐藏模块；`dump_driver_diag()` 新增 `DIAG_PERM`（`uid`/SELinux/`CapEff`/`NoNewPrivs`/`modules_disabled`）与脱敏 `DIAG_ADB_MODS`；`DiagBundle` / `Diagnostics` 全面扩容现场采集——快照新增 `权限/内核门禁`、`Root模块`（自动标注含冲突 `.ko` 的 `[CONFLICT:ko]` 模块）、`已加载模块` 持有者列表、全量无线/聚合驱动参数（含 `passthru_sta_149_wide`/`passthru_mcc_quota`/`passthru_awdl_tx_he` 等）、`聚合/转发统计`（`opairshare_agg_stats`/`opairshare_wmi_action_fwd`）、`ko_sha`/`boot_mod` 状态与 `/proc/last_boot_reason` 异常重启原因，自动归档脱敏 `daemon/boot-module.log`，并将 `dmesg.log` 扩展至 600 行（新增 `Kernel panic`/`KCFI`/`vermagic`/`opairshare_wonder_provider`/`mac80211` 关键过滤）。
 
-### 更新与单平台隔离
+### 更新、界面与单平台隔离
+- **首页「ColorOS 版本」图标重绘与设备信息图标去重（2026-12-17）**：新增 `IconView.COLOROS` 及三层悬浮琉璃叠片矢量图标 `ic_home_coloros.xml`（浅色 `#EC4899` / 深色 `#F472B6`，同步补齐 `IconView.coloros()` Canvas 绘制并兼容璃光 / COUI / Material 3 三套界面风格），原 8 针 SoC 芯片矢量拆分独立为 `ic_home_chip.xml`（`IconView.CHIP` / `@color/home_icon_chip`）专用于「处理器」行，彻底消除首页设备信息卡中「处理器」与「ColorOS 版本」两行图标样式及配色重复。
 - **平台感知应用内更新（`AppUpdater`）与浮窗交互细节优化**：切至 GitHub `/releases/latest` 自动跳过预发行版，SM8750 主分支仅匹配 `-sm8750.apk` 或兼容无平台后缀 `.apk`，防止单平台双分支并行发行时误推 SM8850 安装包；优化更新弹窗下载进度条底轨背景色为自适应中性半透明（浅色 `0x29000000` / 深色 `0x2EFFFFFF`），显著提升浅/深色卡片上的底轨对比度；应用内全部非选项悬浮窗（通知引导、保存路径/设备名输入、开机校验失败提示、诊断包导出回执、运行日志查看器及兜底提示框）统一设为点击空白处不关闭，保留下拉选项菜单点击空白处关闭体验。
 
 ## 1.0.6（2026-12-15）

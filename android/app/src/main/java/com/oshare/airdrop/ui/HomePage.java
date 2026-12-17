@@ -769,7 +769,7 @@ public final class HomePage {
             L10n.tr("安全补丁", "安全性修補程式", "Security Patch", "セキュリティパッチ", "보안 패치")
         };
         int[] icons = {IconView.PHONE, IconView.CHIP, IconView.RADAR, IconView.CARD,
-                IconView.KERNEL, IconView.CHIP, IconView.ANDROID, IconView.PATCH};
+                IconView.KERNEL, IconView.COLOROS, IconView.ANDROID, IconView.PATCH};
 
         for (int i = 0; i < titles.length; i++) {
             LinearLayout row = chrome.deviceRow(icons[i], titles[i], values[i]);

@@ -37,7 +37,7 @@ public final class IconView extends View {
     public static final int PHONE = 5;
     /** 证件：版本号。 */
     public static final int CARD = 6;
-    /** 芯片：ColorOS 版本。 */
+    /** 芯片：处理器（SoC）。 */
     public static final int CHIP = 7;
     /** 安卓机器人：Android 版本。 */
     public static final int ANDROID = 8;
@@ -83,6 +83,8 @@ public final class IconView extends View {
     public static final int REPO = 31;
     /** 关于「开源许可」：带印章的许可证书文档。 */
     public static final int LICENSE = 32;
+    /** 首页「ColorOS 版本」：三层悬浮琉璃叠片（OS 系统层）。 */
+    public static final int COLOROS = 33;
     /** 哨兵：这一行不要图标砖，文字从卡片左缘起笔（见 Chrome.featureRow）。 */
     public static final int NO_ICON = -1;
 
@@ -157,6 +159,9 @@ public final class IconView extends View {
                 break;
             case CHIP:
                 chip(c, cx, cy, w, h);
+                break;
+            case COLOROS:
+                coloros(c, w, h);
                 break;
             case ANDROID:
                 android(c, cx, cy, w, h);
@@ -655,7 +660,7 @@ public final class IconView extends View {
         c.drawLine(w * 0.48f, h * 0.59f, w * 0.68f, h * 0.59f, paint);
     }
 
-    /** ColorOS 版本：精致 SoC 芯片（8 针均衡分布 + 柔光封装 + 内核方芯）。 */
+    /** 处理器：精致 SoC 芯片（8 针均衡分布 + 柔光封装 + 内核方芯）。 */
     private void chip(Canvas c, float cx, float cy, float w, float h) {
         float l = w * 0.25f, t = h * 0.25f, r = w * 0.75f, b = h * 0.75f;
         float rad = w * 0.11f;
@@ -676,6 +681,40 @@ public final class IconView extends View {
         c.drawRoundRect(cx - w * 0.10f, cy - h * 0.10f, cx + w * 0.10f, cy + h * 0.10f,
                 w * 0.04f, w * 0.04f, paint);
         paint.setStyle(Paint.Style.STROKE);
+    }
+
+    /** ColorOS 版本：三层悬浮琉璃叠片（圆角等距顶面 + 两层系统托层）。 */
+    private void coloros(Canvas c, float w, float h) {
+        float sx = w / 24f;
+        float sy = h / 24f;
+        Path top = new Path();
+        top.moveTo(10.8f * sx, 4.2f * sy);
+        top.quadTo(12.0f * sx, 3.6f * sy, 13.2f * sx, 4.2f * sy);
+        top.lineTo(19.4f * sx, 7.3f * sy);
+        top.quadTo(20.6f * sx, 7.9f * sy, 19.4f * sx, 8.5f * sy);
+        top.lineTo(13.2f * sx, 11.6f * sy);
+        top.quadTo(12.0f * sx, 12.2f * sy, 10.8f * sx, 11.6f * sy);
+        top.lineTo(4.6f * sx, 8.5f * sy);
+        top.quadTo(3.4f * sx, 7.9f * sy, 4.6f * sx, 7.3f * sy);
+        top.close();
+        fillSoftPath(c, top);
+
+        paint.setStrokeWidth(w * 0.078f);
+        c.drawPath(top, paint);
+
+        Path mid = new Path();
+        mid.moveTo(4.4f * sx, 12.5f * sy);
+        mid.lineTo(10.8f * sx, 15.7f * sy);
+        mid.quadTo(12.0f * sx, 16.3f * sy, 13.2f * sx, 15.7f * sy);
+        mid.lineTo(19.6f * sx, 12.5f * sy);
+        c.drawPath(mid, paint);
+
+        Path bot = new Path();
+        bot.moveTo(4.4f * sx, 16.6f * sy);
+        bot.lineTo(10.8f * sx, 19.8f * sy);
+        bot.quadTo(12.0f * sx, 20.4f * sy, 13.2f * sx, 19.8f * sy);
+        bot.lineTo(19.6f * sx, 16.6f * sy);
+        c.drawPath(bot, paint);
     }
 
     /** Android 版本：柔和半圆机器人头 + 柔光填充 + 对称触角与双眸。 */

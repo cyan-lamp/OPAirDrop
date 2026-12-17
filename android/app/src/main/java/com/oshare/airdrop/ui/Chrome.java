@@ -552,6 +552,8 @@ public final class Chrome {
                 return light ? 0xFFEA580C : 0xFFFB923C;
             case IconView.CHIP:
                 return light ? 0xFF4F46E5 : 0xFF818CF8;
+            case IconView.COLOROS:
+                return light ? 0xFFEC4899 : 0xFFF472B6;
             case IconView.ANDROID:
                 return light ? 0xFF16A34A : 0xFF4ADE80;
             case IconView.PATCH:
@@ -612,6 +614,8 @@ public final class Chrome {
             case IconView.KERNEL:
                 return R.drawable.ic_home_kernel;
             case IconView.CHIP:
+                return R.drawable.ic_home_chip;
+            case IconView.COLOROS:
                 return R.drawable.ic_home_coloros;
             case IconView.ANDROID:
                 return R.drawable.ic_home_android;
@@ -643,6 +647,8 @@ public final class Chrome {
             case IconView.KERNEL:
                 return R.color.home_icon_kernel;
             case IconView.CHIP:
+                return R.color.home_icon_chip;
+            case IconView.COLOROS:
                 return R.color.home_icon_coloros;
             case IconView.ANDROID:
                 return R.color.home_icon_android;
