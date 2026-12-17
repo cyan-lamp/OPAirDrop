@@ -4991,7 +4991,13 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 		/* Disable BMISS and enable passive TDLS so STA vdev stays UP
 		 * without a real AP beacon and transmits TDLS data frames with
 		 * ToDS=0/FromDS=0, Addr3=00:25:00:ff:94:73, and full HW A-MPDU.
+		 * Firmware clamps BMISS_FIRST/FINAL_BCNT to 255 each (510 beacons
+		 * = 52.224 s at 100 TU), so also raise BEACON_INTERVAL (0x1) to
+		 * 60000 TU (~61.44 s/beacon -> >4.3 h) and disable ROAM_FW_OFFLOAD
+		 * (0x3a = 0) to eliminate periodic 52.2 s BMISS disruption.
 		 */
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x01, 60000);
+		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x3a, 0);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x11, 65535);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x12, 65535);
 		opairshare_ap_vdev_set_param_raw(wma, vdev_id, 0x13, 65535);
@@ -5002,7 +5008,7 @@ QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,
 		tdls_param.tdls_peer_kickout_threshold = 65535;
 		tdls_st = wmi_unified_update_fw_tdls_state_cmd(
 			wma->wmi_handle, &tdls_param, WMI_TDLS_ENABLE_PASSIVE);
-		pr_info("OPAIRSHARESTAUP: vdev=%u bssid=%pM bmiss=0 tdls_enable_status=%u\n",
+		pr_info("OPAIRSHARESTAUP: vdev=%u bssid=%pM bcn_int=60000 bmiss=0 tdls_enable_status=%u\n",
 			vdev_id, opairshare_awdl_bssid, tdls_st);
 	} else if (iface->type == WMI_VDEV_TYPE_AP &&
 		   wlan_vdev_mlme_get_opmode(vdev_mlme->vdev) == QDF_PASSTHRU_MODE) {

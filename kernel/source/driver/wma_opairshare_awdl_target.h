@@ -67,26 +67,30 @@ static unsigned int passthru_awdl_tx_amsdu_size = 4;
 module_param(passthru_awdl_tx_amsdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_amsdu_size,
 	"VDEV custom hardware TQM TX A-MSDU subframe count (0=off, 1..8, default 4)");
-static int passthru_awdl_amsdu_opt = -1;
+static int passthru_awdl_amsdu_opt = 0;
 module_param(passthru_awdl_amsdu_opt, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_amsdu_opt,
-	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip default, 0=disable, 1=enable)");
+	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip, 0=disable default, 1=enable)");
 static unsigned int passthru_awdl_mpdu_density = 4;
 module_param(passthru_awdl_mpdu_density, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_mpdu_density,
 	"Peer min MPDU start spacing density (0=none, 2=0.5us, 4=2us default, 7=16us)");
-static int passthru_awdl_tx_ldpc = -1;
+static int passthru_awdl_tx_ldpc = 1;
 module_param(passthru_awdl_tx_ldpc, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_ldpc,
-	"WMI_VDEV_PARAM_LDPC (-1=skip default, 0=off, 1=on)");
-static int passthru_awdl_tx_sgi = 1;
+	"WMI_VDEV_PARAM_LDPC (-1=skip, 0=off, 1=on default)");
+static int passthru_awdl_tx_sgi = 5;
 module_param(passthru_awdl_tx_sgi, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_sgi,
-	"WMI_VDEV_PARAM_SGI (1=default, or explicit bitmask)");
-static int passthru_awdl_txbf = -1;
+	"WMI_VDEV_PARAM_SGI (-1=auto per-peer, 5=LEGACY|HE_800NS default, or explicit bitmask)");
+static int passthru_awdl_autorate_misc = 0x0707;
+module_param(passthru_awdl_autorate_misc, int, 0644);
+MODULE_PARM_DESC(passthru_awdl_autorate_misc,
+	"WMI_VDEV_PARAM_AUTORATE_MISC_CFG (-1=skip, 0x0707=1x/2x/4x LTF + 400/800/1600ns GI + LDPC on)");
+static int passthru_awdl_txbf = 0;
 module_param(passthru_awdl_txbf, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_txbf,
-	"WMI_VDEV_PARAM_TXBF (-1=skip, or explicit bitmask)");
+	"WMI_VDEV_PARAM_TXBF (-1=skip, 0=off default, or explicit bitmask)");
 unsigned int passthru_awdl_tx_he = 3;
 module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
@@ -101,6 +105,8 @@ static atomic64_t opairshare_ba_auto_reneg_count = ATOMIC64_INIT(0);
 static atomic_t opairshare_tdls_prune_req = ATOMIC_INIT(0);
 static u8 opairshare_target_id = WLAN_INVALID_VDEV_ID;
 static bool opairshare_target_fault, opairshare_target_armed;
+static bool opairshare_target_vdev_configured;
+static DEFINE_MUTEX(opairshare_target_ensure_mutex);
 /* Discovery and an actual upload can use different peers concurrently.
  * The ordered bridge worker reserves/creates; IRQ callbacks only update
  * the matching slot. Slots remain stable until normal Stop drains work. */
@@ -413,6 +419,7 @@ static int opairshare_target_prepare(tp_wma_handle wma, struct wlan_objmgr_vdev 
     }
     opairshare_target_id = id;
     opairshare_target_armed = true;
+    opairshare_target_vdev_configured = false;
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     return 0;
 }
@@ -855,31 +862,21 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	}
 
 	if (READ_ONCE(passthru_awdl_auto_rate) && QDF_IS_STATUS_SUCCESS(status)) {
-		QDF_STATUS r_st, sgi_st;
-		int sgi_cfg = READ_ONCE(passthru_awdl_tx_sgi);
-		u32 sgi_val = (sgi_cfg >= 0) ? (u32)sgi_cfg : (t->he_active ? 0x4 : 0x1);
-		int ldpc_cfg = READ_ONCE(passthru_awdl_tx_ldpc);
-		int ldpc_st = -1;
-		int txbf_cfg = READ_ONCE(passthru_awdl_txbf);
+		QDF_STATUS bw_st, nss_st, phy_st;
+		u32 peer_phy = t->he_active ? WMI_HOST_MODE_11AX_HE80 :
+					      WMI_HOST_MODE_11AC_VHT80;
 
-		wma_vdev_set_param(wma->wmi_handle, id,
-				   wmi_vdev_param_chwidth, 2);
-		wma_vdev_set_param(wma->wmi_handle, id,
-				   wmi_vdev_param_nss, 2);
-		sgi_st = wma_vdev_set_param(wma->wmi_handle, id,
-					    wmi_vdev_param_sgi, sgi_val);
-		if (ldpc_cfg >= 0)
-			ldpc_st = (int)wma_vdev_set_param(wma->wmi_handle, id,
-							  wmi_vdev_param_ldpc,
-							  ldpc_cfg ? 1 : 0);
-		if (txbf_cfg >= 0)
-			wma_vdev_set_param(wma->wmi_handle, id,
-					   wmi_vdev_param_txbf, (u32)txbf_cfg);
-		r_st = wma_vdev_set_param(wma->wmi_handle, id,
-					  wmi_vdev_param_fixed_rate,
-					  WMI_FIXED_RATE_NONE);
-		pr_info("OPAIRSHAREAUTORATE: vdev=%u mac=%pM chwidth=2 nss=2 sgi=0x%x(st=%u) ldpc=%d(st=%d) txbf=%d fixed_rate=0xff status=%u\n",
-			id, t->mac, sgi_val, sgi_st, ldpc_cfg, ldpc_st, txbf_cfg, r_st);
+		/* Per-peer PHY/BW/NSS isolation so VHT80 and HE80 peers
+		 * coexist on the same VDEV without stomping each other.
+		 */
+		bw_st = wma_set_peer_param(wma, t->mac, WMI_HOST_PEER_CHWIDTH,
+					   2, id);
+		nss_st = wma_set_peer_param(wma, t->mac, WMI_HOST_PEER_NSS,
+					    2, id);
+		phy_st = wma_set_peer_param(wma, t->mac, WMI_HOST_PEER_PHYMODE,
+					    peer_phy, id);
+		pr_info("OPAIRSHAREPEERRATE: vdev=%u mac=%pM he=%u phy=%u(st=%u) bw=2(st=%u) nss=2(st=%u)\n",
+			id, t->mac, t->he_active, peer_phy, phy_st, bw_st, nss_st);
 	}
 
 	if (wma->interfaces[id].type == WMI_VDEV_TYPE_STA &&
@@ -918,6 +915,44 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	}
 }
 
+static void opairshare_target_configure_vdev_autorate(tp_wma_handle wma, u8 id)
+{
+	QDF_STATUS r_st, sgi_st;
+	int sgi_cfg = READ_ONCE(passthru_awdl_tx_sgi);
+	u32 sgi_val = (sgi_cfg >= 0) ? (u32)sgi_cfg : 0x5U;
+	int misc_cfg = READ_ONCE(passthru_awdl_autorate_misc);
+	int misc_st = -1;
+	int ldpc_cfg = READ_ONCE(passthru_awdl_tx_ldpc);
+	int ldpc_st = -1;
+	int txbf_cfg = READ_ONCE(passthru_awdl_txbf);
+	int txbf_st = -1;
+
+	if (!READ_ONCE(passthru_awdl_auto_rate))
+		return;
+	wma_vdev_set_param(wma->wmi_handle, id, wmi_vdev_param_chwidth, 2);
+	wma_vdev_set_param(wma->wmi_handle, id, wmi_vdev_param_nss, 2);
+	sgi_st = wma_vdev_set_param(wma->wmi_handle, id,
+				    wmi_vdev_param_sgi, sgi_val);
+	if (misc_cfg >= 0)
+		misc_st = (int)wma_vdev_set_param(
+			wma->wmi_handle, id,
+			wmi_vdev_param_autorate_misc_cfg, (u32)misc_cfg);
+	if (ldpc_cfg >= 0)
+		ldpc_st = (int)wma_vdev_set_param(wma->wmi_handle, id,
+						  wmi_vdev_param_ldpc,
+						  ldpc_cfg ? 1 : 0);
+	if (txbf_cfg >= 0)
+		txbf_st = (int)wma_vdev_set_param(wma->wmi_handle, id,
+						  wmi_vdev_param_txbf,
+						  (u32)txbf_cfg);
+	r_st = wma_vdev_set_param(wma->wmi_handle, id,
+				  wmi_vdev_param_fixed_rate,
+				  WMI_FIXED_RATE_NONE);
+	pr_info("OPAIRSHAREAUTORATE: vdev=%u chwidth=2 nss=2 sgi=0x%x(st=%u) misc=0x%x(st=%d) ldpc=%d(st=%d) txbf=%d(st=%d) fixed_rate=0xff status=%u\n",
+		id, sgi_val, sgi_st, (u32)misc_cfg, misc_st,
+		ldpc_cfg, ldpc_st, txbf_cfg, txbf_st, r_st);
+}
+
 static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *vdev,
 			      u8 id, const u8 *receiver)
 {
@@ -925,6 +960,8 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 	QDF_STATUS status;
 	struct opairshare_target_peer *t;
 	unsigned long flags;
+	int rc = 0;
+
 	if (!READ_ONCE(passthru_awdl_target_enable) || !opairshare_awdl_target_match(id, receiver))
 		return 0;
 	spin_lock_irqsave(&opairshare_target_lock, flags);
@@ -935,41 +972,64 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 		return -ENOENT;
 	if (READ_ONCE(opairshare_target_fault))
 		return -EIO;
-	if (READ_ONCE(t->created))
-		return READ_ONCE(t->mapped) ? READ_ONCE(t->auth_error) : -EAGAIN;
-	if (!soc || wma->interfaces[id].vdev != vdev || cds_is_driver_recovering())
-		return -EAGAIN;
-	if (passthru_awdl_raw_rx) {
-		if (!opairshare_pas_native_rx_enabled() ||
-		    wlan_vdev_mlme_get_opmode(vdev) != QDF_PASSTHRU_MODE ||
-		    !opairshare_pas_fwtype_ok(wma->interfaces[id].type))
-			return -EOPNOTSUPP;
-		/* Native per-vdev RX format command, not a global PDEV setting.
-		 * Queue it before CREATE so the target peer inherits RAW instead
-		 * of the normal Ethernet resource default. The monitor TLV is
-		 * the verification; submission success alone proves no format.
-		 */
-		status = wma_vdev_set_param(wma->wmi_handle, id,
-			wmi_vdev_param_rx_decap_type, htt_cmn_pkt_type_raw);
-		pr_info("OPAIRSHARERAWRX: vdev=%u before_create=1 format=%u submit_status=%u\n",
-			id, htt_cmn_pkt_type_raw, status);
-		if (QDF_IS_STATUS_ERROR(status))
-			return -EIO;
-	}
-	if (passthru_awdl_raw_rx || READ_ONCE(passthru_tx_encap)) {
-		uint32_t tx_encap = READ_ONCE(passthru_tx_encap);
-		cdp_config_param_type cdp_val = {0};
-		QDF_STATUS dp_st;
+	/* Lockless fast path for already-ready peers (zero mutex overhead on TX/RX). */
+	if (READ_ONCE(t->created) && READ_ONCE(t->ready))
+		return READ_ONCE(t->auth_error);
 
-		if (tx_encap > htt_cmn_pkt_type_ethernet)
-			tx_encap = htt_cmn_pkt_type_raw;
-		status = wma_vdev_set_param(wma->wmi_handle, id,
-			wmi_vdev_param_tx_encap_type, tx_encap);
-		cdp_val.cdp_vdev_param_tx_encap = tx_encap;
-		dp_st = cdp_txrx_set_vdev_param(soc, id,
-			CDP_TX_ENCAP_TYPE, cdp_val);
-		pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u dp_status=%u\n",
-			id, tx_encap, status, dp_st);
+	mutex_lock(&opairshare_target_ensure_mutex);
+	if (READ_ONCE(opairshare_target_fault)) {
+		rc = -EIO;
+		goto out_unlock;
+	}
+	if (READ_ONCE(t->created)) {
+		rc = READ_ONCE(t->mapped) ? READ_ONCE(t->auth_error) : -EAGAIN;
+		goto out_unlock;
+	}
+	if (!soc || wma->interfaces[id].vdev != vdev || cds_is_driver_recovering()) {
+		rc = -EAGAIN;
+		goto out_unlock;
+	}
+	if (!opairshare_target_vdev_configured) {
+		if (passthru_awdl_raw_rx) {
+			if (!opairshare_pas_native_rx_enabled() ||
+			    wlan_vdev_mlme_get_opmode(vdev) != QDF_PASSTHRU_MODE ||
+			    !opairshare_pas_fwtype_ok(wma->interfaces[id].type)) {
+				rc = -EOPNOTSUPP;
+				goto out_unlock;
+			}
+			/* Native per-vdev RX format command, not a global PDEV setting.
+			 * Queue it before first peer CREATE so target peers inherit RAW
+			 * instead of Ethernet default. Run once per VDEV session.
+			 */
+			status = wma_vdev_set_param(wma->wmi_handle, id,
+				wmi_vdev_param_rx_decap_type, htt_cmn_pkt_type_raw);
+			pr_info("OPAIRSHARERAWRX: vdev=%u before_create=1 format=%u submit_status=%u\n",
+				id, htt_cmn_pkt_type_raw, status);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				rc = -EIO;
+				goto out_unlock;
+			}
+		}
+		if (passthru_awdl_raw_rx || READ_ONCE(passthru_tx_encap)) {
+			uint32_t tx_encap = READ_ONCE(passthru_tx_encap);
+			cdp_config_param_type cdp_val = {0};
+			QDF_STATUS dp_st;
+
+			if (tx_encap > htt_cmn_pkt_type_ethernet)
+				tx_encap = htt_cmn_pkt_type_raw;
+			status = wma_vdev_set_param(wma->wmi_handle, id,
+				wmi_vdev_param_tx_encap_type, tx_encap);
+			cdp_val.cdp_vdev_param_tx_encap = tx_encap;
+			dp_st = cdp_txrx_set_vdev_param(soc, id,
+				CDP_TX_ENCAP_TYPE, cdp_val);
+			pr_info("OPAIRSHARERAWTX: vdev=%u before_create=1 format=%u submit_status=%u dp_status=%u\n",
+				id, tx_encap, status, dp_st);
+		}
+		if (READ_ONCE(passthru_awdl_target_assoc)) {
+			opairshare_target_set_tx_aggr(wma, id);
+			opairshare_target_configure_vdev_autorate(wma, id);
+		}
+		opairshare_target_vdev_configured = true;
 	}
 	{
 		enum wmi_peer_type ptype;
@@ -1007,7 +1067,8 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 		 * or delete a peer whose ownership was never confirmed.
 		 */
 		WRITE_ONCE(opairshare_target_fault, true);
-		return -EIO;
+		rc = -EIO;
+		goto out_unlock;
 	}
 	WRITE_ONCE(t->created, true);
 	if (!cdp_find_peer_exist_on_vdev(soc, id, t->mac) ||
@@ -1015,7 +1076,8 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 				msecs_to_jiffies(2000))) {
 		WRITE_ONCE(opairshare_target_fault, true);
 		pr_err("OPAIRSHARETARGET: missing host peer or FW MAP vdev=%u; quarantine\n", id);
-		return -ETIMEDOUT;
+		rc = -ETIMEDOUT;
+		goto out_unlock;
 	}
 	/* Same host state transition as wma_add_sta_ndi_mode. */
 	{
@@ -1027,7 +1089,8 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 			id, auth_mode, status);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			WRITE_ONCE(t->auth_error, -EIO);
-			return -EIO;
+			rc = -EIO;
+			goto out_unlock;
 		}
 		if (auth_mode == 2) {
 		/* Exact native hdd_change_peer_state -> SME -> WMA operation.
@@ -1038,21 +1101,22 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 		pr_info("OPAIRSHARETARGETAUTH: vdev=%u fw_submit_status=%u\n", id, status);
 			if (QDF_IS_STATUS_ERROR(status)) {
 				WRITE_ONCE(t->auth_error, -EIO);
-				return -EIO;
+				rc = -EIO;
+				goto out_unlock;
 			}
 		}
 	}
-	if (READ_ONCE(passthru_awdl_target_assoc)) {
-		opairshare_target_set_tx_aggr(wma, id);
+	if (READ_ONCE(passthru_awdl_target_assoc))
 		opairshare_target_send_assoc(wma, id, t);
-	}
 	spin_lock_irqsave(&opairshare_target_lock, flags);
 	if (opairshare_target_armed && !opairshare_target_fault &&
 	    id == opairshare_target_id && t->used && t->created && t->mapped &&
 	    !t->deleting && t->auth_error == 0)
 		WRITE_ONCE(t->ready, true);
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
-	return 0;
+out_unlock:
+	mutex_unlock(&opairshare_target_ensure_mutex);
+	return rc;
 }
 
 static int opairshare_target_stop_peer(tp_wma_handle wma, u8 id, struct opairshare_target_peer *t)
@@ -1110,6 +1174,8 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 	unsigned int slot = 0, tid = 0, start_slot = 0, end_slot = 0, s;
 	unsigned long flags;
 	u8 id = 0;
+	u8 filter_mac[ETH_ALEN];
+	bool has_mac = false, is_all = false;
 	u8 macs[OPAIRSHARE_TARGET_SLOTS][ETH_ALEN];
 	u8 slots[OPAIRSHARE_TARGET_SLOTS];
 	bool he_flags[OPAIRSHARE_TARGET_SLOTS];
@@ -1119,8 +1185,20 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 
 	(void)kp;
 	if (!strncmp(val, "all", 3)) {
+		is_all = true;
 		tid = 5;
 		if (val[3] == ':' && kstrtouint(val + 4, 0, &tid))
+			return -EINVAL;
+		if (tid > 7)
+			return -EINVAL;
+		start_slot = 0;
+		end_slot = OPAIRSHARE_TARGET_SLOTS;
+	} else if (strlen(val) >= 17 && val[2] == ':' && val[5] == ':' &&
+		   val[8] == ':' && val[11] == ':' && val[14] == ':' &&
+		   mac_pton(val, filter_mac)) {
+		has_mac = true;
+		tid = 0;
+		if (val[17] == ':' && kstrtouint(val + 18, 0, &tid))
 			return -EINVAL;
 		if (tid > 7)
 			return -EINVAL;
@@ -1140,15 +1218,35 @@ static int opairshare_fw_addba_trigger_set(const char *val, const struct kernel_
 	id = opairshare_target_id;
 	if (opairshare_target_armed && !opairshare_target_fault &&
 	    id < wma->max_bssid) {
+		unsigned long active_cutoff = jiffies - msecs_to_jiffies(15000);
+
 		for (s = start_slot; s < end_slot; s++) {
-			if (opairshare_targets[s].used &&
-			    opairshare_targets[s].created &&
-			    opairshare_targets[s].mapped &&
-			    !opairshare_targets[s].deleting) {
-				ether_addr_copy(macs[count], opairshare_targets[s].mac);
-				slots[count] = s;
-				he_flags[count] = opairshare_targets[s].he_active;
-				count++;
+			if (!opairshare_targets[s].used ||
+			    !opairshare_targets[s].created ||
+			    !opairshare_targets[s].mapped ||
+			    opairshare_targets[s].deleting)
+				continue;
+			if (has_mac && !ether_addr_equal(opairshare_targets[s].mac, filter_mac))
+				continue;
+			if (is_all && time_before(opairshare_targets[s].last_used_jiffies, active_cutoff))
+				continue;
+			ether_addr_copy(macs[count], opairshare_targets[s].mac);
+			slots[count] = s;
+			he_flags[count] = opairshare_targets[s].he_active;
+			count++;
+		}
+		/* Fallback for 'all' if no peer was active within 15 s. */
+		if (is_all && !count) {
+			for (s = start_slot; s < end_slot; s++) {
+				if (opairshare_targets[s].used &&
+				    opairshare_targets[s].created &&
+				    opairshare_targets[s].mapped &&
+				    !opairshare_targets[s].deleting) {
+					ether_addr_copy(macs[count], opairshare_targets[s].mac);
+					slots[count] = s;
+					he_flags[count] = opairshare_targets[s].he_active;
+					count++;
+				}
 			}
 		}
 	}
@@ -1528,6 +1626,7 @@ static int opairshare_target_stop(tp_wma_handle wma, u8 id)
     }
     spin_lock_irqsave(&opairshare_target_lock, flags);
     opairshare_target_id = WLAN_INVALID_VDEV_ID;
+    opairshare_target_vdev_configured = false;
     memset(opairshare_targets, 0, sizeof(opairshare_targets));
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     return 0;
@@ -1548,6 +1647,7 @@ static void opairshare_target_abandon(tp_wma_handle wma, u8 id)
 	}
 	opairshare_target_armed = false;
 	opairshare_target_fault = false;
+	opairshare_target_vdev_configured = false;
 	opairshare_target_id = WLAN_INVALID_VDEV_ID;
 	opairshare_ba_reneg_pending = false;
 	memset(opairshare_targets, 0, sizeof(opairshare_targets));

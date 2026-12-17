@@ -74,7 +74,7 @@ static bool opairshare_sta_counterpart(struct wlan_objmgr_psoc *psoc,
 {
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 	enum policy_mgr_con_mode other;
-	uint32_t i, own = 0, opposite = 0, frequency = 0, count = 0;
+	uint32_t i, own = 0, opposite = 0, frequency = 0, pas_freq = 0, count = 0;
 	uint32_t pas_cnt = 0, sta_cnt = 0, sap_cnt = 0;
 	bool unexpected = false;
 	unsigned int coex;
@@ -102,9 +102,10 @@ static bool opairshare_sta_counterpart(struct wlan_objmgr_psoc *psoc,
 			continue;
 		cmode = pm_conc_connection_list[i].mode;
 		count++;
-		if (cmode == PM_PASSTHRU_MODE)
+		if (cmode == PM_PASSTHRU_MODE) {
 			pas_cnt++;
-		else if (cmode == PM_STA_MODE)
+			pas_freq = pm_conc_connection_list[i].freq;
+		} else if (cmode == PM_STA_MODE)
 			sta_cnt++;
 		else if (cmode == PM_SAP_MODE)
 			sap_cnt++;
@@ -140,7 +141,7 @@ static bool opairshare_sta_counterpart(struct wlan_objmgr_psoc *psoc,
 		if (pas_cnt != 1 || (sta_cnt + sap_cnt) > 2)
 			return false;
 	}
-	*other_freq = (mode == PM_PASSTHRU_MODE) ? frequency : 5745;
+	*other_freq = (mode == PM_PASSTHRU_MODE) ? frequency : (pas_freq ? pas_freq : 5745);
 	*total = count;
 	return true;
 }
@@ -180,7 +181,7 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 	uint32_t unique[MAX_NUMBER_OF_CONC_CONNECTIONS + 1];
 	uint32_t n_freqs = 0, n_unique = 0, i, j;
 	uint32_t pas_freq = 0, sap_freq = 0;
-	uint32_t n_5g_non149 = 0, n_24g = 0, n_6g = 0;
+	uint32_t n_5g_non_pas = 0, n_24g = 0, n_6g = 0;
 	bool has_dbs, has_sbs, skipped_roam_sta = false;
 
 	pm_ctx = policy_mgr_get_context(psoc);
@@ -255,28 +256,28 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 				n_24g++;
 			else if (opairshare_freq_is_6g(freqs[i]))
 				n_6g++;
-			else if (freqs[i] != 5745)
-				n_5g_non149++;
+			else if (freqs[i] != pas_freq)
+				n_5g_non_pas++;
 		}
 	}
 
 	has_dbs = policy_mgr_is_hw_dbs_capable(psoc);
 	has_sbs = policy_mgr_is_hw_sbs_capable(psoc);
 
-	/* 2.4 GHz requires DBS capability when paired with 5745 MHz PASSTHRU. */
+	/* 2.4 GHz requires DBS capability when paired with 5 GHz PASSTHRU (ch 149 or ch 44). */
 	if (n_24g > 0 && !has_dbs)
 		return false;
 
-	/* SAP on 5 GHz non-149 is only safe if hardware SBS separates it from
-	 * 5745 MHz; otherwise reject so userspace triggers conflict arbitration.
+	/* SAP on 5 GHz non-PAS channel is only safe if hardware SBS separates it from
+	 * pas_freq (5745 or 5220 MHz); otherwise reject so userspace triggers arbitration.
 	 */
-	if (sap_freq && opairshare_freq_is_5g(sap_freq) && sap_freq != 5745) {
-		if (!(has_sbs && policy_mgr_are_sbs_chan(psoc, sap_freq, 5745)))
+	if (sap_freq && opairshare_freq_is_5g(sap_freq) && sap_freq != pas_freq) {
+		if (!(has_sbs && policy_mgr_are_sbs_chan(psoc, sap_freq, pas_freq)))
 			return false;
 	}
-	/* 6 GHz SAP + 5745 PASSTHRU also requires SBS separation. */
+	/* 6 GHz SAP + PASSTHRU also requires SBS separation. */
 	if (sap_freq && opairshare_freq_is_6g(sap_freq)) {
-		if (!(has_sbs && policy_mgr_are_sbs_chan(psoc, sap_freq, 5745)))
+		if (!(has_sbs && policy_mgr_are_sbs_chan(psoc, sap_freq, pas_freq)))
 			return false;
 	}
 
@@ -284,12 +285,12 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 	if (n_unique <= 2)
 		return true;
 
-	/* 3 unique channels (e.g. Wi-Fi 7 MLO 2.4G+6G + 5745 PAS, or 2.4G+low5G + 5745 PAS):
+	/* 3 unique channels (e.g. Wi-Fi 7 MLO 2.4G+6G + PAS, or 2.4G+other5G + PAS):
 	 * allow ONLY when there is no SAP conflict, max 1 channel on 2.4G (own MAC via DBS),
 	 * and the remaining high-band channels are <= 2 (so no MAC ever runs 3-channel MCC).
 	 */
 	if (n_unique == 3 && !sap_freq && has_dbs && n_24g == 1 &&
-	    (n_6g + n_5g_non149) <= 1)
+	    (n_6g + n_5g_non_pas) <= 1)
 		return true;
 
 	return false;
@@ -310,8 +311,8 @@ static bool opairshare_sta_freq_allowed_common(struct wlan_objmgr_psoc *psoc,
 
 	sta = mode == PM_STA_MODE ? freq : other;
 	pas = mode == PM_PASSTHRU_MODE ? freq : other;
-	/* Existing AWDL matcher/session implementation is fixed149 only. */
-	if (pas != 5745)
+	/* AWDL matcher/session supports social channels 149 (5745) and 44 (5220). */
+	if (pas != 5745 && pas != 5220)
 		return false;
 	if (sta == pas)
 		return coex >= 2;

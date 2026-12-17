@@ -471,6 +471,7 @@ public final class DiagBundle {
                 + "for p in passthru_sta_coexist passthru_sta_149_wide passthru_coex_modem_mode passthru_mcc_quota "
                 + "  passthru_fwtype passthru_tx_encap passthru_awdl_dp_tx passthru_awdl_ackfilter passthru_awdl_auto_rate "
                 + "  passthru_awdl_tx_he passthru_awdl_tx_ampdu_size passthru_awdl_tid passthru_awdl_fw_addba "
+                + "  passthru_awdl_tx_sgi passthru_awdl_autorate_misc passthru_awdl_tx_ldpc passthru_awdl_txbf passthru_awdl_amsdu_opt "
                 + "  passthru_awdl_ba_auto_reneg passthru_awdl_ba_amsdu; do "
                 + "  v=$(cat /sys/module/qca_cld3_peach_v2/parameters/$p 2>/dev/null || echo -); "
                 + "  echo -n \"$p=$v \"; "

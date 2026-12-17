@@ -400,7 +400,8 @@ static void opairshare_ba_worker(struct work_struct *work)
 	opairshare_ba_dedup_record(f + 10, e->tid, f[26]);
 	if (rc || code)
 		goto abort;
-	atomic64_set(&opairshare_ba_window_eff, window);
+	if (e->tid == 0 || !atomic64_read(&opairshare_ba_window_eff))
+		atomic64_set(&opairshare_ba_window_eff, window);
 	atomic64_inc(&opairshare_ba_prepared);
 	rc = cds_packet_alloc(64, (void **)&data, (void **)&buf);
 	if (rc)
@@ -513,7 +514,7 @@ bool opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen)
 	atomic64_inc(&opairshare_bridge_pending);
 	if (!f[25])
 		atomic64_inc(&opairshare_ba_requests);
-	queue_work(opairshare_bridge_wq, &e->work);
+	queue_work(opairshare_ba_wq ? opairshare_ba_wq : opairshare_bridge_wq, &e->work);
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
 	return true;
 unlock:

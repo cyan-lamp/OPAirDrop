@@ -895,6 +895,7 @@ static DEFINE_MUTEX(opairshare_bridge_lifecycle);
 static LIST_HEAD(opairshare_bridge_queue);
 static DECLARE_WAIT_QUEUE_HEAD(opairshare_bridge_wait);
 static struct workqueue_struct *opairshare_bridge_wq;
+static struct workqueue_struct *opairshare_ba_wq;
 static uint8_t opairshare_bridge_id = WLAN_INVALID_VDEV_ID;
 static uint16_t opairshare_bridge_freq;
 static bool opairshare_bridge_accepting;
@@ -2467,7 +2468,7 @@ invalid:
 
 int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 {
-	struct workqueue_struct *wq;
+	struct workqueue_struct *wq, *ba_wq;
 	tp_wma_handle wma;
 	uint8_t id;
 	unsigned long flags;
@@ -2486,9 +2487,16 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 		mutex_unlock(&opairshare_bridge_lifecycle);
 		return -ENOMEM;
 	}
+	ba_wq = alloc_ordered_workqueue("opairshare_ba", WQ_HIGHPRI | WQ_UNBOUND);
+	if (!ba_wq) {
+		destroy_workqueue(wq);
+		mutex_unlock(&opairshare_bridge_lifecycle);
+		return -ENOMEM;
+	}
 	spin_lock_irqsave(&opairshare_bridge_lock, flags);
 	if (opairshare_bridge_wq || atomic64_read(&opairshare_bridge_pending) || opairshare_flow_dev) {
 		spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+		destroy_workqueue(ba_wq);
 		destroy_workqueue(wq);
 		mutex_unlock(&opairshare_bridge_lifecycle);
 		return -EBUSY;
@@ -2497,6 +2505,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 	opairshare_pas_rx_order_end(NULL);
 	target_rc = opairshare_target_prepare(wma, vdev, id);
 	if (target_rc) {
+		destroy_workqueue(ba_wq);
 		destroy_workqueue(wq);
 		mutex_unlock(&opairshare_bridge_lifecycle);
 		return target_rc;
@@ -2511,6 +2520,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 	opairshare_trace_new_instance();
 	opairshare_channel_reset();
 	opairshare_bridge_wq = wq;
+	opairshare_ba_wq = ba_wq;
 	opairshare_bridge_id = id;
 	opairshare_bridge_freq = freq;
 	opairshare_bridge_accepting = true;
@@ -2528,7 +2538,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 
 static int opairshare_bridge_pause_locked(uint8_t id)
 {
-	struct workqueue_struct *wq;
+	struct workqueue_struct *wq, *ba_wq;
 	unsigned long flags;
 	if (!passthru_mgmt_bridge)
 		return 0;
@@ -2539,10 +2549,13 @@ static int opairshare_bridge_pause_locked(uint8_t id)
 	}
 	opairshare_bridge_accepting = false;
 	wq = opairshare_bridge_wq;
+	ba_wq = opairshare_ba_wq;
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
     hrtimer_cancel(&opairshare_collect_timer);
     queue_work(wq, &opairshare_bridge_work);
 	flush_workqueue(wq);
+	if (ba_wq)
+		flush_workqueue(ba_wq);
 	if (!wait_event_timeout(opairshare_bridge_wait, !atomic64_read(&opairshare_bridge_pending),
 				msecs_to_jiffies(3000))) {
 		pr_err("OPAIRSHAREBRIDGEDRAIN: vdev=%u pending=%lld timeout; retain resources\n",
@@ -2579,7 +2592,7 @@ void opairshare_pas_mgmt_resume(uint8_t id, uint16_t freq)
 
 int opairshare_pas_mgmt_stop(uint8_t id)
 {
-	struct workqueue_struct *wq;
+	struct workqueue_struct *wq, *ba_wq;
 	unsigned long flags;
 	int ret;
 	opairshare_coex_modem_restore();
@@ -2623,11 +2636,15 @@ int opairshare_pas_mgmt_stop(uint8_t id)
 		return ret;
 	}
 	wq = opairshare_bridge_wq;
+	ba_wq = opairshare_ba_wq;
 	opairshare_channel_reset();
 	opairshare_bridge_wq = NULL;
+	opairshare_ba_wq = NULL;
 	opairshare_bridge_id = WLAN_INVALID_VDEV_ID;
 	opairshare_bridge_freq = 0;
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
+	if (ba_wq)
+		destroy_workqueue(ba_wq);
 	if (wq)
 		destroy_workqueue(wq);
 	mutex_unlock(&opairshare_bridge_lifecycle);

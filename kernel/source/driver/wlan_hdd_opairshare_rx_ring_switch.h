@@ -52,6 +52,12 @@ int opairshare_pas_native_ring_activate(void)
 	int ret;
 	if (!READ_ONCE(opairshare_aux_flags_owned) || !READ_ONCE(opairshare_aux_forward_enabled))
 		return -ENODEV;
+	/* Strictly idempotent: once HOST_BUF selection is active for this session,
+	 * do not re-run opairshare_coexist_rx_probe(soc, 1) when bystander peers
+	 * finish ADDBA, which otherwise resets global RXDMA filters mid-transfer.
+	 */
+	if (READ_ONCE(passthru_awdl_rx_ring_select) == 1)
+		return 0;
 	ret = opairshare_coexist_rx_probe(cds_get_context(QDF_MODULE_ID_SOC), 1);
 	if (!ret)
 		WRITE_ONCE(passthru_awdl_rx_ring_select, 1);

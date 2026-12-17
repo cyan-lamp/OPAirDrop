@@ -1145,9 +1145,17 @@ policy_mgr_get_next_action(struct wlan_objmgr_psoc *psoc,
 					*next_action = PM_DBS;
 				else if (policy_mgr_opairshare_is_full_coexist() &&
 					 policy_mgr_is_hw_sbs_capable(psoc) &&
-					 !policy_mgr_is_current_hwmode_sbs(psoc) &&
-					 policy_mgr_are_sbs_chan(psoc, ch_freq, 5745))
-					*next_action = PM_SBS;
+					 !policy_mgr_is_current_hwmode_sbs(psoc)) {
+					uint32_t pas_freq = 5745;
+
+					qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
+					if (pm_conc_connection_list[0].in_use &&
+					    pm_conc_connection_list[0].freq)
+						pas_freq = pm_conc_connection_list[0].freq;
+					qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
+					if (policy_mgr_are_sbs_chan(psoc, ch_freq, pas_freq))
+						*next_action = PM_SBS;
+				}
 			} else if (pm_ctx->hdd_cbacks.hdd_get_device_mode &&
 				   pm_ctx->hdd_cbacks.hdd_get_device_mode(session_id) ==
 				   QDF_PASSTHRU_MODE) {

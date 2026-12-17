@@ -225,12 +225,13 @@ static int opairshare_prepare_sta_dbs(struct hdd_context *hdd_ctx,
 	if (policy_mgr_get_mode_specific_conn_info(hdd_ctx->psoc,
 		sta_freq, NULL, PM_STA_MODE) != 1)
 		return 0;
-	/* Phase 2: if STA is already on a low-5G or 6 GHz SBS channel alongside
-	 * fixed149 PASSTHRU, proactively request PM_SBS when supported.
+	/* Phase 2: if STA is already on an SBS-capable channel alongside
+	 * PASSTHRU (ch 149 / 5745 MHz or ch 44 / 5220 MHz), proactively
+	 * request PM_SBS when supported.
 	 */
 	if (policy_mgr_opairshare_is_full_coexist() &&
 	    policy_mgr_is_hw_sbs_capable(hdd_ctx->psoc) &&
-	    policy_mgr_are_sbs_chan(hdd_ctx->psoc, sta_freq[0], 5745)) {
+	    policy_mgr_are_sbs_chan(hdd_ctx->psoc, sta_freq[0], freq)) {
 		if (policy_mgr_is_current_hwmode_sbs(hdd_ctx->psoc))
 			return 0;
 		status = policy_mgr_reset_connection_update(hdd_ctx->psoc);
@@ -482,11 +483,13 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 		break;
 	}
 
-	ret = wma_cli_set_command(adapter->deflink->vdev_id,
-				  wmi_vdev_param_sgi,
-				  gi, VDEV_CMD);
-	if (ret)
-		hdd_err("Set GI for wondertap failed:%d", ret);
+	if (!READ_ONCE(passthru_awdl_auto_rate)) {
+		ret = wma_cli_set_command(adapter->deflink->vdev_id,
+					  wmi_vdev_param_sgi,
+					  gi, VDEV_CMD);
+		if (ret)
+			hdd_err("Set GI for wondertap failed:%d", ret);
+	}
 
 	if (params->nss >= 1 && params->nss <= 2) {
 		ret = wma_cli_set_command(adapter->deflink->vdev_id,
