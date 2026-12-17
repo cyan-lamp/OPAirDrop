@@ -55,6 +55,25 @@ public class PublishFastMoveTest {
         assertFalse(script.contains("stat -c %s"));
     }
 
+    @Test
+    public void uniqueFallbackNamePreservesExtensionAndDifferentiatesSalt() {
+        assertEquals("IMG_0001_23456789.MOV",
+                Publish.buildUniqueFallbackName("IMG_0001.MOV", 1_723_456_789L, 0));
+        assertEquals("IMG_0001_23456789_7.MOV",
+                Publish.buildUniqueFallbackName("IMG_0001.MOV", 1_723_456_789L, 7));
+        assertEquals("README_23456789_2",
+                Publish.buildUniqueFallbackName("README", 1_723_456_789L, 2));
+    }
+
+    @Test
+    public void targetNameKeyIsCaseInsensitiveWithinSameDirectory() {
+        assertEquals(
+                Publish.targetNameKey("Movies/AirDrop", "Clip.MOV"),
+                Publish.targetNameKey("Movies/AirDrop", "clip.mov"));
+        assertFalse(Publish.targetNameKey("Movies/AirDrop", "Clip.MOV")
+                .equals(Publish.targetNameKey("Download/AirDrop", "Clip.MOV")));
+    }
+
     private static int countOccurrences(String text, String needle) {
         int count = 0;
         int idx = 0;

@@ -203,15 +203,10 @@ public final class Publish {
         // 这里按名字收一次。丢掉的不是内容：那些成员本来就是同一份。
         java.util.Set<String> seen = new java.util.LinkedHashSet<>();
 
-        // 实况照片的识别与合并（2026-11-26，iPhone 真机取证：IMG_0232.JPG + IMG_0232.MOV
-        // + metadata.plist 三件平级成员）。同 stem 的图+视频配对 → 合成 Motion Photo
-        // （视频嵌进图片尾部，相册长按即播），视频与包标记 plist 不再单独落库。
-        // 实况照片（2026-11-26）：识别同 stem 的图+视频配对与包标记 plist。配对识别
-        // 与 Motion Photo 合成（MotionPhoto.make）已经完成并被 MediaProvider 判定通过
-        // （o_is_live_photo=1），但 ColorOS 相册的 UI 显示还有最后一层私有逻辑没有
-        // 打通（判定列=1 的条目相册仍不显示实况角标）——在那一层解决之前，视频照常
-        // 单独落库（Movies），保证图和视频两样东西用户都拿得到；合成逻辑保留在
-        // MotionPhoto/Publish 的代码路径里，带 MotionPhotoInfo 的图片入库一并生效。
+        // 实况照片识别与合成（iPhone 侧为同 stem 的图 + .MOV + metadata.plist）：
+        // 通过 LivePhoto.fuse() 合成为 ColorOS 17 相册与微信双兼容的宽 ftyp Motion Photo，
+        // 并在入库时写入 o_is_live_photo=1 与 o_video_* 扩展列；仅合成成功时跳过配对视频与
+        // plist，失败则自动退回图与视频分别落库，确保内容不丢（详见 docs/LIVE-PHOTO.md）。
         java.util.Map<String, String> livePairs = MotionPhoto.pairs(report.names());
         java.util.Set<String> merged = new java.util.HashSet<>();
         for (String name : report.names()) {
@@ -348,21 +343,52 @@ public final class Publish {
             long afterMoveNs = System.nanoTime();
 
             // 阶段 3：仅对极少数未命中零拷贝的条目回退流式写入，统一提交 IS_PENDING=0 入库。
-            // 当批量 ≥4 份且文件名互不重名时使用 4 线程并发提交，缩短 MediaProvider 入库耗时；
-            // 含重名文件时保持顺序提交，避免 MediaProvider 并发重命名撞车。
-            if (pending.size() >= 4 && allDistinctTargetNames(pending)) {
+            // 按 (directory, lowercase name) 分组：
+            // 1) 不同名条目全部在 4 线程池并发提交；
+            // 2) 同名组先由调用线程顺序提交以保留系统原生 (1)..(32) 命名；一旦触发 MediaProvider
+            //    32 个同名上限（hitUniqueLimit），同组剩余条目立即可免探测直接赋唯一兜底名并
+            //    扇出到 4 线程池并发提交（无嵌套 f.get()，杜绝死锁）。
+            if (pending.size() >= 4) {
                 if (pool == null) {
                     pool = Executors.newFixedThreadPool(Math.min(4, pending.size()));
                 }
+                java.util.LinkedHashMap<String, List<PendingItem>> byTarget = groupByTargetKey(pending);
                 List<Future<CommitOutcome>> futures = new ArrayList<>(pending.size());
-                for (PendingItem item : pending) {
-                    futures.add(pool.submit(() -> {
-                        try {
-                            return CommitOutcome.ok(commitPending(resolver, item));
-                        } catch (IOException | RuntimeException failure) {
-                            return CommitOutcome.fail(item.name, failure);
+                List<List<PendingItem>> dupGroups = new ArrayList<>();
+                for (List<PendingItem> group : byTarget.values()) {
+                    if (group.size() == 1) {
+                        PendingItem single = group.get(0);
+                        futures.add(pool.submit(() -> commitSafely(resolver, single, false, 0)));
+                    } else {
+                        dupGroups.add(group);
+                    }
+                }
+                int saltSeq = 1;
+                for (List<PendingItem> group : dupGroups) {
+                    boolean saturated = false;
+                    for (int i = 0; i < group.size(); i++) {
+                        PendingItem item = group.get(i);
+                        if (saturated) {
+                            int salt = saltSeq++;
+                            futures.add(pool.submit(() -> commitSafely(resolver, item, true, salt)));
+                            continue;
                         }
-                    }));
+                        CommitOutcome outcome = commitSafely(resolver, item, false, saltSeq++);
+                        if (outcome.entry != null) {
+                            entries.add(outcome.entry);
+                            landed += outcome.entry.size;
+                        } else {
+                            Log.w(TAG, "could not publish " + outcome.failedName + ": " + outcome.failure);
+                            skipped.add(outcome.failedName);
+                            if (reason.isEmpty() && outcome.failure != null) {
+                                reason = outcome.failure.getMessage() == null
+                                        ? outcome.failure.toString() : outcome.failure.getMessage();
+                            }
+                        }
+                        if (item.hitUniqueLimit) {
+                            saturated = true;
+                        }
+                    }
                 }
                 for (Future<CommitOutcome> f : futures) {
                     CommitOutcome outcome;
@@ -394,7 +420,7 @@ public final class Publish {
             } else {
                 for (PendingItem item : pending) {
                     try {
-                        Entry entry = commitPending(resolver, item);
+                        Entry entry = commitPending(resolver, item, false, 0);
                         entries.add(entry);
                         landed += entry.size;
                     } catch (IOException | RuntimeException failure) {
@@ -518,6 +544,7 @@ public final class Publish {
         final String lowerSrc;
         final String lowerDst;
         boolean fastMoved;
+        volatile boolean hitUniqueLimit;
 
         PendingItem(File source, String name, String directory, Uri uri,
                     long expectedSize, String lowerSrc, String lowerDst) {
@@ -531,11 +558,51 @@ public final class Publish {
         }
     }
 
+    private static CommitOutcome commitSafely(ContentResolver resolver, PendingItem item,
+                                              boolean preferUniqueName, int salt) {
+        try {
+            return CommitOutcome.ok(commitPending(resolver, item, preferUniqueName, salt));
+        } catch (IOException | RuntimeException failure) {
+            return CommitOutcome.fail(item.name, failure);
+        }
+    }
+
+    /** 为触及 MediaProvider 32 次同名上限的文件构造不撞车的唯一兜底文件名。 */
+    static String buildUniqueFallbackName(String name, long nowMs, int salt) {
+        int dot = name.lastIndexOf('.');
+        String stem = dot < 0 || dot == name.length() - 1 ? name : name.substring(0, dot);
+        String suffix = dot < 0 || dot == name.length() - 1 ? "" : name.substring(dot);
+        if (salt > 0) {
+            return stem + "_" + (nowMs % 100_000_000L) + "_" + salt + suffix;
+        }
+        return stem + "_" + (nowMs % 100_000_000L) + suffix;
+    }
+
+    static String targetNameKey(String directory, String name) {
+        return (directory == null ? "" : directory) + "\0"
+                + (name == null ? "" : name.toLowerCase(Locale.ROOT));
+    }
+
+    private static java.util.LinkedHashMap<String, List<PendingItem>> groupByTargetKey(List<PendingItem> pending) {
+        java.util.LinkedHashMap<String, List<PendingItem>> groups = new java.util.LinkedHashMap<>();
+        for (PendingItem item : pending) {
+            String key = targetNameKey(item.directory, item.name);
+            List<PendingItem> bucket = groups.get(key);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                groups.put(key, bucket);
+            }
+            bucket.add(item);
+        }
+        return groups;
+    }
+
     /**
      * 提交单份已建立 {@code IS_PENDING=1} 的文件：若阶段 2 已零拷贝就位则直接置 {@code IS_PENDING=0}，
      * 否则回退到流式拷贝；任一步骤失败均删除当前占位行，不影响同批其它文件。
      */
-    private static Entry commitPending(ContentResolver resolver, PendingItem item) throws IOException {
+    private static Entry commitPending(ContentResolver resolver, PendingItem item,
+                                       boolean preferUniqueName, int salt) throws IOException {
         long copied = 0;
         try {
             if (item.fastMoved) {
@@ -558,6 +625,10 @@ public final class Publish {
             }
             ContentValues committed = new ContentValues();
             committed.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (preferUniqueName) {
+                committed.put(MediaStore.MediaColumns.DISPLAY_NAME,
+                        buildUniqueFallbackName(item.name, System.currentTimeMillis(), salt));
+            }
             try {
                 if (resolver.update(item.uri, committed, null, null) != 1) {
                     throw new IOException(L10n.fmt("保存「%s」失败", "儲存「%s」失敗", "Failed to save %s", "「%s」の保存に失敗しました", "'%s' 저장 실패", item.name));
@@ -571,12 +642,13 @@ public final class Publish {
                 if (message == null || !message.contains("unique file")) {
                     throw taken;
                 }
+                item.hitUniqueLimit = true;
+                long now = System.currentTimeMillis();
                 int dot = item.name.lastIndexOf('.');
                 String stem = dot < 0 || dot == item.name.length() - 1 ? item.name : item.name.substring(0, dot);
                 String suffix = dot < 0 || dot == item.name.length() - 1 ? "" : item.name.substring(dot);
-                long now = System.currentTimeMillis();
                 String[] fallbacks = new String[]{
-                        stem + "_" + (now % 100_000_000L) + suffix,
+                        buildUniqueFallbackName(item.name, now, salt),
                         stem + "_" + now + "_" + (System.nanoTime() & 0xffffL) + suffix
                 };
                 boolean updated = false;
@@ -644,18 +716,6 @@ public final class Publish {
         static CommitOutcome fail(String name, Throwable failure) {
             return new CommitOutcome(null, name, failure);
         }
-    }
-
-    private static boolean allDistinctTargetNames(List<PendingItem> pending) {
-        java.util.Set<String> keys = new java.util.HashSet<>(pending.size() * 2);
-        for (PendingItem item : pending) {
-            String key = (item.directory == null ? "" : item.directory) + "\0"
-                    + (item.name == null ? "" : item.name.toLowerCase(Locale.ROOT));
-            if (!keys.add(key)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /** 每次 su 批处理的最大文件数，避免超长命令行触发 ARG_MAX。 */
