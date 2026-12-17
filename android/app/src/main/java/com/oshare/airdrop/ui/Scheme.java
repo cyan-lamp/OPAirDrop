@@ -30,20 +30,20 @@ public final class Scheme {
             0x1AFFFFFF, 0xFF4A4C50, 0xFFEDEDED,
             0, 0xFF398FFE, 0xFF8A8A8A, 0xFF1F1F1F, 0xFF1F1F1F, 0xFF2C2C2E);
 
-    /** COUI 浅色：ColorOS 极简柔灰底 #F7F8FA + 纯白 16dp 卡片 + 海蓝主色 #0066FF。 */
+    /** COUI 浅色：ColorOS 柔灰底 #F1F2F3 + 纯白 16dp 卡片 #FFFFFF + 海蓝主色 #0066FF。 */
     public static final Scheme COUI_LIGHT = new Scheme(
             UiStyle.COUI, true, 16f, false, false,
-            0xFFF7F8FA, 0xFFFFFFFF, 0xFFF0F2F5, 0xFFEBEEF2, 0xFFFFFFFF,
+            0xFFF1F2F3, 0xFFFFFFFF, 0xFFF0F2F5, 0xFFEBEEF2, 0xFFFFFFFF,
             0xFF0066FF, 0xFF0052CC, 0xFFFFFFFF, 0xFF1A1A1A, 0xFF7F7F7F,
             0xFF12B76A, 0xFFE53935, 0xFFF59E0B, 0xFFA6A6A6,
-            0x0F000000, 0xFF2E86FF, 0xFF0052CC, 0x260066FF, 0xFFF7F8FA,
+            0x0F000000, 0xFF2E86FF, 0xFF0052CC, 0x260066FF, 0xFFF1F2F3,
             0x10000000, 0xFFDCDEE3, 0xFFFFFFFF,
-            0, 0xFF0066FF, 0xFFC5C8CE, 0xFFF7F8FA, 0xFFFFFFFF, 0xFFFFFFFF);
+            0, 0xFF0066FF, 0xFFC5C8CE, 0xFFF1F2F3, 0xFFFFFFFF, 0xFFFFFFFF);
 
-    /** COUI 深色：ColorOS OLED 纯黑底 #000000 + 深炭灰 16dp 卡片 #1C1C1E + 亮海蓝 #3A8BFF。 */
+    /** COUI 深色：ColorOS OLED 纯黑底 #000000 + 深灰 16dp 卡片 #1A1A1A + 亮海蓝 #3A8BFF。 */
     public static final Scheme COUI_DARK = new Scheme(
             UiStyle.COUI, false, 16f, false, false,
-            0xFF000000, 0xFF1C1C1E, 0xFF2C2C2E, 0xFF2C2C2E, 0xFF121214,
+            0xFF000000, 0xFF1A1A1A, 0xFF2C2C2E, 0xFF2C2C2E, 0xFF121214,
             0xFF3A8BFF, 0xFF2563EB, 0xFFFFFFFF, 0xFFF2F2F7, 0xFF8E8E93,
             0xFF22C55E, 0xFFFF453A, 0xFFFF9F0A, 0xFF7C7C80,
             0x1AFFFFFF, 0xFF3A8BFF, 0xFF1D4ED8, 0x333A8BFF, 0xFF000000,
@@ -102,24 +102,28 @@ public final class Scheme {
                 0xFF1F1F1F, blur ? 0xFF1F1F1F : 0xFF2A2A2D, 0xFF2C2C2E);
     }
 
+    /**
+     * COUI：正文底浅色 #F1F2F3 / 深色 #000000，卡片（每一行的底）浅色 #FFFFFF / 深色 #1A1A1A。
+     * 顶栏静止时与正文底同色（滚动后再过渡到 {@code barScrolledBg}），遮罩色也跟着正文底走。
+     */
     private static Scheme coui(boolean light, boolean blur, boolean floatingNav) {
         if (light) {
             return new Scheme(
                     UiStyle.COUI, true, 16f, blur, floatingNav,
-                    0xFFF7F8FA, 0xFFFFFFFF, 0xFFF0F2F5, 0xFFEBEEF2,
+                    0xFFF1F2F3, 0xFFFFFFFF, 0xFFF0F2F5, 0xFFEBEEF2,
                     blur ? 0xB8FFFFFF : 0xFFFFFFFF,
                     0xFF0066FF, 0xFF0052CC, 0xFFFFFFFF, 0xFF1A1A1A, 0xFF7F7F7F,
                     0xFF12B76A, 0xFFE53935, 0xFFF59E0B, 0xFFA6A6A6,
-                    0x0F000000, 0xFF2E86FF, 0xFF0052CC, 0x260066FF, 0xFFF7F8FA,
+                    0x0F000000, 0xFF2E86FF, 0xFF0052CC, 0x260066FF, 0xFFF1F2F3,
                     0x10000000, 0xFFDCDEE3, 0xFFFFFFFF,
                     0, 0xFF0066FF, 0xFFC5C8CE,
-                    blur ? 0xB8F7F8FA : 0xFFF7F8FA,
+                    blur ? 0xB8F1F2F3 : 0xFFF1F2F3,
                     blur ? 0xCCFFFFFF : 0xFFFFFFFF,
                     0xFFFFFFFF);
         }
         return new Scheme(
                 UiStyle.COUI, false, 16f, blur, floatingNav,
-                0xFF000000, 0xFF1C1C1E, 0xFF2C2C2E, 0xFF2C2C2E,
+                0xFF000000, 0xFF1A1A1A, 0xFF2C2C2E, 0xFF2C2C2E,
                 blur ? 0xB8121214 : 0xFF121214,
                 0xFF3A8BFF, 0xFF2563EB, 0xFFFFFFFF, 0xFFF2F2F7, 0xFF8E8E93,
                 0xFF22C55E, 0xFFFF453A, 0xFFFF9F0A, 0xFF7C7C80,

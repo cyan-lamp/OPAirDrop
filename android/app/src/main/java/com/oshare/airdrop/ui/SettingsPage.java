@@ -163,8 +163,7 @@ public final class SettingsPage {
         }
 
         body.addView(chrome.sectionTitle(L10n.tr(
-                "个性化与语言", "個人化與語言", "Appearance & Language", "外観と言語", "개인화 및 언어")),
-                chrome.margins(6, 0));
+                "个性化与语言", "個人化與語言", "Appearance & Language", "外観と言語", "개인화 및 언어")));
         body.addView(appearanceAndLanguageCard(), chrome.margins(0, 16));
 
         body.addView(chrome.sectionTitle(L10n.tr("诊断", "診斷", "Diagnostics", "診断", "진단")), chrome.margins(4, 0));

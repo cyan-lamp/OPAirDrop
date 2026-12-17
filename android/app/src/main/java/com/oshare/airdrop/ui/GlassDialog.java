@@ -379,6 +379,19 @@ public final class GlassDialog {
      * 在非 ColorOS 或低版本系统上自动回退为半透明圆形底色 + 细边光描边 + 轻度 elevation 阴影。
      */
     public static void applyGalleryBackButton(View view, float radiusPx, boolean light) {
+        applyGalleryGlass(view, radiusPx, light, true);
+    }
+
+    /**
+     * 把 {@link #applyGalleryBackButton} 的整套材质铺到一颗胶囊上（璃光主界面的标题胶囊）：背景模糊
+     * 与双层混合、原生边光与内阴影、圆角权重、焦散外阴影逐项相同，只有形状从正圆换成高度一半的
+     * 全圆角。从主页进子页，左上角那块玻璃的材质不变。
+     */
+    public static void applyGalleryCapsule(View view, boolean light) {
+        applyGalleryGlass(view, 0f, light, false);
+    }
+
+    private static void applyGalleryGlass(View view, float radiusPx, boolean light, boolean circle) {
         if (view == null) {
             return;
         }
@@ -388,7 +401,13 @@ public final class GlassDialog {
 
         boolean bgBlurApplied = applyGalleryBackdropBlur(view, light);
         GradientDrawable maskOrFill = new GradientDrawable();
-        maskOrFill.setShape(GradientDrawable.OVAL);
+        if (circle) {
+            maskOrFill.setShape(GradientDrawable.OVAL);
+        } else {
+            // GradientDrawable 会把圆角夹到短边的一半，给一个足够大的数就是任意宽度下的真胶囊
+            maskOrFill.setShape(GradientDrawable.RECTANGLE);
+            maskOrFill.setCornerRadius(999f * density);
+        }
         if (bgBlurApplied) {
             maskOrFill.setColor(Color.WHITE);
             view.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, maskOrFill));
@@ -396,7 +415,8 @@ public final class GlassDialog {
         } else {
             maskOrFill.setColor(light ? 0xD9F5F5F5 : 0xCC2E2E2E);
             view.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), maskOrFill, null));
-            view.setForeground(circleButtonEdgeForeground(defaultRadius, density, light));
+            view.setForeground(circleButtonEdgeForeground(
+                    circle ? defaultRadius : 999f * density, density, light));
         }
 
         view.setOutlineProvider(new ViewOutlineProvider() {

@@ -83,13 +83,13 @@ public final class HomePage {
     public View view() {
         LinearLayout body = chrome.pageBody();
 
+        // 第一行不再自带上边距：正文离标题栏多远由 Chrome.bodyTop 统一给，主页三页与子页一样。
+        // 更新卡下面的 18dp 是它与「传输」题头之间原有的间距（12 + 题头 6）。
         if (DriverSetup.driverUpdateAvailable(host)) {
-            body.addView(driverUpdateCard(), chrome.margins(6, 12));
+            body.addView(driverUpdateCard(), chrome.margins(0, 18));
         }
 
-        // 6dp：题头自己只有 8dp 下留白、没有上留白，直接贴着滚动容器的 4dp 顶边会顶到导航
-        // 胶囊下沿上。不是 16——那是原来那张开场白卡片的间距，一张 48dp 高的卡片才需要那么多。
-        body.addView(chrome.sectionTitle(L10n.tr("传输", "傳輸", "Transfer", "転送", "전송")), chrome.margins(6, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("传输", "傳輸", "Transfer", "転送", "전송")));
         body.addView(sendCard(), chrome.margins(0, 16));
 
         body.addView(chrome.sectionTitle(L10n.tr("环境", "環境", "Environment", "環境", "환경")));

@@ -53,6 +53,20 @@ public final class Chrome {
     /** 设备信息类的行高。 */
     private static final int ROW_HEIGHT = 66;
 
+    /**
+     * 标题栏的高度：系统状态栏下面那一条。三种风格、主页与子页共用这一个数——COUI / Material 3
+     * 的整条顶栏就是这么高，璃光的浮动胶囊与子页圆形返回键在这条带子里垂直居中，于是所有页面
+     * 的标题文字落在同一条水平线上。
+     */
+    public static final int TITLE_BAR_DP = 56;
+    /** 标题字号：主页「OPAirDrop」与子页返回键旁的页名同一个字号，一律粗体。 */
+    public static final float TITLE_SP = 20f;
+    /**
+     * 正文与标题栏之间的留白。加上 {@link #pageBody} 自带的 4dp，第一行内容（分组标题或卡片）
+     * 落在标题栏下沿往下 14dp：分组标题自己没有上留白，再近就顶到胶囊下沿上了。
+     */
+    private static final int BODY_GAP_DP = 10;
+
     /** 提示条：外壳里那颗浮动玻璃胶囊。页面自己弹 toast 的话，材质就断在那一处。 */
     public interface Notice {
         public void show(String message, int color);
@@ -246,6 +260,40 @@ public final class Chrome {
 
     public TextView caption(String value) {
         return text(value, 12.5f, false, scheme.textDim);
+    }
+
+    /** 标题文字：主页标题栏与子页顶栏共用（{@link #TITLE_SP}，粗体）。 */
+    public TextView titleText(String value) {
+        return text(value, TITLE_SP, true, scheme.text);
+    }
+
+    /**
+     * 璃光浮动标题胶囊的高度，也是子页圆形返回键的直径：标题字加上下各 4dp，至少 36dp。两处都
+     * 按这一个数排，主页胶囊和子页返回键才严格一样大。
+     */
+    public int capsuleHeight() {
+        TextView sample = titleText("OPAirDrop");
+        sample.setPadding(dp(11), dp(4), dp(11), dp(4));
+        int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        sample.measure(unspec, unspec);
+        return Math.max(dp(36), sample.getMeasuredHeight());
+    }
+
+    /** 浮动胶囊 / 圆形返回键的上边距：在状态栏下那条 {@link #TITLE_BAR_DP} 高的带子里垂直居中。 */
+    public int floatingTop(int insetTop, int height) {
+        return insetTop + Math.max(0, (dp(TITLE_BAR_DP) - height) / 2);
+    }
+
+    /**
+     * 正文滚动区的上内边距：状态栏 + 标题栏 + 留白。主页三页与子页都用它，正文从同一高度开始。
+     * 大字号下璃光胶囊可能比标题栏还高，那时按胶囊算，正文不会钻到胶囊底下。
+     */
+    public int bodyTop(int insetTop) {
+        int bar = dp(TITLE_BAR_DP);
+        if (scheme.isLiquid()) {
+            bar = Math.max(bar, capsuleHeight());
+        }
+        return insetTop + bar + dp(BODY_GAP_DP);
     }
 
     /** 分组标题：璃光小号全大写宽字距；COUI 中性灰常规体；Material 3 主色标题。 */

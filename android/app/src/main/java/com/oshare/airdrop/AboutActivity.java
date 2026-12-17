@@ -67,7 +67,7 @@ public final class AboutActivity extends Activity {
 
         LinearLayout body = chrome.pageBody();
 
-        body.addView(chrome.sectionTitle(L10n.tr("开源项目", "開源專案", "Open Source", "オープンソース", "오픈소스")), chrome.margins(8, 0));
+        body.addView(chrome.sectionTitle(L10n.tr("开源项目", "開源專案", "Open Source", "オープンソース", "오픈소스")));
         body.addView(projectCard(), chrome.margins(0, 16));
 
         body.addView(chrome.sectionTitle(L10n.tr("开发作者", "開發作者", "Developer", "開発者", "개발자")));
@@ -80,7 +80,7 @@ public final class AboutActivity extends Activity {
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int diameter = measureTopCapsuleHeight(chrome, S);
+        int diameter = chrome.capsuleHeight();
         RealtimeBlurView frostVeil = S.useBlur
                 ? createTopFrostVeil(this, chrome, lightMode, scroll) : null;
         if (frostVeil != null) {
@@ -103,29 +103,36 @@ public final class AboutActivity extends Activity {
         }
 
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets bars =
+            layoutHeader(chrome, header, frostVeil, scroll, diameter,
                     insets.getInsets(WindowInsets.Type.systemBars()
-                            | WindowInsets.Type.displayCutout());
-            if (S.isLiquid()) {
-                int topMargin = Math.max(chrome.dp(8), bars.top);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) header.getLayoutParams();
-                if (lp.topMargin != topMargin) {
-                    lp.topMargin = topMargin;
-                    header.setLayoutParams(lp);
-                }
-                syncTopFrostVeil(frostVeil, topMargin, diameter);
-                scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
-            } else {
-                header.setPadding(0, bars.top, 0, 0);
-                int barH = chrome.dp(S.isMaterial3() ? 64 : 56);
-                if (frostVeil != null) {
-                    syncTopFrostVeil(frostVeil, bars.top, barH);
-                }
-                scroll.setPadding(0, bars.top + barH + chrome.dp(8), 0, bars.bottom + chrome.dp(24));
-            }
+                            | WindowInsets.Type.displayCutout()));
             return insets;
         });
         setContentView(root);
+    }
+
+    /**
+     * 子页顶栏与正文让开系统栏（关于、开源许可、个性化三页共用）。
+     *
+     * <p>几何与主界面同一套（{@link Chrome#TITLE_BAR_DP} / {@link Chrome#bodyTop}）：璃光的圆形
+     * 返回键在标题栏里垂直居中，和主页标题胶囊同高同位；COUI / Material 3 的整条顶栏同高；正文
+     * 从同一高度开始。从主页点进子页，标题与第一行内容都不跳。
+     */
+    static void layoutHeader(Chrome chrome, View header, RealtimeBlurView frostVeil,
+                             ScrollView scroll, int diameter, android.graphics.Insets bars) {
+        if (chrome.scheme().isLiquid()) {
+            int topMargin = chrome.floatingTop(bars.top, diameter);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) header.getLayoutParams();
+            if (lp.topMargin != topMargin) {
+                lp.topMargin = topMargin;
+                header.setLayoutParams(lp);
+            }
+            syncTopFrostVeil(frostVeil, topMargin, diameter);
+        } else {
+            header.setPadding(0, bars.top, 0, 0);
+            syncTopFrostVeil(frostVeil, bars.top, chrome.dp(Chrome.TITLE_BAR_DP));
+        }
+        scroll.setPadding(0, chrome.bodyTop(bars.top), 0, bars.bottom + chrome.dp(24));
     }
 
     /** 关于页 & 开源许可页共用顶部全宽渐隐霜面（与主界面顶部渐隐霜面参数一致，随滚动淡入）。 */
@@ -168,15 +175,6 @@ public final class AboutActivity extends Activity {
         }
     }
 
-    /** 精确测量主界面标题胶囊高度，作为圆形返回按钮的直径，确保两页位置与尺寸严格一致。 */
-    static int measureTopCapsuleHeight(Chrome chrome, Scheme S) {
-        TextView sample = chrome.text("OPAirDrop", 20, true, S.text);
-        sample.setPadding(chrome.dp(11), chrome.dp(4), chrome.dp(11), chrome.dp(4));
-        int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-        sample.measure(unspec, unspec);
-        return Math.max(chrome.dp(36), sample.getMeasuredHeight());
-    }
-
     /**
      * 顶部栏：左侧圆形毛玻璃返回按钮（位置与直径严格对齐主界面标题胶囊，采用同款模糊与轮廓效果，
      * 并对模糊视图本身强制做圆形硬件轮廓裁剪，彻底消除方角溢出），右侧紧跟页面标题。
@@ -208,14 +206,14 @@ public final class AboutActivity extends Activity {
             backBtn.setOnClickListener(view -> host.finish());
             row.addView(backBtn, new LinearLayout.LayoutParams(btnSize, btnSize));
 
-            TextView title = chrome.text(titleText, 20, !S.isMaterial3(), S.text);
+            TextView title = chrome.titleText(titleText);
             LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             titleLp.leftMargin = chrome.dp(6);
             row.addView(title, titleLp);
 
             bar.addView(row, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(S.isMaterial3() ? 64 : 56)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, chrome.dp(Chrome.TITLE_BAR_DP)));
 
             View div = new View(host);
             div.setBackgroundColor(S.divider);
@@ -264,7 +262,7 @@ public final class AboutActivity extends Activity {
         com.oshare.airdrop.ui.GlassDialog.attachTouchMotion(backBtn);
         row.addView(backBtn, new LinearLayout.LayoutParams(diameter, diameter));
 
-        TextView title = chrome.text(titleText, 20, true, S.text);
+        TextView title = chrome.titleText(titleText);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         titleLp.leftMargin = chrome.dp(12);

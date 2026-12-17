@@ -59,17 +59,18 @@ import java.io.IOException;
  * 它的 {@code RenderNode} 离线录一遍再模糊。捕获根不能是浮动面板的祖先，否则录制会重入到
  * 自己（"Recording currently in progress"），所以面板是它的兄弟，不是它的子节点。
  *
- * <p># 三处的模糊是同一张配方
+ * <p># 两种玻璃
  *
- * <p>顶部遮罩、标题胶囊、导航胶囊的模糊参数逐项相同：{@code blurRadius 5f}、liquid-glass
- * 饱和提升、对角高光、不透明度 240、同一种染色。差一项就会露馅——底部胶囊比顶部通透时，
- * 两块玻璃读起来是两种材料。
+ * <p>顶部遮罩与导航胶囊的模糊参数逐项相同：{@code blurRadius 5f}、liquid-glass 饱和提升、
+ * 对角高光、不透明度 240、同一种染色。差一项就会露馅——底部胶囊比顶部通透时，两块玻璃读起来
+ * 是两种材料。璃光的标题胶囊不在这一组：它和子页的圆形返回键是同一块玻璃
+ * （{@link GlassDialog#applyGalleryCapsule}），从主页进子页，左上角那块玻璃的材质不变。
  *
- * <p># 一切边界都跟着滚动
+ * <p># 跟着滚动的只有霜面
  *
- * <p>静止在页顶时，标题胶囊只有文字，没有边框、没有阴影、没有霜面；正文往上滚过 28dp 的
- * 过程中，霜面、双边描边、投影一起长出来，滚回顶部再一起退掉。这不是装饰：一页正文顶到
- * 状态栏下面时，没有这层霜，字会从时钟底下穿过去。
+ * <p>标题胶囊和返回键一样常驻，页顶也是一颗完整的玻璃。跟着滚动的是它身后那块全宽霜面：
+ * 正文往上滚过 28dp 的过程中长出来，滚回顶部再退掉。这不是装饰：一页正文顶到状态栏下面时，
+ * 没有这层霜，字会从时钟底下穿过去。
  *
  * <p># 只有两页会重画
  *
@@ -140,7 +141,6 @@ public final class MainActivity extends Activity {
 
     /** 顶部全宽霜面：从屏幕顶端铺到胶囊底边再往下一个胶囊高。 */
     private RealtimeBlurView frostVeil;
-    private RealtimeBlurView topBlur;
     private RealtimeBlurView navBlur;
     private RealtimeBlurView noticeBlur;
 
@@ -530,7 +530,6 @@ public final class MainActivity extends Activity {
             chrome.dismissTrackedDialogs();
         }
         frostVeil = null;
-        topBlur = null;
         navBlur = null;
         noticeBlur = null;
         topDivider = null;
@@ -901,7 +900,7 @@ public final class MainActivity extends Activity {
         if (S.isLiquid()) {
             FrameLayout.LayoutParams top =
                     (FrameLayout.LayoutParams) topBar.getLayoutParams();
-            top.topMargin = Math.max(dp(8), insetTop);
+            top.topMargin = chrome.floatingTop(insetTop, chrome.capsuleHeight());
             topBar.setLayoutParams(top);
 
             if (S.floatingNav) {
@@ -972,7 +971,8 @@ public final class MainActivity extends Activity {
         if (pages == null) {
             return;
         }
-        int topPad = insetTop + dp(S.isLiquid() ? 55 : (S.isMaterial3() ? 68 : 60));
+        // 与子页同一个起点（Chrome.bodyTop）：三种风格、主页子页的正文都从标题栏下 14dp 开始
+        int topPad = chrome.bodyTop(insetTop);
         int botPad = insetBottom + dp(S.floatingNav
                 ? 96
                 : (S.isMaterial3() ? 92 : 74));
@@ -1013,14 +1013,14 @@ public final class MainActivity extends Activity {
 
             LinearLayout barContent = chrome.column();
             FrameLayout titleRow = new FrameLayout(this);
-            TextView title = chrome.text("OPAirDrop", 22, !S.isMaterial3(), S.text);
+            TextView title = chrome.titleText("OPAirDrop");
             FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.CENTER_VERTICAL | Gravity.START);
             tlp.leftMargin = dp(20);
             titleRow.addView(title, tlp);
             barContent.addView(titleRow, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(S.isMaterial3() ? 64 : 56)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(Chrome.TITLE_BAR_DP)));
 
             topDivider = new View(this);
             topDivider.setBackgroundColor(S.divider);
@@ -1038,85 +1038,30 @@ public final class MainActivity extends Activity {
             }
             return topBar;
         }
-        if (!S.useBlur) {
-            topBar = new FrameLayout(this);
+        // 璃光：一颗浮动胶囊。高度钉在子页圆形返回键的直径上（Chrome.capsuleHeight），文字在里面
+        // 垂直居中——两页左上角那块玻璃一样大。
+        topBar = new FrameLayout(this);
+        topBar.setMinimumHeight(chrome.capsuleHeight());
+        if (S.useBlur) {
+            // 子页圆形返回键那块玻璃，参数逐项照搬：ColorOS 原生背景模糊 20 + 两层混合、
+            // TYPE_FRAMEWORK_CIRCLE_1 边光与内阴影、圆角权重 2.0、上方光源焦散外阴影（16dp）。
+            // 和返回键一样常驻，不随滚动长出来。
+            GlassDialog.applyGalleryCapsule(topBar, lightMode);
+        } else {
             GradientDrawable pillBg = new GradientDrawable();
             pillBg.setCornerRadius(dp(999));
             pillBg.setColor(android.graphics.Color.TRANSPARENT);
             topBar.setBackground(pillBg);
             topBar.setElevation(0f);
-
-            LinearLayout line = chrome.row();
-            line.setPadding(dp(11), dp(4), dp(11), dp(4));
-            line.addView(chrome.text("OPAirDrop", 20, true, S.text));
-            topBar.addView(line, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP);
-            lp.leftMargin = dp(18);
-            topBar.setLayoutParams(lp);
-            return topBar;
         }
-        // 只包住文字：模糊层不能参与 wrap_content 的测量（一个 MATCH_PARENT 的子视图会把
-        // 胶囊撑成整屏），所以先把它藏起来量一次文字，再用确切的尺寸量一次让模糊铺满。
-        topBar = new FrameLayout(this) {
-            @Override
-            protected void onMeasure(int widthSpec, int heightSpec) {
-                boolean shown = topBlur.getVisibility() == VISIBLE;
-                topBlur.setVisibility(GONE);
-                super.onMeasure(widthSpec, heightSpec);
-                topBlur.setVisibility(shown ? VISIBLE : GONE);
-                super.onMeasure(
-                        MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY));
-            }
-        };
-        topBar.setBackground(null);
-        // 滚动时的那圈阴影来自圆角轮廓。clipToOutline 必须关：被用来裁剪的轮廓不再投影，
-        // 而模糊层自己会裁掉圆角外的部分。
-        topBar.setClipToOutline(false);
-        topBar.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                        view.getHeight() / 2f);
-            }
-        });
-        // 页顶没有边界，所以起点是 0；updateTopEdge 随滚动把它长出来
-        topBar.setElevation(0f);
-
-        topBlur = new RealtimeBlurView(this);
-        topBlur.setCaptureRoot(pager);
-        topBlur.setFill(S.bg);
-        topBlur.setLiquidGlass(true);
-        topBlur.setBlurRadius(RealtimeBlurView.RADIUS_26PX);
-        topBlur.setSheen(lightMode ? 0x1FFFFFFF : 0x26FFFFFF);
-        // 深色下任何提亮都会让玻璃比页面亮，把边界重新画出来，所以那里保持中性
-        topBlur.setGlassLift(lightMode ? 8 : 0);
-        topBlur.setOpacity(255);
-        topBlur.setTint((S.navTint & 0x00FFFFFF) | 0x4D << 24);
-        topBlur.setGlow(true, lightMode ? 0x30000000 : 0x4DFFFFFF);
-        topBlur.setSoftEdge(!lightMode, lightMode ? 0 : dp(14));
-        topBlur.setRim(true, dp(1.4f),
-                lightMode ? 0xB3FFFFFF : 0x73FFFFFF,
-                lightMode ? 0x33FFFFFF : 0x1AFFFFFF);
-        topBlur.setRimDual(true);
-        topBlur.setRimStrength(0f);
-        topBlur.setFrostStrength(0f);
-        topBar.addView(topBlur, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout line = chrome.row();
-        // 紧凑：20sp 的标题不变，四周只留一点点
+        // 紧凑：标题字号不变，四周只留一点点
         line.setPadding(dp(11), dp(4), dp(11), dp(4));
-        line.addView(chrome.text("OPAirDrop", 20, true, S.text));
+        line.addView(chrome.titleText("OPAirDrop"));
         topBar.addView(line, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 圆角取高度的一半，任何字号下都是真胶囊
-        topBar.post(() -> topBlur.setCornerRadius(topBar.getHeight() / 2f));
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL));
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1714,24 +1659,18 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (topBlur == null) {
-            if (topBar.getBackground() instanceof GradientDrawable pillBg) {
-                pillBg.setColor(blendColor(0x00000000, S.card, t));
+        if (S.useBlur) {
+            // 标题胶囊是返回键那块玻璃，常驻不动；跟着滚动的只剩身后那块全宽霜面。
+            // 霜面强度是独立的量，不是 view alpha：半透明的霜会让正文透上来变成一块灰浆
+            if (frostVeil != null) {
+                frostVeil.setFrostStrength(t);
             }
-            topBar.setElevation(dp(8) * t);
             return;
         }
-        // 霜面强度是独立的量，不是 view alpha：半透明的霜会让正文透上来变成一块灰浆
-        topBlur.setFrostStrength(t);
-        if (frostVeil != null) {
-            frostVeil.setFrostStrength(t);
+        if (topBar.getBackground() instanceof GradientDrawable pillBg) {
+            pillBg.setColor(blendColor(0x00000000, S.card, t));
         }
-        topBar.setElevation(dp(12) * t);
-        topBlur.setRimStrength(t);
-        // 深色下玻璃边缘保留宽羽化直到描边接手；浅色下不羽化，只让描边和阴影淡入
-        if (!lightMode) {
-            topBlur.setSoftEdge(true, dp(14) * (1f - t));
-        }
+        topBar.setElevation(dp(8) * t);
     }
 
     private static int blendColor(int from, int to, float t) {
@@ -1743,11 +1682,11 @@ public final class MainActivity extends Activity {
         return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
-    /** 三块玻璃一起重拍。整页替换在模糊视图看来和「什么都没发生」一样，不重拍就留着旧背面。 */
+    /**
+     * 软件模糊的几块玻璃一起重拍。整页替换在模糊视图看来和「什么都没发生」一样，不重拍就留着
+     * 旧背面。标题胶囊用的是系统的背景模糊，每帧现取，不需要重拍。
+     */
     private void refreshGlass() {
-        if (topBlur != null) {
-            topBlur.refresh();
-        }
         if (navBlur != null) {
             navBlur.refresh();
         }
