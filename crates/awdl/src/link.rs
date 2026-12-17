@@ -1105,14 +1105,37 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         (active, self.node.service_update_index)
     }
 
-    /// Build the 4/16 Apple-style social-slot channel map (`slots 0, 4, 8, 12`) used during
-    /// low-duty-cycle discovery so non-social slots can yield airtime to STA Wi-Fi.
+    /// Build the 4/16 Apple-aligned social-slot channel map (`slots 0, 2, 8, 10`) used during
+    /// low-duty-cycle discovery so non-social slots can yield airtime to STA Wi-Fi while
+    /// preserving 100% overlap with Apple's 5 GHz discovery slots (`2` and `10`, e.g.
+    /// `[6, 0, 149, 0, ..., 6, 0, 149, 0, ...]`).
     pub fn sparse_slots(channel: u8) -> [u8; SLOTS] {
         let mut slots = [0u8; SLOTS];
         slots[0] = channel;
-        slots[4] = channel;
+        slots[2] = channel;
         slots[8] = channel;
-        slots[12] = channel;
+        slots[10] = channel;
+        slots
+    }
+
+    /// Build the sparse announced slot map, guaranteeing at least one overlapping slot with the
+    /// currently believed peer map so `owns_now()` and MIFs can never deadlock to 0/16 overlap
+    /// even if a peer uses non-standard 5 GHz social slots.
+    fn sparse_slots_for_peer(&self, channel: u8) -> [u8; SLOTS] {
+        let mut slots = Self::sparse_slots(channel);
+        if let Some(peer) = self.schedule.peer_map() {
+            let has_overlap = slots
+                .iter()
+                .zip(peer.iter())
+                .any(|(&own, &p)| own == channel && p == channel);
+            if !has_overlap {
+                for (own, &p) in slots.iter_mut().zip(peer.iter()) {
+                    if p == channel {
+                        *own = channel;
+                    }
+                }
+            }
+        }
         slots
     }
 
@@ -1125,7 +1148,8 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.sparse_discovery = sparse;
         let ch = self.schedule.channel();
         if sparse {
-            self.schedule.announce(Self::sparse_slots(ch));
+            let slots = self.sparse_slots_for_peer(ch);
+            self.schedule.announce(slots);
         } else {
             self.schedule.announce([ch; SLOTS]);
             self.last_presence_us = None;
@@ -2165,6 +2189,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 MapVerdict::Adopted => {
                     self.stats.maps_adopted += 1;
                     map_adopted = true;
+                    if self.sparse_discovery {
+                        let ch = self.schedule.channel();
+                        let desired = self.sparse_slots_for_peer(ch);
+                        if self.schedule.slots() != &desired {
+                            self.schedule.announce(desired);
+                            self.mif_urgent = true;
+                        }
+                    }
                 }
                 MapVerdict::Believed | MapVerdict::Learning(_) => {}
             }
@@ -4051,7 +4083,7 @@ mod tests {
         assert!(l.set_sparse_discovery(true, ANCHOR_US));
         assert_eq!(
             l.schedule().slots(),
-            &[149, 0, 0, 0, 149, 0, 0, 0, 149, 0, 0, 0, 149, 0, 0, 0]
+            &[149, 0, 149, 0, 0, 0, 0, 0, 149, 0, 149, 0, 0, 0, 0, 0]
         );
         // Step through one full 16-slot superframe: only the 4 active social slots send MIFs.
         let mut t = ANCHOR_US;
@@ -4071,5 +4103,30 @@ mod tests {
         let before_mif = l.stats().mif;
         l.announce(end).unwrap();
         assert!(l.stats().mif > before_mif);
+    }
+
+    #[test]
+    fn sparse_discovery_overlaps_apple_5ghz_social_slots_and_never_deadlocks() {
+        // Real iPhone initial discovery map: ch 6 on slots 0/8, ch 149 on slots 2/10.
+        let mut l = link();
+        let apple_disc: [u8; SLOTS] = [6, 0, 149, 0, 0, 0, 0, 0, 6, 0, 149, 0, 0, 0, 0, 0];
+        for _ in 0..3 {
+            l.schedule.offer_map(apple_disc, ANCHOR_US);
+        }
+        assert!(l.set_sparse_discovery(true, ANCHOR_US));
+        // Slot 2 and slot 10 must both be owned (non-zero overlap with Apple's 5 GHz discovery).
+        assert!(l.schedule().owns_now(ANCHOR_US + 2 * SLOT_US + 16 * TU_US));
+        assert!(l.schedule().owns_now(ANCHOR_US + 10 * SLOT_US + 16 * TU_US));
+
+        // Even against a hypothetical peer using non-standard slots (e.g. 4 & 12 only),
+        // sparse mode automatically unions those slots so owns_now() never deadlocks.
+        let mut l2 = link();
+        let custom: [u8; SLOTS] = [6, 0, 0, 0, 149, 0, 0, 0, 6, 0, 0, 0, 149, 0, 0, 0];
+        for _ in 0..3 {
+            l2.schedule.offer_map(custom, ANCHOR_US);
+        }
+        assert!(l2.set_sparse_discovery(true, ANCHOR_US));
+        assert!(l2.schedule().owns_now(ANCHOR_US + 4 * SLOT_US + 16 * TU_US));
+        assert!(l2.schedule().owns_now(ANCHOR_US + 12 * SLOT_US + 16 * TU_US));
     }
 }

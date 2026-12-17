@@ -646,10 +646,11 @@ mod device {
         let mut packet_buf = vec![0u8; PACKET_BUF];
         let mut last_status = start;
         let mut last_stats = link.as_ref().unwrap().stats();
-        // Tier-1 sparse discovery gate: start in full 16/16 mode for 3.5 s after boot/wake,
-        // drop to 4/16 social slots + 20% idle MCC quota after 4 s with no IPv6 data packets,
+        // Tier-1 sparse discovery gate: stay in full 16/16 mode for 15 s after boot/wake or
+        // service-state toggle so the user has plenty of time to open the iPhone Share Sheet,
+        // then drop to Apple-aligned 4/16 social slots (`0, 2, 8, 10`) + 20% idle MCC quota,
         // and immediately promote back to 16/16 on the first inbound/outbound IPv6 packet.
-        const SPARSE_IDLE_US: u64 = 4_000_000;
+        const SPARSE_IDLE_US: u64 = 15_000_000;
         const PEER_ACTIVITY_PUB_US: u64 = 4_000_000;
         let mut last_traffic_us = start;
         let mut last_peer_act_pub_us = 0u64;
