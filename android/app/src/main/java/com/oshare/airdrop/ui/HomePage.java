@@ -733,40 +733,47 @@ public final class HomePage {
         return row;
     }
 
+    private static volatile String cachedWifiChip;
+
     /**
-     * 设备信息六行：型号、版本号、内核、ColorOS、Android、安全补丁。
+     * 设备信息八行：型号、处理器、WiFi 芯片、版本号、内核、ColorOS、Android、安全补丁。
      *
-     * <p>六行纯展示，不挂按压高亮（2026-11-25 按用户要求去掉）：它们没有点击动作，
+     * <p>八行纯展示，不挂按压高亮（2026-11-25 按用户要求去掉）：它们没有点击动作，
      * 按下去没反应的高亮反而让人以为界面出了错。
      */
     private View devCard() {
         LinearLayout card = chrome.rowCard();
 
         TextView model = value();
+        TextView soc = value();
+        TextView wifiChip = value();
         TextView build = value();
         TextView kernel = value();
         TextView coloros = value();
         TextView android = value();
         TextView patch = value();
 
-        fillDeviceInfo(model, build, coloros, android, patch);
+        fillDeviceInfo(model, soc, build, coloros, android, patch);
+        fillWifiChip(wifiChip);
         fillKernel(kernel);
 
-        TextView[] values = {model, build, kernel, coloros, android, patch};
+        TextView[] values = {model, soc, wifiChip, build, kernel, coloros, android, patch};
         String[] titles = {
             L10n.tr("设备型号", "裝置型號", "Device Model", "デバイスモデル", "기기 모델"),
+            L10n.tr("处理器", "處理器", "Processor", "プロセッサ", "프로세서"),
+            L10n.tr("WiFi 芯片", "WiFi 晶片", "WiFi Chip", "WiFi チップ", "WiFi 칩"),
             L10n.tr("版本号", "版本號", "Build Number", "ビルド番号", "빌드 번호"),
             L10n.tr("内核版本", "核心版本", "Kernel Version", "カーネルバージョン", "커널 버전"),
             L10n.tr("ColorOS 版本", "ColorOS 版本", "ColorOS Version", "ColorOS バージョン", "ColorOS 버전"),
             L10n.tr("Android 版本", "Android 版本", "Android Version", "Android バージョン", "Android 버전"),
             L10n.tr("安全补丁", "安全性修補程式", "Security Patch", "セキュリティパッチ", "보안 패치")
         };
-        int[] icons = {IconView.PHONE, IconView.CARD, IconView.KERNEL,
-                IconView.CHIP, IconView.ANDROID, IconView.PATCH};
+        int[] icons = {IconView.PHONE, IconView.CHIP, IconView.RADAR, IconView.CARD,
+                IconView.KERNEL, IconView.CHIP, IconView.ANDROID, IconView.PATCH};
 
         for (int i = 0; i < titles.length; i++) {
             LinearLayout row = chrome.deviceRow(icons[i], titles[i], values[i]);
-            // 六行都用「最小 66」而不是「正好 66」：内核那一行折行时不该被裁掉下半截。
+            // 八行都用「最小 66」而不是「正好 66」：内核那一行折行时不该被裁掉下半截。
             chrome.addWrappingRow(card, row);
             if (i < titles.length - 1) {
                 card.addView(chrome.divider(), chrome.insetDivider());
@@ -826,14 +833,197 @@ public final class HomePage {
      * <p>参数名没有一个叫 {@code android}：那会把这个文件里每一处 {@code android.os.Build}
      * 都解析成一个局部变量，而编译器只会说「找不到符号 os」。
      */
-    private void fillDeviceInfo(TextView model, TextView build, TextView coloros,
+    private void fillDeviceInfo(TextView model, TextView soc, TextView build, TextView coloros,
                                 TextView androidVersion, TextView patch) {
         setInfo(model, firstNonEmpty(
                 sysProp("ro.vendor.oplus.market.name"), android.os.Build.MODEL));
+        setInfo(soc, detectSoc());
         setInfo(build, android.os.Build.DISPLAY);
         setInfo(coloros, sysProp("ro.build.version.oplusrom"));
         setInfo(androidVersion, android.os.Build.VERSION.RELEASE);
         setInfo(patch, android.os.Build.VERSION.SECURITY_PATCH);
+    }
+
+    /** 处理器型号：优先读 {@code ro.soc.model} / {@code Build.SOC_MODEL}，常见高通型号附带易读名。 */
+    private static String detectSoc() {
+        String raw = sysProp("ro.soc.model");
+        if (raw.isEmpty() && android.os.Build.VERSION.SDK_INT >= 31) {
+            raw = android.os.Build.SOC_MODEL == null ? "" : android.os.Build.SOC_MODEL.trim();
+        }
+        if (raw.isEmpty() || "unknown".equalsIgnoreCase(raw)) {
+            raw = firstNonEmpty(sysProp("ro.board.platform"), android.os.Build.HARDWARE);
+        }
+        String upper = raw.trim().toUpperCase(Locale.US);
+        switch (upper) {
+            case "SM8750":
+                return L10n.tr(
+                        "骁龙 8 至尊版 (SM8750)", "驍龍 8 至尊版 (SM8750)",
+                        "Snapdragon 8 Elite (SM8750)", "Snapdragon 8 Elite (SM8750)",
+                        "Snapdragon 8 Elite (SM8750)");
+            case "SM8850":
+                return L10n.tr(
+                        "骁龙 8 至尊版 Gen 5 (SM8850)", "驍龍 8 至尊版 Gen 5 (SM8850)",
+                        "Snapdragon 8 Elite Gen 5 (SM8850)", "Snapdragon 8 Elite Gen 5 (SM8850)",
+                        "Snapdragon 8 Elite Gen 5 (SM8850)");
+            case "SM8650":
+                return L10n.tr(
+                        "骁龙 8 Gen 3 (SM8650)", "驍龍 8 Gen 3 (SM8650)",
+                        "Snapdragon 8 Gen 3 (SM8650)", "Snapdragon 8 Gen 3 (SM8650)",
+                        "Snapdragon 8 Gen 3 (SM8650)");
+            case "SM8550":
+                return L10n.tr(
+                        "骁龙 8 Gen 2 (SM8550)", "驍龍 8 Gen 2 (SM8550)",
+                        "Snapdragon 8 Gen 2 (SM8550)", "Snapdragon 8 Gen 2 (SM8550)",
+                        "Snapdragon 8 Gen 2 (SM8550)");
+            case "SM8735":
+                return L10n.tr(
+                        "骁龙 8s Gen 4 (SM8735)", "驍龍 8s Gen 4 (SM8735)",
+                        "Snapdragon 8s Gen 4 (SM8735)", "Snapdragon 8s Gen 4 (SM8735)",
+                        "Snapdragon 8s Gen 4 (SM8735)");
+            case "SM8635":
+                return L10n.tr(
+                        "骁龙 8s Gen 3 (SM8635)", "驍龍 8s Gen 3 (SM8635)",
+                        "Snapdragon 8s Gen 3 (SM8635)", "Snapdragon 8s Gen 3 (SM8635)",
+                        "Snapdragon 8s Gen 3 (SM8635)");
+            case "SM8475":
+                return L10n.tr(
+                        "骁龙 8+ Gen 1 (SM8475)", "驍龍 8+ Gen 1 (SM8475)",
+                        "Snapdragon 8+ Gen 1 (SM8475)", "Snapdragon 8+ Gen 1 (SM8475)",
+                        "Snapdragon 8+ Gen 1 (SM8475)");
+            case "SM8450":
+                return L10n.tr(
+                        "骁龙 8 Gen 1 (SM8450)", "驍龍 8 Gen 1 (SM8450)",
+                        "Snapdragon 8 Gen 1 (SM8450)", "Snapdragon 8 Gen 1 (SM8450)",
+                        "Snapdragon 8 Gen 1 (SM8450)");
+            default:
+                return raw.trim();
+        }
+    }
+
+    /**
+     * WiFi 芯片型号：优先免 root 扫描 {@code /sys/module/}；若 SELinux 拦截且已授权 root，
+     * 后台执行一次单次缓存的 PCIe / 模块探测，不阻塞主线程。
+     */
+    private void fillWifiChip(TextView view) {
+        String cached = cachedWifiChip;
+        if (cached != null && !cached.isEmpty()) {
+            setInfo(view, cached);
+            return;
+        }
+        String fast = detectWifiChipNoRoot();
+        if (!fast.isEmpty()) {
+            cachedWifiChip = fast;
+            setInfo(view, fast);
+            return;
+        }
+        if (RootInfo.get().granted) {
+            view.setText("…");
+            Thread t = new Thread(() -> {
+                String probed = detectWifiChipRoot();
+                if (!probed.isEmpty()) {
+                    cachedWifiChip = probed;
+                }
+                view.post(() -> setInfo(view, probed));
+            }, "wifi-chip-probe");
+            t.setDaemon(true);
+            t.start();
+        } else {
+            setInfo(view, "");
+        }
+    }
+
+    private static String detectWifiChipNoRoot() {
+        try {
+            String[] mods = new java.io.File("/sys/module").list();
+            if (mods != null) {
+                for (String m : mods) {
+                    String mapped = mapWifiModule(m);
+                    if (!mapped.isEmpty()) {
+                        return mapped;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String prop = firstNonEmpty(sysProp("ro.vendor.wlan.chip"), sysProp("vendor.wlan.chip"));
+        if (!prop.isEmpty()) {
+            return prop;
+        }
+        return "";
+    }
+
+    private static String detectWifiChipRoot() {
+        try {
+            Process p = new ProcessBuilder("su", "-c",
+                    "for d in /sys/bus/pci/devices/*; do "
+                            + "c=$(cat \"$d/class\" 2>/dev/null); "
+                            + "case \"$c\" in 0x0280*) "
+                            + "echo PCI:$(cat \"$d/vendor\" 2>/dev/null):$(cat \"$d/device\" 2>/dev/null); "
+                            + "esac; done; "
+                            + "ls /sys/module 2>/dev/null | grep -E '^(qca_cld3_|bcmdhd|wlan_drv_gen4m|mt79)' | head -n 1")
+                    .redirectErrorStream(true)
+                    .start();
+            StringBuilder sb = new StringBuilder();
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append('\n');
+                }
+            }
+            p.waitFor();
+            String out = sb.toString();
+            String pci = "";
+            String mod = "";
+            for (String line : out.split("\n")) {
+                String s = line.trim();
+                if (s.startsWith("PCI:")) {
+                    pci = s.substring(4).toLowerCase(Locale.US);
+                } else if (!s.isEmpty()) {
+                    mod = s;
+                }
+            }
+            if (pci.contains("17cb") && pci.contains("110e")) {
+                return mod.isEmpty() ? "Qualcomm WCN7851" : "Qualcomm WCN7851 (" + mod.replace("qca_cld3_", "") + ")";
+            }
+            if (pci.contains("17cb") && pci.contains("1107")) {
+                return mod.isEmpty() ? "Qualcomm WCN7850" : "Qualcomm WCN7850 (" + mod.replace("qca_cld3_", "") + ")";
+            }
+            if (!mod.isEmpty()) {
+                String mapped = mapWifiModule(mod);
+                if (!mapped.isEmpty()) {
+                    return mapped;
+                }
+            }
+            if (!pci.isEmpty()) {
+                return "PCI " + pci;
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static String mapWifiModule(String mod) {
+        if (mod == null || mod.isEmpty()) return "";
+        switch (mod) {
+            case "qca_cld3_peach_v2": return "Qualcomm WCN7851 (peach_v2)";
+            case "qca_cld3_peach":    return "Qualcomm WCN7851 (peach)";
+            case "qca_cld3_kiwi_v2":  return "Qualcomm WCN7850 (kiwi_v2)";
+            case "qca_cld3_kiwi":     return "Qualcomm WCN7850 (kiwi)";
+            case "qca_cld3_qca6750":  return "Qualcomm WCN6750 (qca6750)";
+            case "qca_cld3_qca6490":  return "Qualcomm WCN6856 (qca6490)";
+            case "qca_cld3_adrastea": return "Qualcomm Adrastea";
+            case "qca_cld3_wlan":     return "Qualcomm WLAN (qca_cld3_wlan)";
+            case "bcmdhd":            return "Broadcom (bcmdhd)";
+            default:
+                if (mod.startsWith("qca_cld3_")) {
+                    return "Qualcomm (" + mod.substring("qca_cld3_".length()) + ")";
+                }
+                if (mod.startsWith("wlan_drv_gen4m") || mod.startsWith("mt79")) {
+                    return "MediaTek (" + mod + ")";
+                }
+                return "";
+        }
     }
 
     /**

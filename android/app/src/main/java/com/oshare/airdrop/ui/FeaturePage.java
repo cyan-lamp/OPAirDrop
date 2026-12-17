@@ -563,77 +563,7 @@ public final class FeaturePage {
     private View transferAndDeviceCard() {
         LinearLayout card = chrome.rowCard();
 
-        // 1. 大文件独占 5G
-        boolean ex5gOn = RadioSession.transferExclusive5gEnabled(host);
-        LinearLayout ex5gTrailing = chrome.row();
-        ex5gTrailing.setGravity(Gravity.CENTER_VERTICAL);
-        exclusive5gValue = chrome.text(onOff(ex5gOn), 14, false, S.textDim);
-        ex5gTrailing.addView(exclusive5gValue);
-        LinearLayout.LayoutParams ex5gLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ex5gLp.leftMargin = chrome.dp(4);
-        ex5gLp.gravity = Gravity.CENTER_VERTICAL;
-        ex5gTrailing.addView(chrome.doubleChevron(), ex5gLp);
-
-        LinearLayout ex5gRow = chrome.featureRow(
-                IconView.NO_ICON,
-                L10n.tr("大文件独占 5G", "大檔案獨佔 5G", "Dedicated 5 GHz for large files", "大容量転送時の 5GHz 専有", "대용량 전송 5GHz 단독 사용"),
-                L10n.tr("临时断开冲突 5G Wi-Fi，传完自动重连", "暫時中斷衝突 5G Wi-Fi，傳完自動重連", "Pause conflicting 5 GHz Wi-Fi and reconnect after", "競合 5GHz を一時切断し完了後に自動再接続", "충돌 5GHz 일시 해제 후 완료 시 자동 재연결"),
-                ex5gTrailing);
-        chrome.addRow(card, ex5gRow, chrome.rowHeight());
-        chrome.setRowAction(ex5gRow, true, Scheme.CORNERS_TOP, () -> showToggleOptionDropdown(
-                ex5gRow, ex5gRow, S.cornersTop(),
-                RadioSession.transferExclusive5gEnabled(host),
-                true,
-                L10n.tr("全程保持 Wi-Fi 连接，冲突 5G 频段下传输速度可能下降", "全程保持 Wi-Fi 連線，衝突 5G 頻段下傳輸速度可能下降", "Keep Wi-Fi connected; speed may drop on conflicting 5 GHz bands", "Wi-Fi 接続を常時維持（競合 5GHz 帯では速度が低下する場合あり）", "Wi-Fi 연결 항상 유지(충돌 5GHz 대역에서 속도 저하 가능)"),
-                L10n.tr("传输 ≥50 MB 文件遇冲突 5G Wi-Fi 时临时断开跑满速，传完自动重连", "傳輸 ≥50 MB 檔案遇衝突 5G Wi-Fi 時暫時中斷跑滿速，傳完自動重連", "Temporarily pause conflicting 5 GHz Wi-Fi for ≥50 MB transfers for full speed, then reconnect", "50 MB 以上の転送時に競合 5GHz Wi-Fi を一時切断して最高速化し、完了後に自動再接続", "50 MB 이상 전송 시 충돌 5GHz Wi-Fi를 일시 해제해 최대 속도로 전송 후 자동 재연결"),
-                opt -> {
-                    RadioSession.setTransferExclusive5g(host, opt);
-                    if (exclusive5gValue != null) {
-                        exclusive5gValue.setText(onOff(opt));
-                    }
-                }));
-
-        card.addView(chrome.divider(), chrome.insetDivider());
-
-        // 2. BLE 按需唤醒
-        boolean bleOn = BleWakeScanner.enabled(host);
-        LinearLayout bleTrailing = chrome.row();
-        bleTrailing.setGravity(Gravity.CENTER_VERTICAL);
-        bleWakeValue = chrome.text(onOff(bleOn), 14, false, S.textDim);
-        bleTrailing.addView(bleWakeValue);
-        LinearLayout.LayoutParams bleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bleLp.leftMargin = chrome.dp(4);
-        bleLp.gravity = Gravity.CENTER_VERTICAL;
-        bleTrailing.addView(chrome.doubleChevron(), bleLp);
-
-        LinearLayout bleRow = chrome.featureRow(
-                IconView.NO_ICON,
-                L10n.tr("BLE 按需唤醒", "BLE 按需喚醒", "BLE wake-on-demand", "BLE オンデマンド起動", "BLE 온디맨드 깨우기"),
-                L10n.tr("待机休眠 AWDL，检测到分享时唤醒", "待機休眠 AWDL，偵測到分享時喚醒", "Sleep AWDL when idle, wake on share", "待機中は休止し、共有検知で起動", "대기 시 절전, 공유 감지 시 깨우기"),
-                bleTrailing);
-        chrome.addRow(card, bleRow, chrome.rowHeight());
-        chrome.setRowAction(bleRow, true, null, () -> showToggleOptionDropdown(
-                bleRow, bleRow, null,
-                BleWakeScanner.enabled(host),
-                true,
-                L10n.tr("接收开启时保持 AWDL 常醒，发现最快但功耗较高", "接收開啟時保持 AWDL 常醒，發現最快但功耗較高", "Keep AWDL awake while receiving; fastest discovery with higher battery use", "受信中は AWDL を常時起動（最速検知・消費電力増）", "수신 중 AWDL 항상 유지(가장 빠른 탐색, 배터리 소모 증가)"),
-                L10n.tr("仅用蓝牙硬件过滤待机，检测到附近 Apple 设备分享时自动唤醒", "僅用藍牙硬體過濾待機，偵測到附近 Apple 裝置分享時自動喚醒", "Idle with Bluetooth filter only; wake automatically when a nearby Apple device shares", "Bluetooth フィルタのみで待機し、近くの Apple デバイス共有時に自動起動", "블루투스 필터로만 대기하다 근처 Apple 기기 공유 시 자동 깨우기"),
-                opt -> {
-                    BleWakeScanner.setEnabled(host, opt);
-                    if (bleWakeValue != null) {
-                        bleWakeValue.setText(onOff(opt));
-                    }
-                    if (opt && !BleWakeScanner.hasPermission(host)) {
-                        host.requestPermissions(
-                                new String[]{android.Manifest.permission.BLUETOOTH_SCAN}, 0x51A0);
-                    }
-                }));
-
-        card.addView(chrome.divider(), chrome.insetDivider());
-
-        // 2b. AWDL 5G 社交信道 (149 / 44)
+        // 1. AWDL 5G 社交信道 (149 / 44) — 顶部圆角行
         boolean ch44On = isCh44Enabled();
         LinearLayout chTrailing = chrome.row();
         chTrailing.setGravity(Gravity.CENTER_VERTICAL);
@@ -651,7 +581,7 @@ public final class FeaturePage {
                 L10n.tr("切换 AWDL 社交信道", "切換 AWDL 社交頻道", "Switch AWDL social channel", "AWDL ソーシャルチャネルを切替", "AWDL 소셜 채널 전환"),
                 chTrailing);
         chrome.addRow(card, chRow, chrome.rowHeight());
-        chrome.setRowAction(chRow, true, null, () -> {
+        chrome.setRowAction(chRow, true, Scheme.CORNERS_TOP, () -> {
             if (socialFreqSwitching || driverBusy || uninstallBusy
                     || DriverSetup.running() || BootModuleManager.isAdopting()) {
                 chrome.say(L10n.tr(
@@ -672,7 +602,7 @@ public final class FeaturePage {
                 return;
             }
             showToggleOptionDropdown(
-                    chRow, chRow, null,
+                    chRow, chRow, S.cornersTop(),
                     isCh44Enabled(),
                     L10n.tr("149 信道", "149 頻道", "Channel 149", "チャネル 149", "채널 149"),
                     L10n.tr("44 信道", "44 頻道", "Channel 44", "チャネル 44", "채널 44"),
@@ -680,6 +610,76 @@ public final class FeaturePage {
                     L10n.tr("5220 MHz，海外/日欧港版 iPhone 常用社交信道", "5220 MHz，海外/日歐港版 iPhone 常用社交頻道", "5220 MHz, common social channel for overseas/JP/EU/HK iPhones", "5220 MHz、海外/日本版 iPhone 向けソーシャルチャネル", "5220 MHz, 해외/일본/유럽 iPhone용 소셜 채널"),
                     this::onSelectSocialChannel);
         });
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        // 2. AWDL 传输期独占 5G
+        boolean ex5gOn = RadioSession.transferExclusive5gEnabled(host);
+        LinearLayout ex5gTrailing = chrome.row();
+        ex5gTrailing.setGravity(Gravity.CENTER_VERTICAL);
+        exclusive5gValue = chrome.text(onOff(ex5gOn), 14, false, S.textDim);
+        ex5gTrailing.addView(exclusive5gValue);
+        LinearLayout.LayoutParams ex5gLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ex5gLp.leftMargin = chrome.dp(4);
+        ex5gLp.gravity = Gravity.CENTER_VERTICAL;
+        ex5gTrailing.addView(chrome.doubleChevron(), ex5gLp);
+
+        LinearLayout ex5gRow = chrome.featureRow(
+                IconView.NO_ICON,
+                L10n.tr("AWDL 传输期独占 5G", "AWDL 傳輸期獨佔 5G", "Dedicated 5 GHz during AWDL transfer", "AWDL 転送中の 5GHz 専有", "AWDL 전송 중 5GHz 단독 사용"),
+                L10n.tr("临时断开冲突 5G Wi-Fi，传完自动重连", "暫時中斷衝突 5G Wi-Fi，傳完自動重連", "Pause conflicting 5 GHz Wi-Fi and reconnect after", "競合 5GHz を一時切断し完了後に自動再接続", "충돌 5GHz 일시 해제 후 완료 시 자동 재연결"),
+                ex5gTrailing);
+        chrome.addRow(card, ex5gRow, chrome.rowHeight());
+        chrome.setRowAction(ex5gRow, true, null, () -> showToggleOptionDropdown(
+                ex5gRow, ex5gRow, null,
+                RadioSession.transferExclusive5gEnabled(host),
+                true,
+                L10n.tr("全程保持 Wi-Fi 连接，冲突 5G 频段下传输速度可能下降", "全程保持 Wi-Fi 連線，衝突 5G 頻段下傳輸速度可能下降", "Keep Wi-Fi connected; speed may drop on conflicting 5 GHz bands", "Wi-Fi 接続を常時維持（競合 5GHz 帯では速度が低下する場合あり）", "Wi-Fi 연결 항상 유지(충돌 5GHz 대역에서 속도 저하 가능)"),
+                L10n.tr("传输 ≥50 MB 文件遇冲突 5G Wi-Fi 时临时断开跑满速，传完自动重连", "傳輸 ≥50 MB 檔案遇衝突 5G Wi-Fi 時暫時中斷跑滿速，傳完自動重連", "Temporarily pause conflicting 5 GHz Wi-Fi for ≥50 MB transfers for full speed, then reconnect", "50 MB 以上の転送時に競合 5GHz Wi-Fi を一時切断して最高速化し、完了後に自動再接続", "50 MB 이상 전송 시 충돌 5GHz Wi-Fi를 일시 해제해 최대 속도로 전송 후 자동 재연결"),
+                opt -> {
+                    RadioSession.setTransferExclusive5g(host, opt);
+                    if (exclusive5gValue != null) {
+                        exclusive5gValue.setText(onOff(opt));
+                    }
+                }));
+
+        card.addView(chrome.divider(), chrome.insetDivider());
+
+        // 3. 蓝牙按需唤醒
+        boolean bleOn = BleWakeScanner.enabled(host);
+        LinearLayout bleTrailing = chrome.row();
+        bleTrailing.setGravity(Gravity.CENTER_VERTICAL);
+        bleWakeValue = chrome.text(onOff(bleOn), 14, false, S.textDim);
+        bleTrailing.addView(bleWakeValue);
+        LinearLayout.LayoutParams bleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bleLp.leftMargin = chrome.dp(4);
+        bleLp.gravity = Gravity.CENTER_VERTICAL;
+        bleTrailing.addView(chrome.doubleChevron(), bleLp);
+
+        LinearLayout bleRow = chrome.featureRow(
+                IconView.NO_ICON,
+                L10n.tr("蓝牙按需唤醒", "藍牙按需喚醒", "Bluetooth wake-on-demand", "Bluetooth オンデマンド起動", "블루투스 온디맨드 깨우기"),
+                L10n.tr("待机休眠 AWDL，检测到分享时唤醒", "待機休眠 AWDL，偵測到分享時喚醒", "Sleep AWDL when idle, wake on share", "待機中は休止し、共有検知で起動", "대기 시 절전, 공유 감지 시 깨우기"),
+                bleTrailing);
+        chrome.addRow(card, bleRow, chrome.rowHeight());
+        chrome.setRowAction(bleRow, true, null, () -> showToggleOptionDropdown(
+                bleRow, bleRow, null,
+                BleWakeScanner.enabled(host),
+                true,
+                L10n.tr("接收开启时保持 AWDL 常醒，发现最快但功耗较高", "接收開啟時保持 AWDL 常醒，發現最快但功耗較高", "Keep AWDL awake while receiving; fastest discovery with higher battery use", "受信中は AWDL を常時起動（最速検知・消費電力増）", "수신 중 AWDL 항상 유지(가장 빠른 탐색, 배터리 소모 증가)"),
+                L10n.tr("仅用蓝牙硬件过滤待机，检测到附近 Apple 设备分享时自动唤醒", "僅用藍牙硬體過濾待機，偵測到附近 Apple 裝置分享時自動喚醒", "Idle with Bluetooth filter only; wake automatically when a nearby Apple device shares", "Bluetooth フィルタのみで待機し、近くの Apple デバイス共有時に自動起動", "블루투스 필터로만 대기하다 근처 Apple 기기 공유 시 자동 깨우기"),
+                opt -> {
+                    BleWakeScanner.setEnabled(host, opt);
+                    if (bleWakeValue != null) {
+                        bleWakeValue.setText(onOff(opt));
+                    }
+                    if (opt && !BleWakeScanner.hasPermission(host)) {
+                        host.requestPermissions(
+                                new String[]{android.Manifest.permission.BLUETOOTH_SCAN}, 0x51A0);
+                    }
+                }));
 
         card.addView(chrome.divider(), chrome.insetDivider());
 
