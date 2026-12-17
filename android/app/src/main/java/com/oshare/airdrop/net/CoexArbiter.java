@@ -178,11 +178,12 @@ public final class CoexArbiter {
     private static boolean evaluateHotspotHardConflict(Context context) {
         int apFreq = cachedApFreq;
         int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
-        boolean staConflict = staFreq >= 5180 && staFreq != 5745;
+        int awdlFreq = AwdlPower.activeSocialFreq(context);
+        boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
 
         // 优先依据 iw dev 读到的真实实时 AP 频率裁决（100% 权威）
         if (apFreq >= 2412 && apFreq <= 2484) {
-            // 2.4 GHz SAP + 5745 AWDL 走 DBS；仅当 STA 同时占用 5G 非 149 / 6G（3 信道超限）才冲突。
+            // 2.4 GHz SAP + 当前 5 GHz AWDL 社交信道走 DBS；仅当 STA 同时占用异频 5G / 6G（3 信道超限）才冲突。
             return staConflict;
         }
         if (apFreq > 0) {
@@ -212,7 +213,8 @@ public final class CoexArbiter {
         }
         int apFreq = cachedApFreq;
         int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
-        boolean has5gSta = staFreq >= 5180 && staFreq != 5745;
+        int awdlFreq = AwdlPower.activeSocialFreq(context);
+        boolean has5gSta = staFreq >= 5180 && staFreq != awdlFreq;
         if (has5gSta) {
             return L10n.tr(
                     "当前 Wi-Fi 与个人热点已占满双通道，点击开启将关闭个人热点。",

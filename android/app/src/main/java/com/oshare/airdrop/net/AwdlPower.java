@@ -886,6 +886,32 @@ public final class AwdlPower {
         }
     }
 
+    /** 默认 AWDL 5 GHz 社交信道（ch 149 / 5745 MHz，中国大陆与北美）。 */
+    public static final int SOCIAL_FREQ_CH149 = 5745;
+    /** 备选 AWDL 5 GHz 社交信道（ch 44 / 5220 MHz，日欧港等海外苹果设备）。 */
+    public static final int SOCIAL_FREQ_CH44 = 5220;
+
+    /**
+     * 读取当前生效的 AWDL 社交信道频率（MHz）：读取应用私有目录下的 {@code files/social-freq}，
+     * 值为 {@code 5220} 时返回 {@link #SOCIAL_FREQ_CH44}，否则默认返回 {@link #SOCIAL_FREQ_CH149}。
+     */
+    public static int activeSocialFreq(Context context) {
+        if (context == null) {
+            return SOCIAL_FREQ_CH149;
+        }
+        try {
+            java.io.File f = new java.io.File(context.getApplicationContext().getFilesDir(), "social-freq");
+            if (!f.isFile()) {
+                return SOCIAL_FREQ_CH149;
+            }
+            String v = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            return "5220".equals(v) ? SOCIAL_FREQ_CH44 : SOCIAL_FREQ_CH149;
+        } catch (Throwable ignored) {
+            return SOCIAL_FREQ_CH149;
+        }
+    }
+
     /** 信道热切换完成回调（总在主线程触发）。 */
     public interface SwitchCallback {
         void onComplete(boolean ok, boolean hotSwitched);

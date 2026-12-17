@@ -28,6 +28,17 @@ public class RadioSessionTest {
         assertFalse(RadioSession.isConflicting5g(5745, 40, true));
         assertTrue(RadioSession.isConflicting5g(5745, 20, false));
         assertTrue(RadioSession.isConflicting5g(5220, 80, true));
+        // 切换至 44 信道（5220 MHz）时：44 80MHz / 2.4G / 6G 放行；149（即使 80MHz 或开了 149 超集）、
+        // 其他 5G 信道与 44 20/40MHz 窄频均视为冲突
+        assertFalse(RadioSession.isConflicting5g(5220, 80, false, 5220));
+        assertFalse(RadioSession.isConflicting5g(5220, 0, false, 5220));
+        assertTrue(RadioSession.isConflicting5g(5220, 20, true, 5220));
+        assertTrue(RadioSession.isConflicting5g(5220, 40, true, 5220));
+        assertTrue(RadioSession.isConflicting5g(5745, 80, false, 5220));
+        assertTrue(RadioSession.isConflicting5g(5745, 80, true, 5220));
+        assertTrue(RadioSession.isConflicting5g(5180, 80, false, 5220));
+        assertFalse(RadioSession.isConflicting5g(2412, 20, false, 5220));
+        assertFalse(RadioSession.isConflicting5g(5955, 160, false, 5220));
         assertTrue(RadioSession.parseBoolParam("Y\n"));
         assertTrue(RadioSession.parseBoolParam("1"));
         assertFalse(RadioSession.parseBoolParam("N\n"));
