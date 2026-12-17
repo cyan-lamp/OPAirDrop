@@ -1,6 +1,6 @@
 # OPAirDrop 全场景无线共存架构与实施计划（OnePlus 13 / WCN7851）
 
-更新日期：2026-12-16  
+更新日期：2026-12-17  
 目标平台：OnePlus 13（`PJZ110`，SM8750 / `sun`，高通 WCN7851 / `peach_v2`，Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）  
 定位：面向 **Wi-Fi 6 / Wi-Fi 7（MLO）、STA+SAP、蜂窝+SAP、双通道网络加速（WLAN+蜂窝）、双 WLAN 加速、5G 自动/NSA/SA 蜂窝数据** 等全量日常网络形态的驱动层 + 协议栈 + 应用层综合共存方案。
 
@@ -177,3 +177,10 @@
 2. **休眠态零侵入**：AWDL 未工作时必须 100% 归还射频与 `policy_mgr` 控制权，不得影响用户日常 Wi-Fi 7 160/320 MHz、热点或双 WLAN 体验。
 3. **WCI-2 抑制严格绑定传输生命周期**：`WMI_MODEM_STATE_OFF` 仅在高速传输期间短时生效，空闲超时、链路退出、SSR 或卸载必须无条件恢复 `WMI_MODEM_STATE_ON`。
 4. **所有新特性默认提供模块参数运行时开关**：保留 `0=legacy` 回退路径，出现异常无需重刷驱动即可热切换排查。
+
+---
+
+## 六、2026-12-17 进展同步（SM8750 `main`）
+- **三层 AWDL 电源模型已落地（`099e8dd` / `502dfb6`）**：内核热挂起 `passthru_hot_suspend`（传后实测 `124 ms`、`tun_kept=1`、休眠期唤醒锁零增长）、发现态稀疏 MCC 配额 `passthru_mcc_idle_quota`（默认异频 5G 切 `20%/80%`）、`awdld` 4/16 槽稀疏发现与两阶段活动租约，并修复旁观 Apple 设备（`peer_map=none`）无限延长 `+20s` 空中租约问题。
+- **跨平台内核加固与开机载荷自动同步（`899426a` / `1685263`）**：移植 `wonder.ko` SSR/卸载 RTNL AB-BA 死锁修复（`beta17`）与 `qca_cld3_peach_v2.ko` SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复 + BA `req=` 日志（`beta16`）；驱动更新后开机模块载荷自动同步并校验 `SHA256SUMS`（实机 `7/7 OK`）。
+- **44 信道（`5220 MHz`）实测状态**：仍按计划跳过真机联测，全盘现役方案继续以 149 信道（`5745 MHz`）为基线。

@@ -23,9 +23,10 @@ printed once and the crates that rely on it are listed above it. The copyright l
 *not* deduplicated away — that is the part of MIT that names someone, so each crate keeps
 its own.
 
-The Java side has no third-party dependencies (`android/app/build.gradle` declares no
-`dependencies` block), so there is nothing to add from Gradle. If that ever changes, this
-script is where the gap becomes visible, because it prints that fact.
+Note: The Java side now ships one runtime dependency in `android/app/build.gradle`:
+`io.github.libxposed:service:102.0.0` (Apache-2.0), plus `compileOnly`
+`io.github.libxposed:api:102.0.0` and `testImplementation` `junit:junit:4.13.2`.
+Ensure that notice is preserved whenever regenerating `open_source_licenses.txt`.
 """
 
 import hashlib

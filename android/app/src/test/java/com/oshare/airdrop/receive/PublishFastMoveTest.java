@@ -2,8 +2,12 @@ package com.oshare.airdrop.receive;
 
 import org.junit.Test;
 
+import java.util.Arrays;
+
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class PublishFastMoveTest {
 
@@ -33,5 +37,31 @@ public class PublishFastMoveTest {
                 Publish.shellQuote("/data/media/0/Download/a b (1).zip"));
         assertEquals("'/data/media/0/Download/it'\\''s $HOME.zip'",
                 Publish.shellQuote("/data/media/0/Download/it's $HOME.zip"));
+    }
+
+    @Test
+    public void batchFastMoveScriptBatchesChownChmodChconOncePerGroup() {
+        String script = Publish.buildBatchFastMoveScript(
+                Arrays.asList("/data/media/0/src/a.mp4", "/data/media/0/src/b.mp4", "/data/media/0/src/c.mp4"),
+                Arrays.asList("/data/media/0/DCIM/AirDrop/.pending-1-a.mp4",
+                        "/data/media/0/DCIM/AirDrop/.pending-2-b.mp4",
+                        "/data/media/0/DCIM/AirDrop/.pending-3-c.mp4"),
+                Arrays.asList(0, 1, 2));
+        assertTrue(script.contains("stat -c '%u:%g %a %C'"));
+        assertEquals(1, countOccurrences(script, "chown \"$ug\" \"$@\""));
+        assertEquals(1, countOccurrences(script, "chmod \"$mode\" \"$@\""));
+        assertEquals(1, countOccurrences(script, "chcon \"$ctx\" \"$@\""));
+        assertEquals(3, countOccurrences(script, "mv -f "));
+        assertFalse(script.contains("stat -c %s"));
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
     }
 }

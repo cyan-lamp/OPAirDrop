@@ -136,3 +136,8 @@
 - **一加 13 实机验收（连 20 MHz 149 信道 Wi-Fi SCC 共存，载荷 `2.70 GB` 可压缩镜像）**：
   - **↔ Wi-Fi 6 HE80 iPhone（`he=1`）**：TX 由 ~20 MB/s 升至 **`31.96 s`（应用端到端 `84.37 MB/s`，5s L3 `89.5–95.3 MB/s`，`app_limited=0`）**；RX 正文峰值 **`97.2–100.63 MB/s`（L3 `104.0–104.63 MB/s`，0 `FWDELBA`、0 `wait>16ms` ACK 尖峰、0 `oor_drop`）**。
   - **↔ Wi-Fi 5 802.11ac VHT80 iPhone（`he=0`，`b_pt=3 bw=2 mcs=9 sgi=1`）**：TX L3 **`64.6–68.9 MB/s`**（`delivery_rate 68.8 MB/s`，重传 1.29%）；RX 正文 **`66.3–70.4 MB/s`（L3 `72.1 MB/s`，`44.5 s` 完成、零拷贝落盘 `102 ms`）**。
+
+## 十二、2026-12-17 `beta16`/`beta17` 复测与接收落盘收尾提速（`899426a` / `1685263`）
+
+- **驱动加固与 SG 尾分片 RX 遥测验收**：一加 13 `646e00bd` 实机接收 50 个视频（`2.35 GB`）稳态 **68.2–71.4 MB/s**（`awdld` `txerr=0 / drop=0 / rxerr=0 / bad=0`）；`opairshare_dp_rx_stats` 准确上报 2-buffer SG（`raw_pkts=1,541,741`、`nl=1,451,545`、`max_len=3006`、`type=3 bw=2 mcs=9 nss=2 sgi=1 rssi=-35`、`fcs_err=0 / oor_stk=36 / oor_drop=0 / j2k_delba=0 / rxdma_err=0`）；`OPAIRSHAREBA: response ... req=64` 确认 `setup_failed=0 / tx_failed=0`；传后热挂起 `124 ms`、`tun_kept=1`。
+- **接收 100% 收尾卡顿消除**：`Publish.tryBatchFastMove()` 将 50 份文件的权限/SELinux 恢复合并为每目录 1 次（`450 → 54` 次 fork），`prepare`（4 线程并发）与 `Listener` `keepStaged`/`discard` 异步化，同 50 个同名视频落盘耗时由 **`4,790 ms` → `1,436 ms`（3.3×，`prepare=82ms, move=506ms, commit=848ms`）**。

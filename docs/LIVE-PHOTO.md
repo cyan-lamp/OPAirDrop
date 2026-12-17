@@ -1,6 +1,6 @@
 # 实况照片：格式、判据与收发处理
 
-2026-12-16 修订（补充 `QuickTimePcm` `lpcm` → AAC-LC 音轨混流、`Publish.tryBatchFastMove()` 全量批量零拷贝落盘、跨系统版本 MediaStore 扩展列动态回退策略、基于 `ReceiverMediaCapabilities` 的老款 iPhone 实况零转码 `colr` 兼容策略，以及单 `mdat` 重建验收状态）。
+2026-12-17 修订（补充 `Publish.tryBatchFastMove()` 按目录合并 `chown/chmod/chcon`（`450 → 54` forks）、4 线程并发 `prepare`/`commit`、`Listener` 异步收尾将 50 文件落盘总耗时由 `4,790 ms` 压至 `1,436 ms`，并收敛常规接收实况配对扫描日志；沿用 `QuickTimePcm` `lpcm` → AAC-LC、跨系统版本 MediaStore 扩展列回退与老款 iPhone `colr` 降级策略）。
 
 **当前状态一句话**
 - **接收**：iPhone 后置无损重封装、前置拍平与无 `ftyp`（`wide` 开头）MOV 自动补头均已落地，输出 ColorOS 17 相册与微信双兼容宽 `ftyp`（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）Motion Photo；`Publish.insert()` 自动识别并回退不支持的 Oplus MediaStore 扩展列，兼容不同系统版本落库；

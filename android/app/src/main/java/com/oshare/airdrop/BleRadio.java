@@ -433,7 +433,7 @@ public final class BleRadio {
                     AdvertiseCallback nextCb = new AdvertiseCallback() {
                         @Override
                         public void onStartSuccess(AdvertiseSettings inEffect) {
-                            Log.i(TAG, "radio| " + label + ": mode=" + inEffect.getMode()
+                            Log.d(TAG, "radio| " + label + ": mode=" + inEffect.getMode()
                                     + " tx=" + inEffect.getTxPowerLevel());
                         }
 

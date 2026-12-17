@@ -50,5 +50,7 @@ bash tools/kernel/verify-reproduce.sh
 
 ```bash
 python3 kernel/check-map.py
-# .c listed: 26   .c dead: 0
+# .c listed: 29   .c dead: 0   .h unchecked: 23
 ```
+
+2026-12-17 核对 WSL 构建树（`/mnt/opairshare-build/opairshare`）：`wonder/` 23/23、`driver/` 52/52 全部逐字节一致；`source-map.json` 已刷新 10 条陈旧 sha256。

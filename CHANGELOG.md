@@ -1,8 +1,12 @@
 # OPAirDrop 更新日志
 
-## 1.0.7（2026-12-16）
+## 1.0.7（2026-12-17）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **接收 100% 收尾落盘提速（4.79s → 1.44s）、日志收敛与文档/许可同步（2026-12-17）**：
+  - **`Publish.java` / `Listener.java` / `PublishFastMoveTest.java`**：`tryBatchFastMove()` 按目标目录合并 `chown`/`chmod`/`chcon`（每组仅 1 次 `stat` 与 1 次批量授权，50 文件 `450 → 54` 次 fork）；`prepare`（`specs.size() >= 4 && !overwrite`）与 `commit`（`IS_PENDING=0`，全员目标名互不重复时）启用 4 线程并发；`Listener` 将 `finally` 中 `keepStaged` / `discard` 异步化至 `AppExecutors.io()`，新增 `批量落盘耗时` 计时日志。一加 13（`646e00bd`）同 50 个同名视频（`2.35 GB`）实测：`prepare=82ms`（`7.8×`）、`move=506ms`（`6.5×`）、`commit=848ms`、`total=1,436ms`（`3.3×`，立省 `3.35s`）。
+  - **APP 日志收敛**：`Publish.java` 实况配对扫描不再全量倾倒 100+ 原始文件名（无配对时降为 `Log.d` 计数）；`Listener.java` 仅在 `POST /Upload` 缺少 `totalbytes` 时打印请求头原文（消除 `/Discover`、`/Ask` 刷屏）；`BleRadio.java` 将 `alt-v1/alt-v3` 轮换成功日志降为 `Log.d`。
+  - **许可与源码映射同步**：`android/app/src/main/res/raw/open_source_licenses.txt`（及 `android/tools/licenses.py` 注释）补齐 `io.github.libxposed:service:102.0.0`（Apache-2.0）依赖声明；核对 WSL 构建树 `wonder/` 23/23 与 `driver/` 52/52 全部一致，刷新 `kernel/source/source-map.json` 10 条陈旧 sha256，并同步更新 `README.md`、`kernel/README.md`、`kernel/source/README.md` 与 `docs/` 四篇文档。
 - **更新驱动后自动同步开机模块载荷（2026-12-17）**：
   - `DriverSetup.java`：`boot()` 成功装入/更新驱动后自动异步调用 `BootModuleManager.syncIfNeededAsync()`；`unpack()` 在解包并校验完所有载荷后同步落盘 `files/kernel/SHA256SUMS`。
   - `BootModuleManager.java`：`needsModuleSync()` 改为直接比对 APK 内置 `assets/kernel/SHA256SUMS` 的 SHA-256 与 `/data/adb/modules/opairdrop_boot/payload/SHA256SUMS` 并检查全部 7 个载荷文件（不再受限于 `versionCode` 未变或旧盘面清单）；新增 `SYNC_IN_FLIGHT` 防并发竞态，同步时将 `SHA256SUMS` 置于最后复制确保原子一致性；补齐 `BootModuleManagerTest` 单测并在一加 13（`646e00bd`）实测覆盖安装后自动将开机模块载荷同步至最新 `.ko`（`sha256sum -c` 7/7 OK）。
