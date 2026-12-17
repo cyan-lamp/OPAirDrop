@@ -886,6 +886,108 @@ public final class AwdlPower {
         }
     }
 
+    /** 信道热切换完成回调（总在主线程触发）。 */
+    public interface SwitchCallback {
+        void onComplete(boolean ok, boolean hotSwitched);
+    }
+
+    /**
+     * 新版驱动已加载时的快速热切社交信道（149 ↔ 44）：
+     * <ul>
+     *   <li>若 AWDL 当前处于休眠态（{@code wonder0} 已释放），直接成功返回，下次唤醒自动按新
+     *       {@code social-freq} 建链；</li>
+     *   <li>若 AWDL 当前清醒，在 {@link #WORKER} 串行队列里执行一次轻量 {@code sleep + wake}
+     *       （优先走 {@code awdld} 的零 {@code su} 控制通道，仅重建 {@code wonder0} 与
+     *       {@code awdltun0}，不卸载内核模块、不断开 Wi-Fi），并立即重绑 mDNS 与对端浏览。</li>
+     * </ul>
+     */
+    public static void switchSocialChannel(Context context, SwitchCallback callback) {
+        if (context == null) {
+            if (callback != null) {
+                MAIN.post(() -> callback.onComplete(false, false));
+            }
+            return;
+        }
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> {
+            if (DriverSetup.busy()) {
+                Log.w(TAG, "power| channel switch skipped: driver setup busy");
+                if (callback != null) {
+                    MAIN.post(() -> callback.onComplete(false, false));
+                }
+                return;
+            }
+            if (!StackKeeper.link()) {
+                Log.i(TAG, "power| social channel updated while sleeping; takes effect on next wake");
+                if (callback != null) {
+                    MAIN.post(() -> callback.onComplete(true, false));
+                }
+                return;
+            }
+            cancelSleep();
+            synchronized (STATE_LOCK) {
+                state = State.SLEEPING_OUT;
+            }
+            boolean ok = false;
+            try {
+                Log.i(TAG, "power| hot-switching AWDL social channel (sleep + wake)...");
+                if (ReceiveService.running()) {
+                    Listener.of(app).pauseAnnouncing();
+                }
+                DriverSetup.Result sleepRes = DriverSetup.sleep(app);
+                if (sleepRes.code() != 0) {
+                    Log.w(TAG, "power| channel switch sleep failed rc=" + sleepRes.code()
+                            + " " + sleepRes.problem() + tailOutput(sleepRes));
+                    synchronized (STATE_LOCK) {
+                        state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                    }
+                } else {
+                    synchronized (STATE_LOCK) {
+                        state = State.WAKING;
+                    }
+                    if (ReceiveService.running()) {
+                        Listener.of(app).prewarmBle();
+                    }
+                    DriverSetup.Result wakeRes = DriverSetup.wake(app);
+                    if (wakeRes.code() == 0 && StackKeeper.link()) {
+                        synchronized (STATE_LOCK) {
+                            state = State.AWAKE;
+                        }
+                        clearWakeBackoff("channel switch ok");
+                        Log.i(TAG, "power| AWDL social channel hot-switched ok");
+                        if (ReceiveService.running()) {
+                            Listener.of(app).rebindAnnouncing();
+                        }
+                        Peers.nudgeAwake();
+                        StackKeeper.nudge();
+                        AirdropTile.refresh(app);
+                        if (!needAwake(app)) {
+                            scheduleSleep(app);
+                        }
+                        ok = true;
+                    } else {
+                        synchronized (STATE_LOCK) {
+                            state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                        }
+                        Log.w(TAG, "power| channel switch wake failed rc=" + wakeRes.code()
+                                + " tun=" + StackKeeper.link() + " " + wakeRes.problem()
+                                + tailOutput(wakeRes));
+                        AirdropTile.refresh(app);
+                    }
+                }
+            } catch (Throwable failed) {
+                synchronized (STATE_LOCK) {
+                    state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                }
+                Log.w(TAG, "power| channel switch exception: " + failed);
+            }
+            final boolean success = ok;
+            if (callback != null) {
+                MAIN.post(() -> callback.onComplete(success, success));
+            }
+        });
+    }
+
     private static String tailOutput(DriverSetup.Result result) {
         java.util.List<String> lines = result.lines();
         if (lines == null || lines.isEmpty()) {

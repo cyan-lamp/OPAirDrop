@@ -5,6 +5,7 @@ import com.oshare.airdrop.SettingsScreen;
 import com.oshare.airdrop.StackState;
 
 import com.oshare.airdrop.App;
+import com.oshare.airdrop.net.AwdlPower;
 import com.oshare.airdrop.net.BleWakeScanner;
 import com.oshare.airdrop.net.BootDriver;
 import com.oshare.airdrop.net.BootModuleManager;
@@ -109,6 +110,7 @@ public final class FeaturePage {
     private TextView exclusive5gValue;
     private TextView bleWakeValue;
     private TextView socialFreqValue;
+    private boolean socialFreqSwitching;
     private TextView liveAutoCloseValue;
 
     /** 卸载在跑。和安装互斥：两个都动内核模块，一起来只会把回执写乱。 */
@@ -649,21 +651,34 @@ public final class FeaturePage {
                 L10n.tr("默认 149；海外或日欧港版找不到设备时可切 44", "預設 149；海外或日歐港版找不到裝置時可切 44", "Default 149; switch to 44 if overseas/JP/EU/HK iPhone is not found", "標準 149。海外/日本版 iPhone が見つからない場合は 44 に切替", "기본 149. 해외/일본/유럽 iPhone 미발견 시 44로 전환"),
                 chTrailing);
         chrome.addRow(card, chRow, chrome.rowHeight());
-        chrome.setRowAction(chRow, true, null, () -> showToggleOptionDropdown(
-                chRow, chRow, null,
-                isCh44Enabled(),
-                false,
-                L10n.tr("信道 149 (5745 MHz)，中国大陆与北美默认社交信道", "頻道 149 (5745 MHz)，中國大陸與北美預設社交頻道", "Channel 149 (5745 MHz), default social channel in CN/US", "チャネル 149 (5745 MHz)、標準のソーシャルチャネル", "채널 149 (5745 MHz), 기본 소셜 채널"),
-                L10n.tr("信道 44 (5220 MHz)，海外/日欧港版 iPhone 常用社交信道（切换后重装/重连生效）", "頻道 44 (5220 MHz)，海外/日歐港版 iPhone 常用社交頻道（切換後重裝/重連生效）", "Channel 44 (5220 MHz) for overseas/JP/EU/HK iPhones (reinstall/reconnect to apply)", "チャネル 44 (5220 MHz)、海外/日本版 iPhone 向け（再起動/再接続で反映）", "채널 44 (5220 MHz), 해외/일본/유럽 iPhone용 (재설치/재연결 시 적용)"),
-                opt -> {
-                    setCh44Enabled(opt);
-                    if (socialFreqValue != null) {
-                        socialFreqValue.setText(socialFreqLabel(opt));
-                    }
-                    chrome.say(opt
-                            ? L10n.tr("已切换为信道 44 (5220 MHz)，休眠唤醒或重装驱动后生效", "已切換為頻道 44 (5220 MHz)，休眠喚醒或重裝驅動後生效", "Switched to channel 44 (5220 MHz); takes effect on next wake or driver reinstall", "チャネル 44 (5220 MHz) に切替済み。再起動または再導入で反映されます", "채널 44 (5220 MHz)로 전환됨. 재연결 또는 드라이버 재설치 시 적용됩니다")
-                            : L10n.tr("已恢复默认信道 149 (5745 MHz)", "已恢復預設頻道 149 (5745 MHz)", "Restored default channel 149 (5745 MHz)", "標準チャネル 149 (5745 MHz) に戻しました", "기본 채널 149 (5745 MHz)로 복원됨"));
-                }));
+        chrome.setRowAction(chRow, true, null, () -> {
+            if (socialFreqSwitching || driverBusy || uninstallBusy
+                    || DriverSetup.running() || BootModuleManager.isAdopting()) {
+                chrome.say(L10n.tr(
+                        "驱动或信道正在操作中，请稍候",
+                        "驅動或頻道正在作業中，請稍候",
+                        "Driver or channel switch is in progress; please wait",
+                        "ドライバまたはチャネル切替が進行中です。しばらくお待ちください",
+                        "드라이버 또는 채널 전환이 진행 중입니다. 잠시 기다려 주세요"));
+                return;
+            }
+            if (RadioSession.isTransferring()) {
+                chrome.say(L10n.tr(
+                        "正在传输文件，请传输完成后再切换信道",
+                        "正在傳輸檔案，請傳輸完成後再切換頻道",
+                        "Transfer in progress; switch channel after it completes",
+                        "転送中です。完了後にチャネルを切り替えてください",
+                        "파일 전송 중입니다. 전송이 완료된 후 채널을 전환해 주세요"));
+                return;
+            }
+            showToggleOptionDropdown(
+                    chRow, chRow, null,
+                    isCh44Enabled(),
+                    false,
+                    L10n.tr("信道 149 (5745 MHz)，中国大陆与北美默认社交信道", "頻道 149 (5745 MHz)，中國大陸與北美預設社交頻道", "Channel 149 (5745 MHz), default social channel in CN/US", "チャネル 149 (5745 MHz)、標準のソーシャルチャネル", "채널 149 (5745 MHz), 기본 소셜 채널"),
+                    L10n.tr("信道 44 (5220 MHz)，海外/日欧港版 iPhone 常用社交信道", "頻道 44 (5220 MHz)，海外/日歐港版 iPhone 常用社交頻道", "Channel 44 (5220 MHz), common social channel for overseas/JP/EU/HK iPhones", "チャネル 44 (5220 MHz)、海外/日本版 iPhone 向けソーシャルチャネル", "채널 44 (5220 MHz), 해외/일본/유럽 iPhone용 소셜 채널"),
+                    this::onSelectSocialChannel);
+        });
 
         card.addView(chrome.divider(), chrome.insetDivider());
 
@@ -1394,6 +1409,137 @@ public final class FeaturePage {
             }
         } catch (IOException ignored) {
         }
+    }
+
+    private void onSelectSocialChannel(boolean targetCh44) {
+        boolean prevCh44 = isCh44Enabled();
+        if (targetCh44 == prevCh44) {
+            return;
+        }
+        if (socialFreqSwitching || driverBusy || uninstallBusy
+                || DriverSetup.running() || BootModuleManager.isAdopting()) {
+            return;
+        }
+        if (RadioSession.isTransferring()) {
+            chrome.say(L10n.tr(
+                    "正在传输文件，请传输完成后再切换信道",
+                    "正在傳輸檔案，請傳輸完成後再切換頻道",
+                    "Transfer in progress; switch channel after it completes",
+                    "転送中です。完了後にチャネルを切り替えてください",
+                    "파일 전송 중입니다. 전송이 완료된 후 채널을 전환해 주세요"));
+            return;
+        }
+
+        StackState.State state = StackState.read(filesDir());
+        boolean installedNow = !uninstalled() && state.up();
+        boolean updateAvail = installedNow && DriverSetup.driverUpdateAvailable(host);
+        if (!installedNow || updateAvail) {
+            showChannelDriverDialog(targetCh44, installedNow);
+            return;
+        }
+
+        socialFreqSwitching = true;
+        setCh44Enabled(targetCh44);
+        if (socialFreqValue != null) {
+            socialFreqValue.setText(L10n.tr("切换中…", "切換中…", "Switching…", "切替中…", "전환 중…"));
+        }
+        AwdlPower.switchSocialChannel(host, (ok, hotSwitched) -> {
+            socialFreqSwitching = false;
+            if (ok) {
+                if (socialFreqValue != null) {
+                    socialFreqValue.setText(socialFreqLabel(targetCh44));
+                }
+                chrome.say(targetCh44
+                        ? L10n.tr("已切换至信道 44 (5220 MHz)", "已切換至頻道 44 (5220 MHz)", "Switched to channel 44 (5220 MHz)", "チャネル 44 (5220 MHz) に切り替えました", "채널 44 (5220 MHz)로 전환되었습니다")
+                        : L10n.tr("已切换至信道 149 (5745 MHz)", "已切換至頻道 149 (5745 MHz)", "Switched to channel 149 (5745 MHz)", "チャネル 149 (5745 MHz) に切り替えました", "채널 149 (5745 MHz)로 전환되었습니다"));
+            } else {
+                setCh44Enabled(prevCh44);
+                if (socialFreqValue != null) {
+                    socialFreqValue.setText(socialFreqLabel(prevCh44));
+                }
+                chrome.say(L10n.tr(
+                        "信道切换失败，请稍后重试或更新驱动",
+                        "頻道切換失敗，請稍後重試或更新驅動",
+                        "Channel switch failed; retry or update the driver",
+                        "チャネル切替に失敗しました。再試行するかドライバを更新してください",
+                        "채널 전환에 실패했습니다. 다시 시도하거나 드라이버를 업데이트해 주세요"));
+            }
+        });
+    }
+
+    /**
+     * 未装驱动或当前加载的是旧版驱动时，以与应用内/系统仲裁弹窗一致的居中磨砂玻璃材质弹窗提示用户。
+     * 点「更新驱动」/「安装驱动」会先写入目标信道，再直接拉起 {@link #startDriver()}，一次完成驱动更新与信道生效。
+     */
+    private void showChannelDriverDialog(boolean targetCh44, boolean installedOldDriver) {
+        int titleColor = GlassDialog.titleColor(S);
+        int subColor = GlassDialog.subColor(S);
+
+        LinearLayout content = chrome.column();
+        content.setPadding(chrome.dp(22), chrome.dp(20), chrome.dp(22), chrome.dp(18));
+
+        String title = installedOldDriver
+                ? L10n.tr("需要先更新驱动", "需要先更新驅動", "Driver Update Required", "ドライバの更新が必要です", "드라이버 업데이트 필요")
+                : L10n.tr("需要先安装驱动", "需要先安裝驅動", "Driver Installation Required", "ドライバのインストールが必要です", "드라이버 설치 필요");
+        content.addView(chrome.text(title, 17, true, titleColor));
+
+        String chName = targetCh44 ? "44 (5220 MHz)" : "149 (5745 MHz)";
+        String body = installedOldDriver
+                ? L10n.fmt(
+                        "切换至信道 %s 需要先重新安装新版内核驱动（约 15 秒，期间 Wi-Fi 会短暂断开）。更新完成后将自动生效，后续切换信道可秒级完成。",
+                        "切換至頻道 %s 需要先重新安裝新版核心驅動（約 15 秒，期間 Wi-Fi 會短暫斷開）。更新完成後將自動生效，後續切換頻道可秒級完成。",
+                        "Switching to channel %s requires updating to the new kernel driver (~15s; Wi-Fi will disconnect briefly). The new channel will apply automatically once updated, and future switches will be instant.",
+                        "チャネル %s に切り替えるには新しいカーネルドライバの再導入が必要です（約 15 秒、一時的に Wi-Fi が切断されます）。更新後に自動適用され、以降は即座に切り替えられます。",
+                        "채널 %s(으)로 전환하려면 새 커널 드라이버를 다시 설치해야 합니다(약 15초, 잠시 Wi-Fi가 끊어집니다). 업데이트 후 자동 적용되며 이후 전환은 즉시 이루어집니다.",
+                        chName)
+                : L10n.fmt(
+                        "切换至信道 %s 需要先安装新版内核驱动（约 15 秒，期间 Wi-Fi 会短暂断开）。是否现在安装驱动？",
+                        "切換至頻道 %s 需要先安裝新版核心驅動（約 15 秒，期間 Wi-Fi 會短暫斷開）。是否現在安裝驅動？",
+                        "Switching to channel %s requires installing the kernel driver first (~15s; Wi-Fi will disconnect briefly). Install now?",
+                        "チャネル %s に切り替えるにはカーネルドライバのインストールが必要です（約 15 秒、一時的に Wi-Fi が切断されます）。今すぐインストールしますか？",
+                        "채널 %s(으)로 전환하려면 먼저 커널 드라이버를 설치해야 합니다(약 15초, 잠시 Wi-Fi가 끊어집니다). 지금 설치할까요?",
+                        chName);
+        TextView msg = chrome.text(body, 13.5f, false, subColor);
+        msg.setLineSpacing(0f, 1.3f);
+        content.addView(msg, chrome.margins(10, 0));
+
+        final Dialog[] ref = new Dialog[1];
+        LinearLayout actions = chrome.row();
+        TextView cancel = chrome.ghostButton(
+                L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"),
+                v -> {
+                    if (ref[0] != null) {
+                        ref[0].dismiss();
+                    }
+                });
+        GlassDialog.styleDialogSecondary(chrome, S, cancel);
+
+        String actionLabel = installedOldDriver
+                ? L10n.tr("更新驱动", "更新驅動", "Update Driver", "ドライバを更新", "드라이버 업데이트")
+                : L10n.tr("安装驱动", "安裝驅動", "Install Driver", "ドライバをインストール", "드라이버 설치");
+        TextView confirm = chrome.mainButton(actionLabel, v -> {
+            if (ref[0] != null) {
+                ref[0].dismiss();
+            }
+            setCh44Enabled(targetCh44);
+            if (socialFreqValue != null) {
+                socialFreqValue.setText(socialFreqLabel(targetCh44));
+            }
+            startDriver();
+        });
+        GlassDialog.styleDialogPrimary(chrome, S, confirm);
+
+        int btnH = chrome.dp(GlassDialog.DIALOG_BUTTON_HEIGHT_DP);
+        LinearLayout.LayoutParams leftLp = chrome.mm(0, btnH, 1f);
+        leftLp.rightMargin = chrome.dp(GlassDialog.DIALOG_BUTTON_GAP_DP);
+        actions.addView(cancel, leftLp);
+        actions.addView(confirm, chrome.mm(0, btnH, 1f));
+        content.addView(actions, chrome.margins(18, 0));
+
+        Dialog dialog = GlassDialog.create(host, chrome, content, false, 0.86f,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ref[0] = dialog;
+        dialog.show();
     }
 
     private static String socialFreqLabel(boolean ch44) {
