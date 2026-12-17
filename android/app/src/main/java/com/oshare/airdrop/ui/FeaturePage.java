@@ -740,7 +740,7 @@ public final class FeaturePage {
         chrome.setRowAction(nameRow, true, Scheme.CORNERS_BOTTOM,
                 () -> askSetting(nameRow, S.cornersBottom(), "device.name",
                         L10n.tr("设备名称", "裝置名稱", "Device name", "デバイス名", "기기 이름"),
-                        L10n.tr("（默认使用系统设备名）", "（預設使用系統裝置名稱）", "(Defaults to system device name)", "（既定でシステムのデバイス名を使用）", "(기본적으로 시스템 기기 이름 사용)"),
+                        L10n.tr("默认使用系统设备名", "預設使用系統裝置名稱", "Defaults to system device name", "既定でシステムのデバイス名を使用", "기본적으로 시스템 기기 이름 사용"),
                         () -> {
                             if (nameDisplayValue != null) {
                                 nameDisplayValue.setText(nameLine());
