@@ -3,6 +3,10 @@
 ## 1.0.7（2026-12-16）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **Rust 发送管线零压缩 / TLS 帧对齐与 `awdld` 双向稳态提速（2026-12-17）**：
+  - **消除可压缩大文件发送 `APP_LIM` 瓶颈与 TLS 小尾包**：`crates/cpio/src/dvzip.rs` 新增 `Encoder::new_stored()`（`128 KiB` 零拷贝直出 DVZip stored 帧）并由 `crates/ffi/src/send.rs` 启用，跳过 `< 8 GiB` 可压缩镜像/文档在移动端的单线程实时 DEFLATE 压缩开销；`crates/cpio/src/zip.rs` 以直写 RFC 1951 stored-block 替代 `DeflateEncoder(Compression::none())`；`crates/cpio/src/lib.rs` 读块由 `16 KiB` 扩至 `256 KiB`；`crates/http/src/lib.rs` 将 `UPLOAD_CHUNK` 对齐为 `262,135 B`（含 chunked 帧头尾精确 `256 KiB = 16 × 16 KiB` TLS 1.3 记录），`crates/ffi/src/jni.rs` 同步升至 `256 KiB` 单次 JNI 写出，消除 `TCP_NODELAY` 下 9 B 尾记录小包并减少 8× JNI 跨界。
+  - **收发双向空口隔离优化**：`crates/awdl/src/link.rs` 将离频前硬件 TQM 排空护栏 `OFF_CHAN_LAST_TU` 收紧至 `40` 且仅作用于批量数据帧（纯 TCP ACK 与控制帧保持 `WINDOW_LAST_TU=56` 不提前阻塞），并对已建连批量上传中的 TCP 小尾段降为单份发射；`crates/awdl/src/bin/awdld.rs` `RateController` 改为按出站 `tx_delta >= 512 KiB/s && tx_delta >= rx_delta` 触发固件 TX ADDBA，彻底消除纯接收传输中途误发 `FWDELBA` 造成的 35 秒跌速。
+  - **一加 13 实测（连 20 MHz 149 信道 Wi-Fi SCC 共存）**：对 Wi-Fi 6 HE80 iPhone 发送 `2.70 GB` 可压缩镜像由 ~20 MB/s 提至 **应用端到端 84.4 MB/s（L3 89.5–95.3 MB/s、`app_limited=0`）**、接收正文峰值 **97.2–100.6 MB/s（L3 104.0–104.6 MB/s、0 `FWDELBA`、0 `oor_drop`）**；对 Wi-Fi 5 802.11ac VHT80 iPhone 双向实测 **TX L3 64.6–68.9 MB/s / RX 正文 66.3–70.4 MB/s（L3 72.1 MB/s）**，逼近 11ac 物理上限。
 - **HE80 双向稳态提速与上游 SG REO OOR 丢包根治（2026-12-17）**：
   - 修复高通 `dp_rx_err.c` 在 2-buffer scatter-gather（SG）RAW A-MSDU（如 `3006 B`）拼包路径中误将 `tail_nbuf` 传给 `dp_rx_err_populate_mpdu_desc_info()` 导致 `peer_id=0`、全部多缓冲 OOR 帧被丢弃的上游缺陷；同步移植并修正 `dp_rx.c` `opairshare_pas_deliver_rx_err_frame()`（`passthru_rx_err_deliver=1`，SG 分片由 `dp_rx_sg_create()` 已剥离 TLV 不再二次 `pull_head`，且屏蔽 PASSTHRU 误发 `DELBA`）。
   - `wlan_dp_bus_bandwidth.c` 导出 `opairshare_passthru_bulk_active()`，`wlan_hdd_scan.c` 改为**仅在高速传输期避让多信道后台扫描（`>4` 信道返回 `-EBUSY`）**，既彻底消除关 Wi-Fi 时 Android 定位每 ~52s 触发的 26 信道全扫离频跌速，又不拦截平时扫描及单信道（`<=4` 信道）连网/漫游扫描。

@@ -719,7 +719,7 @@ fn copy_exact<W: Write, R: Read>(
     size: u64,
     name: &str,
 ) -> Result<(), Error> {
-    let mut buffer = vec![0u8; 16 * 1024];
+    let mut buffer = vec![0u8; 256 * 1024];
     let mut remaining = size;
     while remaining > 0 {
         let want = buffer.len().min(remaining as usize);

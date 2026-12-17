@@ -372,11 +372,12 @@ const MULTICAST_GUARD_TU: u8 = 16;
 const WINDOW_LAST_TU: u8 = 56;
 
 /// Wider guards used *only* on actual off-channel boundaries (e.g. slot 7 -> ch6 slot 8 -> slot 9):
-/// live logs on OnePlus 13 + iPhone show `err` (clock offset) swinging up to ±10 TU, plus DP TX
-/// hardware TQM drain takes 2–4 ms. Stopping at TU 48 (16 TU before ch6) and resuming at TU 6
-/// (6 TU after ch6) eliminates the 4–5 TCP retransmits/sec that otherwise pin cubic's cwnd at ~57.
+/// live logs on OnePlus 13 + iPhone show `err` (clock offset) swinging up to ±10 TU, while
+/// WCN7851 hardware DP TX TQM backlog (`enq - comp`) reaches 770–1,400 MSDUs (17–24 ms of air)
+/// at 65–80 MB/s. Stopping at TU 40 (24 TU = 24.6 ms before ch6) and resuming at TU 6 lets
+/// hardware TQM drain completely before ch6 without firing 128-MSDU PPDUs into an off-channel slot.
 const OFF_CHAN_START_TU: u8 = 6;
-const OFF_CHAN_LAST_TU: u8 = 48;
+const OFF_CHAN_LAST_TU: u8 = 40;
 
 /// How many frames one window will carry before the rest wait for the next.
 ///
@@ -454,6 +455,36 @@ fn guard_tu(group: bool) -> u8 {
     } else {
         UNICAST_GUARD_TU
     }
+}
+
+/// Outbound large established TCP data packets required before small tail segments to the
+/// same peer drop from `AW_BURST` (4×) to 1 copy and honor `bulk_data` off-channel gating.
+///
+/// 16 segments (~22 KiB) stays above TLS handshake + `/Discover` + typical `/Ask` requests
+/// so handshakes retain 4× slot redundancy, while `/Upload` enters bulk mode in <1 ms.
+const TX_BULK_STREAK_MIN: u16 = 16;
+
+/// How long an active outbound bulk TCP stream holds single-copy tail-segment suppression
+/// after its last `> BURST_MAX` segment.
+const TX_BULK_HOLD_US: u64 = 500_000;
+
+/// Returns `true` when `packet` is an IPv6 TCP segment carrying application payload on an
+/// established connection (no SYN/FIN/RST).
+fn is_established_tcp_data(packet: &[u8]) -> bool {
+    if packet.len() < 60 || packet[0] >> 4 != 6 || packet[6] != 6 {
+        return false;
+    }
+    let payload_len = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    if payload_len < 20 || 40 + payload_len > packet.len() {
+        return false;
+    }
+    let tcp = &packet[40..40 + payload_len];
+    let hdr_len = ((tcp[12] >> 4) as usize) * 4;
+    if hdr_len < 20 || hdr_len >= payload_len {
+        return false;
+    }
+    // SYN (0x02), FIN (0x01), RST (0x04) keep burst redundancy.
+    (tcp[13] & 0x07) == 0
 }
 
 /// How many copies a packet of this size gets, when `burst` is the configured count and
@@ -578,6 +609,9 @@ struct Pending {
     group: bool,
     /// Set when `packet` is a pure cumulative TCP ACK that can be superseded by a newer one.
     pure_ack: Option<PureTcpAck>,
+    /// True for unicast bulk data (including small TCP tail segments of an active bulk TX
+    /// stream) that must never bypass off-channel gating via `live_override`.
+    bulk_data: bool,
     /// How many copies this packet was given when it was queued.
     ///
     /// Remembered rather than recomputed, because it is a decision taken at one instant
@@ -708,6 +742,11 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// small mDNS/probe packets from another awake peer (e.g. PC `nekodrop`) cannot hijack
     /// the AWDL anchor mid-transfer and thrash `peer_map` / clock synchronization.
     data_peer_bulk_us: u64,
+    /// Outbound bulk TCP TX tracker: suppresses 4× duplicate storms on small established TCP
+    /// tail segments once `/Upload` is streaming without weakening `/Discover` or `/Ask`.
+    tx_bulk_peer: Option<Mac>,
+    tx_bulk_streak: u16,
+    tx_bulk_last_us: u64,
     /// Replicate outbound group-addressed IPv6 packets (`ff02::fb` mDNS, `ff02::1:ff..` NDP)
     /// into Layer-2 unicast 802.11 QoS Data frames (`Addr1 = peer_mac`) for each recently
     /// heard AWDL peer while keeping the inner IPv6 multicast header intact.
@@ -762,6 +801,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             data_peer: None,
             data_peer_us: 0,
             data_peer_bulk_us: 0,
+            tx_bulk_peer: None,
+            tx_bulk_streak: 0,
+            tx_bulk_last_us: 0,
             dms: false,
             dms_peers: Vec::with_capacity(DMS_PEER_CAP),
             dms_primed: Vec::with_capacity(DMS_PEER_CAP),
@@ -1118,12 +1160,23 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return Ok(Step::Forwarded);
         }
 
+        let tcp_data = !dst.is_group() && is_established_tcp_data(packet);
+        if tcp_data && packet.len() > BURST_MAX {
+            self.note_tx_bulk(dst, now_us);
+        }
+        let tx_bulk_small =
+            tcp_data && packet.len() <= BURST_MAX && self.is_tx_bulk_active(dst, now_us);
+        let bulk_data =
+            !dst.is_group() && pure_ack.is_none() && (packet.len() > BURST_MAX || tx_bulk_small);
+
         let copies = if pure_ack.is_some_and(|a| a.has_sack) {
             if self.queue.is_empty() {
                 self.burst.min(2)
             } else {
                 1
             }
+        } else if tx_bulk_small {
+            1
         } else {
             self.copies_now(packet)
         };
@@ -1145,6 +1198,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                             dst: peer_mac,
                             group: false,
                             pure_ack: None,
+                            bulk_data: false,
                             copies: 1,
                             remaining: 1,
                             due_us: 0,
@@ -1160,6 +1214,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         dst: peer_mac,
                         group: false,
                         pure_ack: None,
+                        bulk_data: false,
                         copies,
                         remaining: copies,
                         due_us: 0,
@@ -1177,6 +1232,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             dst,
             group: dst.is_group(),
             pure_ack,
+            bulk_data,
             copies,
             remaining: copies,
             due_us: 0,
@@ -1252,8 +1308,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // answer, and it was placed inside a window when it was scheduled.
             return head.due_us - now_us;
         }
-        let bulk_data = !head.group && head.pure_ack.is_none() && head.packet.len() > BURST_MAX;
-        if self.window_open_for(now_us, head.group, bulk_data) {
+        if self.window_open_for(now_us, head.group, head.bulk_data) {
             return 0;
         }
         let has_map = self.schedule.has_peer_map();
@@ -1369,20 +1424,18 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         let mut passed = 0usize;
         const SEND_BATCH_MAX: usize = 128;
         while frames < WINDOW_FRAMES {
-            let (due_us, group, pure_ack, pkt_len_peek, copies, remaining, queued_us) =
-                match self.queue.front() {
-                    Some(head) => (
-                        head.due_us,
-                        head.group,
-                        head.pure_ack,
-                        head.packet.len(),
-                        head.copies,
-                        head.remaining,
-                        head.queued_us,
-                    ),
-                    None => break,
-                };
-            let bulk_data = !group && pure_ack.is_none() && pkt_len_peek > BURST_MAX;
+            let (due_us, group, bulk_data, copies, remaining, queued_us) = match self.queue.front()
+            {
+                Some(head) => (
+                    head.due_us,
+                    head.group,
+                    head.bulk_data,
+                    head.copies,
+                    head.remaining,
+                    head.queued_us,
+                ),
+                None => break,
+            };
             if !self.window_open_for(at, group, bulk_data) {
                 break;
             }
@@ -1412,9 +1465,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     if head.copies != 1 || head.remaining != 1 || head.due_us > sim_at {
                         break;
                     }
-                    let h_bulk =
-                        !head.group && head.pure_ack.is_none() && head.packet.len() > BURST_MAX;
-                    if !self.window_open_for(sim_at, head.group, h_bulk) {
+                    if !self.window_open_for(sim_at, head.group, head.bulk_data) {
                         break;
                     }
                     let h_live = !self.schedule.owns_now(sim_at);
@@ -1664,9 +1715,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             } else {
                 UNICAST_GUARD_TU
             };
+            // Only bulk TX data holds a deep hardware TQM queue (17-24 ms) needing the wider
+            // `OFF_CHAN_LAST_TU` drain guard before ch 6. Pure TCP ACKs and small control frames
+            // transmit immediately (<0.1 ms), so keeping `WINDOW_LAST_TU` avoids an extra 16 ms
+            // ACK blackout before ch 6 that otherwise drops RX throughput by ~8 MB/s.
             let end_tu = if group {
                 WINDOW_LAST_TU
-            } else if has_map {
+            } else if has_map && bulk_data {
                 OFF_CHAN_LAST_TU
             } else {
                 WINDOW_LAST_TU
@@ -1887,6 +1942,24 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// Convenience wrapper over [`Link::down_step`] returning `true` when a packet was forwarded.
     pub fn down(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
         Ok(matches!(self.down_step(buf, now_us)?, Step::Forwarded))
+    }
+
+    fn note_tx_bulk(&mut self, dst: Mac, now_us: u64) {
+        if self.tx_bulk_peer == Some(dst)
+            && now_us.saturating_sub(self.tx_bulk_last_us) <= TX_BULK_HOLD_US
+        {
+            self.tx_bulk_streak = self.tx_bulk_streak.saturating_add(1);
+        } else {
+            self.tx_bulk_peer = Some(dst);
+            self.tx_bulk_streak = 1;
+        }
+        self.tx_bulk_last_us = now_us;
+    }
+
+    fn is_tx_bulk_active(&self, dst: Mac, now_us: u64) -> bool {
+        self.tx_bulk_peer == Some(dst)
+            && self.tx_bulk_streak >= TX_BULK_STREAK_MIN
+            && now_us.saturating_sub(self.tx_bulk_last_us) <= TX_BULK_HOLD_US
     }
 
     /// Update the active unicast `data_peer` without letting small background control/mDNS/probe
@@ -3817,5 +3890,89 @@ mod tests {
         let (on2, sui2) = l.set_service_state(true, 30_000);
         assert!(on2);
         assert_eq!(sui2, sui1.wrapping_add(1));
+    }
+
+    #[test]
+    fn bulk_tx_tail_segments_drop_to_one_copy_while_handshakes_keep_burst() {
+        fn tcp_seg(dst_mac: Mac, flags: u8, data_len: usize) -> Vec<u8> {
+            let tcp_len = 20 + data_len;
+            let mut pkt = vec![0u8; 40 + tcp_len];
+            pkt[0] = 0x60;
+            pkt[4..6].copy_from_slice(&(tcp_len as u16).to_be_bytes());
+            pkt[6] = 6; // TCP
+            pkt[7] = 64;
+            pkt[8..24].copy_from_slice(&node().addr.link_local());
+            pkt[24..40].copy_from_slice(&dst_mac.link_local());
+            pkt[40..42].copy_from_slice(&51234u16.to_be_bytes());
+            pkt[42..44].copy_from_slice(&8770u16.to_be_bytes());
+            pkt[52] = 5 << 4; // 20-byte TCP header
+            pkt[53] = flags;
+            pkt
+        }
+
+        let target = peer();
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), 0, 36);
+        let mut buf = [0u8; 2048];
+
+        // 1. Before bulk streaming (e.g. /Discover 281 B): keeps full 4× burst, bulk_data=false.
+        l.tunnel.inbound.push(tcp_seg(target, 0x18, 221));
+        assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue[0].copies, AW_BURST);
+        assert!(!l.queue[0].bulk_data);
+        l.queue.clear();
+
+        // 2. Ramp up TX_BULK_STREAK_MIN full-size segments (simulating /Upload start).
+        for i in 0..TX_BULK_STREAK_MIN {
+            l.tunnel.inbound.push(tcp_seg(target, 0x10, 1400));
+            assert_eq!(
+                l.up_step(&mut buf, 20_000 + u64::from(i) * 100).unwrap(),
+                Step::Forwarded
+            );
+        }
+        l.queue.clear();
+
+        // 3. Small established TCP tail segment during bulk TX: 1 copy and bulk_data=true.
+        l.tunnel.inbound.push(tcp_seg(target, 0x18, 43));
+        assert_eq!(l.up_step(&mut buf, 30_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue[0].copies, 1);
+        assert!(l.queue[0].bulk_data);
+        l.queue.clear();
+
+        // 4. FIN+ACK during bulk TX still keeps 4× burst redundancy.
+        l.tunnel.inbound.push(tcp_seg(target, 0x11, 10));
+        assert_eq!(l.up_step(&mut buf, 30_100).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue[0].copies, AW_BURST);
+        assert!(!l.queue[0].bulk_data);
+        l.queue.clear();
+
+        // 5. After idle past TX_BULK_HOLD_US, small TCP segments revert to 4× handshake burst.
+        l.tunnel.inbound.push(tcp_seg(target, 0x18, 221));
+        assert_eq!(
+            l.up_step(&mut buf, 30_000 + TX_BULK_HOLD_US + 1).unwrap(),
+            Step::Forwarded
+        );
+        assert_eq!(l.queue[0].copies, AW_BURST);
+        assert!(!l.queue[0].bulk_data);
+    }
+
+    #[test]
+    fn off_channel_tail_guard_gates_bulk_data_without_stalling_pure_acks() {
+        let mut l = link();
+        let mut map = [149u8; SLOTS];
+        map[8] = 6;
+        for _ in 0..3 {
+            l.schedule.offer_map(map, ANCHOR_US);
+        }
+        // Slot 7 TU 48 sits between OFF_CHAN_LAST_TU (40) and WINDOW_LAST_TU (56):
+        // bulk TX stops early to drain hardware TQM, while pure ACKs / control still send.
+        let slot7_tu48 = ANCHOR_US + 7 * SLOT_US + 48 * TU_US;
+        assert!(
+            !l.window_open_for(slot7_tu48, false, true),
+            "bulk TX must stop at OFF_CHAN_LAST_TU before ch 6"
+        );
+        assert!(
+            l.window_open_for(slot7_tu48, false, false),
+            "pure TCP ACKs must stay open up to WINDOW_LAST_TU before ch 6"
+        );
     }
 }

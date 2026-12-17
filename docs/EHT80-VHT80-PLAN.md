@@ -127,3 +127,12 @@
 - **一加 13 实机复测（连 20 MHz 149 信道 Wi-Fi 共存，对端 2 帧 `3006 B` A-MSDU iPhone，9.36 GB 单文件）**：
   - **接收（RX）**：L3 稳态 **84.8–85.3 MB/s**（`awdld` 5s 均速 **84.64 MB/s**），应用层解密落盘正文 **80.3–82.2 MB/s**；SG OOR **`oor_stk=330`**（10s 内 `+195` 帧 100% 救回，AWDL `oor_drop=+0`、`bad=0 / txerr=0 / drop=0 / rxerr=0`），全程 0 次后台 26 信道扫描打断。
   - **发送（TX）**：`TID=0` + 真 `fq pacing` + `taskset fe` 由回退基线 `60.15 MB/s` 升至 **`awdld` L3 71.24 MB/s**（`wait` 延迟由 `5300 → 2800 µs`，TCP `delivery_rate` 峰值 **90.1 MB/s**，`drop=0`）；运行时切 `TID=5` 可达 **72.80 MB/s**（重传率 `36.6% → 19.2%`，RTT `22.2 → 12.7 ms`）。默认保持 `tx_he=3 / amsdu=4 / tid=0` 兼顾支持 4 帧 A-MSDU 对端的 90+ MB/s 峰值。
+
+## 十一、2026-12-17 Rust 发送管线零压缩 / TLS 对齐与 `awdld` 双向稳态冲刺
+
+- **关键改动（纯用户态 Rust，8 文件）**：
+  1. **DVZip / ZIP64 零压缩直通与 256 KiB 管线对齐**：`crates/cpio/src/dvzip.rs` 新增 `Encoder::new_stored()`（`128 KiB` 零拷贝直写 stored 帧）并由 `crates/ffi/src/send.rs` 启用，消除 `< 8 GiB` 可压缩镜像/文件发送时的单线程 `miniz_oxide` `APP_LIM` 瓶颈；`crates/cpio/src/zip.rs` 直写 RFC 1951 stored-block 替代无压缩 `DeflateEncoder`；`crates/cpio/src/lib.rs` 读块扩至 `256 KiB`；`crates/http/src/lib.rs` 将 `UPLOAD_CHUNK` 对齐为 `262,135 B`（每 chunked 帧精确 `256 KiB = 16 × 16 KiB` TLS 1.3 记录），`crates/ffi/src/jni.rs` 同步 `WRITE_CHUNK = 256 KiB`，消除 `TCP_NODELAY` 下 9 B 尾记录小包。
+  2. **`awdld` 离频护栏分层与出站专用 ADDBA 触发**：`crates/awdl/src/link.rs` 收紧 `OFF_CHAN_LAST_TU = 40` 并仅限制 `has_map && bulk_data`（纯 TCP ACK 与控制帧维持 `WINDOW_LAST_TU = 56`），同时在批量 TCP 上传稳态将小数据尾包降为 `copies = 1`；`crates/awdl/src/bin/awdld.rs` `RateController` 区分 `rx/tx`，仅在出站 `tx_delta >= 512 KiB/s && tx_delta >= rx_delta` 时下发 `passthru_awdl_fw_addba_trigger`，根治纯 RX 中途误发 `FWDELBA`。
+- **一加 13 实机验收（连 20 MHz 149 信道 Wi-Fi SCC 共存，载荷 `2.70 GB` 可压缩镜像）**：
+  - **↔ Wi-Fi 6 HE80 iPhone（`he=1`）**：TX 由 ~20 MB/s 升至 **`31.96 s`（应用端到端 `84.37 MB/s`，5s L3 `89.5–95.3 MB/s`，`app_limited=0`）**；RX 正文峰值 **`97.2–100.63 MB/s`（L3 `104.0–104.63 MB/s`，0 `FWDELBA`、0 `wait>16ms` ACK 尖峰、0 `oor_drop`）**。
+  - **↔ Wi-Fi 5 802.11ac VHT80 iPhone（`he=0`，`b_pt=3 bw=2 mcs=9 sgi=1`）**：TX L3 **`64.6–68.9 MB/s`**（`delivery_rate 68.8 MB/s`，重传 1.29%）；RX 正文 **`66.3–70.4 MB/s`（L3 `72.1 MB/s`，`44.5 s` 完成、零拷贝落盘 `102 ms`）**。

@@ -1112,13 +1112,19 @@ mod device {
         busy_bytes: u64,
         wide: bool,
         pending_addba_kick: bool,
+        tx_addba_kicked: bool,
         quiet_ticks: u32,
-        last_bytes: Option<u64>,
+        last_rx: Option<u64>,
+        last_tx: Option<u64>,
         last_tick_us: u64,
     }
 
     impl RateController {
         const TICK_US: u64 = 1_000_000;
+        /// Minimum outbound TX bytes per second before kicking TX BA renegotiation (`all:0`).
+        /// Pure RX traffic only sends ~120 KB/s of TCP ACKs, so 512 KiB/s guarantees `FWDELBA`
+        /// never fires into the middle of an active incoming RX transfer.
+        const TX_ADDBA_MIN_BYTES: u64 = 512 * 1024;
         const ADDBA_PARAM: &'static str =
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger";
         const MODEM_ACTIVE_PARAM: &'static str =
@@ -1155,13 +1161,15 @@ mod device {
                 busy_bytes,
                 wide: false,
                 pending_addba_kick: false,
+                tx_addba_kicked: false,
                 quiet_ticks: 0,
-                last_bytes: None,
+                last_rx: None,
+                last_tx: None,
                 last_tick_us: now_us,
             }
         }
 
-        fn read_total_bytes(&self) -> Option<u64> {
+        fn read_counters(&self) -> Option<(u64, u64)> {
             let rx = std::fs::read_to_string(&self.rx_path)
                 .ok()?
                 .trim()
@@ -1172,7 +1180,7 @@ mod device {
                 .trim()
                 .parse::<u64>()
                 .ok()?;
-            Some(rx.saturating_add(tx))
+            Some((rx, tx))
         }
 
         fn apply_rate(&self, spec: &[String]) -> bool {
@@ -1232,17 +1240,23 @@ mod device {
             }
             self.last_tick_us = now_us;
             let peer_map = peer_map();
-            let moved = match self.read_total_bytes() {
-                Some(total) => {
-                    let delta = self
-                        .last_bytes
-                        .map(|prev| total.saturating_sub(prev))
+            let (rx_delta, tx_delta) = match self.read_counters() {
+                Some((rx, tx)) => {
+                    let drx = self
+                        .last_rx
+                        .map(|prev| rx.saturating_sub(prev))
                         .unwrap_or(0);
-                    self.last_bytes = Some(total);
-                    delta
+                    let dtx = self
+                        .last_tx
+                        .map(|prev| tx.saturating_sub(prev))
+                        .unwrap_or(0);
+                    self.last_rx = Some(rx);
+                    self.last_tx = Some(tx);
+                    (drx, dtx)
                 }
-                None => 0,
+                None => (0, 0),
             };
+            let moved = rx_delta.saturating_add(tx_delta);
             let slots_149 = peer_map.split(',').filter(|s| *s == "149").count();
 
             if !self.wide && moved >= self.busy_bytes {
@@ -1250,11 +1264,18 @@ mod device {
                 if ok {
                     self.wide = true;
                     self.quiet_ticks = 0;
-                    if window_open {
-                        let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
-                        self.pending_addba_kick = false;
-                    } else {
-                        self.pending_addba_kick = true;
+                    self.tx_addba_kicked = false;
+                    // Only kick TX BA renegotiation (`DELBA + ADDBA`) when outbound TX bulk
+                    // data is actually moving — never during pure RX, where `FWDELBA` mid-run
+                    // disrupts the active incoming transfer for 30+ seconds.
+                    if tx_delta >= Self::TX_ADDBA_MIN_BYTES && tx_delta >= rx_delta {
+                        self.tx_addba_kicked = true;
+                        if window_open {
+                            let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
+                            self.pending_addba_kick = false;
+                        } else {
+                            self.pending_addba_kick = true;
+                        }
                     }
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
                     Self::boost_app_cgroups();
@@ -1262,6 +1283,18 @@ mod device {
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
                 let _ = io::stdout().flush();
             } else if self.wide {
+                if !self.tx_addba_kicked
+                    && tx_delta >= Self::TX_ADDBA_MIN_BYTES
+                    && tx_delta >= rx_delta
+                {
+                    self.tx_addba_kicked = true;
+                    if window_open {
+                        let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
+                        self.pending_addba_kick = false;
+                    } else {
+                        self.pending_addba_kick = true;
+                    }
+                }
                 if moved < self.busy_bytes {
                     self.quiet_ticks += 1;
                 } else {
@@ -1280,6 +1313,7 @@ mod device {
                     if ok {
                         self.wide = false;
                         self.pending_addba_kick = false;
+                        self.tx_addba_kicked = false;
                         self.quiet_ticks = 0;
                         let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
                     }
@@ -1297,8 +1331,10 @@ mod device {
             }
             self.wide = false;
             self.pending_addba_kick = false;
+            self.tx_addba_kicked = false;
             self.quiet_ticks = 0;
-            self.last_bytes = None;
+            self.last_rx = None;
+            self.last_tx = None;
         }
     }
 
