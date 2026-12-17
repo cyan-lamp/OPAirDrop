@@ -51,11 +51,17 @@ module_param_cb(opairshare_wonder_rx_invalid, &opairshare_wonder_count_ops, &opa
 
 static inline void wonder_pdev_put(struct wonder_data *wonder)
 {
-	if (!wonder || !wonder->pdev)
+	struct net_device *pdev;
+
+	if (!wonder)
 		return;
 
-	dev_put(wonder->pdev);
-	wonder->pdev = NULL;
+	pdev = wonder->pdev;
+	if (!pdev)
+		return;
+
+	WRITE_ONCE(wonder->pdev, NULL);
+	dev_put(pdev);
 }
 
 static inline int wonder_pdev_get(struct wonder_data *wonder, const char *pdev_name)
@@ -602,7 +608,32 @@ static void wonder_rx_reset(struct wonder_data *wonder)
 		return;
 	}
 	netdev_rx_handler_unregister(wonder->pdev);
-	wonder->vdev = NULL;
+	WRITE_ONCE(wonder->vdev, NULL);
+}
+
+/*
+ * Synchronously detach pdev inside NETDEV_UNREGISTER (under RTNL) so
+ * unregister_netdevice(wondertap0) does not deadlock waiting for our
+ * pdev_down_work handler to acquire RTNL before releasing dev_put(pdev).
+ */
+void wonder_pdev_unregister(struct wonder_data *wonder)
+{
+	struct net_device *pdev;
+
+	if (!wonder)
+		return;
+
+	if (wonder->vdev)
+		netif_stop_queue(wonder->vdev);
+
+	pdev = wonder->pdev;
+	if (!pdev)
+		return;
+
+	wonder_rx_reset(wonder);
+	WRITE_ONCE(wonder->pdev, NULL);
+	synchronize_net();
+	dev_put(pdev);
 }
 
 #define WONDER_TX_ROOM (sizeof(struct ieee80211_radiotap_header) + 1 + sizeof(struct wonder_txd))
@@ -611,8 +642,8 @@ static void wonder_tx(struct ieee80211_hw *hw,
 					  struct ieee80211_tx_control *control,
 					  struct sk_buff *skb) {
 	struct wonder_data *wonder = hw->priv;
-	struct net_device *pdev = wonder->pdev;
-	struct net_device *vdev = wonder->vdev;
+	struct net_device *pdev = READ_ONCE(wonder->pdev);
+	struct net_device *vdev = READ_ONCE(wonder->vdev);
 	struct ieee80211_radiotap_header *radhdr;
 	struct ieee80211_hdr *hdr;
 	struct wonder_txd *txd;

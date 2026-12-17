@@ -441,9 +441,9 @@ static void opairshare_ba_worker(struct work_struct *work)
 	mgmt.qdf_ctx = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
 	mgmt.use_6mbps = true;
 	mgmt.tx_type = GENERIC_NODOWLOAD_ACK_COMP_INDEX;
-	pr_info("OPAIRSHAREBA: response peer=%pM token=%u tid=%u window=%u ssn=%u gen=%u%s\n",
-		f + 10, token, e->tid, window, ssn, e->ba_gen,
-		superseded ? " (superseded)" : "");
+	pr_info("OPAIRSHAREBA: response peer=%pM token=%u tid=%u window=%u req=%u ssn=%u gen=%u%s\n",
+		f + 10, token, e->tid, window, (unsigned int)(param >> 6), ssn,
+		e->ba_gen, superseded ? " (superseded)" : "");
 	/* The management framework stores e as the completion context. On
 	 * submission failure it returns the buffer to us without a callback. */
 	rc = wlan_mgmt_txrx_mgmt_frame_tx(self, e, buf, NULL, opairshare_ba_complete,

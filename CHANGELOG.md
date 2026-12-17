@@ -3,6 +3,10 @@
 ## 1.0.7（2026-12-16）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **同步 `sm8850` 内核加固：`wonder.ko` SSR/卸载防死锁 + SG 尾分片 RX 调制遥测与 BA 请求窗口日志（2026-12-17）**：
+  - **`wonder.ko`（`beta17`）**：`kernel/source/wonder/{mac80211.h,mac80211.c,ssr.c}` 新增 `NETDEV_UNREGISTER` 处理与 `wonder_pdev_unregister()`（同步解除 `rx_handler`、`WRITE_ONCE(wonder->pdev, NULL)`、`synchronize_net()` 并 `dev_put(pdev)`），消除固件 SSR / 卸载 `qca_cld3_peach_v2.ko` 时的 RTNL AB-BA 死锁隐患，并补齐 `wonder_tx()` `READ_ONCE` 与 `NETDEV_DOWN` `wonder->vdev` 判空。
+  - **`qca_cld3_peach_v2.ko`（`beta16`）**：`kernel/source/driver/dp_rx.c` `dp_rx_prepare_raw_passthru()` 在 `skb_linearize()` 前遍历 `frag_list` 尾分片读取 `HAL_RX_MSDU_END`，修复 2-buffer SG RAW A-MSDU 调制遥测字段偶尔为 0 的问题；`wma_opairshare_awdl_ba.h` 的 `OPAIRSHAREBA: response` 补充对端 `req=%u` 请求窗口日志。
+  - **构建与 KMI 审计（SM8750）**：重编 `wonder.ko`（`87,344 B`，`vermagic` 对齐 `6.6.118-android15-8-o-g6028f47fadda-4k`，`__versions` `91→92`，仅新增 `synchronize_net`）与 `qca_cld3_peach_v2.ko`（`20,188,760 B`，`vermagic` 对齐 `6.6.118-android15-8-o-4k`，`__versions` `604/604` 零差异），`tools/verify-payload.sh` 5/5 OK。
 - **三层 AWDL 电源模型优化：内核热挂起/热唤醒 + 发现态稀疏槽位 + 两阶段活性租约（2026-12-17）**：
   - **应用层（方案一）**：`AwdlPower.java` / `BleWakeScanner.java` / `Announcer.java` / `Responder.java` / `Listener.java` / `StackKeeper.java` / `DriverSetup.java` 移除亮屏/解锁无条件强拉 AWDL 与高功率 BLE 广播（改为瞬时拉升 BLE 扫描档位），引入两阶段活性租约（12s 探针确认窗 / 18s 未验证上限 / 20s 真实 mDNS+TCP 对端活性滚动续期 / 10s 传输冷却窗），收紧 BLE 硬件过滤至 `{0x05, 0x12}` 并改为 4s 短脉冲防双机互敲自激；补齐 `AwdlPowerTest` 单测。
   - **守护进程与脚本（方案二）**：`crates/awdl/src/bin/awdld.rs` / `link.rs` / `tools/awdl-stack.sh` 休眠期保活 `awdltun0` 与 IPv6 策略路由，优先走内核热挂起/热恢复（零 `sh` fork、支持 `sleep-full` 供 149↔44 换频），清醒无流量 4s 后自动切入 4/16 稀疏社交槽并同步 `<ctl>/peer-activity` 至应用层（首包数据即刻切回 16/16 满槽）。

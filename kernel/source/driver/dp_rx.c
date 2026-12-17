@@ -1446,6 +1446,7 @@ dp_rx_prepare_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 {
 	struct opairshare_rx_cpu_stats *st = opairshare_rx_cpu_cur();
 	uint8_t *rx_pkt_tlvs;
+	uint8_t *msdu_end_tlvs;
 	struct mon_rx_status rx_status = {0};
 	uint8_t l3_pad = QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf);
 	unsigned int tlv_offset = l3_pad + soc->rx_pkt_tlv_size;
@@ -1469,19 +1470,36 @@ dp_rx_prepare_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 	}
 	rx_pkt_tlvs = qdf_nbuf_data(nbuf) - tlv_offset;
 
+	/* On Wi-Fi 7 (BE/Peach), hardware populates HAL_RX_MSDU_END (pkt_type,
+	 * bw, rate_mcs, mimo_ss_bitmap, sgi, user_rssi, fcs_err) only on the
+	 * last fragment of a scattered RAW A-MSDU chain; the parent skb's
+	 * MSDU_END is zeroed. Walk frag_list before skb_linearize() to read
+	 * the tail fragment's TLV header.
+	 */
+	msdu_end_tlvs = rx_pkt_tlvs;
+	if (qdf_nbuf_is_nonlinear(nbuf) && skb_has_frag_list(nbuf)) {
+		qdf_nbuf_t tail = skb_shinfo(nbuf)->frag_list;
+
+		while (tail->next)
+			tail = tail->next;
+		if (qdf_nbuf_headroom(tail) >= soc->rx_pkt_tlv_size)
+			msdu_end_tlvs = qdf_nbuf_data(tail) -
+					soc->rx_pkt_tlv_size;
+	}
+
 	rx_status.tsft = qdf_get_log_timestamp();
 	rx_status.rs_fcs_err = hal_rx_tlv_mpdu_fcs_err_get(soc->hal_soc,
-							   rx_pkt_tlvs);
+							   msdu_end_tlvs);
 	rx_status.mon_fcs_cap = 1;
 	rx_status.rssi_comb = hal_rx_tlv_get_user_rssi(soc->hal_soc,
-						       rx_pkt_tlvs);
+						       msdu_end_tlvs);
 	rx_status.chan_noise_floor = DP_NORMALIZED_NOISE_FLOOR;
 	rx_status.nr_ant = hal_rx_msdu_start_nss_get(soc->hal_soc,
-						     rx_pkt_tlvs);
+						     msdu_end_tlvs);
 	rx_status.chan_freq = vdev->passthru_freq;
 
 	rx_status.preamble_type = hal_rx_tlv_get_pkt_type(soc->hal_soc,
-							  rx_pkt_tlvs);
+							  msdu_end_tlvs);
 	if (rx_status.preamble_type != HAL_DOT11B)
 		rx_status.ofdm_flag = 1;
 	else
@@ -1504,23 +1522,23 @@ dp_rx_prepare_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 		if ((dp & 15) == 1) {
 			atomic64_set(&opairshare_rx_last_pkt_type, rx_status.preamble_type);
 			atomic64_set(&opairshare_rx_last_bw,
-				     hal_rx_tlv_bw_get(soc->hal_soc, rx_pkt_tlvs));
+				     hal_rx_tlv_bw_get(soc->hal_soc, msdu_end_tlvs));
 			atomic64_set(&opairshare_rx_last_mcs,
-				     hal_rx_tlv_rate_mcs_get(soc->hal_soc, rx_pkt_tlvs));
+				     hal_rx_tlv_rate_mcs_get(soc->hal_soc, msdu_end_tlvs));
 			atomic64_set(&opairshare_rx_last_nss, rx_status.nr_ant);
 			atomic64_set(&opairshare_rx_last_sgi,
-				     hal_rx_tlv_sgi_get(soc->hal_soc, rx_pkt_tlvs));
+				     hal_rx_tlv_sgi_get(soc->hal_soc, msdu_end_tlvs));
 			atomic64_set(&opairshare_rx_last_rssi, rx_status.rssi_comb);
 		}
 	} else if (unlikely(st->raw_data_pkts == 0 && (st->raw_pkts & 15) == 1)) {
 		atomic64_set(&opairshare_rx_last_pkt_type, rx_status.preamble_type);
 		atomic64_set(&opairshare_rx_last_bw,
-			     hal_rx_tlv_bw_get(soc->hal_soc, rx_pkt_tlvs));
+			     hal_rx_tlv_bw_get(soc->hal_soc, msdu_end_tlvs));
 		atomic64_set(&opairshare_rx_last_mcs,
-			     hal_rx_tlv_rate_mcs_get(soc->hal_soc, rx_pkt_tlvs));
+			     hal_rx_tlv_rate_mcs_get(soc->hal_soc, msdu_end_tlvs));
 		atomic64_set(&opairshare_rx_last_nss, rx_status.nr_ant);
 		atomic64_set(&opairshare_rx_last_sgi,
-			     hal_rx_tlv_sgi_get(soc->hal_soc, rx_pkt_tlvs));
+			     hal_rx_tlv_sgi_get(soc->hal_soc, msdu_end_tlvs));
 		atomic64_set(&opairshare_rx_last_rssi, rx_status.rssi_comb);
 	}
 
