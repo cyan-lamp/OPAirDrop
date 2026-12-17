@@ -7,6 +7,7 @@
  * a tx_param that asks for 20 MHz makes the wide bring-up useless.
  */
 extern bool opairshare_passthru_want_wide(void);
+extern bool opairshare_passthru_is_active(void);
 #include <linux/workqueue.h>
 #include <linux/hrtimer.h>
 #include <linux/wait.h>
@@ -70,6 +71,7 @@ bool opairshare_passthru_sta_149_wide(void)
 }
 
 static unsigned int passthru_mcc_quota;
+static unsigned int passthru_mcc_idle_quota;
 static unsigned int passthru_mcc_latency = 100;
 static bool passthru_mcc_rtscts;
 module_param(passthru_mcc_rtscts, bool, 0644);
@@ -299,6 +301,35 @@ module_param_cb(passthru_mcc_quota, &opairshare_mcc_quota_ops,
 MODULE_PARM_DESC(passthru_mcc_quota,
 		 "5G MCC channel time quota for AWDL (0=adaptive/off, 20..80=fixed % during transfer)");
 
+static int opairshare_mcc_idle_quota_set(const char *value,
+					 const struct kernel_param *kp)
+{
+	unsigned int val;
+	int rc = kstrtouint(value, 0, &val);
+
+	if (rc)
+		return rc;
+	if (val != 0 && (val < 20 || val > 50))
+		return -EINVAL;
+	WRITE_ONCE(*(unsigned int *)kp->arg, val);
+	if (!READ_ONCE(passthru_coex_modem_active)) {
+		if (val >= 20 && opairshare_passthru_is_active())
+			opairshare_mcc_quota_apply(val);
+		else if (val == 0)
+			opairshare_mcc_quota_restore();
+	}
+	return 0;
+}
+
+static const struct kernel_param_ops opairshare_mcc_idle_quota_ops = {
+	.set = opairshare_mcc_idle_quota_set,
+	.get = param_get_uint,
+};
+module_param_cb(passthru_mcc_idle_quota, &opairshare_mcc_idle_quota_ops,
+		&passthru_mcc_idle_quota, 0644);
+MODULE_PARM_DESC(passthru_mcc_idle_quota,
+		 "5G MCC discovery-phase sparse quota for AWDL (0=off, 20..50=fixed % while awake & idle)");
+
 static int opairshare_mcc_latency_set(const char *value,
 				      const struct kernel_param *kp)
 {
@@ -517,8 +548,12 @@ static int opairshare_coex_modem_active_set(const char *value,
 	mode = READ_ONCE(passthru_coex_modem_mode);
 	quota = READ_ONCE(passthru_mcc_quota);
 	if (!want) {
+		unsigned int idle_q = READ_ONCE(passthru_mcc_idle_quota);
+
 		WRITE_ONCE(*(bool *)kp->arg, false);
 		opairshare_coex_modem_restore();
+		if (idle_q >= 20 && idle_q <= 50 && opairshare_passthru_is_active())
+			opairshare_mcc_quota_apply(idle_q);
 		return 0;
 	}
 	if (mode > 0 && atomic_xchg(&opairshare_coex_modem_suppressed, 1) == 0) {
@@ -545,6 +580,8 @@ static int opairshare_coex_modem_active_set(const char *value,
 	WRITE_ONCE(*(bool *)kp->arg, true);
 	if (quota >= 20 && quota <= 80)
 		opairshare_mcc_quota_apply(quota);
+	else
+		opairshare_mcc_quota_restore();
 	return 0;
 }
 
@@ -2480,6 +2517,12 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq)
 	spin_unlock_irqrestore(&opairshare_bridge_lock, flags);
 	pr_info("OPAIRSHAREBRIDGESTART: vdev=%u freq=%u\n", id, freq);
 	mutex_unlock(&opairshare_bridge_lifecycle);
+	if (!READ_ONCE(passthru_coex_modem_active)) {
+		unsigned int idle_q = READ_ONCE(passthru_mcc_idle_quota);
+
+		if (idle_q >= 20 && idle_q <= 50)
+			opairshare_mcc_quota_apply(idle_q);
+	}
 	return 0;
 }
 

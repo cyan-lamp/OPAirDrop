@@ -3075,6 +3075,7 @@ cmd_sleep() {
     stop_guard || true
     stop_daemon || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -3096,6 +3097,7 @@ cmd_sleep_iface() {
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -3182,7 +3184,8 @@ cmd_wake() {
         say 'WAKE_SKIPPED driver not loaded'
         return 2
     fi
-    if [ ! -e "$STATE/stack-sleeping" ] && [ -e "$PCI/$AWDL_IF" ] && \
+    _hot_susp=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    if [ ! -e "$STATE/stack-sleeping" ] && [ "$_hot_susp" != 1 ] && [ -e "$PCI/$AWDL_IF" ] && \
        ctl_daemon >/dev/null 2>&1 && tun_dev >/dev/null 2>&1; then
         ensure_tun_route
         say 'WAKE_ALREADY_UP'
@@ -3190,8 +3193,11 @@ cmd_wake() {
     fi
     # If a dormant `awdld` is still alive while waking via fallback `su`, stop it so
     # `start_daemon` launches a fresh active instance attached to the new `wonder0`.
-    if [ -e "$STATE/stack-sleeping" ] || [ ! -e "$PCI/$AWDL_IF" ]; then
+    if [ -e "$STATE/stack-sleeping" ] || [ "$_hot_susp" = 1 ] || [ ! -e "$PCI/$AWDL_IF" ]; then
         stop_daemon || true
+        if [ "$_hot_susp" = 1 ]; then
+            printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+        fi
     fi
     rm -f "$STATE/stack-sleeping"
     FAST_WAKE=1

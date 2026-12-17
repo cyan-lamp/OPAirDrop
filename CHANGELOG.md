@@ -3,6 +3,11 @@
 ## 1.0.7（2026-12-16）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **三层 AWDL 电源模型优化：内核热挂起/热唤醒 + 发现态稀疏槽位 + 两阶段活性租约（2026-12-17）**：
+  - **应用层（方案一）**：`AwdlPower.java` / `BleWakeScanner.java` / `Announcer.java` / `Responder.java` / `Listener.java` / `StackKeeper.java` / `DriverSetup.java` 移除亮屏/解锁无条件强拉 AWDL 与高功率 BLE 广播（改为瞬时拉升 BLE 扫描档位），引入两阶段活性租约（12s 探针确认窗 / 18s 未验证上限 / 20s 真实 mDNS+TCP 对端活性滚动续期 / 10s 传输冷却窗），收紧 BLE 硬件过滤至 `{0x05, 0x12}` 并改为 4s 短脉冲防双机互敲自激；补齐 `AwdlPowerTest` 单测。
+  - **守护进程与脚本（方案二）**：`crates/awdl/src/bin/awdld.rs` / `link.rs` / `tools/awdl-stack.sh` 休眠期保活 `awdltun0` 与 IPv6 策略路由，优先走内核热挂起/热恢复（零 `sh` fork、支持 `sleep-full` 供 149↔44 换频），清醒无流量 4s 后自动切入 4/16 稀疏社交槽并同步 `<ctl>/peer-activity` 至应用层（首包数据即刻切回 16/16 满槽）。
+  - **内核驱动（方案三）**：`wlan_hdd_wondertap.c` 新增 `passthru_hot_suspend` 热挂起/热恢复（保活 `wondertap0`/`wonder0` netdev，仅停 PAS vdev 与 `opairsharerx0` 并释放 `wlan_passthrough` / `wondertap_rtpm_lock` / `monitor_mode_wakelock`、恢复 IMPS 与 STA BMPS）；`wlan_hdd_tx_rx.c` 补齐挂起态直通 TX 判空保护；`wma_opairshare_pas_mgmt.h` 新增 `passthru_mcc_idle_quota`（`20..50`% 发现态稀疏 MCC 配额）。
+  - **实测验收（一加 13 `646e00bd`）**：SM8750 重编 `qca_cld3_peach_v2.ko`（`20,188,696 B`，KMI `__versions` `604/604` 零差异）；3 轮连续热挂起 **139–149 ms**、热唤醒 **194–200 ms**（较冷拆建 1.0–1.8 s 提速 ~6–9×，0 次冷回退，`awdltun0` 全程保活），休眠期 `wlan_passthrough` 与 `monitor_mode_wakelock` 活跃增量均为 **+0 ms**，发现态自动切入 `4/16` 槽与 `20%/80%` 异频 5G MCC 配额，`dmesg` 零警告/零异常。
 - **修复内核 RX ADDBA 固件滞留 `setup_failed rc=16` 竞态（2026-12-17）**：
   - 根因：对端发出的 ADDBA Request 获应答后，若我方 ADDBA Response 管理帧在固件侧滞留（约 0.5–1.0 s），`dp_rx_tid.ba_status` 会停留在 `DP_RX_BA_IN_PROGRESS`；期间对端每 ~200 ms 换新 dialog token 重试时，`cdp_delba_process()` 忽略 `IN_PROGRESS`，而 `cdp_addba_requestprocess()` 直接返回 `rc=16`（`QDF_STATUS_E_FAILURE`），导致 RX BA 建链失败或退化至小窗口。
   - 修复：`kernel/source/driver/wma_opairshare_awdl_ba.h` 新增 32 槽 `(peer, tid)` 代次追踪表与 `opairshare_ba_dp_lock`（`spin_lock_bh`），串行化 `cdp_delba_process` / `cdp_addba_requestprocess` / `cdp_addba_responsesetup` / `cdp_addba_resp_tx_completion`；当 `IN_PROGRESS` 期间收到新 token 请求时，立即递增代次、以 `WMI_MGMT_TX_COMP_TYPE_DISCARD` 复位旧挂起状态并重试新请求（新增 `opairshare_ba_stats` `superseded` 计数），并在 `opairshare_ba_finish()` 严格校验代次丢弃迟到的旧帧回调（`complete-stale`），同步修复 `IN_PROGRESS` 期收到 `DELBA(Initiator=1)` 漏清状态的风险。

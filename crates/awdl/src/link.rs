@@ -52,7 +52,7 @@ use std::io;
 use crate::action::{self, NodeInfo};
 use crate::frame::{self, Inbound};
 use crate::mac::Mac;
-use crate::schedule::{MapVerdict, Schedule, AW_PERIOD_TU, PSF_INTERVAL_TU, SLOT_TU, TU_US};
+use crate::schedule::{MapVerdict, Schedule, AW_PERIOD_TU, PSF_INTERVAL_TU, SLOTS, SLOT_TU, TU_US};
 
 /// The radio, as this layer needs it: raw 802.11 frames in and out.
 pub trait Radio {
@@ -649,6 +649,15 @@ pub struct Link<R: Radio, T: Tunnel> {
     last_presence_us: Option<u64>,
     /// When the next MIF is due, if one is scheduled.
     next_mif_us: Option<u64>,
+    /// Low-duty-cycle discovery mode: announce 4/16 social slots and transmit MIFs only on
+    /// active social slots until any IPv6/TCP activity promotes the link back to 16/16.
+    sparse_discovery: bool,
+    /// Immediate MIF override (e.g. service-state edge) that bypasses sparse slot gating once.
+    mif_urgent: bool,
+    /// Monotonic timestamp of the most recent inbound IPv6 packet (`rx_packets`) or outbound
+    /// unicast IPv6 packet (`!dst.is_group()`). Ignores L2 presence frames (`rx_other`) and
+    /// periodic unsolicited multicast announcements so Tier-1 sparse discovery actually engages.
+    last_unicast_or_rx_us: u64,
     /// The node whose clock this link keeps, once one has been heard.
     ///
     /// One at a time. Adopting every sender's phase in range would put us on a
@@ -779,6 +788,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             stats: Stats::default(),
             last_presence_us: None,
             next_mif_us: None,
+            sparse_discovery: false,
+            mif_urgent: false,
+            last_unicast_or_rx_us: 0,
             peer: None,
             peer_tlvs: None,
             last_anchor_us: 0,
@@ -1089,7 +1101,54 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.node.service_update_index = if next == 0 { 1 } else { next };
         self.last_presence_us = None;
         self.next_mif_us = Some(now_us);
+        self.mif_urgent = true;
         (active, self.node.service_update_index)
+    }
+
+    /// Build the 4/16 Apple-style social-slot channel map (`slots 0, 4, 8, 12`) used during
+    /// low-duty-cycle discovery so non-social slots can yield airtime to STA Wi-Fi.
+    pub fn sparse_slots(channel: u8) -> [u8; SLOTS] {
+        let mut slots = [0u8; SLOTS];
+        slots[0] = channel;
+        slots[4] = channel;
+        slots[8] = channel;
+        slots[12] = channel;
+        slots
+    }
+
+    /// Toggle Tier-1 sparse discovery (`4/16` social slots + active-slot MIF cadence) vs
+    /// Tier-2 full-slot mode (`16/16`). Returns `true` when the mode actually changed.
+    pub fn set_sparse_discovery(&mut self, sparse: bool, now_us: u64) -> bool {
+        if self.sparse_discovery == sparse {
+            return false;
+        }
+        self.sparse_discovery = sparse;
+        let ch = self.schedule.channel();
+        if sparse {
+            self.schedule.announce(Self::sparse_slots(ch));
+        } else {
+            self.schedule.announce([ch; SLOTS]);
+            self.last_presence_us = None;
+            self.next_mif_us = Some(now_us);
+            self.mif_urgent = true;
+        }
+        true
+    }
+
+    /// Whether the link is currently in Tier-1 sparse discovery mode.
+    pub fn is_sparse_discovery(&self) -> bool {
+        self.sparse_discovery
+    }
+
+    /// Timestamp (µs) of the latest inbound IPv6 packet or outbound unicast IPv6 packet.
+    pub fn last_unicast_or_rx_us(&self) -> u64 {
+        self.last_unicast_or_rx_us
+    }
+
+    /// Consume the link and return its underlying `(radio, tunnel)` so callers can keep
+    /// `awdltun0` persistent across kernel hot-suspend/resume cycles.
+    pub fn into_parts(self) -> (R, T) {
+        (self.radio, self.tunnel)
     }
 
     /// The radio, for a caller that has to poll its descriptor alongside the tunnel's.
@@ -1160,6 +1219,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return Ok(Step::Forwarded);
         }
 
+        if !dst.is_group() {
+            self.last_unicast_or_rx_us = now_us;
+        }
         let tcp_data = !dst.is_group() && is_established_tcp_data(packet);
         if tcp_data && packet.len() > BURST_MAX {
             self.note_tx_bulk(dst, now_us);
@@ -1848,6 +1910,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 Ok(()) => {
                     self.stats.rx_packets += 1;
                     self.stats.rx_bytes += sub.packet.len() as u64;
+                    self.last_unicast_or_rx_us = now_us;
                     amsdu_forwarded = true;
                 }
                 Err(_) => {
@@ -1928,6 +1991,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     Ok(()) => {
                         self.stats.rx_packets += 1;
                         self.stats.rx_bytes += packet.len() as u64;
+                        self.last_unicast_or_rx_us = now_us;
                         Ok(Step::Forwarded)
                     }
                     Err(_) => {
@@ -2246,7 +2310,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
 
         if let Some(due) = self.next_mif_us {
             if now_us >= due {
-                sent |= self.send_presence(now_us, true);
+                let on_social = self.schedule.slot_channel(now_us) == self.schedule.channel();
+                if !self.sparse_discovery || on_social || self.mif_urgent {
+                    sent |= self.send_presence(now_us, true);
+                    self.mif_urgent = false;
+                }
                 // Mid-slot to mid-slot is exactly one slot, so the phase tracks itself
                 // and a late wakeup costs one frame's timing rather than the offset.
                 self.next_mif_us = Some(now_us + u64::from(SLOT_TU) * TU_US);
@@ -3974,5 +4042,34 @@ mod tests {
             l.window_open_for(slot7_tu48, false, false),
             "pure TCP ACKs must stay open up to WINDOW_LAST_TU before ch 6"
         );
+    }
+
+    #[test]
+    fn sparse_discovery_announces_four_social_slots_and_reduces_mifs() {
+        let mut l = link();
+        assert!(!l.is_sparse_discovery());
+        assert!(l.set_sparse_discovery(true, ANCHOR_US));
+        assert_eq!(
+            l.schedule().slots(),
+            &[149, 0, 0, 0, 149, 0, 0, 0, 149, 0, 0, 0, 149, 0, 0, 0]
+        );
+        // Step through one full 16-slot superframe: only the 4 active social slots send MIFs.
+        let mut t = ANCHOR_US;
+        let end = ANCHOR_US + 16 * SLOT_US;
+        while t < end {
+            l.announce(t).unwrap();
+            t += 8 * TU_US;
+        }
+        assert!(
+            l.stats().mif <= 5,
+            "sparse discovery should emit ~4 MIFs/superframe, got {}",
+            l.stats().mif
+        );
+        // Promoting back to full mode restores all 16 slots and arms immediate PSF+MIF.
+        assert!(l.set_sparse_discovery(false, end));
+        assert_eq!(l.schedule().slots(), &[149; SLOTS]);
+        let before_mif = l.stats().mif;
+        l.announce(end).unwrap();
+        assert!(l.stats().mif > before_mif);
     }
 }

@@ -643,6 +643,7 @@ int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq);
 int opairshare_pas_mgmt_pause(uint8_t id);
 void opairshare_pas_mgmt_resume(uint8_t id, uint16_t freq);
 int opairshare_pas_mgmt_stop(uint8_t id);
+extern bool opairshare_passthru_is_active(void);
 
 netdev_tx_t hdd_hard_start_xmit_passthru(struct sk_buff *skb,
 					 struct net_device *dev)
@@ -654,6 +655,11 @@ netdev_tx_t hdd_hard_start_xmit_passthru(struct sk_buff *skb,
 	if (adapter->device_mode != QDF_PASSTHRU_MODE) {
 		hdd_err("Unsupported Device Mode %d", adapter->device_mode);
 		qdf_assert(0);
+	}
+
+	if (unlikely(!opairshare_passthru_is_active() || !adapter->deflink->vdev)) {
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
 	}
 
 

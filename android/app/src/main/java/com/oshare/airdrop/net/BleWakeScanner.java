@@ -36,8 +36,9 @@ public final class BleWakeScanner {
     private static final String KEY_ENABLED = "power.ble_wake";
 
     private static final int APPLE_COMPANY_ID = 0x004c;
-    private static final byte[] AIRDROP_FILTER_DATA = new byte[]{0x05};
-    private static final byte[] AIRDROP_FILTER_MASK = new byte[]{(byte) 0xff};
+    /** 精确匹配 Apple Continuity AirDrop 20 字节 TLV（type=0x05, len=0x12），过滤非标噪声。 */
+    private static final byte[] AIRDROP_FILTER_DATA = new byte[]{0x05, 0x12};
+    private static final byte[] AIRDROP_FILTER_MASK = new byte[]{(byte) 0xff, (byte) 0xff};
     private static final long KNOCK_THROTTLE_MS = 3_000L;
     /** 近距离唤醒门限（dBm）：过滤隔墙/远距离陌生 Apple 设备的 AirDrop 广播，避免公共场所频繁误唤醒 AWDL。 */
     static final int MIN_WAKE_RSSI = -78;
@@ -230,7 +231,7 @@ public final class BleWakeScanner {
                 activeCallback = cb;
                 activeScanMode = desiredMode;
                 scanning = true;
-                Log.i(TAG, "power| BLE hardware wake scan started (Apple 0x004c/0x05 mode="
+                Log.i(TAG, "power| BLE hardware wake scan started (Apple 0x004c/0x0512 mode="
                         + (desiredMode == ScanSettings.SCAN_MODE_LOW_LATENCY ? "LOW_LATENCY" : "BALANCED") + ")");
                 return true;
             } catch (RuntimeException failed) {

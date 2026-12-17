@@ -73,4 +73,27 @@ public class AwdlPowerTest {
         // 暂停后不看时间，只等人手动操作清零。
         assertFalse(AwdlPower.Policy.wakeAllowed(3, Long.MAX_VALUE, 0L));
     }
+
+    @Test
+    public void unverifiedBleKnocksCapAtMaxWindowWhileVerifiedRollsForward() {
+        long t0 = 10_000L;
+        long d1 = AwdlPower.Policy.computeBleKnockDeadline(t0, 0L, t0, false);
+        assertEquals(t0 + AwdlPower.BLE_PROBE_WINDOW_MS, d1);
+        // 10 秒后未核实对端再次敲门，只能封顶在 t0 + 18s，不再无限延长。
+        long d2 = AwdlPower.Policy.computeBleKnockDeadline(t0 + 10_000L, d1, t0, false);
+        assertEquals(t0 + AwdlPower.MAX_UNVERIFIED_BLE_WINDOW_MS, d2);
+        // 超过 18s 上限后不再续期。
+        long d3 = AwdlPower.Policy.computeBleKnockDeadline(t0 + 18_500L, d2, t0, false);
+        assertEquals(d2, d3);
+        // 核实真实对端后解除上限正常滚动。
+        long d4 = AwdlPower.Policy.computeBleKnockDeadline(t0 + 18_500L, d2, t0, true);
+        assertEquals(t0 + 18_500L + AwdlPower.BLE_PROBE_WINDOW_MS, d4);
+    }
+
+    @Test
+    public void unverifiedBackoffBlocksWeakKnocksButAllowsCloseRange() {
+        assertTrue(AwdlPower.Policy.allowBleKnock(-75, 50_000L, 40_000L));
+        assertFalse(AwdlPower.Policy.allowBleKnock(-75, 50_000L, 80_000L));
+        assertTrue(AwdlPower.Policy.allowBleKnock(-58, 50_000L, 80_000L));
+    }
 }

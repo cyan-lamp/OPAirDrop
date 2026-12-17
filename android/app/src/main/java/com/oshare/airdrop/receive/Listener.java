@@ -527,6 +527,7 @@ public final class Listener {
         }
         if (listening && who != null) {
             if (announcer.boundToCurrentInterface()) {
+                announcer.announceNow();
                 announcer.reannounce();
                 return;
             }
@@ -771,6 +772,7 @@ public final class Listener {
         serving.incrementAndGet();
         com.oshare.airdrop.AppExecutors.net().execute(() -> {
             try {
+                AwdlPower.onPeerActivity(context, "tcp");
                 AwdlPower.evaluate(context);
                 handle(peer);
             } finally {
