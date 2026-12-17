@@ -453,6 +453,7 @@ public final class SettingsPage {
         int dragPadX = chrome.dp(24);
         int dragPadY = chrome.dp(22);
         FrameLayout dragHost = GlassDialog.wrapPopupForDrag(host, shadowHost, dragPadX, dragPadY, closePopup);
+        dragHost.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         popup.setContentView(dragHost, new ViewGroup.LayoutParams(
                 popupW + (shadowPadX + dragPadX) * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
 

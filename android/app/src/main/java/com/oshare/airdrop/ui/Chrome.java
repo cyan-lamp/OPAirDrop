@@ -238,6 +238,9 @@ public final class Chrome {
                 : Typeface.DEFAULT,
                 bold ? Typeface.BOLD : Typeface.NORMAL);
         view.setTextColor(color);
+        view.setTextDirection(UiPrefs.isForceRtlEnabled(host)
+                ? View.TEXT_DIRECTION_RTL
+                : View.TEXT_DIRECTION_LTR);
         return view;
     }
 

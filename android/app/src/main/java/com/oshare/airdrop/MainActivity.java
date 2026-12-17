@@ -754,6 +754,9 @@ public final class MainActivity extends Activity {
 
     private View buildUi() {
         initRootShell();
+        root.setLayoutDirection(UiPrefs.isForceRtlEnabled(this)
+                ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR);
         populateUiIntoRoot();
         return root;
     }
