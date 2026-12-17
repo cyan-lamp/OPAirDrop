@@ -458,8 +458,8 @@ mod device {
     /// How many TX packets to move per wakeup before returning to the poll.
     const DRAIN: usize = 512;
     /// Cap RX drain per turn so TCP ACKs generated on `awdltun0` are flushed back over the
-    /// air quickly instead of starving behind a large serial RX batch.
-    const RX_DRAIN: usize = 32;
+    /// air every ~1 ms instead of starving behind 512 serial RX frames.
+    const RX_DRAIN: usize = 48;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
 
@@ -1507,6 +1507,31 @@ mod device {
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active";
         const IDLE_MCC_QUOTA_PARAM: &'static str =
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota";
+        const TCP_RMEM_WANT: &'static str = "2097152 6291456 16777216";
+        const TCP_WMEM_WANT: &'static str = "524288 2097152 16777216";
+        const CORE_MEM_WANT: &'static str = "16777216";
+
+        /// Guard TCP socket buffers against Android ConnectivityService downgrading
+        /// `tcp_rmem`/`tcp_wmem` to cellular/airplane defaults (1 MiB default, 8.4/6.7 MiB max)
+        /// whenever Wi-Fi disconnects or Airplane Mode toggles. Runs in <0.1 ms as root.
+        fn ensure_tcp_buffers() {
+            let normalize = |path: &str| -> Option<String> {
+                let raw = std::fs::read_to_string(path).ok()?;
+                Some(raw.split_whitespace().collect::<Vec<_>>().join(" "))
+            };
+            if normalize("/proc/sys/net/core/rmem_max").as_deref() != Some(Self::CORE_MEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/core/rmem_max", Self::CORE_MEM_WANT);
+            }
+            if normalize("/proc/sys/net/core/wmem_max").as_deref() != Some(Self::CORE_MEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/core/wmem_max", Self::CORE_MEM_WANT);
+            }
+            if normalize("/proc/sys/net/ipv4/tcp_rmem").as_deref() != Some(Self::TCP_RMEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/ipv4/tcp_rmem", Self::TCP_RMEM_WANT);
+            }
+            if normalize("/proc/sys/net/ipv4/tcp_wmem").as_deref() != Some(Self::TCP_WMEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/ipv4/tcp_wmem", Self::TCP_WMEM_WANT);
+            }
+        }
 
         fn is_wide(&self) -> bool {
             self.wide
@@ -1660,6 +1685,7 @@ mod device {
                         }
                     }
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+                    Self::ensure_tcp_buffers();
                     Self::boost_app_cgroups();
                 }
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
@@ -1716,6 +1742,7 @@ mod device {
         /// `/Upload` data starts), without kicking outbound `TX_ADDBA`.
         fn pre_widen(&mut self) -> bool {
             let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
+            Self::ensure_tcp_buffers();
             self.quiet_ticks = 0;
             if self.wide {
                 Self::boost_app_cgroups();
