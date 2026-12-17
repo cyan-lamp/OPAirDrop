@@ -421,6 +421,8 @@ public final class SettingsPage {
         if (scrollable) {
             BounceScrollView sv = new BounceScrollView(host);
             sv.setVerticalScrollBarEnabled(false);
+            // 只有「语言」长到要滚动：越界整块平移、中等阻尼，不像页面那样贴边拉伸
+            sv.setSlideRubber(true);
             sv.addView(list, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             card.addView(sv, new FrameLayout.LayoutParams(
@@ -516,11 +518,11 @@ public final class SettingsPage {
                 IconView.VIEW_LOG,
                 L10n.tr("查看日志", "檢視日誌", "View logs", "ログを見る", "로그 보기"),
                 L10n.tr(
-                        "查看应用私有目录中的运行日志（保留 7 天）",
-                        "檢視應用私有目錄中的執行日誌（保留 7 天）",
-                        "View runtime logs in app storage (7-day retention)",
-                        "アプリ専用ディレクトリの実行ログを表示（7日間保持）",
-                        "앱 전용 폴더의 실행 로그 보기(7일 보관)"),
+                        "查看应用运行日志（保留7天）",
+                        "檢視應用執行日誌（保留7天）",
+                        "View app runtime logs (7-day retention)",
+                        "アプリの実行ログを表示（7日間保持）",
+                        "앱 실행 로그 보기(7일 보관)"),
                 chrome.rightChevron());
         chrome.addRow(card, viewLogRow, chrome.rowHeight());
         chrome.setRowAction(viewLogRow, true, null, this::showLogViewer);

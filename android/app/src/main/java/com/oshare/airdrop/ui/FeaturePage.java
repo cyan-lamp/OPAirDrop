@@ -498,18 +498,18 @@ public final class FeaturePage {
         }
         if (BootDriver.isModuleMode(host)) {
             return L10n.tr(
-                    "已启用 · 零挂载开机模块（OTA 异常自动自禁）",
-                    "已啟用 · 零掛載開機模組（OTA 異常自動停用）",
-                    "Enabled · Zero-mount boot module (auto-disables on mismatch)",
-                    "有効 · ゼロマウント起動モジュール（不一致時は自動無効化）",
-                    "활성화됨 · 제로 마운트 부팅 모듈(불일치 시 자동 비활성화)");
+                    "零挂载开机模块（OTA 异常自动自禁）",
+                    "零掛載開機模組（OTA 異常自動停用）",
+                    "Zero-mount boot module (auto-disables on mismatch)",
+                    "ゼロマウント起動モジュール（不一致時は自動無効化）",
+                    "제로 마운트 부팅 모듈(불일치 시 자동 비활성화)");
         }
         return L10n.tr(
-                "已启用 · 解锁后后台静默加载",
-                "已啟用 · 解鎖後背景靜默載入",
-                "Enabled · Post-unlock background loading",
-                "有効 · ロック解除後のバックグラウンド読込",
-                "활성화됨 · 잠금 해제 후 백그라운드 로드");
+                "解锁后后台静默加载",
+                "解鎖後背景靜默載入",
+                "Post-unlock background loading",
+                "ロック解除後のバックグラウンド読込",
+                "잠금 해제 후 백그라운드 로드");
     }
 
     private void showBootCheckFailureDialog(String message) {
@@ -740,7 +740,7 @@ public final class FeaturePage {
         chrome.setRowAction(nameRow, true, Scheme.CORNERS_BOTTOM,
                 () -> askSetting(nameRow, S.cornersBottom(), "device.name",
                         L10n.tr("设备名称", "裝置名稱", "Device name", "デバイス名", "기기 이름"),
-                        L10n.tr("留空则用系统设备名（蓝牙名称）", "留空則使用系統裝置名稱（藍牙名稱）", "Leave blank to use system device name", "空欄の場合はシステムのデバイス名を使用", "비워 두면 시스템 기기 이름 사용"),
+                        L10n.tr("（默认使用系统设备名）", "（預設使用系統裝置名稱）", "(Defaults to system device name)", "（既定でシステムのデバイス名を使用）", "(기본적으로 시스템 기기 이름 사용)"),
                         () -> {
                             if (nameDisplayValue != null) {
                                 nameDisplayValue.setText(nameLine());
@@ -1220,11 +1220,11 @@ public final class FeaturePage {
             return shown;
         }
         return L10n.fmt(
-                "%s（名字留空，用的是系统设备名）",
-                "%s（名稱留空，使用系統裝置名稱）",
-                "%s (system device name)",
-                "%s（空欄のためシステム名を使用）",
-                "%s (시스템 기기 이름 사용)",
+                "%s（默认使用系统设备名）",
+                "%s（預設使用系統裝置名稱）",
+                "%s (default: system device name)",
+                "%s（既定でシステムのデバイス名を使用）",
+                "%s (기본적으로 시스템 기기 이름 사용)",
                 shown);
     }
 
@@ -1255,7 +1255,7 @@ public final class FeaturePage {
     private void askDirectory(View rowView, float[] rowCorners) {
         askSetting(rowView, rowCorners, "receive.directory",
                 L10n.tr("接收文件保存位置", "接收檔案儲存位置", "Received files folder", "受信ファイルの保存先", "수신 파일 저장 위치"),
-                L10n.tr("留空则按文件类型分目录保存", "留空則依檔案類型分目錄儲存", "Leave blank to sort by file type", "空欄の場合はファイル種別ごとに保存", "비워 두면 파일 유형별 기본 폴더에 저장"),
+                L10n.tr("默认按文件类型分目录保存", "預設依檔案類型分目錄儲存", "Defaults to folders by file type", "既定ではファイル種別ごとに保存", "기본적으로 파일 유형별 폴더에 저장"),
                 () -> {
                     if (directoryValue != null) {
                         directoryValue.setText(directoryLine());
