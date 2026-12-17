@@ -1026,7 +1026,7 @@ load_stack() {
         passthru_native_data_rx=1 passthru_awdl_raw_rx=1 passthru_awdl_rx_dedup=1 \
         passthru_awdl_rx_auto=1 passthru_awdl_rx_rearm=1 \
         passthru_sta_coexist=${STA_COEXIST:-5} passthru_sta_regular_rx=1 passthru_sta_action_rx=${PASSTHRU_STA_ACTION_RX:-0} \
-        passthru_coex_modem_mode=${COEX_MODEM_MODE:-4} \
+        passthru_coex_modem_mode=${COEX_MODEM_MODE:-2} \
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
         || return 12
@@ -1034,10 +1034,9 @@ load_stack() {
     # 让 5745 MHz 窄频 AP 建链即走 80 MHz 超集容器，与 80 MHz AWDL 真同频共存不断网；
     # 通过 sysfs 写入保持对不含该参数的旧版/其他平台模块兼容。
     printf '%s' "${STA_149_WIDE:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null || true
-    # 5G NR_SA n78 传输期 MWS 压制参数（仅在 passthru_coex_modem_active=1 时生效，空闲自动还原）：
-    # 避免关 Wi-Fi 后 5G 基带周期触发 ch_avoid 抢占天线导致中段断崖掉速。
-    printf '%s' "${COEX_5GNR_PWR_LIMIT:-10}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
-    printf '%s' "${COEX_CHAVD_DELAY:-300}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
+    # 5G NR_SA n78 传输期 MWS 参数（mode=2 默认不覆盖 5GNR 功率/chavd_delay，仅按需透传）。
+    printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
+    printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
     rmmod mac80211 || return 13
     mark mac-swapped
     insmod_safe "$BASE/mac80211.ko" || return 14
@@ -1291,12 +1290,11 @@ apply_tuning() {
 # and a qdisc. Neither survives a reboot, and the qdisc does not even survive a
 # daemon restart (the tunnel is recreated), which is why this is re-asserted at
 # every daemon start instead of written once.
-# 2026-12-05: Switch default CC from bbr -> cubic (with hystart=0): on AWDL
-# with hardware DP TX, min_rtt is ~2.2-2.5 ms while real transfer RTT is
-# 15-45 ms across periodic channel-6 slots. BBR's 2*bw*min_rtt cwnd cap
-# BBR + fq eliminates initial TCP Slow Start ramp-up on both VHT80 and HE80
-# links without slashing cwnd on isolated AWDL slot-boundary RF drops.
-TUNE_CC=bbr
+# 2026-12-05 / 2026-12-18: Keep default CC = cubic (hystart=0, beta=870): on AWDL
+# with hardware DP TX, min_rtt is ~2.2-2.5 ms while real transfer RTT across ch6
+# slot 8 / RF retries is 15-45 ms. BBR's 2*bw*min_rtt cap starves the pipe,
+# whereas cubic (hystart=0, beta=870) sustains 89.5-95.3 MB/s TX and 92+ MB/s RX.
+TUNE_CC=cubic
 TUNE_QDISC=fq
 
 # The tunnel belongs to `awdld`, so its name is not ours to assume. `awdltun0` is
@@ -1352,10 +1350,10 @@ tune_tcp() {
             printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
             # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
             printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
-            # 同步 5G NR_SA MWS 传输期压制参数，确保热唤醒/未重载驱动场景同样生效。
-            printf '%s' "${COEX_MODEM_MODE:-4}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
-            printf '%s' "${COEX_5GNR_PWR_LIMIT:-10}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
-            printf '%s' "${COEX_CHAVD_DELAY:-300}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
+            # 同步 5G NR_SA MWS 参数，确保热唤醒/未重载驱动场景同样生效。
+            printf '%s' "${COEX_MODEM_MODE:-2}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
+            printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
+            printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
             ;;
         *)
             say "TCP_TUNING cc=$TUNE_CC unavailable (have:${avail:-none}), leaving $cc"

@@ -2137,7 +2137,8 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		mgmt.vdev_id = id;
 		mgmt.pdata = data;
 		mgmt.chanfreq = READ_ONCE(passthru_mgmt_home_channel) ? 0 :
-			(data[0] == 0xd0 ? item->freq : 0);
+			((data[0] == 0xd0 || (data[0] == 0x88 && (data[4] & 1))) ?
+			 item->freq : 0);
 		if (READ_ONCE(passthru_mgmt_raw_tx) ||
 		    (data[0] == 0x88 && data[1] == 0 &&
 		     READ_ONCE(passthru_awdl_wmi_raw))) {
@@ -2151,32 +2152,21 @@ static void opairshare_bridge_worker(struct work_struct *work)
 			    READ_ONCE(passthru_awdl_wmi_raw)) {
 				/* The rate helper initializes MGMT. The firmware ABI
 				 * requires DATA=1 for this complete AWDL data frame.
+				 * Multicast/broadcast frames (addr1 bit 0 set) never
+				 * receive an 802.11 ACK: send once at 20 MHz basic rate
+				 * so they cannot head-of-line block WMI_MGMT_TX (and
+				 * ADDBA Responses queued behind them) for 1.5s.
 				 */
-				wma_update_tx_send_params(&mgmt.tx_param, opairshare_awdl_rate_id());
+				bool mcast = !!(data[4] & 1);
+
+				wma_update_tx_send_params(&mgmt.tx_param,
+					mcast ? RATEID_6MBPS : opairshare_awdl_rate_id());
 				mgmt.tx_param.frame_type = WMA_TX_SEND_DATA_TYPE;
-				mgmt.tx_param.retry_limit = item->awdl_attempts;
-				/* bw_mask is a bitmap of the widths the target may
-				 * pick from, not a width (wmi_tx_send_params in
-				 * fw-api/wmi_unified.h): bit2 = 20 MHz, bit3 = 40,
-				 * bit4 = 80, bit5 = 160, bit6 = 80+80.
-				 * "If no bits are set, target can choose."
-				 *
-				 * This was BIT(2) unconditionally. Once the wide
-				 * profile started coming up as an 80 MHz vdev, that
-				 * meant every data frame was still handed to
-				 * firmware as a 20 MHz transmission -- the 80 MHz
-				 * channel was reserved and then never used. Measured
-				 * 2026-11-20: the wide run carried 1.28 MB/s against
-				 * a 3.24 MB/s narrow baseline, which is exactly what
-				 * a wide vdev with narrow data frames looks like.
-				 *
-				 * The width comes from the same predicate the
-				 * vdev-start hook uses, so the two cannot drift.
-				 */
+				mgmt.tx_param.retry_limit = mcast ? 1 : item->awdl_attempts;
 				mgmt.tx_param.bw_mask =
-					opairshare_passthru_want_wide() ?
+					(!mcast && opairshare_passthru_want_wide()) ?
 					BIT(4) : BIT(2); /* 80 MHz : 20 MHz */
-				if (READ_ONCE(passthru_awdl_phy)) {
+				if (!mcast && READ_ONCE(passthru_awdl_phy)) {
 					mgmt.tx_param.preamble_type = BIT(READ_ONCE(passthru_awdl_phy));
 					mgmt.tx_param.mcs_mask = BIT(READ_ONCE(passthru_awdl_mcs));
 					mgmt.tx_param.nss_mask = BIT(READ_ONCE(passthru_awdl_nss) == 2 ? 1 : 0);

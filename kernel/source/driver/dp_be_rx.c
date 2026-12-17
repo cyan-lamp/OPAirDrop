@@ -663,11 +663,31 @@ more_data:
 				}
 				is_prev_msdu_last = false;
 			}
-			if (num_pending <= 1 && scatter_ext < 12 &&
-			    hal_srng_dst_num_valid(hal_soc, hal_ring_hdl, 1) > 0) {
-				dp_srng_dst_inv_cached_descs(soc, hal_ring_hdl, 1);
-				num_pending++;
-				scatter_ext++;
+			if (num_pending <= 1 && scatter_ext < 12) {
+				uint32_t avail = hal_srng_dst_num_valid(
+					hal_soc, hal_ring_hdl, 1);
+				if (!avail) {
+					/* 3-buffer RAW A-MSDU (e.g. 3863B) tail
+					 * can lag buffer 2 by 1-3us in PCIe DMA;
+					 * poll briefly only in this rare mid-SG
+					 * stall so buffer 3 is not orphaned as
+					 * why=lin_len on the next NAPI poll.
+					 */
+					uint8_t wait_us;
+
+					for (wait_us = 0; wait_us < 5; wait_us++) {
+						qdf_udelay(1);
+						avail = hal_srng_dst_num_valid(
+							hal_soc, hal_ring_hdl, 1);
+						if (avail)
+							break;
+					}
+				}
+				if (avail > 0) {
+					dp_srng_dst_inv_cached_descs(soc, hal_ring_hdl, 1);
+					num_pending++;
+					scatter_ext++;
+				}
 			}
 		} else if (qdf_unlikely(!dp_rx_war_peek_msdu_done(soc,
 								  rx_desc))) {

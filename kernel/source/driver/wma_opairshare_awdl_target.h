@@ -67,34 +67,34 @@ static unsigned int passthru_awdl_tx_amsdu_size = 4;
 module_param(passthru_awdl_tx_amsdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_amsdu_size,
 	"VDEV custom hardware TQM TX A-MSDU subframe count (0=off, 1..8, default 4)");
-static int passthru_awdl_amsdu_opt = 0;
+static int passthru_awdl_amsdu_opt = -1;
 module_param(passthru_awdl_amsdu_opt, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_amsdu_opt,
-	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip, 0=disable default, 1=enable)");
+	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip default, 0=disable, 1=enable)");
 static unsigned int passthru_awdl_mpdu_density = 4;
 module_param(passthru_awdl_mpdu_density, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_mpdu_density,
 	"Peer min MPDU start spacing density (0=none, 2=0.5us, 4=2us default, 7=16us)");
-static int passthru_awdl_tx_ldpc = 1;
+static int passthru_awdl_tx_ldpc = -1;
 module_param(passthru_awdl_tx_ldpc, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_ldpc,
-	"WMI_VDEV_PARAM_LDPC (-1=skip, 0=off, 1=on default)");
-static int passthru_awdl_tx_sgi = 5;
+	"WMI_VDEV_PARAM_LDPC (-1=skip default, 0=off, 1=on)");
+static int passthru_awdl_tx_sgi = 1;
 module_param(passthru_awdl_tx_sgi, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_sgi,
-	"WMI_VDEV_PARAM_SGI (-1=auto per-peer, 5=LEGACY|HE_800NS default, or explicit bitmask)");
-static int passthru_awdl_autorate_misc = 0x0707;
+	"WMI_VDEV_PARAM_SGI (1=default, -1=auto, or explicit bitmask)");
+static int passthru_awdl_autorate_misc = -1;
 module_param(passthru_awdl_autorate_misc, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_autorate_misc,
-	"WMI_VDEV_PARAM_AUTORATE_MISC_CFG (-1=skip, 0x0707=1x/2x/4x LTF + 400/800/1600ns GI + LDPC on)");
-static int passthru_awdl_txbf = 0;
+	"WMI_VDEV_PARAM_AUTORATE_MISC_CFG (-1=skip default, or explicit bitmask)");
+static int passthru_awdl_txbf = -1;
 module_param(passthru_awdl_txbf, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_txbf,
-	"WMI_VDEV_PARAM_TXBF (-1=skip, 0=off default, or explicit bitmask)");
-unsigned int passthru_awdl_tx_he = 5;
+	"WMI_VDEV_PARAM_TXBF (-1=skip default, 0=off, or explicit bitmask)");
+unsigned int passthru_awdl_tx_he = 3;
 module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
-	"TX HE80 mode for remote AWDL peers (0=VHT80, 1=HE80+32BITBA, 2=HE80+32BITBA MCS0-9, 3=auto HE80+32BITBA+1xLTF, 4=force HE80+32BITBA+1xLTF, 5=auto clean HE80 64-BA+16usPE+1xLTF default, 6=auto minimal HE80 64-BA no-1xLTF/PPET)");
+	"TX HE80 mode for remote AWDL peers (0=VHT80, 1=HE80+32BITBA, 2=HE80+32BITBA MCS0-9, 3=auto HE80+32BITBA+1xLTF default, 4=force HE80+32BITBA+1xLTF, 5=auto clean HE80 64-BA+16usPE+1xLTF, 6=auto minimal HE80 64-BA no-1xLTF/PPET)");
 static bool passthru_awdl_ba_auto_reneg = true;
 module_param(passthru_awdl_ba_auto_reneg, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
@@ -921,12 +921,14 @@ static void opairshare_target_send_assoc_ex(tp_wma_handle wma, u8 id,
 	}
 
 	if (READ_ONCE(passthru_awdl_auto_rate) && QDF_IS_STATUS_SUCCESS(status)) {
-		QDF_STATUS bw_st, nss_st, phy_st;
+		QDF_STATUS bw_st, nss_st, phy_st, fr_st;
 		u32 peer_phy = t->he_active ? WMI_HOST_MODE_11AX_HE80 :
 					      WMI_HOST_MODE_11AC_VHT80;
 
 		/* Per-peer PHY/BW/NSS isolation so VHT80 and HE80 peers
-		 * coexist on the same VDEV without stomping each other.
+		 * coexist on the same VDEV without stomping each other;
+		 * re-assert WMI_FIXED_RATE_NONE after PEER_ASSOC to match
+		 * the verified 4a51f76 peak sequence.
 		 */
 		bw_st = wma_set_peer_param(wma, t->mac, WMI_HOST_PEER_CHWIDTH,
 					   2, id);
@@ -934,8 +936,11 @@ static void opairshare_target_send_assoc_ex(tp_wma_handle wma, u8 id,
 					    2, id);
 		phy_st = wma_set_peer_param(wma, t->mac, WMI_HOST_PEER_PHYMODE,
 					    peer_phy, id);
-		pr_info("OPAIRSHAREPEERRATE: vdev=%u mac=%pM he=%u phy=%u(st=%u) bw=2(st=%u) nss=2(st=%u)\n",
-			id, t->mac, t->he_active, peer_phy, phy_st, bw_st, nss_st);
+		fr_st = wma_vdev_set_param(wma->wmi_handle, id,
+					   wmi_vdev_param_fixed_rate,
+					   WMI_FIXED_RATE_NONE);
+		pr_info("OPAIRSHAREPEERRATE: vdev=%u mac=%pM he=%u phy=%u(st=%u) bw=2(st=%u) nss=2(st=%u) fr=0xff(st=%u)\n",
+			id, t->mac, t->he_active, peer_phy, phy_st, bw_st, nss_st, fr_st);
 	}
 
 	if (!is_upgrade && wma->interfaces[id].type == WMI_VDEV_TYPE_STA &&
