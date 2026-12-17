@@ -1488,8 +1488,7 @@ mod device {
         narrow_args: Vec<String>,
         busy_bytes: u64,
         wide: bool,
-        pending_addba_kick: bool,
-        tx_addba_kicked: bool,
+        tx_active: bool,
         quiet_ticks: u32,
         last_rx: Option<u64>,
         last_tx: Option<u64>,
@@ -1497,13 +1496,10 @@ mod device {
     }
 
     impl RateController {
-        const TICK_US: u64 = 1_000_000;
-        /// Minimum outbound TX bytes per second before kicking TX BA renegotiation (`all:0`).
-        /// Pure RX traffic only sends ~120 KB/s of TCP ACKs, so 512 KiB/s guarantees `FWDELBA`
-        /// never fires into the middle of an active incoming RX transfer.
-        const TX_ADDBA_MIN_BYTES: u64 = 512 * 1024;
-        const ADDBA_PARAM: &'static str =
-            "/sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger";
+        /// Poll at 5 Hz (200 ms) so outbound transfers enter wide mode and mute
+        /// MWS modem coexistence immediately instead of waiting a full second.
+        const TICK_US: u64 = 200_000;
+        const TICKS_PER_SEC: u32 = 5;
         const MODEM_ACTIVE_PARAM: &'static str =
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active";
         const IDLE_MCC_QUOTA_PARAM: &'static str =
@@ -1568,8 +1564,7 @@ mod device {
                 narrow_args,
                 busy_bytes,
                 wide: false,
-                pending_addba_kick: false,
-                tx_addba_kicked: false,
+                tx_active: false,
                 quiet_ticks: 0,
                 last_rx: None,
                 last_tx: None,
@@ -1638,11 +1633,7 @@ mod device {
             }
         }
 
-        fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, window_open: bool, peer_map: F) {
-            if self.pending_addba_kick && window_open {
-                let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
-                self.pending_addba_kick = false;
-            }
+        fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, _window_open: bool, peer_map: F) {
             if now_us.saturating_sub(self.last_tick_us) < Self::TICK_US {
                 return;
             }
@@ -1665,26 +1656,18 @@ mod device {
                 None => (0, 0),
             };
             let moved = rx_delta.saturating_add(tx_delta);
+            let tick_busy = (self.busy_bytes / u64::from(Self::TICKS_PER_SEC)).max(4096);
             let slots_149 = peer_map.split(',').filter(|s| *s == "149").count();
 
-            if !self.wide && moved >= self.busy_bytes {
+            if !self.wide && moved >= tick_busy {
                 let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
                 if ok {
                     self.wide = true;
                     self.quiet_ticks = 0;
-                    self.tx_addba_kicked = false;
-                    // Only kick TX BA renegotiation (`DELBA + ADDBA`) when outbound TX bulk
-                    // data is actually moving — never during pure RX, where `FWDELBA` mid-run
-                    // disrupts the active incoming transfer for 30+ seconds.
-                    if tx_delta >= Self::TX_ADDBA_MIN_BYTES && tx_delta >= rx_delta {
-                        self.tx_addba_kicked = true;
-                        if window_open {
-                            let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
-                            self.pending_addba_kick = false;
-                        } else {
-                            self.pending_addba_kick = true;
-                        }
-                    }
+                    self.tx_active = tx_delta > rx_delta && tx_delta >= tick_busy;
+                    // Driver already initiates FW ADDBA on peer assoc and runs
+                    // `passthru_awdl_ba_auto_reneg` if TX ever drops aggregation;
+                    // never blindly fire `FWDELBA + FWADDBA` into TCP Slow Start.
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
                     Self::ensure_tcp_buffers();
                     Self::boost_app_cgroups();
@@ -1692,27 +1675,18 @@ mod device {
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
                 let _ = io::stdout().flush();
             } else if self.wide {
-                if !self.tx_addba_kicked
-                    && tx_delta >= Self::TX_ADDBA_MIN_BYTES
-                    && tx_delta >= rx_delta
-                {
-                    self.tx_addba_kicked = true;
-                    if window_open {
-                        let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
-                        self.pending_addba_kick = false;
-                    } else {
-                        self.pending_addba_kick = true;
-                    }
+                if tx_delta > rx_delta && tx_delta >= tick_busy {
+                    self.tx_active = true;
                 }
-                if moved < self.busy_bytes {
+                if moved < tick_busy {
                     self.quiet_ticks += 1;
                 } else {
                     self.quiet_ticks = 0;
                     Self::boost_app_cgroups();
                 }
-                if self.quiet_ticks == 2
+                if self.quiet_ticks == 2 * Self::TICKS_PER_SEC
                     && slots_149 >= 10
-                    && self.tx_addba_kicked
+                    && self.tx_active
                     && tx_delta == 0
                     && rx_delta == 0
                 {
@@ -1722,12 +1696,11 @@ mod device {
                         "RATECTL_RECOVER_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}"
                     );
                     let _ = io::stdout().flush();
-                } else if self.quiet_ticks >= 6 {
+                } else if self.quiet_ticks >= 6 * Self::TICKS_PER_SEC {
                     let ok = self.apply_rate(&self.narrow_args);
                     if ok {
                         self.wide = false;
-                        self.pending_addba_kick = false;
-                        self.tx_addba_kicked = false;
+                        self.tx_active = false;
                         self.quiet_ticks = 0;
                         let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
                     }
@@ -1740,9 +1713,10 @@ mod device {
         }
 
         /// Proactively enters wide 80 MHz mode when `/Ask` is received/accepted (before
-        /// `/Upload` data starts), without kicking outbound `TX_ADDBA`.
+        /// `/Upload` data starts), immediately muting MWS modem coexistence.
         fn pre_widen(&mut self) -> bool {
             let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
+            let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
             Self::ensure_tcp_buffers();
             self.quiet_ticks = 0;
             if self.wide {
@@ -1752,8 +1726,7 @@ mod device {
             let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
             if ok {
                 self.wide = true;
-                self.tx_addba_kicked = false;
-                let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+                self.tx_active = false;
                 Self::boost_app_cgroups();
             }
             ok
@@ -1766,8 +1739,7 @@ mod device {
             }
             let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
             self.wide = false;
-            self.pending_addba_kick = false;
-            self.tx_addba_kicked = false;
+            self.tx_active = false;
             self.quiet_ticks = 0;
             self.last_rx = None;
             self.last_tx = None;

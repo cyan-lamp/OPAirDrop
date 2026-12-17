@@ -91,10 +91,10 @@ static int passthru_awdl_txbf = 0;
 module_param(passthru_awdl_txbf, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_txbf,
 	"WMI_VDEV_PARAM_TXBF (-1=skip, 0=off default, or explicit bitmask)");
-unsigned int passthru_awdl_tx_he = 3;
+unsigned int passthru_awdl_tx_he = 5;
 module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,
-	"TX HE80 mode for remote AWDL peers (0=VHT80, 1=HE80+16usPE MCS0-11, 2=HE80+16usPE MCS0-9, 3=auto per-peer HE80+16usPE+1xLTF default, 4=force HE80+16usPE+1xLTF)");
+	"TX HE80 mode for remote AWDL peers (0=VHT80, 1=HE80+32BITBA, 2=HE80+32BITBA MCS0-9, 3=auto HE80+32BITBA+1xLTF, 4=force HE80+32BITBA+1xLTF, 5=auto clean HE80 64-BA+16usPE+1xLTF default, 6=auto minimal HE80 64-BA no-1xLTF/PPET)");
 static bool passthru_awdl_ba_auto_reneg = true;
 module_param(passthru_awdl_ba_auto_reneg, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
@@ -808,10 +808,13 @@ static void opairshare_target_set_tx_aggr(tp_wma_handle wma, u8 id)
 
 static u32 opairshare_target_tx_ba_window(bool he_active)
 {
+	unsigned int he_mode = READ_ONCE(passthru_awdl_tx_he);
 	u32 win;
 
-	/* Legacy VHT80 (802.11ac) peers strictly cap BA window at 64. */
-	if (!he_active)
+	/* Legacy VHT80 (802.11ac) and clean 64-bit-BA HE80 (modes 5/6)
+	 * cap TX BA window at 64 to match Apple's 64-frame AWDL ADDBA.
+	 */
+	if (!he_active || he_mode == 5 || he_mode == 6)
 		return 64;
 	win = READ_ONCE(passthru_awdl_tx_ampdu_size);
 	if (win < 64)
@@ -873,8 +876,9 @@ static void opairshare_target_send_assoc_ex(tp_wma_handle wma, u8 id,
 		unsigned int he_mode = READ_ONCE(passthru_awdl_tx_he);
 		int peer_he = opairshare_awdl_peer_he_cap(t->mac);
 		bool use_he = false;
+		bool clean_he = (he_mode == 5 || he_mode == 6);
 
-		if (he_mode == 3)
+		if (he_mode == 3 || he_mode == 5 || he_mode == 6)
 			use_he = (peer_he == 1);
 		else if (he_mode != 0)
 			use_he = true;
@@ -885,19 +889,23 @@ static void opairshare_target_send_assoc_ex(tp_wma_handle wma, u8 id,
 
 			assoc->he_flag = 1;
 			assoc->peer_phymode = WMI_HOST_MODE_11AX_HE80;
-			WMI_HECAP_MAC_32BITBA_SET(assoc->peer_he_cap_macinfo[0], 1);
-			WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
+			if (!clean_he) {
+				WMI_HECAP_MAC_32BITBA_SET(assoc->peer_he_cap_macinfo[0], 1);
+				WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
+			}
 			WMI_HECAP_MAC_AMSDUINAMPDU_SET(assoc->peer_he_cap_macinfo[1], 1);
 			WMI_HECAP_PHY_CBW_SET(assoc->peer_he_cap_phyinfo, 0x02);
 			WMI_HECAP_PHY_LDPC_SET(assoc->peer_he_cap_phyinfo, 1);
-			if (he_mode >= 3)
+			if (he_mode == 3 || he_mode == 4 || he_mode == 5)
 				WMI_HECAP_PHY_LTFGIFORHE_SET(assoc->peer_he_cap_phyinfo, 1);
-			WMI_HECAP_PHY_PETHRESPRESENT_SET(assoc->peer_he_cap_phyinfo, 1);
 			WMI_HECAP_PHY_4XLTFAND800NSECSGI_SET(assoc->peer_he_cap_phyinfo, 1);
-			assoc->peer_ppet.numss_m1 = 1;
-			assoc->peer_ppet.ru_bit_mask = 0x07;
-			assoc->peer_ppet.ppet16_ppet8_ru3_ru0[0] = 0x38e38U;
-			assoc->peer_ppet.ppet16_ppet8_ru3_ru0[1] = 0x38e38U;
+			if (he_mode != 6) {
+				WMI_HECAP_PHY_PETHRESPRESENT_SET(assoc->peer_he_cap_phyinfo, 1);
+				assoc->peer_ppet.numss_m1 = 1;
+				assoc->peer_ppet.ru_bit_mask = 0x07;
+				assoc->peer_ppet.ppet16_ppet8_ru3_ru0[0] = 0x38e38U;
+				assoc->peer_ppet.ppet16_ppet8_ru3_ru0[1] = 0x38e38U;
+			}
 			assoc->peer_he_mcs_count = 1;
 			assoc->peer_he_rx_mcs_set[0] = he_mcs;
 			assoc->peer_he_tx_mcs_set[0] = he_mcs;

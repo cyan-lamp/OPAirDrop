@@ -1294,9 +1294,9 @@ apply_tuning() {
 # 2026-12-05: Switch default CC from bbr -> cubic (with hystart=0): on AWDL
 # with hardware DP TX, min_rtt is ~2.2-2.5 ms while real transfer RTT is
 # 15-45 ms across periodic channel-6 slots. BBR's 2*bw*min_rtt cwnd cap
-# starved the pipe at 72-82 segments (~5 MB/s), whereas cubic + 1 MiB SO_SNDBUF
-# opens cwnd to 350-430+ segments and sustains 7.1-8.45 MB/s TX (50+ MB/s RX).
-TUNE_CC=cubic
+# BBR + fq eliminates initial TCP Slow Start ramp-up on both VHT80 and HE80
+# links without slashing cwnd on isolated AWDL slot-boundary RF drops.
+TUNE_CC=bbr
 TUNE_QDISC=fq
 
 # The tunnel belongs to `awdld`, so its name is not ours to assume. `awdltun0` is
@@ -1336,22 +1336,22 @@ tune_tcp() {
                 # Soften multiplicative decrease from 0.70 (717) -> 0.85 (870) so an isolated
                 # AWDL slot-boundary RF drop doesn't slash HE80 cwnd by 30%.
                 printf '870' > /sys/module/tcp_cubic/parameters/beta 2>/dev/null || true
-                printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
-                printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
-                # AWDL is a 1-hop link-local tunnel (fixed MTU 1458). ColorOS 17 defaults
-                # tcp_mtu_probing=1 + tcp_min_snd_mss=48, which mistakes brief RF/slot-8
-                # RTOs for an ICMP blackhole and collapses MSS 1386 -> 689 -> 170 -> 48 B!
-                printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
-                [ -e "$STATE/wmem-before" ] || cat /proc/sys/net/core/wmem_max > "$STATE/wmem-before" 2>/dev/null || true
-                [ -e "$STATE/tcp-wmem-before" ] || cat /proc/sys/net/ipv4/tcp_wmem > "$STATE/tcp-wmem-before" 2>/dev/null || true
-                [ -e "$STATE/rmem-before" ] || cat /proc/sys/net/core/rmem_max > "$STATE/rmem-before" 2>/dev/null || true
-                [ -e "$STATE/tcp-rmem-before" ] || cat /proc/sys/net/ipv4/tcp_rmem > "$STATE/tcp-rmem-before" 2>/dev/null || true
-                printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
-                printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
-                printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
-                # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
-                printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
             fi
+            printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
+            printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
+            # AWDL is a 1-hop link-local tunnel (fixed MTU 1458). ColorOS 17 defaults
+            # tcp_mtu_probing=1 + tcp_min_snd_mss=48, which mistakes brief RF/slot-8
+            # RTOs for an ICMP blackhole and collapses MSS 1386 -> 689 -> 170 -> 48 B!
+            printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
+            [ -e "$STATE/wmem-before" ] || cat /proc/sys/net/core/wmem_max > "$STATE/wmem-before" 2>/dev/null || true
+            [ -e "$STATE/tcp-wmem-before" ] || cat /proc/sys/net/ipv4/tcp_wmem > "$STATE/tcp-wmem-before" 2>/dev/null || true
+            [ -e "$STATE/rmem-before" ] || cat /proc/sys/net/core/rmem_max > "$STATE/rmem-before" 2>/dev/null || true
+            [ -e "$STATE/tcp-rmem-before" ] || cat /proc/sys/net/ipv4/tcp_rmem > "$STATE/tcp-rmem-before" 2>/dev/null || true
+            printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
+            printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
+            printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
+            # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
+            printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
             # 同步 5G NR_SA MWS 传输期压制参数，确保热唤醒/未重载驱动场景同样生效。
             printf '%s' "${COEX_MODEM_MODE:-4}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
             printf '%s' "${COEX_5GNR_PWR_LIMIT:-10}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true

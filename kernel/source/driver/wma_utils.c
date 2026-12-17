@@ -4907,22 +4907,27 @@ static void opairshare_sta_create_fake_bss(tp_wma_handle wma, uint8_t vdev_id)
 	if (READ_ONCE(passthru_awdl_tx_he)) {
 		unsigned int he_mode = READ_ONCE(passthru_awdl_tx_he);
 		uint32_t he_mcs = (he_mode == 2) ? 0xfff5U : 0xfffaU;
+		bool clean_he = (he_mode == 5 || he_mode == 6);
 
 		assoc->he_flag = 1;
 		assoc->peer_phymode = WMI_HOST_MODE_11AX_HE80;
-		WMI_HECAP_MAC_32BITBA_SET(assoc->peer_he_cap_macinfo[0], 1);
-		WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
+		if (!clean_he) {
+			WMI_HECAP_MAC_32BITBA_SET(assoc->peer_he_cap_macinfo[0], 1);
+			WMI_HECAP_MAC_MAXAMPDULEN_EXP_SET(assoc->peer_he_cap_macinfo[0], 3);
+		}
 		WMI_HECAP_MAC_AMSDUINAMPDU_SET(assoc->peer_he_cap_macinfo[1], 1);
 		WMI_HECAP_PHY_CBW_SET(assoc->peer_he_cap_phyinfo, 0x02);
 		WMI_HECAP_PHY_LDPC_SET(assoc->peer_he_cap_phyinfo, 1);
-		if (he_mode >= 3)
+		if (he_mode == 3 || he_mode == 4 || he_mode == 5)
 			WMI_HECAP_PHY_LTFGIFORHE_SET(assoc->peer_he_cap_phyinfo, 1);
-		WMI_HECAP_PHY_PETHRESPRESENT_SET(assoc->peer_he_cap_phyinfo, 1);
 		WMI_HECAP_PHY_4XLTFAND800NSECSGI_SET(assoc->peer_he_cap_phyinfo, 1);
-		assoc->peer_ppet.numss_m1 = 1;
-		assoc->peer_ppet.ru_bit_mask = 0x07;
-		assoc->peer_ppet.ppet16_ppet8_ru3_ru0[0] = 0x38e38U;
-		assoc->peer_ppet.ppet16_ppet8_ru3_ru0[1] = 0x38e38U;
+		if (he_mode != 6) {
+			WMI_HECAP_PHY_PETHRESPRESENT_SET(assoc->peer_he_cap_phyinfo, 1);
+			assoc->peer_ppet.numss_m1 = 1;
+			assoc->peer_ppet.ru_bit_mask = 0x07;
+			assoc->peer_ppet.ppet16_ppet8_ru3_ru0[0] = 0x38e38U;
+			assoc->peer_ppet.ppet16_ppet8_ru3_ru0[1] = 0x38e38U;
+		}
 		assoc->peer_he_mcs_count = 1;
 		assoc->peer_he_rx_mcs_set[0] = he_mcs;
 		assoc->peer_he_tx_mcs_set[0] = he_mcs;
