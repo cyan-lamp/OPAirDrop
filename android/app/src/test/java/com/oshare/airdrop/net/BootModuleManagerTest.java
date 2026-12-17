@@ -46,4 +46,14 @@ public class BootModuleManagerTest {
         assertTrue("service.sh must invoke awdl-stack.sh sleep after boot", sleepIdx > bootIdx);
         assertTrue("service.sh must log sleep rc marker for sync detection", script.contains("sleep rc="));
     }
+
+    @Test
+    public void needsSyncCommandComparesBundledManifestSha256() {
+        String sha = "deadbeef0123456789abcdef";
+        String cmd = BootModuleManager.buildNeedsSyncCommand(10022, sha);
+        assertTrue(cmd.contains("sha256sum \"$MOD/payload/SHA256SUMS\""));
+        assertTrue(cmd.contains("'" + sha + "'"));
+        assertTrue(cmd.contains("wonder.ko"));
+        assertTrue(cmd.contains("qca_cld3_peach_v2.ko"));
+    }
 }

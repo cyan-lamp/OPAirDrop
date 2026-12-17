@@ -48,6 +48,7 @@ public final class BootModuleManager {
     private static final String PAYLOAD_DIR = MODULE_DIR + "/payload";
     private static final Pattern KERNEL_PATTERN = Pattern.compile("^6\\.6\\.\\d+-android15(?:[-.].*)?$");
     private static final AtomicBoolean ADOPT_IN_FLIGHT = new AtomicBoolean(false);
+    private static final AtomicBoolean SYNC_IN_FLIGHT = new AtomicBoolean(false);
     private static final CopyOnWriteArrayList<Runnable> RECEIPT_LISTENERS = new CopyOnWriteArrayList<>();
 
     private BootModuleManager() {}
@@ -434,12 +435,15 @@ public final class BootModuleManager {
             });
             return;
         }
+        if (!SYNC_IN_FLIGHT.compareAndSet(false, true)) {
+            return;
+        }
         com.oshare.airdrop.AppExecutors.io().execute(() -> {
             try {
                 if (!needsModuleSync(app)) {
                     return;
                 }
-                Log.i(TAG, "boot-module| APK updated or module missing, syncing payload");
+                Log.i(TAG, "boot-module| APK updated or payload changed, syncing boot module payload");
                 String err = installOrSyncModule(app);
                 if (err != null) {
                     Log.w(TAG, "boot-module| sync failed: " + err);
@@ -448,6 +452,8 @@ public final class BootModuleManager {
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "boot-module| sync error", t);
+            } finally {
+                SYNC_IN_FLIGHT.set(false);
             }
         });
     }
@@ -625,16 +631,27 @@ public final class BootModuleManager {
         return r.ok() && r.output.contains("SYNCED=");
     }
 
+    static String buildNeedsSyncCommand(int versionCode, String bundledManifestSha256) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("MOD=").append(quote(MODULE_DIR)).append("\n");
+        sb.append("[ -d \"$MOD\" ] && [ -f \"$MOD/service.sh\" ] && [ -f \"$MOD/payload/SHA256SUMS\" ] || { echo NEED=1; exit 0; }\n");
+        sb.append("for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n");
+        sb.append("  [ -f \"$MOD/payload/$f\" ] || { echo NEED=1; exit 0; }\n");
+        sb.append("done\n");
+        sb.append("VC=$(sed -n 's/^versionCode=//p' \"$MOD/module.prop\" 2>/dev/null | head -n 1)\n");
+        sb.append("if [ \"$VC\" != \"").append(versionCode).append("\" ]; then echo NEED=1; exit 0; fi\n");
+        sb.append("if ! grep -q 'sleep rc=' \"$MOD/service.sh\" 2>/dev/null; then echo NEED=1; exit 0; fi\n");
+        if (bundledManifestSha256 != null && !bundledManifestSha256.isEmpty()) {
+            sb.append("MOD_SUM=$(sha256sum \"$MOD/payload/SHA256SUMS\" 2>/dev/null | cut -d' ' -f1)\n");
+            sb.append("if [ \"$MOD_SUM\" != ").append(quote(bundledManifestSha256)).append(" ]; then echo NEED=1; exit 0; fi\n");
+        }
+        sb.append("echo NEED=0\n");
+        return sb.toString();
+    }
+
     private static boolean needsModuleSync(Context app) {
-        String checkCmd =
-                "MOD=" + quote(MODULE_DIR) + "\n"
-                + "[ -d \"$MOD\" ] && [ -f \"$MOD/service.sh\" ] && [ -f \"$MOD/payload/SHA256SUMS\" ] || { echo NEED=1; exit 0; }\n"
-                + "VC=$(sed -n 's/^versionCode=//p' \"$MOD/module.prop\" 2>/dev/null | head -n 1)\n"
-                + "if [ \"$VC\" != \"" + BuildConfig.VERSION_CODE + "\" ]; then echo NEED=1; exit 0; fi\n"
-                + "if ! grep -q 'sleep rc=' \"$MOD/service.sh\" 2>/dev/null; then echo NEED=1; exit 0; fi\n"
-                + "APP_SUM=" + quote(new File(DriverSetup.dir(app), "SHA256SUMS").getAbsolutePath()) + "\n"
-                + "if [ -f \"$APP_SUM\" ] && ! cmp -s \"$APP_SUM\" \"$MOD/payload/SHA256SUMS\" 2>/dev/null; then echo NEED=1; exit 0; fi\n"
-                + "echo NEED=0\n";
+        String bundledSum = DriverSetup.bundledManifestSha256(app);
+        String checkCmd = buildNeedsSyncCommand(BuildConfig.VERSION_CODE, bundledSum);
         Su.Result r = Su.sh(checkCmd, 5_000L);
         return !r.ok() || r.output.contains("NEED=1");
     }
@@ -643,14 +660,16 @@ public final class BootModuleManager {
         File local = DriverSetup.dir(app);
         try {
             DriverSetup.unpack(app, local);
-            // DriverSetup.unpack 只解包清单中列出的载荷文件，这里补落盘 SHA256SUMS 供模块指纹比对与增量同步使用。
+            // DriverSetup.unpack 已同步落盘 SHA256SUMS，这里兜底确保清单文件存在。
             File manifestFile = new File(local, "SHA256SUMS");
-            try (InputStream in = app.getAssets().open("kernel/SHA256SUMS");
-                 FileOutputStream out = new FileOutputStream(manifestFile)) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
+            if (!manifestFile.isFile()) {
+                try (InputStream in = app.getAssets().open("kernel/SHA256SUMS");
+                     FileOutputStream out = new FileOutputStream(manifestFile)) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
                 }
             }
         } catch (IOException e) {
@@ -676,12 +695,14 @@ public final class BootModuleManager {
                 + "chmod 0755 \"$MOD/service.sh\"\n"
                 + "NEED_COPY=1\n"
                 + "if [ -f \"$SRC/SHA256SUMS\" ] && [ -f \"$PAY/SHA256SUMS\" ] && cmp -s \"$SRC/SHA256SUMS\" \"$PAY/SHA256SUMS\"; then\n"
-                + "  if [ -f \"$PAY/awdl-stack.sh\" ] && [ -f \"$PAY/qca_cld3_peach_v2.ko\" ] && [ -f \"$PAY/wonder.ko\" ]; then\n"
-                + "    NEED_COPY=0\n"
-                + "  fi\n"
+                + "  ALL_PRESENT=1\n"
+                + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n"
+                + "    [ -f \"$PAY/$f\" ] || { ALL_PRESENT=0; break; }\n"
+                + "  done\n"
+                + "  [ \"$ALL_PRESENT\" = 1 ] && NEED_COPY=0\n"
                 + "fi\n"
                 + "if [ \"$NEED_COPY\" = 1 ]; then\n"
-                + "  for f in awdl-stack.sh awdld wonder-ven SHA256SUMS qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n"
+                + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko SHA256SUMS; do\n"
                 + "    [ -f \"$SRC/$f\" ] && cp -f \"$SRC/$f\" \"$PAY/$f\"\n"
                 + "  done\n"
                 + "  chmod 0755 \"$PAY/awdl-stack.sh\" \"$PAY/awdld\" \"$PAY/wonder-ven\" 2>/dev/null || true\n"

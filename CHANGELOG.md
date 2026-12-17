@@ -3,6 +3,9 @@
 ## 1.0.7（2026-12-16）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **更新驱动后自动同步开机模块载荷（2026-12-17）**：
+  - `DriverSetup.java`：`boot()` 成功装入/更新驱动后自动异步调用 `BootModuleManager.syncIfNeededAsync()`；`unpack()` 在解包并校验完所有载荷后同步落盘 `files/kernel/SHA256SUMS`。
+  - `BootModuleManager.java`：`needsModuleSync()` 改为直接比对 APK 内置 `assets/kernel/SHA256SUMS` 的 SHA-256 与 `/data/adb/modules/opairdrop_boot/payload/SHA256SUMS` 并检查全部 7 个载荷文件（不再受限于 `versionCode` 未变或旧盘面清单）；新增 `SYNC_IN_FLIGHT` 防并发竞态，同步时将 `SHA256SUMS` 置于最后复制确保原子一致性；补齐 `BootModuleManagerTest` 单测并在一加 13（`646e00bd`）实测覆盖安装后自动将开机模块载荷同步至最新 `.ko`（`sha256sum -c` 7/7 OK）。
 - **同步 `sm8850` 内核加固：`wonder.ko` SSR/卸载防死锁 + SG 尾分片 RX 调制遥测与 BA 请求窗口日志（2026-12-17）**：
   - **`wonder.ko`（`beta17`）**：`kernel/source/wonder/{mac80211.h,mac80211.c,ssr.c}` 新增 `NETDEV_UNREGISTER` 处理与 `wonder_pdev_unregister()`（同步解除 `rx_handler`、`WRITE_ONCE(wonder->pdev, NULL)`、`synchronize_net()` 并 `dev_put(pdev)`），消除固件 SSR / 卸载 `qca_cld3_peach_v2.ko` 时的 RTNL AB-BA 死锁隐患，并补齐 `wonder_tx()` `READ_ONCE` 与 `NETDEV_DOWN` `wonder->vdev` 判空。
   - **`qca_cld3_peach_v2.ko`（`beta16`）**：`kernel/source/driver/dp_rx.c` `dp_rx_prepare_raw_passthru()` 在 `skb_linearize()` 前遍历 `frag_list` 尾分片读取 `HAL_RX_MSDU_END`，修复 2-buffer SG RAW A-MSDU 调制遥测字段偶尔为 0 的问题；`wma_opairshare_awdl_ba.h` 的 `OPAIRSHAREBA: response` 补充对端 `req=%u` 请求窗口日志。

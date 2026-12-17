@@ -273,6 +273,7 @@ public final class DriverSetup {
             if (result.code() == 0) {
                 AwdlPower.onBooted();
                 AwdlPower.evaluate(context);
+                BootModuleManager.syncIfNeededAsync(context);
             }
             if (answered) {
                 RootInfo.probe(context, null);
@@ -725,9 +726,11 @@ public final class DriverSetup {
         if (!local.isDirectory() && !local.mkdirs()) {
             throw new IOException("建不了目录 " + local.getAbsolutePath());
         }
+        String manifestText;
         Map<String, String> entries;
         try {
-            entries = parseManifest(read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
+            manifestText = read(context.getAssets().open(ASSETS + "/" + MANIFEST));
+            entries = parseManifest(manifestText);
         } catch (IOException e) {
             throw describeUnpackError(MANIFEST, local, e);
         }
@@ -753,6 +756,20 @@ public final class DriverSetup {
             written++;
             if (name.equals("awdl-stack.sh") || name.equals("wonder-ven") || name.equals("awdld")) {
                 target.setExecutable(true, false);
+            }
+        }
+        // 所有载荷解包校验完成后，再同步落盘 SHA256SUMS，确保 files/kernel/SHA256SUMS 与当前 APK 载荷一致。
+        File manifestFile = new File(local, MANIFEST);
+        String wantManifestSha = sha256(manifestText.getBytes(StandardCharsets.UTF_8));
+        if (!manifestFile.isFile() || !wantManifestSha.equals(sha256(manifestFile))) {
+            if (manifestFile.exists()) {
+                manifestFile.delete();
+            }
+            try (FileOutputStream out = new FileOutputStream(manifestFile)) {
+                out.write(manifestText.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException io) {
+                manifestFile.delete();
+                throw describeUnpackError(MANIFEST, local, io);
             }
         }
         return written;
@@ -795,6 +812,36 @@ public final class DriverSetup {
                 copy(in, out);
             }
             target.setExecutable(true, false);
+        }
+    }
+
+    /** SHA-256 of raw bytes, lowercase hex, or empty on error. */
+    static String sha256(byte[] data) {
+        if (data == null) {
+            return "";
+        }
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(data);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) {
+                hex.append(String.format("%02x", b & 0xff));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException unreadable) {
+            return "";
+        }
+    }
+
+    /** SHA-256 of APK's bundled {@code assets/kernel/SHA256SUMS}, or empty when unreadable. */
+    static String bundledManifestSha256(Context context) {
+        if (context == null) {
+            return "";
+        }
+        try (InputStream in = context.getAssets().open(ASSETS + "/" + MANIFEST)) {
+            return sha256(read(in).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException unreadable) {
+            return "";
         }
     }
 
