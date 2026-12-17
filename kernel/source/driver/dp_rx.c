@@ -1551,6 +1551,12 @@ dp_rx_prepare_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 		qdf_nbuf_free(nbuf);
 		return NULL;
 	}
+	if (unlikely(rx_status.preamble_type >= 4 &&
+		     (st->raw_data_pkts & 63) == 1 &&
+		     qdf_nbuf_len(nbuf) >= 24)) {
+		extern void opairshare_awdl_note_peer_he(const uint8_t *mac);
+		opairshare_awdl_note_peer_he(qdf_nbuf_data(nbuf) + 10);
+	}
 	if (qdf_nbuf_headroom(nbuf) < 64 &&
 	    pskb_expand_head(nbuf, 64 - qdf_nbuf_headroom(nbuf), 0, GFP_ATOMIC)) {
 		st->bad_headroom++;

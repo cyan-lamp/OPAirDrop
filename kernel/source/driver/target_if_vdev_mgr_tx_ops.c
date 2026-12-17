@@ -586,7 +586,12 @@ static QDF_STATUS target_if_vdev_mgr_start_send(
 			param->channel.puncture_bitmap = 0;
 #endif
 		}
-		mlme_info("OPAIRSHARE final start: vdev=%u freq=%u phy=%u tx_ss=%u rx_ss=%u dry=%u", param->vdev_id, param->channel.mhz, param->channel.phy_mode, param->preferred_tx_streams, param->preferred_rx_streams, !!(diag & 2));
+		/* Synthetic PASSTHRU STA has no real AP beacons; set a 60000 TU
+		 * (~61.44 s) beacon interval at VDEV_START so firmware initializes
+		 * its BMISS timer (>4.3 h) instead of firing every 52.224 s.
+		 */
+		param->beacon_interval = 60000;
+		mlme_info("OPAIRSHARE final start: vdev=%u freq=%u phy=%u tx_ss=%u rx_ss=%u bcn_int=%u dry=%u", param->vdev_id, param->channel.mhz, param->channel.phy_mode, param->preferred_tx_streams, param->preferred_rx_streams, param->beacon_interval, !!(diag & 2));
 		if (diag & 2)
 			return QDF_STATUS_E_NOSUPPORT;
 	} else if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE &&

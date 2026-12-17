@@ -115,6 +115,7 @@ struct opairshare_target_peer {
     u8 mac[ETH_ALEN];
     bool used, created, mapped, ready, associated, deleting, unmapped, delete_response;
     bool he_active;
+    bool he_upgrade_tried;
     u16 peer_id;
     int auth_error;
     int assoc_status;
@@ -122,6 +123,7 @@ struct opairshare_target_peer {
     unsigned long last_ba_reneg_jiffies;
 };
 static struct opairshare_target_peer opairshare_targets[OPAIRSHARE_TARGET_SLOTS];
+static void opairshare_target_maybe_schedule_he_upgrade(const u8 *mac);
 
 /* Per-MAC HE80 capability cache populated passively from incoming AWDL
  * Action frames (TLV 12 Data Path State, ext_flags bit 0x0100). Allows
@@ -205,6 +207,8 @@ void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
             if (changed)
                 pr_info_ratelimited("OPAIRSHAREHECAP: mac=%pM flags=0x%04x ext=0x%04x he=%u\n",
                         ta, dflags, ext_flags, he_cap);
+            if (he_cap)
+                opairshare_target_maybe_schedule_he_upgrade(ta);
             return;
         }
         if (!opairshare_he_cap_cache[i].valid) {
@@ -222,6 +226,52 @@ void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len)
     spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
     pr_info_ratelimited("OPAIRSHAREHECAP: mac=%pM flags=0x%04x ext=0x%04x he=%u\n",
             ta, dflags, ext_flags, he_cap);
+    if (he_cap)
+        opairshare_target_maybe_schedule_he_upgrade(ta);
+}
+
+/* Fallback HE80 capability discovery from received 802.11ax (preamble >= 4)
+ * data PPDUs in dp_rx.c, in case an HE80 peer begins bulk RX before its
+ * AWDL Action frame TLV 12 is observed.
+ */
+void opairshare_awdl_note_peer_he(const uint8_t *mac)
+{
+    unsigned long flags, now;
+    unsigned int i, oldest = 0;
+    bool already_he = false;
+
+    if (!mac || !is_valid_ether_addr(mac))
+        return;
+
+    now = jiffies;
+    spin_lock_irqsave(&opairshare_he_cap_lock, flags);
+    for (i = 0; i < OPAIRSHARE_HE_CAP_SLOTS; i++) {
+        if (opairshare_he_cap_cache[i].valid &&
+            ether_addr_equal(opairshare_he_cap_cache[i].mac, mac)) {
+            already_he = opairshare_he_cap_cache[i].he_capable;
+            opairshare_he_cap_cache[i].he_capable = true;
+            opairshare_he_cap_cache[i].stamp = now;
+            spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+            if (!already_he)
+                pr_info_ratelimited("OPAIRSHAREHECAP: mac=%pM src=rx_ppdu he=1\n", mac);
+            opairshare_target_maybe_schedule_he_upgrade(mac);
+            return;
+        }
+        if (!opairshare_he_cap_cache[i].valid) {
+            oldest = i;
+            break;
+        }
+        if (time_before(opairshare_he_cap_cache[i].stamp,
+                        opairshare_he_cap_cache[oldest].stamp))
+            oldest = i;
+    }
+    memcpy(opairshare_he_cap_cache[oldest].mac, mac, ETH_ALEN);
+    opairshare_he_cap_cache[oldest].valid = true;
+    opairshare_he_cap_cache[oldest].he_capable = true;
+    opairshare_he_cap_cache[oldest].stamp = now;
+    spin_unlock_irqrestore(&opairshare_he_cap_lock, flags);
+    pr_info_ratelimited("OPAIRSHAREHECAP: mac=%pM src=rx_ppdu he=1\n", mac);
+    opairshare_target_maybe_schedule_he_upgrade(mac);
 }
 
 static int opairshare_awdl_peer_he_cap(const u8 *mac)
@@ -771,8 +821,9 @@ static u32 opairshare_target_tx_ba_window(bool he_active)
 	return win;
 }
 
-static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
-					 struct opairshare_target_peer *t)
+static void opairshare_target_send_assoc_ex(tp_wma_handle wma, u8 id,
+					    struct opairshare_target_peer *t,
+					    bool is_upgrade)
 {
 	static const u8 legacy_11a[8] = {12, 18, 24, 36, 48, 72, 96, 108};
 	struct peer_assoc_params *assoc;
@@ -785,7 +836,7 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 		return;
 	memcpy(assoc->peer_mac, t->mac, ETH_ALEN);
 	assoc->vdev_id = id;
-	assoc->peer_new_assoc = 1;
+	assoc->peer_new_assoc = is_upgrade ? 0 : 1;
 	/* Reserve assoc_id=1 for the synthetic STA BSS peer (00:25:00:ff:94:73). */
 	assoc->peer_associd = slot_idx + 2;
 	assoc->peer_caps = 0x0421;
@@ -879,7 +930,7 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 			id, t->mac, t->he_active, peer_phy, phy_st, bw_st, nss_st);
 	}
 
-	if (wma->interfaces[id].type == WMI_VDEV_TYPE_STA &&
+	if (!is_upgrade && wma->interfaces[id].type == WMI_VDEV_TYPE_STA &&
 	    QDF_IS_STATUS_SUCCESS(status)) {
 		struct tdls_peer_update_state *ps = kzalloc(sizeof(*ps), GFP_KERNEL);
 		if (ps) {
@@ -897,22 +948,52 @@ static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
 	}
 
 	if (READ_ONCE(passthru_awdl_fw_addba) && QDF_IS_STATUS_SUCCESS(status)) {
-		static const uint8_t addba_tids[] = { 0, 5, 6 };
 		u32 ba_win = opairshare_target_tx_ba_window(t->he_active);
-		size_t ti;
 
-		for (ti = 0; ti < ARRAY_SIZE(addba_tids); ti++) {
+		if (is_upgrade) {
+			struct delba_send_params delba = {
+				.vdev_id = id,
+				.tidno = 0,
+				.initiator = 1,
+				.reasoncode = 37,
+			};
 			struct addba_send_params addba = {
 				.vdev_id = id,
-				.tidno = addba_tids[ti],
+				.tidno = 0,
 				.buffersize = ba_win,
 			};
-			QDF_STATUS ba_st = wmi_unified_addba_send_cmd_send(
+			QDF_STATUS del_st = wmi_unified_delba_send_cmd_send(
+				wma->wmi_handle, t->mac, &delba);
+			QDF_STATUS ba_st;
+
+			msleep(10);
+			ba_st = wmi_unified_addba_send_cmd_send(
 				wma->wmi_handle, t->mac, &addba);
-			pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM tid=%u buf=%u he=%u status=%u\n",
-				id, t->mac, addba_tids[ti], ba_win, t->he_active, ba_st);
+			pr_info("OPAIRSHAREHEUPGRADE: vdev=%u slot=%u mac=%pM delba=%u addba=%u buf=%u he=%u\n",
+				id, slot_idx, t->mac, del_st, ba_st, ba_win, t->he_active);
+		} else {
+			static const uint8_t addba_tids[] = { 0, 5, 6 };
+			size_t ti;
+
+			for (ti = 0; ti < ARRAY_SIZE(addba_tids); ti++) {
+				struct addba_send_params addba = {
+					.vdev_id = id,
+					.tidno = addba_tids[ti],
+					.buffersize = ba_win,
+				};
+				QDF_STATUS ba_st = wmi_unified_addba_send_cmd_send(
+					wma->wmi_handle, t->mac, &addba);
+				pr_info("OPAIRSHAREFWADDBA: vdev=%u mac=%pM tid=%u buf=%u he=%u status=%u\n",
+					id, t->mac, addba_tids[ti], ba_win, t->he_active, ba_st);
+			}
 		}
 	}
+}
+
+static void opairshare_target_send_assoc(tp_wma_handle wma, u8 id,
+					 struct opairshare_target_peer *t)
+{
+	opairshare_target_send_assoc_ex(wma, id, t, false);
 }
 
 static void opairshare_target_configure_vdev_autorate(tp_wma_handle wma, u8 id)
@@ -1114,6 +1195,9 @@ static int opairshare_target_ensure(tp_wma_handle wma, struct wlan_objmgr_vdev *
 	    !t->deleting && t->auth_error == 0)
 		WRITE_ONCE(t->ready, true);
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (READ_ONCE(t->ready) && !READ_ONCE(t->he_active) &&
+	    opairshare_awdl_peer_he_cap(t->mac) == 1)
+		opairshare_target_maybe_schedule_he_upgrade(t->mac);
 out_unlock:
 	mutex_unlock(&opairshare_target_ensure_mutex);
 	return rc;
@@ -1609,6 +1693,74 @@ static void opairshare_awdl_ba_reneg_kick_mac(u8 id, const u8 *mac, uint8_t tid)
 		schedule_work(&opairshare_ba_reneg_work);
 }
 
+static void opairshare_he_upgrade_work_fn(struct work_struct *work)
+{
+	unsigned int i;
+	unsigned long flags;
+	u8 id;
+	tp_wma_handle wma;
+
+	(void)work;
+	if (!READ_ONCE(passthru_awdl_target_assoc) ||
+	    READ_ONCE(passthru_awdl_tx_he) == 0)
+		return;
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma || !wma->wmi_handle || cds_is_driver_recovering())
+		return;
+
+	mutex_lock(&opairshare_target_ensure_mutex);
+	if (!READ_ONCE(opairshare_target_armed) ||
+	    READ_ONCE(opairshare_target_fault)) {
+		mutex_unlock(&opairshare_target_ensure_mutex);
+		return;
+	}
+	id = READ_ONCE(opairshare_target_id);
+	if (id >= wma->max_bssid) {
+		mutex_unlock(&opairshare_target_ensure_mutex);
+		return;
+	}
+	for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
+		struct opairshare_target_peer *t = &opairshare_targets[i];
+		bool do_upgrade = false;
+
+		spin_lock_irqsave(&opairshare_target_lock, flags);
+		if (opairshare_target_armed && !opairshare_target_fault &&
+		    id == opairshare_target_id && t->used && t->created &&
+		    t->mapped && t->ready && !t->deleting &&
+		    !t->he_active && !t->he_upgrade_tried &&
+		    opairshare_awdl_peer_he_cap(t->mac) == 1) {
+			t->he_upgrade_tried = true;
+			do_upgrade = true;
+		}
+		spin_unlock_irqrestore(&opairshare_target_lock, flags);
+		if (do_upgrade && !cds_is_driver_recovering())
+			opairshare_target_send_assoc_ex(wma, id, t, true);
+	}
+	mutex_unlock(&opairshare_target_ensure_mutex);
+}
+static DECLARE_WORK(opairshare_he_upgrade_work, opairshare_he_upgrade_work_fn);
+
+static void opairshare_target_maybe_schedule_he_upgrade(const u8 *mac)
+{
+	unsigned long flags;
+	struct opairshare_target_peer *t;
+	bool sched = false;
+
+	if (!READ_ONCE(passthru_awdl_target_assoc) ||
+	    READ_ONCE(passthru_awdl_tx_he) == 0 || !mac)
+		return;
+	spin_lock_irqsave(&opairshare_target_lock, flags);
+	if (opairshare_target_armed && !opairshare_target_fault) {
+		t = opairshare_target_find(mac);
+		if (t && t->created && t->mapped && t->ready && !t->deleting &&
+		    !t->he_active && !t->he_upgrade_tried)
+			sched = true;
+	}
+	spin_unlock_irqrestore(&opairshare_target_lock, flags);
+	if (sched)
+		schedule_work(&opairshare_he_upgrade_work);
+}
+
 static int opairshare_target_stop(tp_wma_handle wma, u8 id)
 {
     unsigned int i;
@@ -1619,6 +1771,7 @@ static int opairshare_target_stop(tp_wma_handle wma, u8 id)
     opairshare_ba_reneg_pending = false;
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     cancel_work_sync(&opairshare_ba_reneg_work);
+    cancel_work_sync(&opairshare_he_upgrade_work);
     if (READ_ONCE(opairshare_target_fault)) return -EIO;
     for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
         rc = opairshare_target_stop_peer(wma, id, &opairshare_targets[i]);
@@ -1653,6 +1806,7 @@ static void opairshare_target_abandon(tp_wma_handle wma, u8 id)
 	memset(opairshare_targets, 0, sizeof(opairshare_targets));
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
 	cancel_work_sync(&opairshare_ba_reneg_work);
+	cancel_work_sync(&opairshare_he_upgrade_work);
 
 	if (!wma || id >= wma->max_bssid)
 		return;

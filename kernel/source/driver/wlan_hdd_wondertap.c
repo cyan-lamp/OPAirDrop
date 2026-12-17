@@ -489,21 +489,21 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 					  gi, VDEV_CMD);
 		if (ret)
 			hdd_err("Set GI for wondertap failed:%d", ret);
-	}
 
-	if (params->nss >= 1 && params->nss <= 2) {
+		if (params->nss >= 1 && params->nss <= 2) {
+			ret = wma_cli_set_command(adapter->deflink->vdev_id,
+						  wmi_vdev_param_nss,
+						  params->nss, VDEV_CMD);
+			if (ret)
+				hdd_err("Set NSS for wondertap failed:%d", ret);
+		}
+
 		ret = wma_cli_set_command(adapter->deflink->vdev_id,
-					  wmi_vdev_param_nss,
-					  params->nss, VDEV_CMD);
+					  wmi_vdev_param_chwidth,
+					  params->bw, VDEV_CMD);
 		if (ret)
-			hdd_err("Set NSS for wondertap failed:%d", ret);
+			hdd_err("Set rate bw for wondertap failed:%d", ret);
 	}
-
-	ret = wma_cli_set_command(adapter->deflink->vdev_id,
-				  wmi_vdev_param_chwidth,
-				  params->bw, VDEV_CMD);
-	if (ret)
-		hdd_err("Set rate bw for wondertap failed:%d", ret);
 
 	pr_info("OPAIRSHARERATE: vdev=%u auto=%u fixed_rate=0x%x bw=%u nss=%u gi=%u\n",
 		adapter->deflink->vdev_id, READ_ONCE(passthru_awdl_auto_rate),
