@@ -1088,10 +1088,9 @@ load_stack() {
 }
 
 find_wonder_phy() {
-    for anchor in "$AWDL_IF" wondertap0; do
-        link="$PCI/$anchor/phy80211"
-        [ -e "$link" ] && { basename "$(readlink -f "$link")"; return 0; }
-    done
+    [ -e /sys/class/ieee80211/wonder ] && { echo wonder; return 0; }
+    link="$PCI/$AWDL_IF/phy80211"
+    [ -e "$link" ] && { basename "$(readlink -f "$link")"; return 0; }
     for phy in /sys/class/ieee80211/*; do
         [ -e "$phy" ] || continue
         [ "$(cat "$phy/name" 2>/dev/null)" = wonder ] && { basename "$phy"; return 0; }

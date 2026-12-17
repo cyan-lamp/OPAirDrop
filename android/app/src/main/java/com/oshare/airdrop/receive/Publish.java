@@ -247,6 +247,7 @@ public final class Publish {
         // 非覆盖模式（!overwrite）且批量 ≥4 份时使用 4 线程并发建占位行：IS_PENDING=1 落盘名为带毫秒戳的
         // `.pending-<ts>-<name>`，互不冲突，可把 50 文件准备耗时由 ~640ms 压至 ~200ms。
         List<PrepareSpec> specs = new ArrayList<>();
+        java.util.Map<String, Integer> prepareDupCounts = new java.util.HashMap<>();
         for (String name : report.names()) {
             if (!seen.add(name)) {
                 continue;
@@ -282,7 +283,16 @@ public final class Publish {
             Uri collection = bucket == null
                     ? MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
                     : bucket.collection;
-            specs.add(new PrepareSpec(name, source, fileName, mime, directory, collection, extra));
+            String key = targetNameKey(directory, fileName);
+            int dupIdx = prepareDupCounts.getOrDefault(key, 0);
+            prepareDupCounts.put(key, dupIdx + 1);
+            // 并发 insert(IS_PENDING=1) 时 Android MediaProvider 以秒级时间戳拼
+            // `.pending-<sec>-<DISPLAY_NAME>`，多线程同秒插入同名文件会撞车导致返回重复 URI 或
+            // 提交期 SecurityException；为同批第 2 份起分配唯一临时占位名，commit 时再改回原名。
+            boolean renamedInPrepare = dupIdx > 0 && !overwrite;
+            String insertName = renamedInPrepare ? ("op" + dupIdx + "_" + fileName) : fileName;
+            specs.add(new PrepareSpec(name, source, fileName, insertName, renamedInPrepare,
+                    mime, directory, collection, extra));
         }
 
         boolean parallelPrepare = specs.size() >= 4 && !overwrite;
@@ -459,16 +469,21 @@ public final class Publish {
         final String name;
         final File source;
         final String fileName;
+        final String insertName;
+        final boolean renamedInPrepare;
         final String mime;
         final String directory;
         final Uri collection;
         final ContentValues extra;
 
-        PrepareSpec(String name, File source, String fileName, String mime,
-                    String directory, Uri collection, ContentValues extra) {
+        PrepareSpec(String name, File source, String fileName, String insertName,
+                    boolean renamedInPrepare, String mime, String directory,
+                    Uri collection, ContentValues extra) {
             this.name = name;
             this.source = source;
             this.fileName = fileName;
+            this.insertName = insertName;
+            this.renamedInPrepare = renamedInPrepare;
             this.mime = mime;
             this.directory = directory;
             this.collection = collection;
@@ -504,7 +519,7 @@ public final class Publish {
             if (overwrite) {
                 replace(resolver, spec.collection, spec.fileName, spec.directory);
             }
-            uri = insert(resolver, spec.collection, spec.fileName, spec.mime, spec.directory, spec.extra);
+            uri = insert(resolver, spec.collection, spec.insertName, spec.mime, spec.directory, spec.extra);
             long expectedSize = spec.source.length();
             String lowerSrc = toLowerMediaPath(spec.source.getAbsolutePath());
             String lowerDst = null;
@@ -523,7 +538,8 @@ public final class Publish {
                 }
             }
             return PrepareOutcome.ok(new PendingItem(
-                    spec.source, spec.fileName, spec.directory, uri, expectedSize, lowerSrc, lowerDst));
+                    spec.source, spec.fileName, spec.directory, uri, expectedSize,
+                    lowerSrc, lowerDst, spec.renamedInPrepare));
         } catch (IOException | RuntimeException failure) {
             if (uri != null) {
                 try {
@@ -543,11 +559,12 @@ public final class Publish {
         final long expectedSize;
         final String lowerSrc;
         final String lowerDst;
+        final boolean renamedInPrepare;
         boolean fastMoved;
         volatile boolean hitUniqueLimit;
 
         PendingItem(File source, String name, String directory, Uri uri,
-                    long expectedSize, String lowerSrc, String lowerDst) {
+                    long expectedSize, String lowerSrc, String lowerDst, boolean renamedInPrepare) {
             this.source = source;
             this.name = name;
             this.directory = directory;
@@ -555,6 +572,7 @@ public final class Publish {
             this.expectedSize = expectedSize;
             this.lowerSrc = lowerSrc;
             this.lowerDst = lowerDst;
+            this.renamedInPrepare = renamedInPrepare;
         }
     }
 
@@ -628,6 +646,8 @@ public final class Publish {
             if (preferUniqueName) {
                 committed.put(MediaStore.MediaColumns.DISPLAY_NAME,
                         buildUniqueFallbackName(item.name, System.currentTimeMillis(), salt));
+            } else if (item.renamedInPrepare) {
+                committed.put(MediaStore.MediaColumns.DISPLAY_NAME, item.name);
             }
             try {
                 if (resolver.update(item.uri, committed, null, null) != 1) {

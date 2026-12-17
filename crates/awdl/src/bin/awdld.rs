@@ -486,6 +486,21 @@ mod device {
                         _ => break,
                     }
                 }
+                // Guard against MAC/IPv6 EUI-64 divergence if the underlying radio iface
+                // was recreated while the TUN fd stayed open across hot-suspend.
+                let expected_ll = opairdrop_awdl::mac::format_ipv6(&mac.link_local());
+                let current_ll = link_local(&args.tun).ok().flatten();
+                if current_ll.as_deref() != Some(expected_ll.as_str()) {
+                    eprintln!(
+                        "awdld: TUN_RECONFIG {} ll={} -> {}",
+                        args.tun,
+                        current_ll.as_deref().unwrap_or("none"),
+                        expected_ll
+                    );
+                    if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
+                        eprintln!("awdld: warning: could not reconfigure {}: {err}", args.tun);
+                    }
+                }
                 reused
             }
             None => {
@@ -1040,16 +1055,22 @@ mod device {
                         }
                         let mut kept_tun: Option<TunDevice> = None;
                         let mut hot_suspended = false;
+                        let mut pre_sleep_ifindex: Option<u32> = None;
+                        let mut pre_sleep_mac: Option<Mac> = None;
                         let mut iface_asleep = if force_full {
                             drop(link.take());
                             pc.sleep_iface(req.seq)
                         } else if let Some(old_link) = link.take() {
                             let (old_radio, old_tun) = old_link.into_parts();
+                            let saved_idx = old_radio.ifindex();
+                            let saved_mac = read_mac(&args.iface).ok();
                             drop(old_radio);
                             match pc.try_hot_suspend() {
                                 Ok(()) => {
                                     kept_tun = Some(old_tun);
                                     hot_suspended = true;
+                                    pre_sleep_ifindex = Some(saved_idx);
+                                    pre_sleep_mac = saved_mac;
                                     pc.publish(&format!("sleeping {}", req.seq));
                                     let dt_ms = now_us().saturating_sub(sleep_t0) / 1_000;
                                     println!(
@@ -1068,20 +1089,82 @@ mod device {
                         } else {
                             pc.sleep_iface(req.seq)
                         };
+                        // Watch RTNL link events during sleep (zero timer wakeups): if the Wi-Fi
+                        // driver resets or recreates `wondertap0` while we are hot-suspended,
+                        // `wlan_hdd_wondertap_init()` re-acquires `wlan_passthrough` and resets
+                        // `passthru_hot_suspend` to 0. Detect the drift immediately and run
+                        // `sleep-iface` to release all kernel wakelocks.
+                        let rtnl_watch = RtnlLinkWatch::open();
+                        let mut last_drift_heal_us: u64 = 0;
+                        let mut drift_heals: u32 = 0;
                         // Pure dormant loop: zero network FDs, zero timer wakeups, blocks in
-                        // kernel `poll([ctl_fd], -1)` until the app writes `power-req`.
+                        // kernel `poll([ctl_fd, rtnl_fd], -1)` until `power-req` or link drift.
                         loop {
                             let wait_ms = if ctl_fd >= 0 { -1 } else { 500 };
-                            let dready = match poll_fixed([ctl_fd], wait_ms) {
+                            let rtnl_fd = rtnl_watch.as_ref().map(|w| w.fd()).unwrap_or(-1);
+                            let dready = match poll_fixed([ctl_fd, rtnl_fd], wait_ms) {
                                 Ok(r) => r,
                                 Err(_) => {
                                     std::thread::sleep(std::time::Duration::from_millis(200));
-                                    [false]
+                                    [false, false]
                                 }
                             };
                             if dready[0] {
                                 if let Some(watch) = ctl_watch.as_ref() {
                                     watch.drain();
+                                }
+                            }
+                            if dready[1] {
+                                if let Some(watch) = rtnl_watch.as_ref() {
+                                    watch.drain();
+                                }
+                                if hot_suspended
+                                    && hot_suspend_drifted(
+                                        &args.iface,
+                                        pre_sleep_ifindex,
+                                        pre_sleep_mac,
+                                    )
+                                {
+                                    let cur_hot = PowerControl::is_hot_suspended();
+                                    let cur_idx = iface_index(&args.iface);
+                                    let cur_mac = read_mac(&args.iface).ok();
+                                    println!(
+                                        "POWER_SLEEP_DRIFT seq={} hot={} idx={:?}->{:?} mac={:?}->{:?}",
+                                        pc.last_seq,
+                                        u8::from(cur_hot),
+                                        pre_sleep_ifindex,
+                                        cur_idx,
+                                        pre_sleep_mac,
+                                        cur_mac
+                                    );
+                                    let _ = io::stdout().flush();
+                                    drop(kept_tun.take());
+                                    hot_suspended = false;
+                                    pre_sleep_ifindex = None;
+                                    pre_sleep_mac = None;
+                                    last_drift_heal_us = now_us();
+                                    drift_heals = drift_heals.saturating_add(1);
+                                    iface_asleep = pc.sleep_iface(pc.last_seq);
+                                    if let Some(watch) = rtnl_watch.as_ref() {
+                                        watch.drain();
+                                    }
+                                } else if !hot_suspended
+                                    && iface_asleep
+                                    && drift_heals < 4
+                                    && iface_index("wonder0").is_some()
+                                    && now_us().saturating_sub(last_drift_heal_us) >= 2_000_000
+                                {
+                                    println!(
+                                        "POWER_SLEEP_REAPPEARED seq={} heals={}",
+                                        pc.last_seq, drift_heals
+                                    );
+                                    let _ = io::stdout().flush();
+                                    last_drift_heal_us = now_us();
+                                    drift_heals = drift_heals.saturating_add(1);
+                                    iface_asleep = pc.sleep_iface(pc.last_seq);
+                                    if let Some(watch) = rtnl_watch.as_ref() {
+                                        watch.drain();
+                                    }
                                 }
                             }
                             if let Some(dreq) = pc.poll_req() {
@@ -1095,6 +1178,9 @@ mod device {
                                             println!("POWER_SLEEP_RETRY seq={}", dreq.seq);
                                             let _ = io::stdout().flush();
                                             iface_asleep = pc.sleep_iface(dreq.seq);
+                                            if let Some(watch) = rtnl_watch.as_ref() {
+                                                watch.drain();
+                                            }
                                         }
                                     }
                                     cli::PowerCmd::SleepFull => {
@@ -1102,7 +1188,12 @@ mod device {
                                             pc.publish(&format!("working {}", dreq.seq));
                                             drop(kept_tun.take());
                                             hot_suspended = false;
+                                            pre_sleep_ifindex = None;
+                                            pre_sleep_mac = None;
                                             iface_asleep = pc.sleep_iface(dreq.seq);
+                                            if let Some(watch) = rtnl_watch.as_ref() {
+                                                watch.drain();
+                                            }
                                         } else {
                                             pc.publish(&format!("sleeping {}", dreq.seq));
                                         }
@@ -1116,26 +1207,35 @@ mod device {
                                         > = None;
                                         if hot_suspended {
                                             hot_suspended = false;
-                                            match pc.try_hot_resume() {
-                                                Ok(()) => {
-                                                    let reused = kept_tun.take();
-                                                    match open_link_with_tun(
-                                                        &args,
-                                                        &last_service_raw,
-                                                        reused,
-                                                    ) {
-                                                        Ok(nl) => {
-                                                            woke_hot = true;
-                                                            new_link_res = Some(Ok(nl));
-                                                        }
-                                                        Err(err) => {
-                                                            eprintln!("awdld: hot-resume open failed ({err}), fallback wake-iface");
+                                            if hot_suspend_drifted(
+                                                &args.iface,
+                                                pre_sleep_ifindex,
+                                                pre_sleep_mac,
+                                            ) {
+                                                eprintln!("awdld: hot-resume skipped (interface drifted while sleeping), fallback wake-iface");
+                                                drop(kept_tun.take());
+                                            } else {
+                                                match pc.try_hot_resume() {
+                                                    Ok(()) => {
+                                                        let reused = kept_tun.take();
+                                                        match open_link_with_tun(
+                                                            &args,
+                                                            &last_service_raw,
+                                                            reused,
+                                                        ) {
+                                                            Ok(nl) => {
+                                                                woke_hot = true;
+                                                                new_link_res = Some(Ok(nl));
+                                                            }
+                                                            Err(err) => {
+                                                                eprintln!("awdld: hot-resume open failed ({err}), fallback wake-iface");
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                Err(err) => {
-                                                    eprintln!("awdld: hot-resume failed ({err}), fallback wake-iface");
-                                                    drop(kept_tun.take());
+                                                    Err(err) => {
+                                                        eprintln!("awdld: hot-resume failed ({err}), fallback wake-iface");
+                                                        drop(kept_tun.take());
+                                                    }
                                                 }
                                             }
                                         }
@@ -1262,6 +1362,81 @@ mod device {
         fn drop(&mut self) {
             if self.fd >= 0 {
                 // SAFETY: `self.fd` is owned by `CtlWatch` and closed once on drop.
+                unsafe { libc::close(self.fd) };
+            }
+        }
+    }
+
+    /// Non-blocking `AF_NETLINK` (`NETLINK_ROUTE`, `RTMGRP_LINK`) watcher used only
+    /// inside the dormant sleep loop so interface teardown/recreation by the Wi-Fi
+    /// driver wakes `poll()` immediately without any timer wakeup.
+    struct RtnlLinkWatch {
+        fd: RawFd,
+    }
+
+    impl RtnlLinkWatch {
+        fn open() -> Option<Self> {
+            // SAFETY: creates a non-blocking close-on-exec NETLINK_ROUTE socket.
+            let fd = unsafe {
+                libc::socket(
+                    libc::AF_NETLINK,
+                    libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    libc::NETLINK_ROUTE,
+                )
+            };
+            if fd < 0 {
+                return None;
+            }
+            // Linux UAPI `<linux/rtnetlink.h>`: `RTMGRP_LINK = 1` (not re-exported by
+            // `libc` on Android targets).
+            const RTMGRP_LINK: u32 = 1;
+            let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+            addr.nl_pid = 0;
+            addr.nl_groups = RTMGRP_LINK;
+            // SAFETY: `fd` is a valid netlink socket and `addr` is properly sized.
+            let rc = unsafe {
+                libc::bind(
+                    fd,
+                    (&addr as *const libc::sockaddr_nl).cast::<libc::sockaddr>(),
+                    std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+                )
+            };
+            if rc < 0 {
+                // SAFETY: `fd` is owned by this scope.
+                unsafe { libc::close(fd) };
+                return None;
+            }
+            Some(Self { fd })
+        }
+
+        fn fd(&self) -> RawFd {
+            self.fd
+        }
+
+        fn drain(&self) {
+            let mut buf = [0u8; 4096];
+            loop {
+                // SAFETY: `fd` is a valid non-blocking netlink socket and `buf` is writable.
+                let n = unsafe {
+                    libc::recv(
+                        self.fd,
+                        buf.as_mut_ptr().cast(),
+                        buf.len(),
+                        libc::MSG_DONTWAIT,
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    impl Drop for RtnlLinkWatch {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                // SAFETY: `self.fd` is owned by `RtnlLinkWatch` and closed once on drop.
                 unsafe { libc::close(self.fd) };
             }
         }
@@ -1624,6 +1799,13 @@ mod device {
             let _ = std::fs::rename(&tmp, &self.peer_activity);
         }
 
+        fn is_hot_suspended() -> bool {
+            std::fs::read_to_string(Self::HOT_SUSPEND_PARAM)
+                .ok()
+                .map(|s| s.trim() == "1")
+                .unwrap_or(false)
+        }
+
         fn try_hot_suspend(&self) -> Result<(), String> {
             let _ = std::fs::write(RateController::MODEM_ACTIVE_PARAM, "0");
             let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
@@ -1828,6 +2010,38 @@ mod device {
         let text = std::fs::read_to_string(path.as_str())?;
         Mac::parse(text.trim())
             .ok_or_else(|| io::Error::other(format!("{path} does not hold an address")))
+    }
+
+    fn iface_index(iface: &str) -> Option<u32> {
+        let c = std::ffi::CString::new(iface).ok()?;
+        // SAFETY: `c` is a valid NUL-terminated interface name.
+        let idx = unsafe { libc::if_nametoindex(c.as_ptr()) };
+        if idx == 0 {
+            None
+        } else {
+            Some(idx)
+        }
+    }
+
+    fn hot_suspend_drifted(
+        iface: &str,
+        expected_ifindex: Option<u32>,
+        expected_mac: Option<Mac>,
+    ) -> bool {
+        if !PowerControl::is_hot_suspended() {
+            return true;
+        }
+        if let Some(exp_idx) = expected_ifindex {
+            if iface_index(iface) != Some(exp_idx) {
+                return true;
+            }
+        }
+        if let Some(exp_mac) = expected_mac {
+            if read_mac(iface).ok() != Some(exp_mac) {
+                return true;
+            }
+        }
+        false
     }
 
     fn mtu(iface: &str) -> Option<u32> {
