@@ -77,8 +77,10 @@ public final class AwdlPower {
     static final int STRONG_KNOCK_RSSI = -62;
     /** 两阶段活性租约（阶段 B）：收到真实对端 mDNS `_airdrop._tcp` 查询或 TCP 探活后滚动续期 20 秒。 */
     static final long PEER_ACTIVITY_LEASE_MS = 20_000L;
-    /** 已核实对端会话租约到期前，检查 awdld 最近 6 秒是否仍在收对端 L2 存在帧，避免长选图时断连。 */
+    /** 已核实对端会话租约到期前，检查 awdld 最近 6 秒是否仍在收活跃同步对端存在帧，避免长选图时断连。 */
     private static final long DAEMON_PEER_FRESH_MS = 6_000L;
+    /** 纯空口存在帧（无新 mDNS/TCP 活动时）最多续期 1 次（+20s），防止周边其他 Apple 设备后台帧导致永不休眠。 */
+    private static final int MAX_DAEMON_AIR_EXTENDS = 1;
     /** 传输结束后的短冷却窗口（10 秒）：允许对方连续发第二波文件，之后快速休眠省电。 */
     private static final long POST_TRANSFER_COOLDOWN_MS = 10_000L;
     /** 手动刚打开接收开关时给 12 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
@@ -113,6 +115,7 @@ public final class AwdlPower {
     private static volatile long bleWakeUntil;
     private static volatile long bleBurstStartAt;
     private static volatile boolean peerVerifiedThisWake;
+    private static volatile int daemonAirExtends;
     private static volatile long unverifiedBackoffUntil;
     private static volatile long lastPeerLogAt;
     private static volatile Runnable pendingSleep;
@@ -546,6 +549,7 @@ public final class AwdlPower {
             unverifiedBackoffUntil = 0L;
             bleBurstStartAt = 0L;
             peerVerifiedThisWake = true;
+            daemonAirExtends = 0;
         }
         BleWakeScanner.boost(app);
         extendBleWindow(app, MANUAL_WARM_WINDOW_MS);
@@ -562,6 +566,7 @@ public final class AwdlPower {
         long cap = now + POST_TRANSFER_COOLDOWN_MS;
         synchronized (STATE_LOCK) {
             peerVerifiedThisWake = true;
+            daemonAirExtends = MAX_DAEMON_AIR_EXTENDS;
             bleBurstStartAt = 0L;
             unverifiedBackoffUntil = 0L;
             if (bleWakeUntil > cap || bleWakeUntil < now) {
@@ -585,6 +590,7 @@ public final class AwdlPower {
         boolean logNow;
         synchronized (STATE_LOCK) {
             peerVerifiedThisWake = true;
+            daemonAirExtends = 0;
             bleBurstStartAt = 0L;
             unverifiedBackoffUntil = 0L;
             logNow = now - lastPeerLogAt >= 5_000L;
@@ -678,13 +684,22 @@ public final class AwdlPower {
             }
             verified = peerVerifiedThisWake;
         }
-        // 已核实过 AirDrop 对端的会话，到期前复核一次 awdld 最近 6 秒是否仍在收对端存在帧，
-        // 防止对端开着分享面板长选图（已暂停 BLE 与 mDNS 查询）时中途闪退。
-        if (verified && screenOn && ReceiveService.listening(app)
+        // 已核实过 AirDrop 对端的会话，到期前复核一次 awdld 最近 6 秒是否仍在收活跃同步对端存在帧，
+        // 防止对端开着分享面板长选图（已暂停 BLE 与 mDNS 查询）时中途闪退；
+        // 但纯空口存在帧最多续期 MAX_DAEMON_AIR_EXTENDS 次，避免周边其他 Apple 设备导致永不休眠。
+        boolean allowAirExtend;
+        synchronized (STATE_LOCK) {
+            allowAirExtend = verified && daemonAirExtends < MAX_DAEMON_AIR_EXTENDS;
+        }
+        if (allowAirExtend && screenOn && ReceiveService.listening(app)
                 && !HotspotState.active(app)
                 && DriverSetup.lastDaemonPeerActivityAgeMs(app) <= DAEMON_PEER_FRESH_MS) {
+            int used;
+            synchronized (STATE_LOCK) {
+                used = ++daemonAirExtends;
+            }
             Log.i(TAG, "power| live AWDL peer still present on air, extending lease +"
-                    + (PEER_ACTIVITY_LEASE_MS / 1000L) + "s");
+                    + (PEER_ACTIVITY_LEASE_MS / 1000L) + "s (" + used + "/" + MAX_DAEMON_AIR_EXTENDS + ")");
             extendBleWindow(app, PEER_ACTIVITY_LEASE_MS);
             return;
         }
@@ -696,6 +711,7 @@ public final class AwdlPower {
             }
             bleBurstStartAt = 0L;
             peerVerifiedThisWake = false;
+            daemonAirExtends = 0;
         }
         evaluate(app);
     }

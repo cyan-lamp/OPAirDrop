@@ -9,7 +9,7 @@ import com.oshare.airdrop.Native;
 import com.oshare.airdrop.send.SendSession;
 
 import android.content.Context;
-import android.util.Log;
+import com.oshare.airdrop.Log;
 
 /**
  * 接收端的广播（评审拆分路线：从 {@code Listener} 里切出来的发现层）——mDNS 记录

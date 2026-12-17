@@ -901,7 +901,10 @@ mod device {
             let now = now_us();
             if let Some(pc) = power_ctl.as_ref() {
                 if let Some(age_ms) = active_link.peer_age_ms(now) {
+                    let has_active_sync = active_link.schedule().has_peer_map()
+                        || now.saturating_sub(active_link.last_unicast_or_rx_us()) <= 5_000_000;
                     if age_ms <= 5_000
+                        && has_active_sync
                         && now.saturating_sub(last_peer_act_pub_us) >= PEER_ACTIVITY_PUB_US
                     {
                         last_peer_act_pub_us = now;
