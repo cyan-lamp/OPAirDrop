@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OPAirDrop</string>
+    <string name="tile_airdrop">AirDrop</string>
+    <string name="about_title">Acerca de</string>
+    <string name="license_title">Licencias de código abierto</string>
+    <string name="send_title">AirDrop</string>
+</resources>

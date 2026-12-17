@@ -3,7 +3,7 @@ package com.oshare.airdrop;
 import java.util.Locale;
 
 /**
- * Pure-Java 5-language localization helper shared across Android UI, Xposed hooks
+ * Pure-Java 11-language localization helper shared across Android UI, Xposed hooks
  * ({@code com.android.systemui}), and desktop JVM checks ({@code crates/ffi/jvm}).
  *
  * <p>Supported languages:
@@ -15,6 +15,12 @@ import java.util.Locale;
  *   <li>{@link Lang#EN}: English ({@code en})</li>
  *   <li>{@link Lang#JA}: Japanese ({@code ja})</li>
  *   <li>{@link Lang#KO}: Korean ({@code ko})</li>
+ *   <li>{@link Lang#ES}: Spanish ({@code es})</li>
+ *   <li>{@link Lang#AR}: Arabic ({@code ar})</li>
+ *   <li>{@link Lang#FR}: French ({@code fr})</li>
+ *   <li>{@link Lang#DE}: German ({@code de})</li>
+ *   <li>{@link Lang#RU}: Russian ({@code ru})</li>
+ *   <li>{@link Lang#HI}: Hindi ({@code hi})</li>
  * </ul>
  *
  * <p>Zero Android dependencies so desktop {@code StackCheck}/{@code RadioCheck}/{@code SettingsCheck}
@@ -27,7 +33,13 @@ public final class L10n {
         ZH_CN,
         ZH_HANT,
         JA,
-        KO
+        KO,
+        ES,
+        AR,
+        FR,
+        DE,
+        RU,
+        HI
     }
 
     private static volatile Lang overrideLang;
@@ -86,6 +98,24 @@ public final class L10n {
         }
         if ("ko".equals(lower)) {
             return Lang.KO;
+        }
+        if ("es".equals(lower)) {
+            return Lang.ES;
+        }
+        if ("ar".equals(lower)) {
+            return Lang.AR;
+        }
+        if ("fr".equals(lower)) {
+            return Lang.FR;
+        }
+        if ("de".equals(lower)) {
+            return Lang.DE;
+        }
+        if ("ru".equals(lower)) {
+            return Lang.RU;
+        }
+        if ("hi".equals(lower)) {
+            return Lang.HI;
         }
         return Lang.ZH_CN;
     }
@@ -150,6 +180,18 @@ public final class L10n {
                 return Locale.JAPANESE;
             case KO:
                 return Locale.KOREAN;
+            case ES:
+                return Locale.forLanguageTag("es");
+            case AR:
+                return Locale.forLanguageTag("ar");
+            case FR:
+                return Locale.FRENCH;
+            case DE:
+                return Locale.GERMAN;
+            case RU:
+                return Locale.forLanguageTag("ru");
+            case HI:
+                return Locale.forLanguageTag("hi");
             case EN:
             default:
                 return Locale.ENGLISH;
@@ -167,6 +209,13 @@ public final class L10n {
                 return ja;
             case KO:
                 return ko;
+            case ES:
+            case AR:
+            case FR:
+            case DE:
+            case RU:
+            case HI:
+                return L10nExtra.lookup(lang, zhCn, en);
             case EN:
             default:
                 return en;

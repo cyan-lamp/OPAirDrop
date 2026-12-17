@@ -45,9 +45,16 @@ public final class UiPrefs {
     public static final String LANG_EN = "en";
     public static final String LANG_JA = "ja";
     public static final String LANG_KO = "ko";
+    public static final String LANG_ES = "es";
+    public static final String LANG_AR = "ar";
+    public static final String LANG_FR = "fr";
+    public static final String LANG_DE = "de";
+    public static final String LANG_RU = "ru";
+    public static final String LANG_HI = "hi";
 
     public static final String[] LANG_ORDER = {
-            LANG_SYSTEM, LANG_ZH_CN, LANG_ZH_TW, LANG_EN, LANG_JA, LANG_KO
+            LANG_SYSTEM, LANG_ZH_CN, LANG_ZH_TW, LANG_EN, LANG_JA, LANG_KO,
+            LANG_ES, LANG_AR, LANG_FR, LANG_DE, LANG_RU, LANG_HI
     };
 
     // -------------------------------------------------------------- 枚举定义
@@ -565,6 +572,18 @@ public final class UiPrefs {
                 return "日本語";
             case LANG_KO:
                 return "한국어";
+            case LANG_ES:
+                return "Español";
+            case LANG_AR:
+                return "العربية";
+            case LANG_FR:
+                return "Français";
+            case LANG_DE:
+                return "Deutsch";
+            case LANG_RU:
+                return "Русский";
+            case LANG_HI:
+                return "हिन्दी";
             case LANG_SYSTEM:
             default:
                 return L10n.tr("跟随系统", "跟隨系統", "Follow System", "システムに従う", "시스템 설정 따르기");
@@ -593,6 +612,18 @@ public final class UiPrefs {
                 return LANG_JA;
             case KO:
                 return LANG_KO;
+            case ES:
+                return LANG_ES;
+            case AR:
+                return LANG_AR;
+            case FR:
+                return LANG_FR;
+            case DE:
+                return LANG_DE;
+            case RU:
+                return LANG_RU;
+            case HI:
+                return LANG_HI;
             case ZH_CN:
             default:
                 return LANG_ZH_CN;

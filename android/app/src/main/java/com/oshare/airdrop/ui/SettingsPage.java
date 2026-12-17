@@ -357,7 +357,10 @@ public final class SettingsPage {
             rowView.setForeground(rowHighlight);
         }
 
-        int estHeight = chrome.dp(46 * labels.length + 16);
+        int rawEstHeight = chrome.dp(46 * labels.length + 16);
+        int maxPopupH = Math.max(chrome.dp(240), Math.round(screenH * 0.62f));
+        boolean scrollable = rawEstHeight > maxPopupH;
+        int estHeight = scrollable ? maxPopupH : rawEstHeight;
         boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
         float density = host.getResources().getDisplayMetrics().density;
 
@@ -416,8 +419,18 @@ public final class SettingsPage {
         }
 
         GlassDialog.installBlur(host, card, S, radius);
-        card.addView(list, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (scrollable) {
+            android.widget.ScrollView sv = new android.widget.ScrollView(host);
+            sv.setVerticalScrollBarEnabled(false);
+            sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            sv.addView(list, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(sv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, maxPopupH));
+        } else {
+            card.addView(list, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         shadowHost.addView(sideShadow);
         shadowHost.addView(card);
@@ -450,7 +463,7 @@ public final class SettingsPage {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
-            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.gravity = Gravity.TOP | Gravity.LEFT;
             lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
