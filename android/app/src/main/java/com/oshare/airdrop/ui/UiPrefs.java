@@ -4,6 +4,7 @@ import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.Log;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.LocaleManager;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -11,6 +12,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.LocaleList;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -339,7 +341,46 @@ public final class UiPrefs {
                 + globalBlur(context) + "|"
                 + m3ColorStyle(context).key + "|"
                 + m3ColorSpec(context).key + "|"
-                + languageTag(context);
+                + languageTag(context) + "|"
+                + isForceRtlEnabled(context);
+    }
+
+    /** 读取系统开发者选项「强制使用从右到左的布局方向」（Settings.Global.DEVELOPMENT_FORCE_RTL）。 */
+    public static boolean isForceRtlEnabled(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            return Settings.Global.getInt(
+                    context.getContentResolver(),
+                    "force_rtl_layout_all_locales",
+                    0) != 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 布局方向仅跟随系统「强制使用从右到左的布局方向」，不随单个语言（如阿拉伯语）自动镜像。
+     */
+    public static void applyLayoutDirection(Activity activity) {
+        if (activity == null || activity.getWindow() == null) {
+            return;
+        }
+        int dir = isForceRtlEnabled(activity)
+                ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR;
+        activity.getWindow().getDecorView().setLayoutDirection(dir);
+    }
+
+    public static void applyLayoutDirection(Dialog dialog, Context context) {
+        if (dialog == null || dialog.getWindow() == null) {
+            return;
+        }
+        int dir = isForceRtlEnabled(context)
+                ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR;
+        dialog.getWindow().getDecorView().setLayoutDirection(dir);
     }
 
     // -------------------------------------------------------------- 颜色模式

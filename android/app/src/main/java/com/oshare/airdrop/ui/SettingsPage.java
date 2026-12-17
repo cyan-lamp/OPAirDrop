@@ -420,9 +420,8 @@ public final class SettingsPage {
 
         GlassDialog.installBlur(host, card, S, radius);
         if (scrollable) {
-            android.widget.ScrollView sv = new android.widget.ScrollView(host);
+            BounceScrollView sv = new BounceScrollView(host);
             sv.setVerticalScrollBarEnabled(false);
-            sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
             sv.addView(list, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             card.addView(sv, new FrameLayout.LayoutParams(
@@ -435,12 +434,13 @@ public final class SettingsPage {
         shadowHost.addView(sideShadow);
         shadowHost.addView(card);
 
+        boolean rtl = UiPrefs.isForceRtlEnabled(host);
         shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
                 shadowHost.removeOnAttachStateChangeListener(this);
                 shadowHost.postOnAnimation(() -> {
-                    shadowHost.setPivotX(shadowPadX + popupW);
+                    shadowHost.setPivotX(rtl ? shadowPadX : (shadowPadX + popupW));
                     shadowHost.setPivotY(openUp ? Math.max(shadowPadY, shadowHost.getHeight() - shadowPadY) : shadowPadY);
                     GlassDialog.animateOptionPopupOpen(shadowHost, openUp, density);
                 });
@@ -464,7 +464,9 @@ public final class SettingsPage {
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.gravity = Gravity.TOP | Gravity.LEFT;
-            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX) - dragPadX;
+            lp.x = (rtl
+                    ? Math.max(chrome.dp(4), loc[0] - shadowPadX)
+                    : Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX)) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
                     : loc[1]) - shadowPadY - dragPadY;

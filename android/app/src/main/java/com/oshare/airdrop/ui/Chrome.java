@@ -85,6 +85,7 @@ public final class Chrome {
 
     public void trackDialog(Dialog dialog) {
         if (dialog != null) {
+            UiPrefs.applyLayoutDirection(dialog, host);
             trackedDialogs.add(dialog);
         }
     }
