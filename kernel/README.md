@@ -12,8 +12,8 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 188 760 | 5 328 638 | `71ea170971302a7b586776464f21780d22707f4e450ef4bcb13e005a1addad17` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU + 满血 Wi-Fi 6 HE80 + 三层 AWDL 热挂起与稀疏发现 + `beta16` 加固现役版（2026-12-17，`899426a`）**：在 SG REO OOR、扫描避让、RX ADDBA 代次化抢占、`passthru_hot_suspend` 热挂起/热恢复与 `passthru_mcc_idle_quota` 发现态稀疏 MCC 配额之上，移植 `sm8850` 的 SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复与 `OPAIRSHAREBA: response ... req=%u` 诊断日志。一加 13 实机收 50 个视频（2.35 GB）稳态 **68.2–71.4 MB/s**（`fcs_err=0`、`oor_drop=0`、`j2k_delba=0`、`rxdma_err=0`），`setup_failed=0 / tx_failed=0`，传后热挂起 `124 ms`、`tun_kept=1`，KMI `604/604` 零新增零变动。gz sha256 `937d2b68d79e8c68a1dee6282b9d18ad5a8d0f676ad2fc80fa82b235db7250b4` |
-| `mac80211.ko.gz` | 1 708 824 | 475 815 | `49418bbae2de053e6ad76d9c79fead905d7d8417f1adccb381495fcfd1f12860` | mac80211，编入 `minstrel_ht` 并通过 `0012-mac80211-kvcalloc-cvars.patch` 将 `ieee80211_txq_setup_flows()` 中的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`，根治长时间开机内存碎片化导致 `wonder.ko` 注册 `Ret: -12` / `rc=16` 失败；136/136 导出符号与 319/319 导入符号 CRC 零变化，已 `llvm-strip --strip-debug`，gz sha256 `04405db05d334e9a06732b09e4153698e994e2ea8af1420a8691bf66bd8dc969`） |
+| `qca_cld3_peach_v2.ko.gz` | 20 188 760 | 5 328 638 | `71ea170971302a7b586776464f21780d22707f4e450ef4bcb13e005a1addad17` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU + Wi-Fi 6 HE80 + 三层 AWDL 热挂起与稀疏发现 + `beta16` 加固现役版（2026-12-17，`899426a`）**：在 SG REO OOR、扫描避让、RX ADDBA 代次化抢占、`passthru_hot_suspend` 热挂起/热恢复与 `passthru_mcc_idle_quota` 发现态稀疏 MCC 配额之上，移植 `sm8850` 的 SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复与 `OPAIRSHAREBA: response ... req=%u` 诊断日志。一加 13 实机收 50 个视频（2.35 GB）稳态 **68.2–71.4 MB/s**（`fcs_err=0`、`oor_drop=0`、`j2k_delba=0`、`rxdma_err=0`），`setup_failed=0 / tx_failed=0`，传后热挂起 `124 ms`、`tun_kept=1`，KMI `604/604` 零新增零变动。gz sha256 `937d2b68d79e8c68a1dee6282b9d18ad5a8d0f676ad2fc80fa82b235db7250b4` |
+| `mac80211.ko.gz` | 1 708 824 | 475 815 | `49418bbae2de053e6ad76d9c79fead905d7d8417f1adccb381495fcfd1f12860` | mac80211，编入 `minstrel_ht` 并通过 `0012-mac80211-kvcalloc-cvars.patch` 将 `ieee80211_txq_setup_flows()` 中的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`，修复长时间开机内存碎片化导致 `wonder.ko` 注册 `Ret: -12` / `rc=16` 失败；136/136 导出符号与 319/319 导入符号 CRC 零变化，已 `llvm-strip --strip-debug`，gz sha256 `04405db05d334e9a06732b09e4153698e994e2ea8af1420a8691bf66bd8dc969`） |
 | `wonder.ko.gz` | 87 344 | 22 886 | `b9b5c8298b18ba62e29e0ff2a950583ac12f302f8fbf2c5c9dd421788d8ee83d` | `wonder0` 的驱动（mac80211，2026-12-17 `beta17` / `899426a` 加固重编）：在 `wondertap_ops_rwsem`、`wonder_top_filter_policy`、`dev_get_by_name()` 判空、`strscpy()` 与 `rcu_read_lock()` 保护基础上，合入 `sm8850` 的 SSR/卸载 RTNL AB-BA 死锁修复（仅新增标准 KMI 符号 `synchronize_net`，符号表 `91→92`；gz sha256 `e6b65d1836464345fcf9b615b7509c0c05621d0c0689acd9966a5593329923fd`） |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
 | `wonder-ven` | 12 072 | — | `05addc366703d8885ac2ddfeec9a2cb576bee622edb215bdfb7f35b17f53d677` | vendor 命令小工具，用法 `wonder-ven <if> feed <freq> <bssid>` |
@@ -37,7 +37,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 **`mac80211`**（原厂 1 963 888 B → 现役自建 1 708 824 B，gz 475 815 B）
 
 - 原厂 `sun_perf.config` 未开启速率控制（`CONFIG_MAC80211_RC_MINSTREL` 未设、`RC_DEFAULT` 为空）。此前的 tap 不经过 mac80211，故无人察觉。`wonder.ko` 是 mac80211 驱动，`ieee80211_register_hw()` 无可用算法即拒绝注册，报 `Failed to select rate control algorithm` / `Ret: -2`。补丁把 minstrel_ht 编入模块本身，现带 `ieee80211_default_rc_algo` 与 `minstrel_vht_only` 两个参数。
-- 同步合入 `0012-mac80211-kvcalloc-cvars.patch`，将 `ieee80211_txq_setup_flows()` 中的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`），根治长时间开机内存碎片化导致 `wonder.ko` 注册 `-ENOMEM`（`Ret: -12` / `rc=16`）。
+- 同步合入 `0012-mac80211-kvcalloc-cvars.patch`，将 `ieee80211_txq_setup_flows()` 中的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`），修复长时间开机内存碎片化导致 `wonder.ko` 注册 `-ENOMEM`（`Ret: -12` / `rc=16`）。
 - 符号 CRC：317 → 319（新增 `kmalloc_large`、`param_ops_bool`），0 条不一致；导出 136 条前后相同；已通过 `llvm-strip --strip-debug` 剥离调试段（从 17.6 MB 降至 1.71 MB，APK 体积直降 5+ MB）。
 
 **`wonder` / `opairshare_wonder_provider`**：原厂无此二模块，均为全新。`wonder.ko` 有 4 个参数，装载后先创建 IBSS `wonder0`（ch149、20 MHz 发现态、BSSID `00:25:00:ff:94:73`），随后由 `tools/awdl-stack.sh` 与 `awdld` RateController 在传输期切至 `80 MHz / center1: 5775 MHz`；provider 负责将 qca 与 wonder 绑定，缺少它 `wonder_probe` 找不到 wiphy。
@@ -61,9 +61,9 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 ## 上游从哪拉、怎么编
 
-平台基线为 **OnePlusOSS** 的 `oneplus/sm8750` 分支，清单 `oneplus_13_b.xml`，仓库 `https://github.com/OnePlusOSS/kernel_manifest`。三个子项目的 commit 钉死在 `tools/kernel/sync-source.sh` 的 local_manifest 中：
+平台基线为 **OnePlusOSS** 的 `oneplus/sm8750` 分支，清单 `oneplus_13_b.xml`，仓库 `https://github.com/OnePlusOSS/kernel_manifest`。三个子项目的 commit 固定在 `tools/kernel/sync-source.sh` 的 local_manifest 中：
 
-| 项目 | 钉死的 commit |
+| 项目 | 固定的 commit |
 | --- | --- |
 | `android_kernel_common_oneplus_sm8750` | `e1b346b6b4f4096eb342ae3684838a942fd6f6c4` |
 | `android_kernel_oneplus_sm8750` | `6028f47faddaa27700f8dd3a1d83906ea8f27170` |
@@ -122,22 +122,22 @@ python3 kernel/check-map.py
 
 - **未打补丁的基线已复现**：官方源码树可完整构建，产物能在真机 `insmod` 并正常起 Wi‑Fi。
 - **打过补丁的也已逐字节复现（114/116）**：pristine HEAD + 覆盖层 + 12 个编号补丁（`0001`–`0012`，其中 `0001` 已并入 `0003`、`0007-session-dp-candidate.patch` 跳过，实际生效 11 个）与实际构建树比较，116 个改动文件中 114 个逐字节一致、0 个不同、0 个缺失，其余 2 个为原 `source/driver/legacy/` 的预期缺失死文件。
-- **2.4 GHz 真双频 DBS 彻底打通 + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX 上线（2026-12-05）**：
+- **2.4 GHz 真双频 DBS 打通 + 静默 AP RAW 8 子帧 A-MSDU 硬件 DP TX 上线（2026-12-05）**：
   1. `source/driver/dp_rx_mon_dest_1.0.c`：修复 Peach v2（`!rxdma1_enable`）双 MAC 共享 `rxdma_err_dst_ring[0]` 时，`mac=0` 将 `src_link_id=1`（5 GHz AWDL）帧全部提前丢弃的上游缺陷；先读 `src_link_id`，若归属另一已激活 monitor LMAC 则直接 `QDF_STATUS_E_INVAL` 放行。
   2. `source/driver/dp_mon_filter.c` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_policy_mgr_core.c`：精确追踪 `opairshare_mon_armed_lmac`，2.4G ↔ 5G 切换时经无锁 `opairshare_aux_dbs_work` 先清频再重设 `5745 MHz`（修复 `-EINVAL`），并在 STA RXDMA 切回时守护 4 次握手 EAPOL。
-  3. `source/driver/wma_utils.c`：`WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `WMI_VDEV_PARAM_DISABLE_CABQ (0x86=1)` 与 keepalive/sleep 参数，并将 `0x43=0` 收敛为可控开关 `passthru_ap_no_ps`（默认 `0`，允许固件浅休眠），根治 30 秒 CABQ 堆积导致 `Descriptor freelist empty`。
+  3. `source/driver/wma_utils.c`：`WMI_VDEV_TYPE_AP` passthru `vdev_up` 自动下发 `WMI_VDEV_PARAM_DISABLE_CABQ (0x86=1)` 与 keepalive/sleep 参数，并将 `0x43=0` 收敛为可控开关 `passthru_ap_no_ps`（默认 `0`，允许固件浅休眠），修复 30 秒 CABQ 堆积导致 `Descriptor freelist empty`。
   4. `source/driver/wma_opairshare_pas_mgmt.h` + `wma_dev_if.c` + `wma_opairshare_awdl_target.h` + `dp_tx.c` + `wlan_hdd_wondertap.c`：落地 `passthru_awdl_dp_tx=2`（将 7–8 个 TCP 段拼成单帧 ≤11,454 B QoS A-MSDU 直送 `dp_tx_send_passthru`）、`passthru_awdl_auto_rate=Y`（下发 `WMI_FIXED_RATE_NONE=0xff` 解锁 WCN7851 硬件原生 Smart RC 自适应速率）与单播 DP TX 统计，并清理热路径调试日志。
-- **满血 Wi-Fi 6 HE80 默认启用、TLV 12 动态偏移嗅探与收发掉速根治（2026-12-12）**：
+- **Wi-Fi 6 HE80 默认启用、TLV 12 动态偏移嗅探与收发掉速修复（2026-12-12）**：
   1. `source/driver/wma_opairshare_awdl_target.h` + `wma_mgmt.c` + `wma_utils.c`：`passthru_awdl_tx_he` 默认升为 `3`（HE80 + `16 µs` PE + `1x LTF 0.8µs GI` + `32BITBA=1` + `fake_bss` 对齐），并在 `WMI_MGMT_RX` 按 AWDL TLV 12 `flags` 位图动态推进偏移嗅探对端 HE 能力（兼容 47 B 真实 Apple 帧：`11ax` `ext_flags=0x117d` 启用 HE80、`11ac` `ext_flags=0x107d` 自动回退 VHT80）；目标 peer 槽位由 8 扩至 16。
-  2. `source/driver/dp_rx.c`：`opairshare_pas_raw_admit()` 改为读取真实 `l3_pad`（`hal_rx_msdu_end_l3_hdr_padding_get()`）校验尾空间，根治满载 `1541 B` 802.11 帧误报 `OPAIRSHARERAWDROP: why=lin_len` 导致的接收瞬时掉速。
+  2. `source/driver/dp_rx.c`：`opairshare_pas_raw_admit()` 改为读取真实 `l3_pad`（`hal_rx_msdu_end_l3_hdr_padding_get()`）校验尾空间，修复满载 `1541 B` 802.11 帧误报 `OPAIRSHARERAWDROP: why=lin_len` 导致的接收瞬时掉速。
   3. `source/driver/dp_tx.c`：`dp_tx_comp_process_tx_status_passthru()` 仅对 `tx_len >= 1024` 的数据载荷帧计入 `opairshare_dp_u_unaggr_streak`，在保留发送掉聚合自动 `DELBA + ADDBA` 自愈的同时，消除接收期稀疏 ~100 B TCP ACK 每 10 秒误触发重协商。
   4. `source/driver/wma_opairshare_pas_mgmt.h` + `wlan_hdd_opairshare_awdl_rx_dedup.h` + `wlan_hdd_opairshare_aux_rx.h` + `wlan_hdd_wondertap.c`：稳态 `NATIVE_WIFI` DP TX 消除冗余 `cds_packet_alloc` 与二次全帧拷贝，`opairshare_bridge_worker` 升级 `WQ_HIGHPRI` + 64 包批量零拷贝直投；RX 去重由 147 KB 重构为 2.5 KB L1 紧凑表且仅 Retry 查表；修复辅助监听 RCU 卸载竞态与启动失败泄漏，并新增 `opairshare_aux_resync` 参数供窄频 5G Wi-Fi 断开后强制重同步 AUX 信道。
   5. `source/driver/wma_opairshare_awdl_ba.h`（2026-12-13）：`opairshare_ba_worker()` 新增 500 ms 同 `(peer, tid, dialog_token)` 去重（收到 `DELBA` 立即清除），防止 WMI RX 与 aux monitor 双路投递同一 `ADDBA Req` 竞态；在调用 `cdp_addba_requestprocess()` 前先执行 `cdp_delba_process(soc, peer, vdev_id, tid, 0)` 清理残留 `DP_RX_BA_ACTIVE` REO 状态，消除同 TID 重建 BA 时的 `dp=16` 失败。
-  6. `source/driver/wlan_dp_txrx.c` + `wma_mgmt.c` + `wma_opairshare_awdl_ba.h` + `wlan_hdd_opairshare_aux_rx.h`（2026-12-14）：移除 `dp_rx_packet_cbk_passthru()` 冗余的逐包 `cds_host_diag_log_work()` + `qcom_rx_wakelock` 持锁（`wlan_passthrough` 已在 `wonder0` 存活期全程持锁，实机 >155 万 RX 包期间 `qcom_rx_wakelock` 降至 `0`）；拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧防原生 `mgmt_txrx_rx_handler` 重复消费引发的 `dp_rx_tid.ba_status` 竞态（根治 `OPAIRSHAREBA: setup_failed rc=16` 与 `mlo_sta_get_vdev_list: Invalid input`）。
+  6. `source/driver/wlan_dp_txrx.c` + `wma_mgmt.c` + `wma_opairshare_awdl_ba.h` + `wlan_hdd_opairshare_aux_rx.h`（2026-12-14）：移除 `dp_rx_packet_cbk_passthru()` 冗余的逐包 `cds_host_diag_log_work()` + `qcom_rx_wakelock` 持锁（`wlan_passthrough` 已在 `wonder0` 存活期全程持锁，实机 >155 万 RX 包期间 `qcom_rx_wakelock` 降至 `0`）；拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧防原生 `mgmt_txrx_rx_handler` 重复消费引发的 `dp_rx_tid.ba_status` 竞态（修复 `OPAIRSHAREBA: setup_failed rc=16` 与 `mlo_sta_get_vdev_list: Invalid input`）。
   7. `source/driver/wlan_hdd_opairshare_aux_rx.h`（2026-12-15）：修复 `opairshare_aux_stop()` 在已持 `rtnl_lock` 路径下错误调用 `rtnl_unlock()`/`rtnl_lock()` 导致与 `cfg80211`/`iw dev wonder0 del` 交错死锁、引发 Wi-Fi 断流与 WLAN 设置扫不出热点的问题（同时同步开机模块状态接管逻辑）。
   8. `source/driver/target_if_vdev_mgr_tx_ops.c` + `wma_coex.c` + `wma_opairshare_pas_mgmt.h` + `dp_rx.c` + `dp_be_rx.c` + `dp_tx.c`（2026-12-15）：新增 `passthru_sta_149_wide`（149 窄频超集 80 MHz 真 SCC）、MWS 五态固件查询与 `passthru_coex_modem_mode=0..4`、`passthru_mcc_quota` 异频 5G MCC 动态配额，并合入 `dp_rx_sg_create()` 空指针崩溃防护、移除 `WQ_MEM_RECLAIM`、`opairshare_dp_rx_stats` 与 `dp_tx` `bulk_bw` 统计。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `beb4ec17…`，gz sha `ca0c2152…`，导出符号 `+0/-0`）实机验证连续带载切换稳定，**HE80 发送稳态 L3 86.0–91.8 MB/s、接收稳态 L3 97.2–100.5 MB/s**。
   9. **热挂起/稀疏发现 + `beta16`/`beta17` 加固与 WSL 源码对齐（2026-12-17，`899426a`）**：合入 `passthru_hot_suspend` 热挂起/热恢复、`passthru_mcc_idle_quota` 发现态稀疏 MCC 配额、SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复、`OPAIRSHAREBA: response ... req=%u` 诊断日志与 `wonder.ko` SSR/卸载 RTNL AB-BA 死锁修复（仅新增标准 KMI 符号 `synchronize_net`）。`qca_cld3_peach_v2.ko.gz`（裸 sha `71ea1709…`，gz sha `937d2b68…`）与 `wonder.ko.gz`（裸 sha `b9b5c829…`，gz sha `e6b65d18…`）已在一加 13 实机通过 50 视频 2.35 GB 接收稳态 **68.2–71.4 MB/s** 与热挂起 `124 ms` 验收；WSL 构建树核对 `wonder/` 23/23、`driver/` 52/52 全部一致，`source-map.json` 10 条陈旧 sha256 已刷新。
-  10. **TX BA 僵死升级 Peer 重建与假 BSS 卸载清理（2026-12-18）**：`wma_opairshare_awdl_target.h` + `wma_opairshare_pas_mgmt.h` 新增连续 `ba_reneg_consec` 计数，连续 2 次 `DELBA+ADDBA` 自愈无效后第 3 次经 `opairshare_bridge_worker()` 升级为 `opairshare_target_rebuild_wedged_peer()` 彻底重建僵死 peer，并在 `opairshare_awdl_target_state` 暴露 `ba_rebuild`；`wma_utils.c` 的 `opairshare_sta_bss_abandon()` 补齐 `wma_remove_peer()` 清理残留假 BSS peer 防止卸载触发内核崩溃。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `d6ca2a82…`，gz sha `367d10a0…`，KMI `__versions` `604/604` 0 mismatch、4 导出 0 diff）已免重启热更验收。
+  10. **TX BA 僵死升级 Peer 重建与假 BSS 卸载清理（2026-12-18）**：`wma_opairshare_awdl_target.h` + `wma_opairshare_pas_mgmt.h` 新增连续 `ba_reneg_consec` 计数，连续 2 次 `DELBA+ADDBA` 自愈无效后第 3 次经 `opairshare_bridge_worker()` 升级为 `opairshare_target_rebuild_wedged_peer()` 重建僵死 peer，并在 `opairshare_awdl_target_state` 暴露 `ba_rebuild`；`wma_utils.c` 的 `opairshare_sta_bss_abandon()` 补齐 `wma_remove_peer()` 清理残留假 BSS peer 防止卸载触发内核崩溃。现役 `qca_cld3_peach_v2.ko.gz`（裸 sha `d6ca2a82…`，gz sha `367d10a0…`，KMI `__versions` `604/604` 0 mismatch、4 导出 0 diff）已免重启热更验收。
 
 ## 新环境一键复现与打包流程
 
@@ -145,7 +145,7 @@ python3 kernel/check-map.py
 
 ```bash
 export OPAIRSHARE_BUILD_ROOT=/mnt/opairshare-build   # 必须位于 ext4 卷
-bash tools/kernel/sync-source.sh                     # 1. 拉取钉死 commit 的官方基线
+bash tools/kernel/sync-source.sh                     # 1. 拉取固定 commit 的官方基线
 bash tools/kernel/apply-source.sh                    # 2. 先打生效补丁（0002–0012），再铺覆盖层
 bash tools/kernel/verify-reproduce.sh                # 3. 门禁：total 116 same 114 diff 0 missing 0
 python3 kernel/check-map.py                          # 4. 门禁：.c listed: 29 .c dead: 0
@@ -169,10 +169,10 @@ bash tools/verify-payload.sh
 装载前先比对，不以「看起来能跑」为准：
 
 1. **是否同一批字节**：设备侧 `su -c sha256sum /data/user/0/com.oshare.airdrop/files/kernel/*.ko`，与载荷表对照；APK 在装载前亦按 SHA-256 逐个核对，核不过即不装。仓库侧可运行 `bash tools/verify-payload.sh`，按 `kernel/PAYLOAD.sha256` 核五份载荷。
-2. **符号 CRC**：`python3 tools/kernel/module_abi.py check --stock <原厂.ko> --symvers <Module.symvers>`。退出码 `0` 并非「通过」，仅表示「CRC 一致」，对 KCFI、结构体布局、GKI 访问或固件兼容不作结论；`INCOMPLETE` 亦非失败——缺的 104 条为 `cnss_*` / `cld80211_*`，内核 `Module.symvers` 中 `grep -c cnss_` 即为 0，兄弟模块之间的符号不会出现在该文件；判据是 ko↔ko 直比（`__versions` 600/600 零差异）。
+2. **符号 CRC**：`python3 tools/kernel/module_abi.py check --stock <原厂.ko> --symvers <Module.symvers>`。退出码 `0` 并非「通过」，仅表示「CRC 一致」，对 KCFI、结构体布局、GKI 访问或固件兼容不作结论；`INCOMPLETE` 亦非失败，缺的 104 条为 `cnss_*` / `cld80211_*`，内核 `Module.symvers` 中 `grep -c cnss_` 即为 0，兄弟模块之间的符号不会出现在该文件；判据是 ko↔ko 直比（`__versions` 600/600 零差异）。
 3. **装载后**：`dmesg` 不应出现 `disagrees about version`、`Unknown symbol`、`invalid module format`、`KCFI`、`BUG:`、`Oops` 中任一条；`lsmod` 四行俱在；`iw dev wonder0 info` 报 `channel 149 (5745 MHz), width: 80 MHz, center1: 5775 MHz`，`dmesg` 报 `OPAIRSHARE final start: vdev=0 freq=5745 phy=26 tx_ss=2 rx_ss=2`。
 4. **回滚**：`/vendor` 全程未动；`rmmod` 四个自建模块，或直接重启，即回原厂。
 
-## `wonder.ko` 的 order-8 内存坑（已通过 `kvcalloc` 根治）
+## `wonder.ko` 的 order-8 内存坑（已通过 `kvcalloc` 修复）
 
-原厂 `mac80211` 在 `ieee80211_txq_setup_flows()` 中用 `kcalloc()` 申请约 1 MB 连续物理内存（order 8），长时间开机内存碎片化时会触发 `insmod` 返回 `-12`（`-ENOMEM`）。现役 `mac80211.ko.gz` 已合入 `0012-mac80211-kvcalloc-cvars.patch` 改为 `kvcalloc()`/`kvfree()`（碎片化时自动回退 `vmalloc`），彻底消除该失败；`tools/awdl-stack.sh` 中的 `defrag_memory()` 作为轻量兜底继续保留。
+原厂 `mac80211` 在 `ieee80211_txq_setup_flows()` 中用 `kcalloc()` 申请约 1 MB 连续物理内存（order 8），长时间开机内存碎片化时会触发 `insmod` 返回 `-12`（`-ENOMEM`）。现役 `mac80211.ko.gz` 已合入 `0012-mac80211-kvcalloc-cvars.patch` 改为 `kvcalloc()`/`kvfree()`（碎片化时自动回退 `vmalloc`），消除该失败；`tools/awdl-stack.sh` 中的 `defrag_memory()` 作为轻量兜底继续保留。

@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | **一加 ColorOS 17 系统相册** | 单文件 `[主图 JPEG][可选 GainMap JPEG][MP4]`；`APP1:Exif` 的 `UserComment(0x9286)` 以 `oplus_` 开头；`APP1:XMP` 含 `GCamera:MotionPhoto=1` + `OpCamera:OLivePhotoVersion=2` + `Container:Directory`（顺序 `Primary` → `GainMap` → `MotionPhoto`）；媒体库 `o_is_live_photo=1` | 无 GainMap 时必须删除 `APP2:MPF`；有 GainMap 时 MPF offset 与 XMP `GainMap Length` 必须严丝合缝 |
 | **微信识别 ColorOS 17 实况** | 在上述 ColorOS 结构基础上增加三条硬门槛：① 嵌入视频必须是 **MP4** 且 `ftyp` 够宽（`major=isom, minor=512, compatible=[isom, iso2, avc1/hvc1, mp41]`）；② 封面 `Orientation ∈ {1,3,6,8}`（禁用 `5/7`）；③ `UserComment` 含 `oplus_` | 仅 `[isom, mp42]` 微信不认；`Orientation=5` 微信按 6 处理会偏 90° |
-| **iPhone（iOS Photos）识别实况** | `.pvt` 目录三件：`xxx.JPG` + `xxx.MOV` + `metadata.plist`（**仅 1 个键** `PFVideoComplementMetadataVersionKey=1`）；图片 `EXIF MakerNote(0x927C)` 含 Apple 配对 UUID（tag `0x0011`），视频 `moov/meta` 含相同 `com.apple.quicktime.content.identifier`；视频为干净单 `mdat` `ftyp=qt  ` + 1 条 `still-image-time` `mebx` 轨（`tref/cdsc` 指向实际 `vide` 轨，时基与 `mvhd` 一致） | **严禁**照抄其他 iPhone 的 `live-photo-info` / `still-image-transform` / `video-orientation` 轨；`moov/meta` 严禁夹带模板 GPS/机型/日期 |
+| **iPhone（iOS Photos）识别实况** | `.pvt` 目录三件：`xxx.JPG` + `xxx.MOV` + `metadata.plist`（**仅 1 个键** `PFVideoComplementMetadataVersionKey=1`）；图片 `EXIF MakerNote(0x927C)` 含 Apple 配对 UUID（tag `0x0011`），视频 `moov/meta` 含相同 `com.apple.quicktime.content.identifier`；视频为干净单 `mdat` `ftyp=qt  ` + 1 条 `still-image-time` `mebx` 轨（`tref/cdsc` 指向实际 `vide` 轨，时基与 `mvhd` 一致） | **不要**照抄其他 iPhone 的 `live-photo-info` / `still-image-transform` / `video-orientation` 轨；`moov/meta` 不要夹带模板 GPS/机型/日期 |
 
 ### 0.1 判据：这是不是实况、视频在哪、要不要拍平
 
@@ -27,7 +27,7 @@
 | 视频在哪 | 按 §1.4 的阶梯逐级试（`Item:Length` → `MicroVideoOffset` → MPF 第二条目 → 尾部扫 `ftyp/moov`） | 高 |
 | 增益图在哪 | XMP `Item:Semantic="GainMap"` 的 `Item:Length` | 高（仅国产 HDR 机型有） |
 | 是不是前置（要拍平） | `EXIF Orientation ∈ {5,7}` **且** 视频 `tkhd` 矩阵 `det < 0` | 高（同时成立才动手；实现只支持 5，见 §6；**不看 `ftyp`、不看时长**） |
-| 像素已镜像但元数据正常 | **无可靠判据** | —— |
+| 像素已镜像但元数据正常 | **无可靠判据** | ， |
 
 ### 0.2 四类实况收发处理矩阵与无损保真规则
 
@@ -39,7 +39,7 @@
 | **非 iPhone 后置实况**（如一加相机） | 单文件 Motion Photo；一加 13 实测 `hvc1` 10-bit BT.2020 HLG（`colr nclx 9/18/9`）+ 899 KB GainMap | 同上，保留原图 + GainMap + HDR 视频 | 同上（`qt` 容器原生支持 `hvc1` + HLG HDR，不重编码掉 HDR） |
 
 **无损保真硬约束**：
-- **位置（GPS）与镜头信息**：写 `oplus_` 与注入 `MakerNote(0x927C)` 均走字节级 EXIF 修改，禁用 `ExifInterface.saveAttributes()`，禁用整段 EXIF 模板；视频 `moov/meta` 只写 `content.identifier`，严禁携带模板的 `location.ISO6709 / make / model / creationdate`。
+- **位置（GPS）与镜头信息**：写 `oplus_` 与注入 `MakerNote(0x927C)` 均走字节级 EXIF 修改，禁用 `ExifInterface.saveAttributes()`，禁用整段 EXIF 模板；视频 `moov/meta` 只写 `content.identifier`，不要携带模板的 `location.ISO6709 / make / model / creationdate`。
 - **HDR / SDR**：发送静图时保留 `[主图 + GainMap]`（切到最后一个 EOI 而非主图 EOI），视频保留原始 `hvc1/avc1` 不重编码；现代 iPhone（`/Discover` 上报 `VTMaxDecodeLevel >= 180`）原样保留 `colr(nclx)` HLG HDR，仅老款硬件（`VTMaxDecodeLevel < 180`）收到高像素大图（`> 8 MB`）或单关键帧（`stss <= 1`）HLG 实况时就地改 6 字节 `colr` 为 BT.709（`1/1/1`），避免实况合成层渲染透明。
 
 > 一句话原则：**内部统一表示，出口按目标平台重构**。不要「收到什么就原样落什么，发的时候再猜」。
@@ -85,7 +85,7 @@ moov
 - **导出需要 `still-image-time` 指出静帧在哪一帧**。
 
 我们只往 moov/meta 写了一个 `content.identifier`（`crates/ffi/src/livephoto.rs` 的
-`with_identifier`），**没有任何 mebx 轨，也没有 still-image-time** —— 这就是「能播放、不能导出」的原因。
+`with_identifier`），**没有任何 mebx 轨，也没有 still-image-time** ， 这就是「能播放、不能导出」的原因。
 
 **参考样本**：`.work/tmp/live/apple.mov`（从 iPhone 15 Pro 实况里剥出的真 QuickTime，
 4,150,780 字节，三条 mebx 轨齐全）。**造的时候直接复用它，不要从零拼 box。**
@@ -116,7 +116,7 @@ MP4 (ftyp ...)   ← 直接接在 EOI 后面
 | v1（Pixel 早期） | `GCamera:MicroVideo=1`、`GCamera:MicroVideoOffset` | **从文件末尾往前数**偏移 |
 | v2（CIPA DC-007，主流） | `Container:Directory` + `Item:Semantic="MotionPhoto"` + `Item:Length` + `MotionPhotoPresentationTimestampUs` | 各类目顺序排列，按 `Item:Length` 依次切 |
 
-有些机型把视频长度写进 MPF 第二条目而不是 XMP —— 两种都要认。
+有些机型把视频长度写进 MPF 第二条目而不是 XMP ， 两种都要认。
 
 ### 1.4 定位视频的阶梯（按顺序试，命中即停）
 
@@ -128,7 +128,7 @@ MP4 (ftyp ...)   ← 直接接在 EOI 后面
 5. 厂商私有段：SEFH/SEFT（三星）、OpCamera（OPPO）
 ```
 
-第 4 步是兜底，代价是要扫一段字节，但**它不依赖任何元数据**——元数据写坏的样本只能靠它。
+第 4 步是兜底，代价是要扫一段字节，但**它不依赖任何元数据**，元数据写坏的样本只能靠它。
 
 ---
 
@@ -142,7 +142,7 @@ MP4 (ftyp ...)   ← 直接接在 EOI 后面
 | **像素已镜像、元数据正常** | `Orientation=1`、矩阵恒等、`ftyp isom` | 只能**翻像素**（无标记可改） |
 | **Android 前置** | 多数 `Orientation=1/6` 且**本来就不镜像** | **不动**（动了就反了） |
 
-三者方向互斥。混为一谈会得到「翻转两次」——画面还是反的。
+三者方向互斥。混为一谈会得到「翻转两次」，画面还是反的。
 
 ### 2.2 判据矩阵（2026-12-01 实测，四张样本）
 
@@ -157,7 +157,7 @@ MP4 (ftyp ...)   ← 直接接在 EOI 后面
 
 **冲突时以矩阵为准**：`Orientation` 只是封面的说法，矩阵才是视频的真相。
 
-### 2.3 fixed8 的底稿不满足这个判据——不要把它的经验外推
+### 2.3 fixed8 的底稿不满足这个判据，不要把它的经验外推
 
 `IMG_20261201_023335` 是 `Orientation=1` + 恒等矩阵 + `ftyp isom`，与另外三张的 `qt  ` 品牌都不同。
 它的镜像**已经烧进像素、元数据上没有任何标记**，所以：
@@ -170,7 +170,7 @@ MP4 (ftyp ...)   ← 直接接在 EOI 后面
 | 输入 | 判据 | 处理（代码里实际是什么） |
 | --- | --- | --- |
 | 真 iPhone 前置（Ori∈{5,7} + det<0） | 可靠 | **像素转置 + `Orientation → 1`**（`MirrorCover.flattenFront`），不是改元数据 |
-| 像素已镜像但元数据正常（Ori=1 + 恒等） | **不可靠** | 水平翻转像素（`MirrorCover.mirror`）——**这条路径没接线** |
+| 像素已镜像但元数据正常（Ori=1 + 恒等） | **不可靠** | 水平翻转像素（`MirrorCover.mirror`），**这条路径没接线** |
 
 **两条路是两种不同的几何变换**，不能互换：
 
@@ -181,7 +181,7 @@ Orientation=1 且像素已镜像 → 需要的变换是「左右翻转」（hfli
 
 `flattenFront` 做的是**转置**（`Matrix{0,1,0, 1,0,0, 0,0,1}`），随后把 `Orientation` 写 1、
 并同步改写 `ImageWidth/ImageLength` 与 `PixelXDimension/YDimension`（尺寸对调）。
-**不要以为它只是把 `5` 改成 `6`**——`6` 不含镜像，改标签修不好（见 §2.4）。
+**不要以为它只是把 `5` 改成 `6`**，`6` 不含镜像，改标签修不好（见 §2.4）。
 
 ### 2.4 为什么「只改元数据」修不好（微信场景）
 
@@ -196,7 +196,7 @@ fixed8 只翻了主图、**增益图整块照搬**，结果 ProXDR 光效仍朝�
 - 增益图**自己也是完整 JPEG**：自带 `JFIF / Exif / XMP / ICC(iso:ts:21496) / MPF(B000="0100")`；
 - 它的 XMP 是 `hdrgm:` 那组（`GainMapMin/Max`、`Gamma`、`OffsetSDR/HDR`、`OplusScale`），
   **没有任何空间映射字段**（无 offset / crop / 尺寸），所以**翻像素即可，不必改元数据**；
-- 增益图的 Exif 里**没有 Orientation 标签**，主图是 `1` —— 也不需要用朝向标签表达镜像。
+- 增益图的 Exif 里**没有 Orientation 标签**，主图是 `1` ， 也不需要用朝向标签表达镜像。
 
 两个必须跟着改的长度 / 偏移：
 
@@ -255,12 +255,12 @@ XMP GainMap 270336 / 实际 270336
    `size=32 minor=512 compatible=[isom,iso2,avc1,mp41]`。品牌够宽是硬条件（见 §7.3）。
 2. **增益图重编码会改长度**，两处声明必须同步改，否则缩略图串图。
 3. **视频必须重封装成 MP4**。QuickTime MOV 能让相册/抖音/小红书播，**微信不行**。
-4. **重封装会把 `tkhd` 矩阵重建成恒等**——方向丢在这里，不在别处。
+4. **重封装会把 `tkhd` 矩阵重建成恒等**，方向丢在这里，不在别处。
 
    iPhone 后置实况的视频是横着录的，靠 `tkhd` 矩阵站直（真机样本 `apple.mov`：
    `rotation=90, 1920×1440`）。用 `MediaExtractor` + `MediaMuxer` 换容器时，
    `MediaMuxer` 只写自己算出来的矩阵，**源里的旋转一律不继承**，于是落地后：
-   封面 `Orientation=6` 是正的，视频却横着——播放器不转，用户看到的就是
+   封面 `Orientation=6` 是正的，视频却横着，播放器不转，用户看到的就是
    「视频需要顺时针转 90°」（2026-12-02 13:14 现场：封面 Ori=6，嵌入视频
    `a=1 b=0 c=0 d=1`）。
 
@@ -274,7 +274,7 @@ XMP GainMap 270336 / 实际 270336
 
 | 输入形态 | 走哪条路 | 结果 |
 | --- | --- | --- |
-| iPhone 实况包（`.pvt` 目录：JPG + MOV + metadata.plist） | 配对 → 前置判定 → 拍平 / 重封装 | ✅ 真机验过（`IMG_8755` 拍平、`IMG_8757` 重封装） |
+| iPhone 实况包（`.pvt` 目录：JPG + MOV + metadata.plist） | 配对 → 前置判定 → 拍平 / 重封装 | 真机验过（`IMG_8755` 拍平、`IMG_8757` 重封装） |
 | iPhone 给的是 `.mp4` 而不是 `.mov` | **配不上对**（`pairs()` 不认 mp4） | 图、视频各落一份，不合成、不判前置 |
 | Android / 单文件 Motion Photo（视频已嵌在 JPEG 尾部） | 配对为空 → 走普通落库 | **完全不处理**：不判前置、不补 `o_is_live_photo` 列 |
 
@@ -288,14 +288,14 @@ XMP GainMap 270336 / 实际 270336
 
 | 输入 | 判据命中 | 图像 | 视频 | `o_is_live_photo` |
 | --- | --- | --- | --- | --- |
-| iPhone 前置 | Ori=5 且 det<0 | **转置 + Ori→1** | 逆矩阵重编码 | ✅ |
-| iPhone 后置 | 不命中 | 原样（不碰字节） | MOV→MP4 重封装 | ✅ |
-| 非 iPhone 前置（成对 .mov） | 视 Ori 而定，见 §5.4 | 一般不动 | 一般不动（已 MP4） | ✅ |
-| 非 iPhone 后置（成对 .mov） | 不命中 | 原样 | 原样 | ✅ |
+| iPhone 前置 | Ori=5 且 det<0 | **转置 + Ori→1** | 逆矩阵重编码 | |
+| iPhone 后置 | 不命中 | 原样（不碰字节） | MOV→MP4 重封装 | |
+| 非 iPhone 前置（成对 .mov） | 视 Ori 而定，见 §5.4 | 一般不动 | 一般不动（已 MP4） | |
+| 非 iPhone 后置（成对 .mov） | 不命中 | 原样 | 原样 | |
 | 任何单文件 Motion Photo | 配不上对，不进这条路径 | 原样 | 原样（已内嵌） | ❌ **不标** |
 
 也就是说：**「iPhone 前置 vs iPhone 后置」是真正分开处理的**；**「非 iPhone 前置 vs 后置」
-在代码里没有分开**——两者都走「不动」这条路。见 §5.4 与 §5.5。
+在代码里没有分开**，两者都走「不动」这条路。见 §5.4 与 §5.5。
 
 ---
 
@@ -313,7 +313,7 @@ XMP GainMap 270336 / 实际 270336
 **为什么是间歇性的**：第 1 条踩不踩到，取决于 MPF 那条声明与真实字节差多少。`IMG_0539` 那次
 切点落进主图、`ExifInterface` 抛异常、原字节被留下，于是 `oplus_` 没写但镜头信息还在；
 `IMG_0540` 那次切点刚好没抛，重写成功，`LensModel` 反而被 `ExifInterface` 丢了。同一段代码，
-两个不一样的结果——所以不要用「上一次是好的」来推断这一次。
+两个不一样的结果，所以不要用「上一次是好的」来推断这一次。
 
 **写 `oplus_` 不要用 `ExifInterface.saveAttributes()`**：它重写 JPEG 时只往回写自己那张标签
 清单，`LensModel(0xA434)`、`LensMake`、`LensSerialNumber` 都会被静默丢掉。现在走 `ExifTag`：
@@ -322,7 +322,7 @@ XMP GainMap 270336 / 实际 270336
 ### 3.6 `.pvt` 的 200 必须由解码线程发出（2026-12-02 21:5x，`32311a5`）
 
 收 `.pvt` 走的还是同一条 `/Upload`，但它的结束方式和一张照片不同：**iPhone 送完正文后
-既不发 0 长度终止块，也不关连接**——它停在原地等我们的 `200`。
+既不发 0 长度终止块，也不关连接**，它停在原地等我们的 `200`。
 
 原来的顺序是 `decode_behind(正文) → 返回 → send(200)`。`decode_behind` 要等读线程退出
 才能返回，而读线程正卡在 `socketRead0` 等一个永远不来的结尾，于是 `200` 一直发不出去；
@@ -338,7 +338,7 @@ outcome=ok names=6 bytes=7200241
 
 **现在的分工**：`Server::upload` 把 `output` 交给解码线程，解码线程拿到
 `receiver.upload` 的 `Ok` 之后**当场写 200**；主线程不再重写（`answered` 为真就跳过），
-并且 200 已经发出之后读侧再出什么事都不影响这次的结果——文件在盘上才是结果。
+并且 200 已经发出之后读侧再出什么事都不影响这次的结果，文件在盘上才是结果。
 
 判据不要写成「字节数到齐」：`.pvt` 的 `TotalBytes`(7,198,154) 比线上字节(7,193,862) 大、
 比解出来的 payload(7,200,241) 小，三个数各不相同，它只是发送端自己的账。唯一可靠的
@@ -351,7 +351,7 @@ outcome=ok names=6 bytes=7200241
 ### 3.7 前置实况可能只有一张图，也就没有 MPF（2026-12-02 22:43，`e487824`）
 
 `IMG_0518.JPG` 是一张 iPhone **前置**实况的静图：Orientation=5、视频带反射矩阵，但**没有
-增益图、也没有 MPF**——`grep MPF` 零命中，主图 EOI 就是文件尾。
+增益图、也没有 MPF**，`grep MPF` 零命中，主图 EOI 就是文件尾。
 
 `flattenFront` 当时一进门就 `parseFront` 找 APP2 的 `MPF\0`，于是：
 
@@ -375,7 +375,7 @@ Motion Photo 合成失败，图按原图落库：java.io.IOException: MPF 缺失
 
 **顺带放宽**：EXIF 的 `ImageWidth/ImageLength`(0x0100/0x0101) 与 `PixelX/YDimension`
 (0xA002/0xA003) 允许 SHORT 也允许 LONG。原来只认 LONG，遇到 SHORT 一样会把配好的实况
-拆散；认不出类型就跳过——尺寸的真值是 SOF，EXIF 里那两条只是给查看器看的。
+拆散；认不出类型就跳过，尺寸的真值是 SOF，EXIF 里那两条只是给查看器看的。
 
 真机结果：`前置实况已拍平` → `实况照片已合成`（4576 KiB，视频 2965 ms 1440×1920），
 媒体库 `o_is_live_photo=1`，没有独立 MOV 落库。
@@ -404,7 +404,7 @@ Motion Photo 合成失败，图按原图落库：java.io.IOException: MPF 缺失
 | 2 | 视频**已经是苹果的**就一个字节都别动 | — | 读不到 mebx 里的标识 → 补一个新 meta，5,024,726 → 5,040,377 |
 | 3 | box 链必须走到文件尾，不留杂数据 | `ftyp · wide · mdat · moov`，剩余 0 | 新 mdat/moov 接在**杂数据之后**，链中间多出 137~1449 字节垃圾 |
 
-第 2 条的根因值得记：Apple 把 `content.identifier` 存在 **mebx 轨的样本数据**里（键名在 moov 的 `keys`，值在 mdat），只在键名之后 512 字节内找值必然读不到。判据换成「**视频字节里出现过图片那个 UUID**」即可——一致就别碰。
+第 2 条的根因值得记：Apple 把 `content.identifier` 存在 **mebx 轨的样本数据**里（键名在 moov 的 `keys`，值在 mdat），只在键名之后 512 字节内找值必然读不到。判据换成「**视频字节里出现过图片那个 UUID**」即可，一致就别碰。
 
 第 3 条的根因同样具体：相机视频尾巴上挂着私有 `comm` box 之后剩下的 137 字节（后置）或 `moov` 之后的 1449 字节（前置）。新 mdat 接在 `video.len()` 后面，顺序解析的播放器走到杂数据就停，永远看不到追加的 moov。**改成接在最后一个完整 box 之后**，并把 `mdat` 的 64 位长度（`size==1` + largesize）一并处理。
 
@@ -428,15 +428,15 @@ Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0
 
 配对用的 `0011` 两边都有，所以不影响配对；是否影响导出**未验证**，优先级低于上面的三条判据。
 
-**模板已整段删除**（2026-12-02）：原来缺 EXIF 或缺 `0x927C` 时会套一整段 12 KB 的 iPhone EXIF，把用户的机型、镜头、GPS 全顶掉。现在的规矩是——有 `0x927C` 就只换它的值，没有就把 ExifIFD 搬到 TIFF 末尾补一项，**连 ExifIFD 都没有就不改**（这次发不成实况，但照片是他拍的那张）。
+**模板已整段删除**（2026-12-02）：原来缺 EXIF 或缺 `0x927C` 时会套一整段 12 KB 的 iPhone EXIF，把用户的机型、镜头、GPS 全顶掉。现在的规矩是，有 `0x927C` 就只换它的值，没有就把 ExifIFD 搬到 TIFF 末尾补一项，**连 ExifIFD 都没有就不改**（这次发不成实况，但照片是他拍的那张）。
 
 ---
 
-### 4.4 已定位与修复：相机实况在 iPhone 上「白屏 / 长按完全透明」（2026-12-05 实锤）
+### 4.4 已定位与修复：相机实况在 iPhone 上「白屏 / 长按完全透明」（2026-12-05 确认）
 
 **现象**：一加相机拍的前置/后置实况发到 iPhone，**能识别成实况、长按播放时画面完全透明（白屏）**；再从 iPhone 发回本机却能正常播放。
 
-**2026-12-05 逐字节对比 `IMG20261205145641.jpg` 与 `apple.mov` 实锤的四大根因**：
+**2026-12-05 逐字节对比 `IMG20261205145641.jpg` 与 `apple.mov` 确认的四大根因**：
 
 1. **强行嫁接了 iPhone 15 Pro 的防抖与变换 `mebx` 轨**：旧模板 `livephoto_meta.bin` 把 iPhone 15 Pro（1920×1440）的 `trak 3`（`video-orientation`）、`trak 4`（`live-photo-info` 逐帧防抖数据）以及 `trak 5` 里的 `live-photo-still-image-transform`（3×3 单应性矩阵）整块塞进了一加（1296×1728）视频。iOS 相册长按走实况防抖管线时渲染失败变透明；发回 Android 时播放器忽略这些 Apple `mebx` 轨直接解 `hvc1`，所以反而能播。
 2. **`tref/cdsc` 指向了音频轨**：模板三条 `mebx` 轨的 `tref` 写死指向 `track_ID=1`。iPhone 里 `id=1` 是 `vide`，但一加相机视频里 **`id=1` 是 `soun`（`mp4a`），`id=2` 才是 `vide`（`hvc1`）**。
@@ -457,7 +457,7 @@ Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0
 
 **踩到的坑**：`child()` 在一串**子 box 拼接**里从 0 扫描是对的，但传进去的是**完整 `trak` box**，
 从 0 会先读到 `trak` 自己的头、`at += size` 直接越界退出，于是永远找不到 `tkhd`，
-`attach()` 整体返回 `None` —— 表现为日志里 `mebx=false`、iPhone 那边连实况都不认。
+`attach()` 整体返回 `None` ， 表现为日志里 `mebx=false`、iPhone 那边连实况都不认。
 现在 `child(bytes, from, kind)` 显式带起点：子 box 串传 0，完整 box 传 8。
 
 ## 5. 非 iPhone 实况
@@ -468,7 +468,7 @@ Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0
 | --- | --- | --- | --- |
 | Google / Pixel（v1） | `GCamera:MicroVideoOffset`（末尾倒数） | 无 | ✗ |
 | 通用 CIPA / Android 13+ | `Container:Directory` + `MotionPhoto` | Ultra HDR 的 `Item:Semantic="GainMap"` | 部分 |
-| OPPO / 一加 | `Container:Directory` + `OpCamera` 段 | ✅ 有，`hdrgm:` + `OplusScale` | ✅ 本机样本 |
+| OPPO / 一加 | `Container:Directory` + `OpCamera` 段 | 有，`hdrgm:` + `OplusScale` | 本机样本 |
 | 小米 / 华为 | 多为 MPF 第二条目或私有尾部 | 有（各家写法不同） | ✗ |
 | 三星 | `SEFH` / `SEFT` 私有段 | 无 | ✗ |
 | 大疆 | App 导出，产物多是 Apple 兼容（`qt` + `content.identifier`）或独立 MP4 | 无 | ✗ |
@@ -481,7 +481,7 @@ Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0
 与 §3 同一条流水线，只有两处不同：
 
 1. **视频本来就是 MP4**，第 4 步只做品牌统一（`isom` + 宽 `compatible`），不必重封装；
-2. **前置判定按 §5.4** —— Android 前置**多数不需要拍平**，判据命中才动。
+2. **前置判定按 §5.4** ， Android 前置**多数不需要拍平**，判据命中才动。
 
 落盘格式选 **Android Motion Photo（`Container:Directory`）**，不要统一改写成 Apple 的 `qt`：
 本机相册原生支持前者，改成 `qt` 反而要额外解析。
@@ -518,14 +518,14 @@ Apple 有、我们缺：001D 0030 0038 0039 003A 003D 003F 0040 0042 0043 0044 0
 
 ### 5.5 非 iPhone 的前置/后置，现在的代码什么都没做
 
-**必须说清楚**：§5.4 是「应该怎么判」的模型，不是现状。现状是——
+**必须说清楚**：§5.4 是「应该怎么判」的模型，不是现状。现状是，
 
 | 环节 | 现状 |
 | --- | --- |
 | 单文件 Motion Photo 的识别 | ❌ 没有。`MotionPhoto.pairs()` 只按「同 stem 的 `.mov` + 图」配对，单文件永远配不上 |
 | 单文件实况的 `o_is_live_photo` 列 | ❌ 不写，相册不显示实况角标 |
-| 成对 `.mov` 的 Android 前置 | ⚠️ 走通用判据：Ori∈{5,7} 且 det<0 才拍平，否则不动 |
-| Android 的 MP4 视频 | ⚠️ `pairs()` 不认 `.mp4`，配不上对 → 图和视频各落一份 |
+| 成对 `.mov` 的 Android 前置 | 走通用判据：Ori∈{5,7} 且 det<0 才拍平，否则不动 |
+| Android 的 MP4 视频 | `pairs()` 不认 `.mp4`，配不上对 → 图和视频各落一份 |
 
 要补的最小改动（按顺序）：
 
@@ -557,7 +557,7 @@ needFlatten = (orientation ∈ {5,7}) && (videoTkhdMatrix.det < 0)
 要支持 7，得在 `transposeJpeg` 里换成反对角线矩阵，不是改判据。
 
 **没有 `ftyp` 条件**。`isom` 品牌上出现的「Ori=1 + 恒等矩阵」是另一类（像素已镜像），
-它连判据都命不中，因此不会被误拍平——不需要再加品牌闸门。
+它连判据都命不中，因此不会被误拍平，不需要再加品牌闸门。
 
 触发方式仍要用户选：
 
@@ -603,7 +603,7 @@ needFlatten = (orientation ∈ {5,7}) && (videoTkhdMatrix.det < 0)
 
 ### 7.2 验收时必须重测的点
 
-结构测试只证明「字节结构对」，**没有证明像素翻转对**——那条在桌面 JVM 上没法测
+结构测试只证明「字节结构对」，**没有证明像素翻转对**，那条在桌面 JVM 上没法测
 （`Bitmap` 是空实现）。真机上要确认：
 
 1. 封面左右真的反了（不是上下反）
@@ -635,14 +635,14 @@ fixed10（四家全通）  size=32  minor=512  compatible=[isom, iso2, avc1, mp4
 | `MotionPhoto` | 格式层：配对判据 `pairs()`、合成 `make()`、重封装 `remuxBytes()`、`gainMapLength()`、`isQuickTime/ isPlistMarker / isAppleDouble` |
 | `MirrorCover` | 静图：前置判据 `looksLikeFrontCamera()`、转置 `flattenFront()`、`orientationOf()`、MPF 偏重算 |
 | `VideoMirror` | 视频：按逆矩阵重编码 `flattenTransposeBytes()` |
-| `LivePhoto` | **编排**：`fuse(图, 视频)` —— 决定「拍平 / 只换容器 / 原样」→ 打 oplus_ 标记 → 合成 → 写回 |
+| `LivePhoto` | **编排**：`fuse(图, 视频)` ， 决定「拍平 / 只换容器 / 原样」→ 打 oplus_ 标记 → 合成 → 写回 |
 | `ExifTag` | 字节级写 `UserComment`：只重建 EXIF 段、只加/换一条 `0x9286`，其余标签逐字节不动 |
 | `QuickTimePcm` | 纯字节解析 QuickTime v2 线性 PCM 音轨（`lpcm`/`sowt`/`twos`/`in24`/`in32`/`fl32`/`raw `），经 `MediaCodec` 编码为 AAC-LC（128 kbps）混流进 MP4，修复 iPhone 实况接收播放无声 |
 
 `Publish` 不再参与任何实况判断，只做「搬进公共目录 + 插媒体库」，实况那一支现在只有一句：
 `liveMotion.put(name, LivePhoto.fuse(source, new File(staged, videoName)))`。
 
-包外只暴露必要的方法（`public`），其余仍是包内可见——跨包调用面就这些：
+包外只暴露必要的方法（`public`），其余仍是包内可见，跨包调用面就这些：
 `MotionPhoto.pairs/make/gainMapLength/primaryEnd/hasAttachedPictures/isQuickTime/isPlistMarker/isAppleDouble/remuxBytes/videoCodec/isAvc`、
 `MirrorCover.looksLikeFrontCamera/orientationOf`、`VideoMirror.flattenTransposeBytes`、`LivePhoto.fuse`。
 
@@ -664,12 +664,12 @@ fixed10（四家全通）  size=32  minor=512  compatible=[isom, iso2, avc1, mp4
 
 | 项 | 状态 |
 | --- | --- |
-| `MirrorCover` / `VideoMirror` / `MotionPhoto` / `LivePhoto` | ✅ 已进 `live` 包，编译通过 |
-| `Publish` 里的实况编排 | ✅ 已抽出成 `LivePhoto.fuse()` |
-| release / debug 构建 | ✅ `BUILD SUCCESSFUL` |
+| `MirrorCover` / `VideoMirror` / `MotionPhoto` / `LivePhoto` | 已进 `live` 包，编译通过 |
+| `Publish` 里的实况编排 | 已抽出成 `LivePhoto.fuse()` |
+| release / debug 构建 | `BUILD SUCCESSFUL` |
 | 全量 JVM 单测 | **66 条，1 条失败**；失败的是 `LivenessFloorTest.the_list_only_shows_devices_it_can_name`，**改动前就红**（见 §8.4） |
-| `MirrorCover.mirror()` / `rebuild()`（fixed8 的 hflip 路径） | ⚠️ **生产代码零调用**，只有测试引用 |
-| `MotionPhoto.mirrorVideo()` | ⚠️ 已接线到 `VideoMirror`，但生产路径没人调它 |
+| `MirrorCover.mirror()` / `rebuild()`（fixed8 的 hflip 路径） | **生产代码零调用**，只有测试引用 |
+| `MotionPhoto.mirrorVideo()` | 已接线到 `VideoMirror`，但生产路径没人调它 |
 | git | ❌ `live/` 整个目录 untracked，`Publish`/`Listener`/`Log` 改动未提交 |
 | 真机 | 未验（判据改动需要真实投递验证一次） |
 
@@ -708,7 +708,7 @@ AAC 音频样本原样复制。
 5. **增益图的方向不能用「与主图相关度」判断**（见 §2.5）。
 6. **`ftyp` 的 `compatible` 必须够宽**（见 §3.2 与 §7.3）。
 7. **`Orientation=5` 禁用**：微信只认 1/3/6/8，见 5 当 6 处理。
-8. **`tkhd` 在 `moov/trak/tkhd`，隔着两层**。只递归 `moov` 的 box 遍历永远读不到它——
+8. **`tkhd` 在 `moov/trak/tkhd`，隔着两层**。只递归 `moov` 的 box 遍历永远读不到它，
    那正是 `o_video_width/height` 长期是 0 的原因（日志里 `视频 2435ms 0x0`）。
    要读它必须先进 `trak`，并且用 `mdia/hdlr == "vide"` 确认是视频轨，否则会把音轨的
    `tkhd` 当成视频（音轨的宽高是 0）。
@@ -740,7 +740,7 @@ Get-Process rustc,cargo | Select Id,ProcessName,CPU,StartTime
 rustc 跑了 11 分钟、CPU 只有 2.9 秒  → 在等锁，不是在算
 ```
 
-处理：`Stop-Process` 掉全部 `cargo`/`rustc`，然后**串行**跑——Android 构建与主机
+处理：`Stop-Process` 掉全部 `cargo`/`rustc`，然后**串行**跑，Android 构建与主机
 `cargo test` 不要同时开，它们共用 `target`。
 
 **别用 `grep` 把 stderr 一起滤掉**：`Blocking waiting for file lock on build directory`

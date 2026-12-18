@@ -15,13 +15,13 @@
 
 ## 上游基线
 
-官方源码为 OnePlusOSS 的 `oneplus/sm8750` 分支与 `oneplus_13_b.xml` 清单，三个子项目的 commit 由 `tools/kernel/sync-source.sh` 钉死（列表见 [上级 README.md](../README.md)）。
+官方源码为 OnePlusOSS 的 `oneplus/sm8750` 分支与 `oneplus_13_b.xml` 清单，三个子项目的 commit 由 `tools/kernel/sync-source.sh` 固定（列表见 [上级 README.md](../README.md)）。
 构建卷由 `OPAIRSHARE_BUILD_ROOT` 指定为 ext4 目录，卷内源码目录为 `opairshare/`；须以普通用户构建，不可使用 root。
 
 ## 怎么用这份源码
 
 ```bash
-bash tools/kernel/sync-source.sh              # 拉取官方基线（钉死三个 commit）
+bash tools/kernel/sync-source.sh              # 拉取官方基线（固定三个 commit）
 bash tools/kernel/apply-source.sh             # 先补丁、后覆盖层
 bash tools/kernel/apply-source.sh --check     # 在临时副本上真跑一遍，真实树不动
 bash tools/kernel/build-wlan-baseline.sh      # Bazel 构建 qca_cld3_peach_v2.ko
