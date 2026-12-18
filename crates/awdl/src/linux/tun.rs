@@ -44,6 +44,7 @@ const VNET_GSO_TCPV6: u8 = 4;
 const VNET_BUF_CAP: usize = VNET_HDR_LEN + 65536 + 64;
 
 /// Active userspace GSO segmentation state over `TunDevice::vnet_buf`.
+#[derive(Default)]
 struct GsoState {
     active: bool,
     ip_hdr_len: usize,
@@ -53,21 +54,6 @@ struct GsoState {
     payload_pos: usize,
     payload_end: usize,
     seq: u32,
-}
-
-impl Default for GsoState {
-    fn default() -> Self {
-        Self {
-            active: false,
-            ip_hdr_len: 0,
-            hdr_len: 0,
-            mss: 0,
-            payload_start: 0,
-            payload_pos: 0,
-            payload_end: 0,
-            seq: 0,
-        }
-    }
 }
 
 /// A TUN interface with its descriptor.
@@ -342,10 +328,11 @@ fn process_vnet_read(
 
     let copy_len = pkt.len().min(buf.len());
     buf[..copy_len].copy_from_slice(&pkt[..copy_len]);
-    if (flags & VNET_F_NEEDS_CSUM) != 0 && copy_len == pkt.len() {
-        if gso_type == VNET_GSO_NONE || gso_type == VNET_GSO_TCPV6 {
-            complete_partial_checksum(&mut buf[..copy_len], csum_start, csum_offset);
-        }
+    if (flags & VNET_F_NEEDS_CSUM) != 0
+        && copy_len == pkt.len()
+        && (gso_type == VNET_GSO_NONE || gso_type == VNET_GSO_TCPV6)
+    {
+        complete_partial_checksum(&mut buf[..copy_len], csum_start, csum_offset);
     }
     Some(copy_len)
 }
