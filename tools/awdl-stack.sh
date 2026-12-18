@@ -293,13 +293,8 @@ if [ -z "${AWDL_FREQ:-}" ]; then
     fi
 fi
 AWDL_FREQ=${AWDL_FREQ:-}
-# SM8850: the driver this branch ships is built from the separate SM8850 tree and
-# still has the Fixed149 gate quoted above (`OPAIRSHARERXAUTO: unsupported request
-# freq=5220`); main's ch44 driver change has not been ported to it. The app does
-# not offer 44 here (AwdlPower.CH44_SUPPORTED), and a stray `social-freq` of 5220
-# falls back to 5745 instead of turning into a link that never comes up.
 case "${AWDL_FREQ:-}" in
-    5745) SOCIAL_FREQ=$AWDL_FREQ ;;
+    5220|5745) SOCIAL_FREQ=$AWDL_FREQ ;;
     *) SOCIAL_FREQ=5745 ;;
 esac
 
@@ -347,6 +342,8 @@ boot_id() { cat /proc/sys/kernel/random/boot_id; }
 # phone shows the previous run's `daemon=` and calls itself ready.
 boot_short() { boot_id 2>/dev/null | cut -d- -f1 | grep . || echo unknown; }
 loaded() { grep -q "^$1 " /proc/modules; }
+# Ours carries the passthru_* parameters; the factory qca has none.
+our_qca_loaded() { loaded qca_cld3_peach_v2 && [ -e /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype ]; }
 same_boot() { [ -r "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$(boot_id)" ]; }
 mark() { boot_id > "$STATE/$1"; }
 say() { echo "$*"; }
@@ -1168,7 +1165,12 @@ iface_freq() {
 }
 
 sta_freq() {
-    iface_freq wlan0
+    # Wi-Fi 7 MLO: `iw dev wlan0 info` carries no `channel` line while associated;
+    # `iw dev wlan0 link` still prints `freq:`.
+    iface_freq wlan0 && return 0
+    mhz=$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ {print int($2); exit}')
+    [ -n "$mhz" ] && [ "$mhz" != 0 ] || return 1
+    echo "$mhz"
 }
 
 # Echo `<freq> <source>` for the link to use. The frequency is always the social
@@ -1189,8 +1191,8 @@ sta_freq() {
 # have moved it. What is left for this function is to say which world the STA is
 # in, so `status` and the daemon's `phy=` line can be read against each other.
 pick_freq() {
-    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != 5745 ]; then
-        say "AWDL_FREQ=$AWDL_FREQ ignored: the SM8850 driver only supports 5745 (ch149)"
+    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != 5745 ] && [ "$AWDL_FREQ" != 5220 ]; then
+        say "AWDL_FREQ=$AWDL_FREQ ignored: only 5745 (ch149) and 5220 (ch44) are supported"
     fi
     mhz=$(sta_freq)
     if [ -z "$mhz" ]; then echo "$SOCIAL_FREQ no-sta"; return 0; fi
@@ -1571,8 +1573,8 @@ apply_awdl_mac() {
         if [ -n "$here" ] && [ "$here" != "$freq" ]; then
             say "refuse retune $here -> $freq: a loaded tap cannot be moved; keeping $here"
             freq=$here
-        elif [ -z "$here" ] && [ "$freq" != 5745 ]; then
-            say "refuse $freq: the SM8850 tap only initialises on 5745; using $SOCIAL_FREQ"
+        elif [ -z "$here" ] && [ "$freq" != 5745 ] && [ "$freq" != 5220 ]; then
+            say "refuse $freq: the tap only initialises on 5745 or 5220; using $SOCIAL_FREQ"
             freq=$SOCIAL_FREQ
         fi
     fi
@@ -1679,6 +1681,13 @@ apply_awdl_mac() {
         [ "$rc" = 0 ] && break
         LINK_UP_ERR=$err
         n=$((n + 1))
+        # After failed tap inits ColorOS may set sys.oplus.wifi.driver.reload=1
+        # and reload the factory qca under us; stop instead of retrying onto it.
+        if ! our_qca_loaded; then
+            LINK_UP_ERR='qca replaced by the factory driver (ColorOS wifiDriverReload)'
+            say "link up aborted: $LINK_UP_ERR"
+            return 1
+        fi
         if [ "$n" -ge "$max_tries" ]; then
             say "link up failed after $n tries: $err"
             say 'see dmesg for wonder_start'
@@ -1784,6 +1793,7 @@ cmd_status() {
     for m in opairshare_wonder_provider qca_cld3_peach_v2 mac80211 wonder; do
         if loaded "$m"; then say "module $m=loaded"; else say "module $m=absent"; fi
     done
+    if our_qca_loaded; then say "qca=ours"; elif loaded qca_cld3_peach_v2; then say "qca=factory"; fi
     if [ -e "$PCI/$AWDL_IF" ]; then
         say "iface $AWDL_IF mac=$(cat "$PCI/$AWDL_IF/address") operstate=$(cat "$PCI/$AWDL_IF/operstate" 2>/dev/null) carrier=$(cat "$PCI/$AWDL_IF/carrier" 2>/dev/null)"
         iw dev "$AWDL_IF" info 2>/dev/null | grep -E 'ssid|type|channel'

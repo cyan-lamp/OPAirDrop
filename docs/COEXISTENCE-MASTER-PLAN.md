@@ -1,7 +1,7 @@
 # OPAirDrop 全场景无线共存架构与实施计划（OnePlus 13 / WCN7851）
 
-更新日期：2026-12-16  
-目标平台：高通 WCN7851 / `peach_v2`（Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）——本方案原起于 OnePlus 13（`PJZ110`，SM8750 / `sun` / Linux 6.6），现已于 `sm8850` 分支完整移植至 **第五代骁龙 8 至尊版（SM8850 / `canoe` / Linux 6.12）**（`beta15`/`beta16` 已合入 `passthru_sta_149_wide=1`、`passthru_coex_modem_mode=0..4`、`passthru_coex_mws_query` 与 `passthru_mcc_quota`）。  
+更新日期：2026-12-18  
+目标平台：高通 WCN7851 / `peach_v2`（Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）——本方案原起于 OnePlus 13（`PJZ110`，SM8750 / `sun` / Linux 6.6），现已于 `sm8850` 分支完整移植至 **第五代骁龙 8 至尊版（SM8850 / `canoe` / Linux 6.12）**（`v1.0.7` 已完整合入 `passthru_sta_149_wide=1`、`passthru_coex_modem_mode=0..4`、`passthru_coex_mws_query`、`passthru_mcc_quota`、5 GHz ch 44 `5220 MHz` 双信道适配及 Wi-Fi 7 MLO `iw link` 频率兜底）。  
 定位：面向 **Wi-Fi 6 / Wi-Fi 7（MLO）、STA+SAP、蜂窝+SAP、双通道网络加速（WLAN+蜂窝）、双 WLAN 加速、5G 自动/NSA/SA 蜂窝数据** 等全量日常网络形态的驱动层 + 协议栈 + 应用层综合共存方案。
 
 ---
@@ -15,8 +15,8 @@
   - **SBS（Single Band Simultaneous）**：低 5 GHz（`≤ sbs_lower_band_end_freq`，通常为 UNII-1/2A `5180–5320 MHz`）+ 高 5 GHz / 6 GHz（`5500–7115 MHz`）独立双 MAC 并发。
   - **Wi-Fi 7 MLO / EMLSR**：单 STA 逻辑接口底层对应 2 条 `PM_STA_MODE` 物理链路 vdev（如 2.4G+5G、5G+6G、低5G+高5G）。
 - **AWDL 现役工作信道**：
-  - 固定主信道 **5 GHz ch 149（`5745 MHz`）**，发现期 20 MHz、传输期自适应切换 80 MHz（VHT80/HE80/EHT80）。
-  - 历史实机已证伪：**5 GHz ch 44**（国内 iPhone 槽位图全程 `15×149 + 1×6`，无 ch 44）与 **2.4 GHz ch 6**（商用 `amss20.bin` 在 2.4G PASSTHRU+monitor 路径直接 FW 崩溃）。因此全盘方案均以 **AWDL 驻留 5745 MHz（ch 149）** 为前提设计。
+  - 国内默认主信道 **5 GHz ch 149（`5745 MHz`）**，同时已完整支持 **5 GHz ch 44（`5220 MHz`，`cfreq1=5210` 80 MHz 超集）** 适配日本/欧盟等海外地区设备；发现期 20 MHz、传输期自适应切换 80 MHz（VHT80/HE80/EHT80）。
+  - 历史实机已证伪：**2.4 GHz ch 6**（商用 `amss20.bin` 在 2.4G PASSTHRU+monitor 路径直接 FW 崩溃）；国内 iPhone 槽位图全程 `15×149 + 1×6`，默认驻留 ch 149，海外地区切换 ch 44。
 
 ### 1.2 现役内核源码中的 6 处核心共存瓶颈（源码级定位）
 

@@ -1029,11 +1029,9 @@ public final class AwdlPower {
     /** 备选 AWDL 5 GHz 社交信道（ch 44 / 5220 MHz，日欧港等海外苹果设备）。 */
     public static final int SOCIAL_FREQ_CH44 = 5220;
     /**
-     * 本包的驱动能否在 44 信道建链。SM8850 分支的驱动来自独立的 SM8850 内核树，还没移植
-     * main 上 SM8750 驱动的 ch44 改动（7fa8093），wondertap 仍是 Fixed149：请求 5220 会在
-     * {@code wonder_start} 处以 -EOPNOTSUPP 失败，链路起不来。移植并重编驱动后再改为 true。
+     * 本包的驱动能否在 44 信道建链。SM8850 驱动已同步移植 ch44 (5220 MHz) 建链与共存适配。
      */
-    public static final boolean CH44_SUPPORTED = false;
+    public static final boolean CH44_SUPPORTED = true;
 
     /**
      * 读取当前生效的 AWDL 社交信道频率（MHz）：读取应用私有目录下的 {@code files/social-freq}，

@@ -1,5 +1,18 @@
 # OPAirDrop 更新日志（`sm8850` 分支）
 
+## 1.0.7（2026-12-18，SM8850 专属正式版）
+
+### 5 GHz ch 44 海外信道支持与 `main` 1.0.7 稳定性同步
+- **5 GHz ch 44（`5220 MHz`）双信道全栈适配（日本 / 欧盟等海外地区）**：
+  - **内核驱动（6 文件移植至 SM8850 Linux 6.12，重编 `qca_cld3_peach_v2.ko` 裸 `21,578,264 B` / `.ko.gz` `5,662,216 B`，双段 CRC 与 `vermagic` 零回归）**：`target_if_vdev_mgr_tx_ops.c` 支持将 `5220 MHz` 窄频 STA 容器升格为 `cfreq1=5210` 80 MHz 超集；`wlan_hdd_wondertap.c`、`wlan_policy_mgr_action.c`、`wlan_policy_mgr_opairshare_sta_coexist.h`、`wma_opairshare_awdl_rx_mac_filter.h`、`wma_opairshare_pas_mgmt.h` 同步支持动态 `pas_freq`（`5745` / `5220 MHz`）的 SBS 判定、共存拓扑校验、AWDL RX MAC 过滤与固定信道放行。
+  - **应用与脚本层**：`AwdlPower.CH44_SUPPORTED = true` 开放 ch 44 切换入口，`tools/awdl-stack.sh` 接受 `5220|5745` 频率参数。
+- **同步 `main` 1.0.7 核心协议与运行期优化**：
+  - **对端长离开前零窗口 ACK 驻留（`crates/awdl/src/{link.rs,schedule.rs,bin/awdld.rs}`）**：对挂在异信道 AP 上的稀疏时隙苹果对端（单次离开 ≥ 200 ms），在离开前提前发送 TCP 零窗口 ACK 暂停对端发送、返回后 +1 TU 立即重开，避免离开期间触发 XNU 伪超时与真超时（默认 `--ack-park-tu 6`，`0` 可关），内置 15–150 ms 误判重开与 60 s 拉黑保护，并在 STAT 行输出 `park=关窗/重开/误判`。
+  - **异步 cgroup 提权（`crates/awdl/src/bin/awdld.rs`）**：将 `boost_app_cgroups()` 移至后台线程并缓存 App PID、限频 5 秒，消除射频主循环同步扫 `/proc/<pid>/cmdline` 引起的偶发卡顿。
+  - **Wi-Fi 7 MLO STA 频率兜底（`tools/awdl-stack.sh`、`RadioSession.java`、`IwOutput.java`、`RadioSessionIwTest.java`）**：`iw dev wlan0 info` 无 `channel` 行时自动回退解析 `iw dev wlan0 link` 的 `freq:`，避免 MLO 关联下被误判为未连接 Wi-Fi。
+  - **原厂 `qca` 重载检测（`tools/awdl-stack.sh`）**：新增 `our_qca_loaded()`，检测到系统触发 `wifiDriverReload` 换回原厂驱动时直接中止 `link_up`，`status` 输出 `qca=ours|factory`。
+- **正式版版本号与更新适配**：`versionName` 升至 `1.0.7`，`versionCode` 升至 `10024`（高于 `beta17` 的 `10023`，支持直接覆盖安装，保留全部数据与开机模块配置）。
+
 ## 1.0.7-sm8850-beta17（2026-12-16，SM8850 专属线）
 
 ### 固件 SSR / 卸载防死锁、全量内核审计同步与飞行模式发送修复

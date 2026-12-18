@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-16（历史攻关基于 OnePlus 13 SM8750 / WCN7851，现已完整移植至 **SM8850 / `canoe` / Linux 6.12** 并于 `beta15` 实机验收通过，见§十；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-18（历史攻关基于 OnePlus 13 SM8750 / WCN7851，现已完整移植至 **SM8850 / `canoe` / Linux 6.12** 并于 `v1.0.7` 正式版发布，含 5 GHz ch 44 `5220 MHz` 海外信道适配与零窗口 ACK 驻留；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 

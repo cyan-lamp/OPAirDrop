@@ -36,7 +36,7 @@
 | 架构     | `arm64-v8a` |
 | Root     | 必需。KernelSU、KernelSU Next、APatch、Magisk 均可识别，首页报出管理器与版本 |
 | 框架     | 必需。LSPosed（libxposed API 102）加本应用模块，作用域 `com.android.systemui`、`system`（流体云展开 + 划卡保活含 `o-kill(40)` `Process.killProcess`/`killProcessGroup` 收发不断传保护 + ColorOS 17 HANS 后台冻结与拆链豁免 + 发送面板防浮窗分享 + SystemUI 系统级射频冲突仲裁浮窗 + 控制中心 2×1/2×2 磁贴副标题 `mm:ss` 原地刷新） |
-| 无线链路 | 100% 原厂 `amss20.bin` 固件；AWDL 固定信道 149（5745 MHz），**HE80 / EHT80（80 MHz，2×2 双流）** 与 **双向硬件 A-MPDU**（支持 `RX_SLOT_CAP=12288`、零拷贝批量 DP TX、11ac 老机型自动回退 VHT80 + 64 帧 BA；OPPO `PMA120` `beta15` 实测 `1,896.77 MB` 单文件发送端到端 **90.15 MB/s** / L3 5s 稳态 **95.1–100.1 MB/s**，`107.9 MPDU/PPDU`，`max_mpdu=256`，接收端到端 **70.93 MB/s** / 峰值 **96.36 MB/s** / L3 峰值 **98.21 MB/s**）；默认全频段共存（149 窄频超集 SCC `passthru_sta_149_wide=1` + 2.4G 真双频 DBS + 纯驱动 4G/5G 蜂窝 `passthru_coex_modem_mode=2` 传输期抑制 + 异频 5G MCC 动态配额 `passthru_mcc_quota` + 冲突/窄频 5G Wi-Fi 大文件按需临时断网；6 GHz / Wi-Fi 7 MLO 未实测） |
+| 无线链路 | 100% 原厂 `amss20.bin` 固件；AWDL 支持 5 GHz **ch 149（5745 MHz）与 ch 44（5220 MHz，日本/欧盟等海外地区适配）**，**HE80 / EHT80（80 MHz，2×2 双流）** 与 **双向硬件 A-MPDU**（支持 `RX_SLOT_CAP=12288`、零拷贝批量 DP TX、零窗口 ACK 驻留 `--ack-park-tu 6`、11ac 老机型自动回退 VHT80 + 64 帧 BA；OPPO `PMA120` 实测 `1,896.77 MB` 单文件发送端到端 **90.15 MB/s** / L3 5s 稳态 **95.1–100.1 MB/s**，`107.9 MPDU/PPDU`，`max_mpdu=256`，接收端到端 **70.93 MB/s** / 峰值 **96.36 MB/s** / L3 峰值 **98.21 MB/s**）；默认全频段共存（149/44 窄频超集 SCC `passthru_sta_149_wide=1` + 2.4G 真双频 DBS + 纯驱动 4G/5G 蜂窝 `passthru_coex_modem_mode=2` 传输期抑制 + 异频 5G MCC 动态配额 `passthru_mcc_quota` + Wi-Fi 7 MLO `iw dev wlan0 link` 频率兜底 + 原厂 `qca` 重载防护 + 冲突/窄频 5G Wi-Fi 大文件按需临时断网；6 GHz 未实测） |
 | 蓝牙     | 需要 BLE 广播与硬件过滤扫描：用于唤起 iPhone AirDrop 服务及在接收待机期实现零唤醒锁按需唤醒 |
 
 驱动与射频是硬前提：接收要 `wonder0` 与 `awdltun0` 都在、8770 在听；发送要 `awdltun0` 上的组播出得去（mDNS 走这条隧道，不是 `wonder0`）。首页「环境」给出 root 状态，功能页给出驱动状态（未安装 / 已就绪 / 一半 / 失败），两处都不靠猜。
@@ -54,7 +54,7 @@
 
 | 模块 | 改了什么 | 硬读数 |
 | --- | --- | --- |
-| `qca_cld3_peach_v2` | 基于 `canoe_perf_qca_cld_peach-v2`（Linux 6.12）完整移植 passthru / HE80 256 帧 TX BA / 双向硬件 A-MPDU / 全场景共存与稳定性修复 | 对齐 `vermagic`（`6.12.69-android16-6-o-ge45e65e309c0-4k`），同步修补 `__versions` 与 `__version_ext_crcs`（`cfg80211_inform_bss_frame_data` `0xa8c56d7b -> 0xbc699095`），导出符号相对基线 `+0/-0`；含 `PASSTHRU+STA` 预建 fake BSS peer、`dp_rx_sg_create()` 空指针崩溃防护、`dp_rx_oor_handle`/`dp_2k_jump_handle` RAW 投递、`dp_be_rx` scatter-len peek、分散 A-MSDU 尾分片 `MSDU_END` 调制遥测与 `OPAIRSHAREOORNOP` 静默丢包诊断、`passthru_sta_149_wide`、MWS 五态与 `passthru_coex_modem_mode=0..4`、`passthru_mcc_quota` |
+| `qca_cld3_peach_v2` | 基于 `canoe_perf_qca_cld_peach-v2`（Linux 6.12）完整移植 passthru / HE80 256 帧 TX BA / 双向硬件 A-MPDU / ch 149 & ch 44 双信道 / 全场景共存与稳定性修复 | 对齐 `vermagic`（`6.12.69-android16-6-o-ge45e65e309c0-4k`），同步修补 `__versions` 与 `__version_ext_crcs`（`cfg80211_inform_bss_frame_data` `0xa8c56d7b -> 0xbc699095`），导出符号相对基线 `+0/-0`；含 `PASSTHRU+STA` 预建 fake BSS peer、ch 44（`5220 MHz`/`cfreq1=5210`）动态 `pas_freq` 共存与 RX 过滤、`dp_rx_sg_create()` 空指针崩溃防护、`dp_rx_oor_handle`/`dp_2k_jump_handle` RAW 投递、`dp_be_rx` scatter-len peek、分散 A-MSDU 尾分片 `MSDU_END` 调制遥测与 `OPAIRSHAREOORNOP` 静默丢包诊断、`passthru_sta_149_wide`、MWS 五态与 `passthru_coex_modem_mode=0..4`、`passthru_mcc_quota` |
 | `mac80211` | Linux 6.12 `mac80211`，编入 `minstrel_ht` 与 `kvcalloc` `local->cvars` 防碎片化补丁 | 解决原厂未开速率控制与长开机 order-8 内存碎片化导致 `wonder.ko` 注册失败，已 `llvm-strip --strip-debug` |
 | `wonder` | Linux 6.12 `wonder0` 驱动 | 装载后创建 IBSS `wonder0`：ch149 / 80 MHz（`11BE_EHT80`，center1 `5775 MHz`，BSSID `00:25:00:ff:94:73`），含 `wonder_configure_filter` 掩码收敛修复 |
 | `opairshare_wonder_provider` | Linux 6.12 绑定 provider，将 qca 导出符号接到 wonder 上 | 缺它 `wonder_probe` 找不到 wiphy，`insmod wonder` 报「registered no wiphy」 |
@@ -136,7 +136,7 @@ bash android/build.sh assembleRelease
 bash android/build.sh clean
 
 # 全量测试
-cargo test --workspace          # 492 passed / 0 failed / 1 ignored
+cargo test --workspace          # 522 passed / 0 failed / 1 ignored
 bash crates/ffi/jvm/check.sh    # 395 条 ok，桌面 JVM + -Xcheck:jni
 
 # 门禁
