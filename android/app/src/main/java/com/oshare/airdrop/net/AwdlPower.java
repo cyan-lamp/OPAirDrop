@@ -1164,6 +1164,117 @@ public final class AwdlPower {
         });
     }
 
+    private static final long ROTATE_AFTER_ABORT_DELAY_MS = 1600L;
+    private static Runnable pendingIdentityRotate;
+
+    /**
+     * 传输被用户取消或异常中断后，后台轮换本机 AWDL MAC 与 EUI-64 link-local IPv6。
+     *
+     * <p>原因：iPhone XNU 内核按目的 IPv6 地址缓存 TCP {@code rmx_ssthresh}（约 10 分钟）。
+     * 一旦某次大文件传输在低速/掉速瞬间被取消或 Broken pipe，iPhone 会把极低的 {@code ssthresh}
+     * （实测 12 MSS）记在固定 {@code fe80::} 路由里，导致后续多次接收全部被迫在 12 MSS 退出慢启动、
+     * 线性爬坡 16 秒。仅在异常中止后轮换 MAC（正常完成仍复用热缓存），既保住正常连传的 2 秒起飞，
+     * 又彻底避免取消后的脏缓存污染。
+     */
+    public static void rotateIdentityAfterAbort(Context context) {
+        if (context == null) {
+            return;
+        }
+        final Context app = context.getApplicationContext();
+        MAIN.post(() -> {
+            if (pendingIdentityRotate != null) {
+                MAIN.removeCallbacks(pendingIdentityRotate);
+            }
+            pendingIdentityRotate = () -> {
+                pendingIdentityRotate = null;
+                WORKER.execute(() -> performIdentityRotate(app));
+            };
+            MAIN.postDelayed(pendingIdentityRotate, ROTATE_AFTER_ABORT_DELAY_MS);
+        });
+    }
+
+    private static void performIdentityRotate(Context app) {
+        if (Listener.busy() || SendSession.active()) {
+            Log.i(TAG, "power| skip MAC rotate after abort: another transfer is active");
+            return;
+        }
+        if (DriverSetup.busy()) {
+            Log.i(TAG, "power| skip MAC rotate after abort: driver setup busy");
+            return;
+        }
+        java.io.File macFile = new java.io.File(app.getFilesDir(), "awdl-mac");
+        boolean deleted = !macFile.exists() || macFile.delete();
+        if (!deleted) {
+            Log.w(TAG, "power| failed to remove awdl-mac before rotate");
+            return;
+        }
+        boolean wasRadioLive = isRadioLive(app);
+        if (!StackKeeper.link() && !wasRadioLive) {
+            Log.i(TAG, "power| cleared awdl-mac while fully asleep; new MAC applies on next wake");
+            return;
+        }
+        if (!wasRadioLive) {
+            Log.i(TAG, "power| tearing down hot-suspended wonder0 to rotate AWDL MAC after abort...");
+            DriverSetup.sleepFull(app);
+            return;
+        }
+        cancelSleep();
+        synchronized (STATE_LOCK) {
+            state = State.SLEEPING_OUT;
+        }
+        try {
+            Log.i(TAG, "power| rotating AWDL MAC/IPv6 after aborted transfer (sleep-full + wake)...");
+            if (ReceiveService.running()) {
+                Listener.of(app).pauseAnnouncing();
+            }
+            DriverSetup.Result sleepRes = DriverSetup.sleepFull(app);
+            if (sleepRes.code() != 0) {
+                Log.w(TAG, "power| MAC rotate sleep-full failed rc=" + sleepRes.code()
+                        + " " + sleepRes.problem() + tailOutput(sleepRes));
+                synchronized (STATE_LOCK) {
+                    state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                }
+                return;
+            }
+            synchronized (STATE_LOCK) {
+                state = State.WAKING;
+            }
+            if (ReceiveService.running()) {
+                Listener.of(app).prewarmBle();
+            }
+            DriverSetup.Result wakeRes = DriverSetup.wake(app);
+            if (wakeRes.code() == 0 && isRadioLive(app)) {
+                synchronized (STATE_LOCK) {
+                    state = State.AWAKE;
+                }
+                clearWakeBackoff("mac rotate ok");
+                Log.i(TAG, "power| rotated AWDL MAC/IPv6 after abort ok");
+                if (ReceiveService.running()) {
+                    Listener.of(app).rebindAnnouncing();
+                }
+                Peers.nudgeAwake();
+                StackKeeper.nudge();
+                AirdropTile.refresh(app);
+                if (!needAwake(app)) {
+                    scheduleSleep(app);
+                }
+            } else {
+                synchronized (STATE_LOCK) {
+                    state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                }
+                Log.w(TAG, "power| MAC rotate wake failed rc=" + wakeRes.code()
+                        + " radioLive=" + isRadioLive(app) + " " + wakeRes.problem()
+                        + tailOutput(wakeRes));
+                AirdropTile.refresh(app);
+            }
+        } catch (Throwable failed) {
+            synchronized (STATE_LOCK) {
+                state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+            }
+            Log.w(TAG, "power| MAC rotate exception: " + failed);
+        }
+    }
+
     private static String tailOutput(DriverSetup.Result result) {
         java.util.List<String> lines = result.lines();
         if (lines == null || lines.isEmpty()) {

@@ -1845,6 +1845,12 @@ static void opairshare_bridge_worker(struct work_struct *work)
 		if (wma && id != WLAN_INVALID_VDEV_ID)
 			opairshare_target_prune_stale_tdls(wma, id);
 	}
+	if (atomic_cmpxchg(&opairshare_ba_rebuild_req, 1, 0) == 1) {
+		wma = cds_get_context(QDF_MODULE_ID_WMA);
+		id = READ_ONCE(opairshare_target_id);
+		if (wma && id != WLAN_INVALID_VDEV_ID)
+			opairshare_target_rebuild_wedged_peer(wma, id);
+	}
 	for (;;) {
 		unsigned int batch_n = 0;
 		bool batch_ok = (READ_ONCE(passthru_awdl_collect_us) == 0 &&

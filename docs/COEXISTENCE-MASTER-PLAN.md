@@ -184,3 +184,26 @@
 - **三层 AWDL 电源模型已落地（`099e8dd` / `502dfb6`）**：内核热挂起 `passthru_hot_suspend`（传后实测 `124 ms`、`tun_kept=1`、休眠期唤醒锁零增长）、发现态稀疏 MCC 配额 `passthru_mcc_idle_quota`（默认异频 5G 切 `20%/80%`）、`awdld` 4/16 槽稀疏发现与两阶段活动租约，并修复旁观 Apple 设备（`peer_map=none`）无限延长 `+20s` 空中租约问题。
 - **跨平台内核加固与开机载荷自动同步（`899426a` / `1685263`）**：移植 `wonder.ko` SSR/卸载 RTNL AB-BA 死锁修复（`beta17`）与 `qca_cld3_peach_v2.ko` SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复 + BA `req=` 日志（`beta16`）；驱动更新后开机模块载荷自动同步并校验 `SHA256SUMS`（实机 `7/7 OK`）。
 - **44 信道（`5220 MHz`）实测状态**：仍按计划跳过真机联测，全盘现役方案继续以 149 信道（`5745 MHz`）为基线。
+
+---
+
+## 七、2026-12-18 5G MWS 硬件寄存器核实（证伪 1SS 共存假说）与双根因实锤
+
+在 SM8750 `main`（`c537a76`，OnePlus 13 `646e00bd`）上进行多设备（iPhone 15 Pro「卷心菜」、iPhone 13「不辛苦命苦」）受控 A/B 实测与传输期实时 MWS 硬件寄存器抓包，结果如下：
+
+1. **证伪“5G/LTE MWS 天线共享导致 1SS 降流”假说**：
+   - 在 `wifi=0, airplane=0, mobile=1`（5G Band n78 `RSRP=-109 dBm`）活跃接收期间实时触发 `passthru_coex_mws_query=1`（`6966.71s`），固件 MWS 硬件状态回报：
+     `STATE active_conf=0 pot_conf=4 chavd=0x0/0xff/0x0/0x0`、`DPWB state=0 tdm_run=0`、`TDM policy=0x0`、`ANT flags=0x21 cfg=0x12 rx_nss=2 mrc=0 grant=0`。
+   - **同 5G 在线同轮实测**：`不辛苦命苦 → 我` 稳定跑出 **`72.6–74.2 MiB/s`（`76–78 MB/s`、`rx/tx_ack = 22.5:1`）**，仅 `卷心菜 → 我`（同批文件）在 `16–53 MiB/s` 剧烈抖动并掉至 `nss=1`；此前观察到的 `nss=1` 实际是对端（iPhone 15 Pro）在 BA/乱序异常后自身速率控制回退至 1SS，而非我方 WCN7851 被 5G 抢走天线。
+   - 同时确认 `6961s` 轮次出现的 `oor_drop +40` 来自关 Wi-Fi 前的 `vdev=2` STA（`OPAIRSHAREOORNOP: why=disabled peer=15 vdev=2`），并非 `wonder0` 丢包。
+2. **定位出 `卷心菜 → 我` 抖动/降速的两大真实根因**：
+   - **根因 A — `ba_amsdu=1` 下 iPhone 15 Pro 3-buffer SG A-MSDU（`max_len=3863 B`, `buf_sz=1664`）触发 REO OOR（`last_reo=10`）暴增**：
+     - 全量统计确认 `dp_rx_sg_create()` 本身支持任意 N-buffer SG 拼包（1,349 万帧中 `nl=1,173 万`、`incomplete=1`、`bad_headroom=1`、`fcs_err=0`），并非 3-buffer 拼包解析损坏；但 `dp_be_rx.c:629-630` 在首片 `sg_len==0` 时将 `bufs_needed` 硬编码估为 `2`（仅精准匹配 2-buffer `3006 B`，对 3-buffer `3863 B` 存在未就绪尾片风险），且在 `ba_amsdu=1` 下 `卷心菜 → 我` 单轮触发 `reo_err +746 ~ +1,192`（`HAL_REO_ERR_REGULAR_FRAME_OOR`）、`TCPOFOQueue +3,218 ~ +6,011`、`TCPDSACKOldSent +1,479`。
+     - **A/B 实锤**：同一批文件将 `passthru_awdl_ba_amsdu` 设为 `0` 后，第 1 轮（707 MB）`reo_err` 由 `+1,192` 降至 **`+1`**、`TCPOFOQueue` 降至 **`+0`**、`oor_stk=+0`、`TCPDSACKOldSent=+8`（乱序下降近 1000 倍），速度直冲单帧理论上限 **`64.50 MiB/s`（`67.6 MB/s`）**。
+   - **根因 B — `WMI_MGMT_TX` 队列被 Peer 建链前的 `fc=0088` QoS Data 帧队头阻塞 `1.50 s`，引发 `ADDBA Response` 风暴（`superseded`）与 `tid=1 status=3` 丢弃**：
+     - `dmesg`（`7512.773s–7514.399s`）抓到铁证：Peer `62:18:59:43:56:21` 建链（`7512.955s`）前经 `OPAIRSHAREBRIDGESEND` 下发的 4 帧 `fc=0088` 在固件中卡住整整 **`1.50 s`** 直至 `7514.275s` 全部 `status=1` 超时；期间 7 帧 `ADDBA Response` 全被堵在队尾导致连续 6 次 `(superseded)`（`wma_opairshare_awdl_ba.h:375` 每次反复 `cdp_delba_process()` 拆毁 REO BA），此前一轮（`7470.710s`）更触发 `tid=1 status=3`（`WMI_MGMT_TX_COMP_TYPE_DISCARD`），直接导致后续即便 `ba_amsdu=0` 且 0 乱序，`卷心菜` 仍将发包 PHY 降级至 `mcs=4 nss=1`（`14.45 MiB/s`）。
+3. **补充发现（`wifi=1` 活跃后台流量争用 `mac0`）**：
+   - 当 `wlan0` 连接 20 MHz ch 149 Wi-Fi 且存在 ~`600 KB/s`（~`400 pps`）后台上传时，与 `wonder0` 80 MHz 共享 `mac0` 会将 `awdld` TX `wait` 从 `~50 µs` 推高至 `3,794 µs`（`max 131 ms`）。
+4. **下一阶段纯驱动攻坚目标（达标 90–100 MB/s 双向峰值前不固化配置）**：
+   - 修复 `WMI_MGMT_TX` 队头阻塞（阻止未建链 `fc=0088` 阻塞管理帧队列 / `ADDBA Response` 走低延迟通道）并收紧 `wma_opairshare_awdl_ba.h:375` 的无条件 `cdp_delba_process()`；
+   - 修复 `dp_be_rx.c:629-630` 通用 N-buffer SG 等待逻辑，并定位 `卷心菜` 3-buffer SG `3863 B` 触发 `HAL_REO_ERR_REGULAR_FRAME_OOR` 的根因，在不禁用 A-MSDU（保留 90–100 MB/s 上限）的前提下消除乱序抖动。

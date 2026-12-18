@@ -141,3 +141,33 @@
 
 - **驱动加固与 SG 尾分片 RX 遥测验收**：一加 13 `646e00bd` 实机接收 50 个视频（`2.35 GB`）稳态 **68.2–71.4 MB/s**（`awdld` `txerr=0 / drop=0 / rxerr=0 / bad=0`）；`opairshare_dp_rx_stats` 准确上报 2-buffer SG（`raw_pkts=1,541,741`、`nl=1,451,545`、`max_len=3006`、`type=3 bw=2 mcs=9 nss=2 sgi=1 rssi=-35`、`fcs_err=0 / oor_stk=36 / oor_drop=0 / j2k_delba=0 / rxdma_err=0`）；`OPAIRSHAREBA: response ... req=64` 确认 `setup_failed=0 / tx_failed=0`；传后热挂起 `124 ms`、`tun_kept=1`。
 - **接收 100% 收尾卡顿消除**：`Publish.tryBatchFastMove()` 将 50 份文件的权限/SELinux 恢复合并为每目录 1 次（`450 → 54` 次 fork），`prepare`（4 线程并发）与 `Listener` `keepStaged`/`discard` 异步化，同 50 个同名视频落盘耗时由 **`4,790 ms` → `1,436 ms`（3.3×，`prepare=82ms, move=506ms, commit=848ms`）**。
+
+## 十三、2026-12-18 多设备 TX 满速锁定、5G MWS 证伪与 RX 双根因定位
+
+针对 iPhone 15 Pro（「卷心菜」）与 iPhone 13（「不辛苦命苦」）双机交叉测试出现的“TX 封顶 60 MB/s”与“RX 先冲后降 / 抖动”问题，在 `646e00bd` 上完成多轮受控 A/B 实验与源码审计，分清因果如下：
+
+1. **TX 满速天花板锁定（80–91 MB/s 已可稳定复现）**：
+   - 源码确认 `wma_opairshare_awdl_target.h:817-818` 在 `passthru_awdl_tx_he=5/6` 时会将 TX BA 窗口硬限为 `64`，导致 `我 → 卷心菜` 封顶 `60–64 MB/s`。
+   - 切换回 `tx_he=3 + tx_ampdu=256 + cubic(hystart=0, beta=870) + tcp_rmem/wmem="524288 2097152 16777216"` 后，`我 → 卷心菜` 稳定跑出 **L3 `80.8–86.9 MiB/s`（十进制峰值 `91.1 MB/s`）**。
+2. **已证伪与踩坑排除项**：
+   - 将 `txbf / amsdu_opt / tx_ldpc / autorate_misc` 置为 `-1` 会导致 `TCPOFOQueue` 暴增至 `68,480`、`oor_drop=30`、RX 崩溃至 `4–15 MB/s`；恢复 `0/0/1/0` 后乱序立刻归零。
+   - 轮换 `awdl-mac`（排除 iOS XNU `rt_metrics` 缓存污染）无效；温控排除（`shell_front=35.1°C`、`battery=34.3°C`）。
+   - **证伪“5G MWS 天线共享锁死 1SS”**：传输期实时 `OPAIRSHAREMWS` 寄存器确认 `active_conf=0, tdm_run=0, rx_nss=2, mrc=0`，且同 5G 在线同轮 `不辛苦命苦 → 我` 稳定跑出 **`72.6–74.2 MiB/s`**；`opairshare_dp_rx_stats` 的 `nss=1`（1-indexed）系对端发包 PHY 回退结果。
+3. **RX 抖动/先冲后降双根因实锤与 A/B 数据**：
+   - **根因 A（3-buffer SG A-MSDU `3863 B` REO OOR 暴增）**：`卷心菜` 发 3-buffer SG A-MSDU（`max_len=3863 B`），在 `ba_amsdu=1` 下单轮触发 `reo_err +746 ~ +1,192`（`last_reo=10` OOR）与 `TCPOFOQueue +3,218 ~ +6,011`；同批文件设 `passthru_awdl_ba_amsdu=0` 后，`reo_err` 降至 **`+1`**、`TCPOFOQueue` 降至 **`+0`**，第 1 轮直冲单帧上限 **`64.50 MiB/s`（`67.6 MB/s`）**。源码审计确认 `dp_rx_sg_create()` 已支持通用 N-buffer（1,349 万帧仅 `incomplete=1`），但 `dp_be_rx.c:629-630` 在 `sg_len==0` 时将 `bufs_needed` 硬编码为 `2`。
+   - **根因 B（`WMI_MGMT_TX` 1.50s 队头阻塞引发 `ADDBA Response` 风暴）**：Peer 建链前经 `OPAIRSHAREBRIDGESEND` 下发的 `fc=0088` QoS Data 帧在 FW 卡住 `1.50 s` 直至 `status=1` 超时，堵死后续 7 帧 `ADDBA Response` 并触发 6 次 `(superseded)` 与 `tid=1 status=3` 丢弃，导致对端在无丢包/0 乱序下仍掉至 `mcs=4 nss=1`（`14.45 MiB/s`）。
+
+| 轮次 | 条件 / 方向与设备 | 5s L3 吞吐曲线（MiB/s） | 稳态 / 峰值（十进制 MB/s） | 底层状态 |
+| --- | --- | --- | --- | --- |
+| 1 | 飞行模式 `我 → 卷心菜` | `34.3 → 53.9 → 82.3 → 86.9 → 72.3` | 峰值 **91.1 MB/s** | `max_mpdu=256`, `b_mcs=11` |
+| 2 | 飞行模式 `不辛苦命苦 → 我` | `44.6 → 77.0 → 73.4 → 75.7 → ... → 73.9` | 稳 **72–81 MB/s**（连传 60s） | `oor_drop=+0` |
+| 3 | 飞行模式 `卷心菜 → 我` | `40.9 → 83.5 → 8.6` | 峰值 **87.5 MB/s** | `nss=2`, `mcs=10`, `TCPOFOQueue +1,521` |
+| 4 | 5G 在线 `不辛苦命苦 → 我` | `72.6 → 74.2` | 稳 **76–78 MB/s** | `active_conf=0, rx_nss=2`, `rx/tx_ack=22.5:1` |
+| 5 | 5G 在线 `卷心菜 → 我` (`ba_amsdu=1`) | `16–23 → 53.1 → 10–37` | 抖动 **10–55 MB/s** | `reo_err +746~+1,192`, `TCPOFOQueue +3,218~+6,011` |
+| 6 | 5G 在线 `卷心菜 → 我` (`ba_amsdu=0`) | R1 `64.5`；R2 `30.4 → 14.5` | R1 **67.6 MB/s**；R2 因 `tid=1 status=3` 跌至 **15 MB/s** | R1 `reo_err=+1, TCPOFOQueue=+0`; R2 `mcs=4 nss=1` |
+| 7 | 飞行模式 `我 → 不辛苦命苦` | `51.2 → 56.1 → 57.4 → 61.5 → 58.9 → 44.5` | 峰值 **64.4 MB/s** | 待排查与卷心菜 25 MB/s 差距 |
+
+4. **下步攻关（达标 90–100 MB/s 双向峰值前暂不固化配置）**：
+   - 修复 `WMI_MGMT_TX` 队头阻塞（阻止未建链 `fc=0088` 堵死 `ADDBA Response`）及 `wma_opairshare_awdl_ba.h:375` 重复拆毁 REO BA；
+   - 修复 `dp_be_rx.c:629-630` 通用 N-buffer SG 等待逻辑，并进一步定位 `ba_amsdu=1` 下 `卷心菜` `3863 B` 触发 `HAL_REO_ERR_REGULAR_FRAME_OOR` 的根因；
+   - RX 稳态回到 90–100 MB/s 后，再排查 `我 → 不辛苦命苦` 稳态 `61.5 MiB/s`（对比 `我 → 卷心菜` `86.9 MiB/s`）的差异并统一持久化。

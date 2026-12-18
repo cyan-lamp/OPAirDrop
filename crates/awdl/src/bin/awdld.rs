@@ -926,10 +926,8 @@ mod device {
                             last_traffic_us = prep_now;
                             let exited_sparse = active_link.set_sparse_discovery(false, prep_now);
                             let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
-                            let widened = rate_ctl
-                                .as_mut()
-                                .map(|rc| rc.pre_widen())
-                                .unwrap_or(false);
+                            let widened =
+                                rate_ctl.as_mut().map(|rc| rc.pre_widen()).unwrap_or(false);
                             println!(
                                 "TRANSFER_PREP seq={trimmed} exited_sparse={exited_sparse} widened={widened}"
                             );

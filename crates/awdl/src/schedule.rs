@@ -242,15 +242,29 @@ impl Schedule {
         if self.peer.streak < SEQ_CONFIRM {
             return MapVerdict::Learning(self.peer.streak);
         }
-        if let Some(applied) = self.peer.applied_us {
-            if now_us.saturating_sub(applied) < SEQ_HOLD_US {
-                return MapVerdict::Held;
+        // When a peer expands its schedule from a sparse discovery map to an active transfer
+        // map (>= 8 slots on our channel with strictly new slots added), adopt immediately
+        // instead of holding for 1.05 s (SEQ_HOLD_US), which otherwise starves slow-start ACKs.
+        let fast_expand = self.peer.believed.is_some()
+            && (mask & !self.peer.believed_mask) != 0
+            && mask.count_ones() >= 8;
+        if !fast_expand {
+            if let Some(applied) = self.peer.applied_us {
+                if now_us.saturating_sub(applied) < SEQ_HOLD_US {
+                    return MapVerdict::Held;
+                }
             }
         }
         self.peer.believed = Some(theirs);
         self.peer.believed_mask = mask;
         self.peer.applied_us = Some(now_us);
         MapVerdict::Adopted
+    }
+
+    /// The channel the believed peer map assigns to the slot at `now_us` (`0` = idle/unassigned).
+    pub fn peer_slot_channel(&self, now_us: u64) -> Option<u8> {
+        let here = self.slot_index(now_us);
+        self.peer.believed.map(|map| map[here])
     }
 
     /// The map believed about the peer, if one has survived the confirmation rules.

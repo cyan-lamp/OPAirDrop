@@ -1523,7 +1523,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 None => break,
             };
             if !self.window_open_for(at, group, bulk_data) {
-                break;
+                if passed >= self.queue.len() {
+                    break;
+                }
+                self.queue.rotate_left(1);
+                passed += 1;
+                continue;
             }
             if due_us > at {
                 if passed >= self.queue.len() {
@@ -1854,14 +1859,17 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return false;
         }
         // Evidence heard in an owned slot (e.g. a TCP ACK at the end of slot 7) does NOT
-        // prove the peer stayed on our channel after crossing into an unowned slot (e.g.
-        // channel-6 slot 8). Only payload received *inside* the current unowned slot opens it.
-        if !self.schedule.owns_now(now_us)
-            && self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us)
-        {
-            return false;
-        }
-        true
+        // prove the peer stayed on our channel after crossing into an explicit off-channel
+        // slot (e.g. channel-6 slot 8). However, if the believed map only marks this slot as
+        // `0` (idle/unassigned in a stale sparse discovery map), recent payload within
+        // `PEER_LIVE_US` proves the peer has already woken up on our channel — never hold
+        // slow-start TCP ACKs for 327+ ms waiting for the expanded map to be adopted.
+        let explicit_other_ch = matches!(
+            self.schedule.peer_slot_channel(now_us),
+            Some(ch) if ch != 0 && ch != self.schedule.channel()
+        );
+        !(explicit_other_ch
+            && self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us))
     }
 
     /// How far into the slot this instant sits, in time units from the boundary.
@@ -4127,6 +4135,8 @@ mod tests {
         }
         assert!(l2.set_sparse_discovery(true, ANCHOR_US));
         assert!(l2.schedule().owns_now(ANCHOR_US + 4 * SLOT_US + 16 * TU_US));
-        assert!(l2.schedule().owns_now(ANCHOR_US + 12 * SLOT_US + 16 * TU_US));
+        assert!(l2
+            .schedule()
+            .owns_now(ANCHOR_US + 12 * SLOT_US + 16 * TU_US));
     }
 }

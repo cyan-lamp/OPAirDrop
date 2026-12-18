@@ -4942,7 +4942,20 @@ static void opairshare_sta_create_fake_bss(tp_wma_handle wma, uint8_t vdev_id)
 
 void opairshare_sta_bss_abandon(void)
 {
+	int vid = opairshare_sta_bss_vdev_id;
+
 	opairshare_sta_bss_vdev_id = -1;
+	if (vid >= 0) {
+		tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+
+		if (wma && (uint8_t)vid < wma->max_bssid) {
+			QDF_STATUS rm_st = wma_remove_peer(
+				wma, (uint8_t *)opairshare_awdl_bssid,
+				(uint8_t)vid, true);
+			pr_info("OPAIRSHARESTABSS: abandon vdev=%u status=%u\n",
+				(uint8_t)vid, rm_st);
+		}
+	}
 }
 
 QDF_STATUS wma_mon_mlme_vdev_up_send(struct vdev_mlme_obj *vdev_mlme,

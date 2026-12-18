@@ -102,7 +102,10 @@ MODULE_PARM_DESC(passthru_awdl_ba_auto_reneg,
 static atomic64_t opairshare_target_full_count = ATOMIC64_INIT(0);
 static atomic64_t opairshare_target_evict_count = ATOMIC64_INIT(0);
 static atomic64_t opairshare_ba_auto_reneg_count = ATOMIC64_INIT(0);
+static atomic64_t opairshare_ba_rebuild_count = ATOMIC64_INIT(0);
 static atomic_t opairshare_tdls_prune_req = ATOMIC_INIT(0);
+static atomic_t opairshare_ba_rebuild_req = ATOMIC_INIT(0);
+static u8 opairshare_ba_rebuild_mac[ETH_ALEN];
 static u8 opairshare_target_id = WLAN_INVALID_VDEV_ID;
 static bool opairshare_target_fault, opairshare_target_armed;
 static bool opairshare_target_vdev_configured;
@@ -116,6 +119,7 @@ struct opairshare_target_peer {
     bool used, created, mapped, ready, associated, deleting, unmapped, delete_response;
     bool he_active;
     bool he_upgrade_tried;
+    u8 ba_reneg_consec;
     u16 peer_id;
     int auth_error;
     int assoc_status;
@@ -310,12 +314,13 @@ static int opairshare_target_state_get(char *out, const struct kernel_param *kp)
     spin_lock_irqsave(&opairshare_target_lock, flags);
     for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) peers += opairshare_targets[i].used;
     count += scnprintf(out + count, PAGE_SIZE - count,
-        "armed=%u fault=%u vdev=%u peers=%u/%u full=%lld evict=%lld ba_reneg=%lld tx_he=%u\n",
+        "armed=%u fault=%u vdev=%u peers=%u/%u full=%lld evict=%lld ba_reneg=%lld ba_rebuild=%lld tx_he=%u\n",
         opairshare_target_armed, opairshare_target_fault, opairshare_target_id,
         peers, OPAIRSHARE_TARGET_SLOTS,
         (long long)atomic64_read(&opairshare_target_full_count),
         (long long)atomic64_read(&opairshare_target_evict_count),
         (long long)atomic64_read(&opairshare_ba_auto_reneg_count),
+        (long long)atomic64_read(&opairshare_ba_rebuild_count),
         READ_ONCE(passthru_awdl_tx_he));
     for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
         struct opairshare_target_peer *t = &opairshare_targets[i];
@@ -559,6 +564,70 @@ static void opairshare_target_prune_stale_tdls(tp_wma_handle wma, u8 id)
             spin_unlock_irqrestore(&opairshare_target_lock, flags);
         }
     }
+}
+
+static void opairshare_target_rebuild_wedged_peer(tp_wma_handle wma, u8 id)
+{
+    unsigned long flags;
+    u8 target_mac[ETH_ALEN];
+    unsigned int i;
+    int slot = -1;
+    bool need_stop = false;
+
+    if (!wma || id >= wma->max_bssid)
+        return;
+
+    spin_lock_irqsave(&opairshare_target_lock, flags);
+    if (!opairshare_target_armed || opairshare_target_fault ||
+        id != opairshare_target_id) {
+        spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        return;
+    }
+    ether_addr_copy(target_mac, opairshare_ba_rebuild_mac);
+    for (i = 0; i < OPAIRSHARE_TARGET_SLOTS; i++) {
+        struct opairshare_target_peer *t = &opairshare_targets[i];
+        if (!t->used || t->deleting ||
+            !ether_addr_equal(t->mac, target_mac))
+            continue;
+        slot = (int)i;
+        if (!t->created) {
+            memset(t, 0, sizeof(*t));
+            atomic64_inc(&opairshare_ba_rebuild_count);
+            pr_info("OPAIRSHAREBAREBUILD: cleared uncreated peer %pM vdev=%u slot=%u\n",
+                    target_mac, id, i);
+            spin_unlock_irqrestore(&opairshare_target_lock, flags);
+            return;
+        }
+        t->deleting = true;
+        need_stop = true;
+        break;
+    }
+    spin_unlock_irqrestore(&opairshare_target_lock, flags);
+
+    if (!need_stop || slot < 0)
+        return;
+
+    if (opairshare_target_stop_peer(wma, id, &opairshare_targets[slot])) {
+        if (!READ_ONCE(opairshare_target_fault)) {
+            spin_lock_irqsave(&opairshare_target_lock, flags);
+            if (opairshare_target_armed && id == opairshare_target_id)
+                opairshare_targets[slot].deleting = false;
+            spin_unlock_irqrestore(&opairshare_target_lock, flags);
+        }
+        pr_warn("OPAIRSHAREBAREBUILD: stop_peer failed for %pM vdev=%u slot=%u\n",
+                target_mac, id, slot);
+        return;
+    }
+
+    spin_lock_irqsave(&opairshare_target_lock, flags);
+    if (opairshare_target_armed && !opairshare_target_fault &&
+        id == opairshare_target_id) {
+        memset(&opairshare_targets[slot], 0, sizeof(opairshare_targets[slot]));
+        atomic64_inc(&opairshare_ba_rebuild_count);
+        pr_info("OPAIRSHAREBAREBUILD: rebuilt wedged peer %pM vdev=%u slot=%u\n",
+                target_mac, id, slot);
+    }
+    spin_unlock_irqrestore(&opairshare_target_lock, flags);
 }
 
 /* Only called on the ordered bridge queue, from TCP TX or a directed ADDBA.
@@ -1660,7 +1729,20 @@ void opairshare_awdl_ba_reneg_kick(uint16_t peer_id, uint8_t tid)
 			    time_before(now, t->last_ba_reneg_jiffies +
 					msecs_to_jiffies(10000)))
 				break;
+			if (t->last_ba_reneg_jiffies &&
+			    time_after(now, t->last_ba_reneg_jiffies +
+				       msecs_to_jiffies(30000)))
+				t->ba_reneg_consec = 0;
 			t->last_ba_reneg_jiffies = now;
+			t->ba_reneg_consec++;
+			if (t->ba_reneg_consec >= 3) {
+				t->ba_reneg_consec = 0;
+				ether_addr_copy(opairshare_ba_rebuild_mac, t->mac);
+				atomic_set(&opairshare_ba_rebuild_req, 1);
+				pr_info("OPAIRSHAREBARENEG: escalating wedged peer %pM vdev=%u slot=%u to rebuild\n",
+					t->mac, opairshare_target_id, i);
+				break;
+			}
 			opairshare_ba_reneg_vdev = opairshare_target_id;
 			opairshare_ba_reneg_tid = tid;
 			opairshare_ba_reneg_slot = i;
@@ -1782,6 +1864,8 @@ static int opairshare_target_stop(tp_wma_handle wma, u8 id)
     spin_lock_irqsave(&opairshare_target_lock, flags);
     opairshare_target_armed = false;
     opairshare_ba_reneg_pending = false;
+    atomic_set(&opairshare_tdls_prune_req, 0);
+    atomic_set(&opairshare_ba_rebuild_req, 0);
     spin_unlock_irqrestore(&opairshare_target_lock, flags);
     cancel_work_sync(&opairshare_ba_reneg_work);
     cancel_work_sync(&opairshare_he_upgrade_work);
@@ -1816,6 +1900,8 @@ static void opairshare_target_abandon(tp_wma_handle wma, u8 id)
 	opairshare_target_vdev_configured = false;
 	opairshare_target_id = WLAN_INVALID_VDEV_ID;
 	opairshare_ba_reneg_pending = false;
+	atomic_set(&opairshare_tdls_prune_req, 0);
+	atomic_set(&opairshare_ba_rebuild_req, 0);
 	memset(opairshare_targets, 0, sizeof(opairshare_targets));
 	spin_unlock_irqrestore(&opairshare_target_lock, flags);
 	cancel_work_sync(&opairshare_ba_reneg_work);

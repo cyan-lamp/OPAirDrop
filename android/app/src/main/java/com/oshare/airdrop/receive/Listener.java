@@ -986,6 +986,7 @@ public final class Listener {
         // 收完之后 {@code Publish} 搬文件也可能要几秒，那时「线安静」是正常的，不该报。
         Stall stall = null;
         boolean[] radioTransferEntered = new boolean[1];
+        boolean rotateAfterAbort = false;
         try {
             staged = Publish.stage(context);
             stall = new Stall(meter, Explains.where(peer));
@@ -1145,6 +1146,9 @@ public final class Listener {
             Log.i(TAG, "connection from " + Explains.where(peer) + " broke after " + Explains.millis(openedAt)
                     + " ms: " + refused.getClass().getName() + ", closed=" + peer.isClosed()
                     + ", " + meter.quiet() + ", " + Explains.bytes(meter.bytes()) + " landed");
+            if (radioTransferEntered[0] && (meter.bytes() > 0 || attempt.cancelled())) {
+                rotateAfterAbort = true;
+            }
             if (Explains.routine(refused)) {
                 Log.i(TAG, "connection from " + Explains.where(peer) + " ended: " + Explains.describe(refused));
                 return;
@@ -1206,6 +1210,9 @@ public final class Listener {
             // 这里也就什么都不做。
             if (card.isHeldByCurrentThread()) {
                 card.unlock();
+            }
+            if (rotateAfterAbort) {
+                com.oshare.airdrop.net.AwdlPower.rotateIdentityAfterAbort(context);
             }
             // 断了的时候上面那句 {@code stall.stop()} 走不到（异常直接跳到 finally），所以这里
             // 再收一次。收完之后线还会安静很久——那是收尾，不是卡住。

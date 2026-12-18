@@ -48,14 +48,18 @@
    - `passthru_sta_force_dbs` 默认改为 `Y` 并放开为 `0644`；
    - `wlan_policy_mgr_core.c` 改为读取 `pm_conc_connection_list` 真实 `sta_freq`，消除 `2412 <-> 2437` 假频点震荡；
    - `opairshare_aux_dbs_resync_fn` 跟踪 `opairshare_aux_last_pas_mac`：仅在同 MAC 抖动时延后 `passthru_aux_dbs_defer_ms=500`，若发生跨 MAC 迁移（`mac0 <-> mac1`）立即重调 `opairsharerx0`。
-4. **3-buffer SG REO 估长保护（`dp_be_rx.c`）**：
-   - 新增 `passthru_sg_min_bufs=3`（`0644`，范围 `2..6`），取代 `sg_len==0` 时硬编码 `2`，避免 3-buffer SG A-MSDU（3863 B）不完整收割引发 `HAL_REO_ERR_REGULAR_FRAME_OOR`。
-5. **ch44 / ch149 对称化（`wlan_policy_mgr_action.c` + `target_if_vdev_mgr_tx_ops.c`）**：
+4. **3-buffer SG REO 估长保护与 OOR 重复帧过滤（`dp_be_rx.c` + `dp_rx.c` + `dp_rx_err.c`）**：
+   - `passthru_sg_min_bufs` 默认回正为 **`2`**（`0644`，范围 `2..6`），避免 2-buffer VHT80 A-MSDU（`3006 B`）在 REO 环被 `bufs_needed=3` 卡死；3-buffer HE80 设备可现场切 `3`。
+   - 新增 **`passthru_rx_oor_deliver=N`**（`0644`）独立门控 `dp_rx_oor_handle()`，默认关闭：90s 零丢包抓包（`2,808,069` 包）已 100% 实锤 `HAL_REO_ERR_REGULAR_FRAME_OOR (10)` 下送入的帧几乎全为 `2.32ms` MAC 层重复重传（`TSval` 完全相同、`DUP_SAME_TS=2,803`），此前强送进 TCP 栈会引发 `4,617` 次 DUPACK+DSACK 风暴；保留 `passthru_rx_err_deliver=Y` 仅服务 `2K-jump` 恢复。
+5. **传输期动态暂停 STA 固件 RSO 漫游（`wma_opairshare_pas_mgmt.h`）**：
+   - 新增 **`passthru_coex_pause_rso=Y`**（`0644`）：进入活跃传输时通过 `wlan_cm_disable_rso` 暂停当前 STA 固件自主漫游扫描，传完自动 `wlan_cm_enable_rso` 恢复，根治 2.4G DBS 传输期每 12~16s 漫游跌速。
+6. **ch44 / ch149 对称化（`wlan_policy_mgr_action.c` + `target_if_vdev_mgr_tx_ops.c`）**：
    - `policy_mgr` 扫描并发连接表查找真实 `PM_PASSTHRU_MODE` 频点，不再假设仅 `index 0` 或写死 `5745`；`passthru_sta_149_wide` 同时对 `5745 -> 5775` 与 `5220 -> 5210` 生效。
-6. **Rust `awdld` 实时 STA 频点巡检（`crates/awdl/src/bin/awdld.rs`）**：
+7. **Rust `awdld` 实时 STA 频点巡检与反向 TCP ACK 零憋包修复（`crates/awdl/src/{bin/awdld.rs,schedule.rs,link.rs}`）**：
    - `Radio::tick()` 在 `Phase::Settled` + `Want::Share` 下每 3 秒轻量刷新 `sta_mhz()`，频点变化时立即输出 `RADIO_STA_CHANGE` 并更新回执文件，消除 `sta=5745` 冻死现象。
-7. **全量 Debug 参数 `0644` 化**：
-   - 批量将原本 `0444` 只读的 15 个关键 `passthru_*` 开关开放为 `0644`。
+   - **消除 20s 线性爬坡根因**：`schedule.rs` `offer_map()` 对从稀疏发现表扩窗至活跃传输（`>=8` 槽且含新增槽位）的 map 绕过 `SEQ_HOLD_US=1.05s` 扣押；`link.rs` `peer_live()` 区分 `ch=0` 空闲槽与 `ch=6` 显式异频槽，不再在旧稀疏 `0` 槽截断慢启动 ACK；`flush()` 遇队首多播/大包关窗改为 `rotate_left(1)` 跳过，消除对纯 TCP ACK 的队头阻塞。
+8. **全量 Debug 参数 `0644` 化**：
+   - 批量将原本 `0444` 只读的关键 `passthru_*` 开关开放为 `0644`。
 
 ### 后续待深挖（Stage 3 / 长期演进）
 1. **HE80 真机冲刺（待拿到 Wi-Fi 6+ iPhone 后零编译压测）**：基于 `0644` 参数做 `tx_he=3/4/5`、`tx_ampdu_size=256`、`ba_amsdu=0/1`、`sg_min_bufs=2/3/4` 矩阵验证。
@@ -76,7 +80,9 @@
 | `passthru_awdl_amsdu_opt` | `0` | `0644` | 关闭固件 A-MSDU 尺寸优化（保持 `0`） |
 | `passthru_awdl_autorate_misc` | `0` | `0644` | 锁定 Smart RC 杂项配置（保持 `0`） |
 | `passthru_bridge_drop_preassoc_data` | `Y` | `0644` | 丢弃 pre-assoc 单播 `fc=0088`，防止 1.5 s 堵死 `WMI_MGMT_TX` / `ADDBA_RESP` |
-| `passthru_sg_min_bufs` | `3` | `0644` | `sg_len==0` 时 SG 最小等待缓冲数（`2..6`，3-buf SG A-MSDU 设为 `3`） |
+| `passthru_sg_min_bufs` | `2` | `0644` | `sg_len==0` 时 SG 最小等待缓冲数（`2..6`，VHT80 2-buf 默认 `2`，HE80 3-buf 可切 `3`） |
+| `passthru_rx_oor_deliver` | `N` | `0644` | 是否把 REO OOR 错误环帧强送 TCP 栈（默认 `N` 以恢复硬件重复帧过滤，消除 DUPACK 风暴） |
+| `passthru_coex_pause_rso` | `Y` | `0644` | 活跃传输期暂停 STA 固件 RSO 漫游扫描，传完自动恢复 |
 | `passthru_sta_force_dbs` | `Y` | `0644` | 主动请求 `PM_DBS` / `PM_SBS`（2.4G DBS / 6G SBS 物理双 MAC） |
 | `passthru_aux_dbs_defer_ms` | `500` | `0644` | 传输期同 MAC `mon_vdev` 重调延后毫秒数（`0`=不延后；跨 MAC 迁移始终立即执行） |
 | `passthru_sta_coexist` | `5` | `0644` | 共存等级（`5`=全频段 DBS/SCC/MCC/SBS/MLO） |
