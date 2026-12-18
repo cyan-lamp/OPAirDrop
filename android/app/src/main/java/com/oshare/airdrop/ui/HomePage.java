@@ -862,7 +862,7 @@ public final class HomePage {
                         "Snapdragon 8 Elite (SM8750)");
             case "SM8850":
                 return L10n.tr(
-                        "骁龙 8 至尊版 Gen 5 (SM8850)", "驍龍 8 至尊版 Gen 5 (SM8850)",
+                        "第五代骁龙 8 至尊版 (SM8850)", "第五代驍龍 8 至尊版 (SM8850)",
                         "Snapdragon 8 Elite Gen 5 (SM8850)", "Snapdragon 8 Elite Gen 5 (SM8850)",
                         "Snapdragon 8 Elite Gen 5 (SM8850)");
             case "SM8650":

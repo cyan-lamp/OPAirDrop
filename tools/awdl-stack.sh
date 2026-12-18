@@ -293,8 +293,13 @@ if [ -z "${AWDL_FREQ:-}" ]; then
     fi
 fi
 AWDL_FREQ=${AWDL_FREQ:-}
+# SM8850: the driver this branch ships is built from the separate SM8850 tree and
+# still has the Fixed149 gate quoted above (`OPAIRSHARERXAUTO: unsupported request
+# freq=5220`); main's ch44 driver change has not been ported to it. The app does
+# not offer 44 here (AwdlPower.CH44_SUPPORTED), and a stray `social-freq` of 5220
+# falls back to 5745 instead of turning into a link that never comes up.
 case "${AWDL_FREQ:-}" in
-    5220|5745) SOCIAL_FREQ=$AWDL_FREQ ;;
+    5745) SOCIAL_FREQ=$AWDL_FREQ ;;
     *) SOCIAL_FREQ=5745 ;;
 esac
 
@@ -1184,8 +1189,8 @@ sta_freq() {
 # have moved it. What is left for this function is to say which world the STA is
 # in, so `status` and the daemon's `phy=` line can be read against each other.
 pick_freq() {
-    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != 5745 ] && [ "$AWDL_FREQ" != 5220 ]; then
-        say "AWDL_FREQ=$AWDL_FREQ ignored: only 5745 (ch149) and 5220 (ch44) are supported"
+    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != 5745 ]; then
+        say "AWDL_FREQ=$AWDL_FREQ ignored: the SM8850 driver only supports 5745 (ch149)"
     fi
     mhz=$(sta_freq)
     if [ -z "$mhz" ]; then echo "$SOCIAL_FREQ no-sta"; return 0; fi
@@ -1566,8 +1571,8 @@ apply_awdl_mac() {
         if [ -n "$here" ] && [ "$here" != "$freq" ]; then
             say "refuse retune $here -> $freq: a loaded tap cannot be moved; keeping $here"
             freq=$here
-        elif [ -z "$here" ] && [ "$freq" != 5745 ] && [ "$freq" != 5220 ]; then
-            say "refuse $freq: the tap only initialises on 5745 or 5220; using $SOCIAL_FREQ"
+        elif [ -z "$here" ] && [ "$freq" != 5745 ]; then
+            say "refuse $freq: the SM8850 tap only initialises on 5745; using $SOCIAL_FREQ"
             freq=$SOCIAL_FREQ
         fi
     fi
