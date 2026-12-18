@@ -52,7 +52,7 @@ use std::io;
 use crate::action::{self, NodeInfo};
 use crate::frame::{self, Inbound};
 use crate::mac::Mac;
-use crate::schedule::{MapVerdict, Schedule, AW_PERIOD_TU, PSF_INTERVAL_TU, SLOT_TU, TU_US};
+use crate::schedule::{MapVerdict, Schedule, AW_PERIOD_TU, PSF_INTERVAL_TU, SLOTS, SLOT_TU, TU_US};
 
 /// The radio, as this layer needs it: raw 802.11 frames in and out.
 pub trait Radio {
@@ -93,6 +93,12 @@ pub trait Radio {
 pub trait Tunnel {
     /// One packet, or `None` when nothing is waiting.
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>>;
+
+    /// Whether the tunnel still has segmented GSO packets buffered in userspace
+    /// that must be drained before blocking in `poll`.
+    fn has_buffered_tx(&self) -> bool {
+        false
+    }
 
     /// Hand one packet to the kernel.
     fn send(&mut self, packet: &[u8]) -> io::Result<()>;
@@ -366,11 +372,12 @@ const MULTICAST_GUARD_TU: u8 = 16;
 const WINDOW_LAST_TU: u8 = 56;
 
 /// Wider guards used *only* on actual off-channel boundaries (e.g. slot 7 -> ch6 slot 8 -> slot 9):
-/// live logs on OnePlus 13 + iPhone show `err` (clock offset) swinging up to ±10 TU, plus DP TX
-/// hardware TQM drain takes 2–4 ms. Stopping at TU 48 (16 TU before ch6) and resuming at TU 6
-/// (6 TU after ch6) eliminates the 4–5 TCP retransmits/sec that otherwise pin cubic's cwnd at ~57.
+/// live logs on OnePlus 13 + iPhone show `err` (clock offset) swinging up to ±10 TU, while
+/// WCN7851 hardware DP TX TQM backlog (`enq - comp`) reaches 770–1,400 MSDUs (17–24 ms of air)
+/// at 65–80 MB/s. Stopping at TU 40 (24 TU = 24.6 ms before ch6) and resuming at TU 6 lets
+/// hardware TQM drain completely before ch6 without firing 128-MSDU PPDUs into an off-channel slot.
 const OFF_CHAN_START_TU: u8 = 6;
-const OFF_CHAN_LAST_TU: u8 = 48;
+const OFF_CHAN_LAST_TU: u8 = 40;
 
 /// How many frames one window will carry before the rest wait for the next.
 ///
@@ -448,6 +455,36 @@ fn guard_tu(group: bool) -> u8 {
     } else {
         UNICAST_GUARD_TU
     }
+}
+
+/// Outbound large established TCP data packets required before small tail segments to the
+/// same peer drop from `AW_BURST` (4×) to 1 copy and honor `bulk_data` off-channel gating.
+///
+/// 16 segments (~22 KiB) stays above TLS handshake + `/Discover` + typical `/Ask` requests
+/// so handshakes retain 4× slot redundancy, while `/Upload` enters bulk mode in <1 ms.
+const TX_BULK_STREAK_MIN: u16 = 16;
+
+/// How long an active outbound bulk TCP stream holds single-copy tail-segment suppression
+/// after its last `> BURST_MAX` segment.
+const TX_BULK_HOLD_US: u64 = 500_000;
+
+/// Returns `true` when `packet` is an IPv6 TCP segment carrying application payload on an
+/// established connection (no SYN/FIN/RST).
+fn is_established_tcp_data(packet: &[u8]) -> bool {
+    if packet.len() < 60 || packet[0] >> 4 != 6 || packet[6] != 6 {
+        return false;
+    }
+    let payload_len = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    if payload_len < 20 || 40 + payload_len > packet.len() {
+        return false;
+    }
+    let tcp = &packet[40..40 + payload_len];
+    let hdr_len = ((tcp[12] >> 4) as usize) * 4;
+    if hdr_len < 20 || hdr_len >= payload_len {
+        return false;
+    }
+    // SYN (0x02), FIN (0x01), RST (0x04) keep burst redundancy.
+    (tcp[13] & 0x07) == 0
 }
 
 /// How many copies a packet of this size gets, when `burst` is the configured count and
@@ -572,6 +609,9 @@ struct Pending {
     group: bool,
     /// Set when `packet` is a pure cumulative TCP ACK that can be superseded by a newer one.
     pure_ack: Option<PureTcpAck>,
+    /// True for unicast bulk data (including small TCP tail segments of an active bulk TX
+    /// stream) that must never bypass off-channel gating via `live_override`.
+    bulk_data: bool,
     /// How many copies this packet was given when it was queued.
     ///
     /// Remembered rather than recomputed, because it is a decision taken at one instant
@@ -609,6 +649,15 @@ pub struct Link<R: Radio, T: Tunnel> {
     last_presence_us: Option<u64>,
     /// When the next MIF is due, if one is scheduled.
     next_mif_us: Option<u64>,
+    /// Low-duty-cycle discovery mode: announce 4/16 social slots and transmit MIFs only on
+    /// active social slots until any IPv6/TCP activity promotes the link back to 16/16.
+    sparse_discovery: bool,
+    /// Immediate MIF override (e.g. service-state edge) that bypasses sparse slot gating once.
+    mif_urgent: bool,
+    /// Monotonic timestamp of the most recent inbound IPv6 packet (`rx_packets`) or outbound
+    /// unicast IPv6 packet (`!dst.is_group()`). Ignores L2 presence frames (`rx_other`) and
+    /// periodic unsolicited multicast announcements so Tier-1 sparse discovery actually engages.
+    last_unicast_or_rx_us: u64,
     /// The node whose clock this link keeps, once one has been heard.
     ///
     /// One at a time. Adopting every sender's phase in range would put us on a
@@ -702,6 +751,11 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// small mDNS/probe packets from another awake peer (e.g. PC `nekodrop`) cannot hijack
     /// the AWDL anchor mid-transfer and thrash `peer_map` / clock synchronization.
     data_peer_bulk_us: u64,
+    /// Outbound bulk TCP TX tracker: suppresses 4× duplicate storms on small established TCP
+    /// tail segments once `/Upload` is streaming without weakening `/Discover` or `/Ask`.
+    tx_bulk_peer: Option<Mac>,
+    tx_bulk_streak: u16,
+    tx_bulk_last_us: u64,
     /// Replicate outbound group-addressed IPv6 packets (`ff02::fb` mDNS, `ff02::1:ff..` NDP)
     /// into Layer-2 unicast 802.11 QoS Data frames (`Addr1 = peer_mac`) for each recently
     /// heard AWDL peer while keeping the inner IPv6 multicast header intact.
@@ -713,6 +767,9 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// Set when the last [`Self::flush`] hit socket TX backpressure (`WouldBlock` / `ENOBUFS`)
     /// so the event loop backs off `poll()` by at least 1 ms instead of busy-spinning at 0 ms.
     tx_backpressured: bool,
+    /// Pre-allocated TX frame slab reused across `send_batch` calls to avoid 45k+/s heap allocs.
+    tx_batch_bufs: Vec<Vec<u8>>,
+    tx_batch_meta: Vec<(Mac, usize, u64, bool, u64)>,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -731,6 +788,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             stats: Stats::default(),
             last_presence_us: None,
             next_mif_us: None,
+            sparse_discovery: false,
+            mif_urgent: false,
+            last_unicast_or_rx_us: 0,
             peer: None,
             peer_tlvs: None,
             last_anchor_us: 0,
@@ -753,10 +813,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             data_peer: None,
             data_peer_us: 0,
             data_peer_bulk_us: 0,
+            tx_bulk_peer: None,
+            tx_bulk_streak: 0,
+            tx_bulk_last_us: 0,
             dms: false,
             dms_peers: Vec::with_capacity(DMS_PEER_CAP),
             dms_primed: Vec::with_capacity(DMS_PEER_CAP),
             tx_backpressured: false,
+            tx_batch_bufs: (0..128).map(|_| Vec::with_capacity(1600)).collect(),
+            tx_batch_meta: Vec::with_capacity(128),
         }
     }
 
@@ -769,6 +834,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// Whether the underlying radio still holds buffered RX frames from a batched receive.
     pub fn has_buffered_rx(&self) -> bool {
         self.radio.has_buffered_rx()
+    }
+
+    /// Whether the underlying tunnel still holds segmented GSO packets in userspace.
+    pub fn has_buffered_tx(&self) -> bool {
+        self.tunnel.has_buffered_tx()
     }
 
     /// Enable or disable Layer-2 Directed Multicast (wrapping `ff02::` packets in unicast
@@ -1031,7 +1101,78 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.node.service_update_index = if next == 0 { 1 } else { next };
         self.last_presence_us = None;
         self.next_mif_us = Some(now_us);
+        self.mif_urgent = true;
         (active, self.node.service_update_index)
+    }
+
+    /// Build the 4/16 Apple-aligned social-slot channel map (`slots 0, 2, 8, 10`) used during
+    /// low-duty-cycle discovery so non-social slots can yield airtime to STA Wi-Fi while
+    /// preserving 100% overlap with Apple's 5 GHz discovery slots (`2` and `10`, e.g.
+    /// `[6, 0, 149, 0, ..., 6, 0, 149, 0, ...]`).
+    pub fn sparse_slots(channel: u8) -> [u8; SLOTS] {
+        let mut slots = [0u8; SLOTS];
+        slots[0] = channel;
+        slots[2] = channel;
+        slots[8] = channel;
+        slots[10] = channel;
+        slots
+    }
+
+    /// Build the sparse announced slot map, guaranteeing at least one overlapping slot with the
+    /// currently believed peer map so `owns_now()` and MIFs can never deadlock to 0/16 overlap
+    /// even if a peer uses non-standard 5 GHz social slots.
+    fn sparse_slots_for_peer(&self, channel: u8) -> [u8; SLOTS] {
+        let mut slots = Self::sparse_slots(channel);
+        if let Some(peer) = self.schedule.peer_map() {
+            let has_overlap = slots
+                .iter()
+                .zip(peer.iter())
+                .any(|(&own, &p)| own == channel && p == channel);
+            if !has_overlap {
+                for (own, &p) in slots.iter_mut().zip(peer.iter()) {
+                    if p == channel {
+                        *own = channel;
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    /// Toggle Tier-1 sparse discovery (`4/16` social slots + active-slot MIF cadence) vs
+    /// Tier-2 full-slot mode (`16/16`). Returns `true` when the mode actually changed.
+    pub fn set_sparse_discovery(&mut self, sparse: bool, now_us: u64) -> bool {
+        if self.sparse_discovery == sparse {
+            return false;
+        }
+        self.sparse_discovery = sparse;
+        let ch = self.schedule.channel();
+        if sparse {
+            let slots = self.sparse_slots_for_peer(ch);
+            self.schedule.announce(slots);
+        } else {
+            self.schedule.announce([ch; SLOTS]);
+            self.last_presence_us = None;
+            self.next_mif_us = Some(now_us);
+            self.mif_urgent = true;
+        }
+        true
+    }
+
+    /// Whether the link is currently in Tier-1 sparse discovery mode.
+    pub fn is_sparse_discovery(&self) -> bool {
+        self.sparse_discovery
+    }
+
+    /// Timestamp (µs) of the latest inbound IPv6 packet or outbound unicast IPv6 packet.
+    pub fn last_unicast_or_rx_us(&self) -> u64 {
+        self.last_unicast_or_rx_us
+    }
+
+    /// Consume the link and return its underlying `(radio, tunnel)` so callers can keep
+    /// `awdltun0` persistent across kernel hot-suspend/resume cycles.
+    pub fn into_parts(self) -> (R, T) {
+        (self.radio, self.tunnel)
     }
 
     /// The radio, for a caller that has to poll its descriptor alongside the tunnel's.
@@ -1102,12 +1243,26 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return Ok(Step::Forwarded);
         }
 
+        if !dst.is_group() {
+            self.last_unicast_or_rx_us = now_us;
+        }
+        let tcp_data = !dst.is_group() && is_established_tcp_data(packet);
+        if tcp_data && packet.len() > BURST_MAX {
+            self.note_tx_bulk(dst, now_us);
+        }
+        let tx_bulk_small =
+            tcp_data && packet.len() <= BURST_MAX && self.is_tx_bulk_active(dst, now_us);
+        let bulk_data =
+            !dst.is_group() && pure_ack.is_none() && (packet.len() > BURST_MAX || tx_bulk_small);
+
         let copies = if pure_ack.is_some_and(|a| a.has_sack) {
             if self.queue.is_empty() {
                 self.burst.min(2)
             } else {
                 1
             }
+        } else if tx_bulk_small {
+            1
         } else {
             self.copies_now(packet)
         };
@@ -1129,6 +1284,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                             dst: peer_mac,
                             group: false,
                             pure_ack: None,
+                            bulk_data: false,
                             copies: 1,
                             remaining: 1,
                             due_us: 0,
@@ -1144,6 +1300,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         dst: peer_mac,
                         group: false,
                         pure_ack: None,
+                        bulk_data: false,
                         copies,
                         remaining: copies,
                         due_us: 0,
@@ -1161,6 +1318,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             dst,
             group: dst.is_group(),
             pure_ack,
+            bulk_data,
             copies,
             remaining: copies,
             due_us: 0,
@@ -1236,8 +1394,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // answer, and it was placed inside a window when it was scheduled.
             return head.due_us - now_us;
         }
-        let bulk_data = !head.group && head.pure_ack.is_none() && head.packet.len() > BURST_MAX;
-        if self.window_open_for(now_us, head.group, bulk_data) {
+        if self.window_open_for(now_us, head.group, head.bulk_data) {
             return 0;
         }
         let has_map = self.schedule.has_peer_map();
@@ -1353,22 +1510,25 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         let mut passed = 0usize;
         const SEND_BATCH_MAX: usize = 128;
         while frames < WINDOW_FRAMES {
-            let (due_us, group, pure_ack, pkt_len_peek, copies, remaining, queued_us) =
-                match self.queue.front() {
-                    Some(head) => (
-                        head.due_us,
-                        head.group,
-                        head.pure_ack,
-                        head.packet.len(),
-                        head.copies,
-                        head.remaining,
-                        head.queued_us,
-                    ),
-                    None => break,
-                };
-            let bulk_data = !group && pure_ack.is_none() && pkt_len_peek > BURST_MAX;
+            let (due_us, group, bulk_data, copies, remaining, queued_us) = match self.queue.front()
+            {
+                Some(head) => (
+                    head.due_us,
+                    head.group,
+                    head.bulk_data,
+                    head.copies,
+                    head.remaining,
+                    head.queued_us,
+                ),
+                None => break,
+            };
             if !self.window_open_for(at, group, bulk_data) {
-                break;
+                if passed >= self.queue.len() {
+                    break;
+                }
+                self.queue.rotate_left(1);
+                passed += 1;
+                continue;
             }
             if due_us > at {
                 if passed >= self.queue.len() {
@@ -1380,12 +1540,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             }
 
             // Batch consecutive single-copy due frames (bulk TCP data & pure ACKs) into one
-            // `sendmmsg` call so steady-state TX doesn't pay 40k+ syscalls/s.
+            // `sendmmsg` call using the pre-allocated slab so steady-state TX avoids both
+            // 45k+/s syscalls and 45k+/s heap allocations.
             if copies == 1 && remaining == 1 && !self.tx_addba_enabled {
-                let cap = (WINDOW_FRAMES - frames).min(SEND_BATCH_MAX);
-                let mut batch_frames: Vec<Vec<u8>> = Vec::with_capacity(cap.min(self.queue.len()));
-                let mut batch_meta: Vec<(Mac, usize, u64, bool, u64)> =
-                    Vec::with_capacity(cap.min(self.queue.len()));
+                let cap = (WINDOW_FRAMES - frames)
+                    .min(SEND_BATCH_MAX)
+                    .min(self.tx_batch_bufs.len());
+                self.tx_batch_meta.clear();
+                let mut batch_len = 0usize;
                 let mut sim_at = at;
                 let mut sim_seq = self.seq;
                 let mut sim_awdl = self.awdl_seq;
@@ -1394,13 +1556,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     if head.copies != 1 || head.remaining != 1 || head.due_us > sim_at {
                         break;
                     }
-                    let h_bulk =
-                        !head.group && head.pure_ack.is_none() && head.packet.len() > BURST_MAX;
-                    if !self.window_open_for(sim_at, head.group, h_bulk) {
+                    if !self.window_open_for(sim_at, head.group, head.bulk_data) {
                         break;
                     }
                     let h_live = !self.schedule.owns_now(sim_at);
-                    let frame = frame::data_frame(
+                    frame::data_frame_into(
+                        &mut self.tx_batch_bufs[batch_len],
                         self.node.addr,
                         head.dst,
                         sim_seq,
@@ -1408,9 +1569,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         &head.packet,
                         self.rate_mbps,
                     );
-                    let frame_len = frame.len();
-                    batch_frames.push(frame);
-                    batch_meta.push((head.dst, head.packet.len(), head.queued_us, h_live, sim_at));
+                    let frame_len = self.tx_batch_bufs[batch_len].len();
+                    batch_len += 1;
+                    self.tx_batch_meta.push((
+                        head.dst,
+                        head.packet.len(),
+                        head.queued_us,
+                        h_live,
+                        sim_at,
+                    ));
                     sim_seq = sim_seq.wrapping_add(1);
                     sim_awdl = sim_awdl.wrapping_add(1);
                     let pace_us = if self.node.he80 {
@@ -1428,13 +1595,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     sim_at += pace_us;
                 }
 
-                if !batch_frames.is_empty() {
-                    let want = batch_frames.len();
-                    match self.radio.send_batch(&batch_frames) {
+                if batch_len > 0 {
+                    let want = batch_len;
+                    match self.radio.send_batch(&self.tx_batch_bufs[..batch_len]) {
                         Ok(sent) => {
-                            for (i, &(dst, pkt_len, q_us, h_live, send_at)) in
-                                batch_meta.iter().take(sent).enumerate()
-                            {
+                            for i in 0..sent {
+                                let (dst, pkt_len, q_us, h_live, send_at) = self.tx_batch_meta[i];
                                 let _ = self.queue.pop_front();
                                 if !dst.is_group() {
                                     self.note_data_peer(dst, pkt_len, send_at);
@@ -1452,7 +1618,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                                     self.stats.record_wait(send_at.saturating_sub(q_us));
                                 }
                                 self.stats.tx_frames += 1;
-                                let flen = batch_frames[i].len();
+                                let flen = self.tx_batch_bufs[i].len();
                                 at = send_at
                                     + if self.node.he80 {
                                         if self.schedule.has_peer_map()
@@ -1640,9 +1806,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             } else {
                 UNICAST_GUARD_TU
             };
+            // Only bulk TX data holds a deep hardware TQM queue (17-24 ms) needing the wider
+            // `OFF_CHAN_LAST_TU` drain guard before ch 6. Pure TCP ACKs and small control frames
+            // transmit immediately (<0.1 ms), so keeping `WINDOW_LAST_TU` avoids an extra 16 ms
+            // ACK blackout before ch 6 that otherwise drops RX throughput by ~8 MB/s.
             let end_tu = if group {
                 WINDOW_LAST_TU
-            } else if has_map {
+            } else if has_map && bulk_data {
                 OFF_CHAN_LAST_TU
             } else {
                 WINDOW_LAST_TU
@@ -1689,14 +1859,17 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return false;
         }
         // Evidence heard in an owned slot (e.g. a TCP ACK at the end of slot 7) does NOT
-        // prove the peer stayed on our channel after crossing into an unowned slot (e.g.
-        // channel-6 slot 8). Only payload received *inside* the current unowned slot opens it.
-        if !self.schedule.owns_now(now_us)
-            && self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us)
-        {
-            return false;
-        }
-        true
+        // prove the peer stayed on our channel after crossing into an explicit off-channel
+        // slot (e.g. channel-6 slot 8). However, if the believed map only marks this slot as
+        // `0` (idle/unassigned in a stale sparse discovery map), recent payload within
+        // `PEER_LIVE_US` proves the peer has already woken up on our channel — never hold
+        // slow-start TCP ACKs for 327+ ms waiting for the expanded map to be adopted.
+        let explicit_other_ch = matches!(
+            self.schedule.peer_slot_channel(now_us),
+            Some(ch) if ch != 0 && ch != self.schedule.channel()
+        );
+        !(explicit_other_ch
+            && self.schedule.slot_index(self.last_data_us) != self.schedule.slot_index(now_us))
     }
 
     /// How far into the slot this instant sits, in time units from the boundary.
@@ -1769,6 +1942,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 Ok(()) => {
                     self.stats.rx_packets += 1;
                     self.stats.rx_bytes += sub.packet.len() as u64;
+                    self.last_unicast_or_rx_us = now_us;
                     amsdu_forwarded = true;
                 }
                 Err(_) => {
@@ -1849,6 +2023,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     Ok(()) => {
                         self.stats.rx_packets += 1;
                         self.stats.rx_bytes += packet.len() as u64;
+                        self.last_unicast_or_rx_us = now_us;
                         Ok(Step::Forwarded)
                     }
                     Err(_) => {
@@ -1863,6 +2038,24 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// Convenience wrapper over [`Link::down_step`] returning `true` when a packet was forwarded.
     pub fn down(&mut self, buf: &mut [u8], now_us: u64) -> io::Result<bool> {
         Ok(matches!(self.down_step(buf, now_us)?, Step::Forwarded))
+    }
+
+    fn note_tx_bulk(&mut self, dst: Mac, now_us: u64) {
+        if self.tx_bulk_peer == Some(dst)
+            && now_us.saturating_sub(self.tx_bulk_last_us) <= TX_BULK_HOLD_US
+        {
+            self.tx_bulk_streak = self.tx_bulk_streak.saturating_add(1);
+        } else {
+            self.tx_bulk_peer = Some(dst);
+            self.tx_bulk_streak = 1;
+        }
+        self.tx_bulk_last_us = now_us;
+    }
+
+    fn is_tx_bulk_active(&self, dst: Mac, now_us: u64) -> bool {
+        self.tx_bulk_peer == Some(dst)
+            && self.tx_bulk_streak >= TX_BULK_STREAK_MIN
+            && now_us.saturating_sub(self.tx_bulk_last_us) <= TX_BULK_HOLD_US
     }
 
     /// Update the active unicast `data_peer` without letting small background control/mDNS/probe
@@ -2004,6 +2197,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 MapVerdict::Adopted => {
                     self.stats.maps_adopted += 1;
                     map_adopted = true;
+                    if self.sparse_discovery {
+                        let ch = self.schedule.channel();
+                        let desired = self.sparse_slots_for_peer(ch);
+                        if self.schedule.slots() != &desired {
+                            self.schedule.announce(desired);
+                            self.mif_urgent = true;
+                        }
+                    }
                 }
                 MapVerdict::Believed | MapVerdict::Learning(_) => {}
             }
@@ -2018,8 +2219,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // When an already-anchored peer with a believed map roams and adopts a NEW
         // slot map (`maps_adopted > 1`), snap to its matching phase immediately so we
         // never apply the new slot mask against a stale pre-roam clock for 4-8 seconds.
-        let snap_for_map =
-            map_adopted && self.stats.maps_adopted > 1 && self.stats.anchored > 0;
+        let snap_for_map = map_adopted && self.stats.maps_adopted > 1 && self.stats.anchored > 0;
         let whole_slot = abs_err >= u32::from(SLOT_TU / 2);
         if !snap_for_map && whole_slot && self.anchor_rejects < ANCHOR_REJECT_LIMIT {
             self.anchor_rejects += 1;
@@ -2150,7 +2350,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
 
         if let Some(due) = self.next_mif_us {
             if now_us >= due {
-                sent |= self.send_presence(now_us, true);
+                let on_social = self.schedule.slot_channel(now_us) == self.schedule.channel();
+                if !self.sparse_discovery || on_social || self.mif_urgent {
+                    sent |= self.send_presence(now_us, true);
+                    self.mif_urgent = false;
+                }
                 // Mid-slot to mid-slot is exactly one slot, so the phase tracks itself
                 // and a late wakeup costs one frame's timing rather than the offset.
                 self.next_mif_us = Some(now_us + u64::from(SLOT_TU) * TU_US);
@@ -3469,7 +3673,11 @@ mod tests {
             l.radio.inbound.push(frame);
             l.down(&mut buf, t).expect("roam down");
         }
-        assert_eq!(l.stats().maps_adopted, 2, "new roamed map adopted on 3rd frame");
+        assert_eq!(
+            l.stats().maps_adopted,
+            2,
+            "new roamed map adopted on 3rd frame"
+        );
         assert_eq!(
             l.schedule().next_slot_tu(t_roam + 200_000),
             last_next_tu,
@@ -3790,5 +3998,145 @@ mod tests {
         let (on2, sui2) = l.set_service_state(true, 30_000);
         assert!(on2);
         assert_eq!(sui2, sui1.wrapping_add(1));
+    }
+
+    #[test]
+    fn bulk_tx_tail_segments_drop_to_one_copy_while_handshakes_keep_burst() {
+        fn tcp_seg(dst_mac: Mac, flags: u8, data_len: usize) -> Vec<u8> {
+            let tcp_len = 20 + data_len;
+            let mut pkt = vec![0u8; 40 + tcp_len];
+            pkt[0] = 0x60;
+            pkt[4..6].copy_from_slice(&(tcp_len as u16).to_be_bytes());
+            pkt[6] = 6; // TCP
+            pkt[7] = 64;
+            pkt[8..24].copy_from_slice(&node().addr.link_local());
+            pkt[24..40].copy_from_slice(&dst_mac.link_local());
+            pkt[40..42].copy_from_slice(&51234u16.to_be_bytes());
+            pkt[42..44].copy_from_slice(&8770u16.to_be_bytes());
+            pkt[52] = 5 << 4; // 20-byte TCP header
+            pkt[53] = flags;
+            pkt
+        }
+
+        let target = peer();
+        let mut l = Link::new(Mock::new(), Mock::new(), node(), 0, 36);
+        let mut buf = [0u8; 2048];
+
+        // 1. Before bulk streaming (e.g. /Discover 281 B): keeps full 4× burst, bulk_data=false.
+        l.tunnel.inbound.push(tcp_seg(target, 0x18, 221));
+        assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue[0].copies, AW_BURST);
+        assert!(!l.queue[0].bulk_data);
+        l.queue.clear();
+
+        // 2. Ramp up TX_BULK_STREAK_MIN full-size segments (simulating /Upload start).
+        for i in 0..TX_BULK_STREAK_MIN {
+            l.tunnel.inbound.push(tcp_seg(target, 0x10, 1400));
+            assert_eq!(
+                l.up_step(&mut buf, 20_000 + u64::from(i) * 100).unwrap(),
+                Step::Forwarded
+            );
+        }
+        l.queue.clear();
+
+        // 3. Small established TCP tail segment during bulk TX: 1 copy and bulk_data=true.
+        l.tunnel.inbound.push(tcp_seg(target, 0x18, 43));
+        assert_eq!(l.up_step(&mut buf, 30_000).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue[0].copies, 1);
+        assert!(l.queue[0].bulk_data);
+        l.queue.clear();
+
+        // 4. FIN+ACK during bulk TX still keeps 4× burst redundancy.
+        l.tunnel.inbound.push(tcp_seg(target, 0x11, 10));
+        assert_eq!(l.up_step(&mut buf, 30_100).unwrap(), Step::Forwarded);
+        assert_eq!(l.queue[0].copies, AW_BURST);
+        assert!(!l.queue[0].bulk_data);
+        l.queue.clear();
+
+        // 5. After idle past TX_BULK_HOLD_US, small TCP segments revert to 4× handshake burst.
+        l.tunnel.inbound.push(tcp_seg(target, 0x18, 221));
+        assert_eq!(
+            l.up_step(&mut buf, 30_000 + TX_BULK_HOLD_US + 1).unwrap(),
+            Step::Forwarded
+        );
+        assert_eq!(l.queue[0].copies, AW_BURST);
+        assert!(!l.queue[0].bulk_data);
+    }
+
+    #[test]
+    fn off_channel_tail_guard_gates_bulk_data_without_stalling_pure_acks() {
+        let mut l = link();
+        let mut map = [149u8; SLOTS];
+        map[8] = 6;
+        for _ in 0..3 {
+            l.schedule.offer_map(map, ANCHOR_US);
+        }
+        // Slot 7 TU 48 sits between OFF_CHAN_LAST_TU (40) and WINDOW_LAST_TU (56):
+        // bulk TX stops early to drain hardware TQM, while pure ACKs / control still send.
+        let slot7_tu48 = ANCHOR_US + 7 * SLOT_US + 48 * TU_US;
+        assert!(
+            !l.window_open_for(slot7_tu48, false, true),
+            "bulk TX must stop at OFF_CHAN_LAST_TU before ch 6"
+        );
+        assert!(
+            l.window_open_for(slot7_tu48, false, false),
+            "pure TCP ACKs must stay open up to WINDOW_LAST_TU before ch 6"
+        );
+    }
+
+    #[test]
+    fn sparse_discovery_announces_four_social_slots_and_reduces_mifs() {
+        let mut l = link();
+        assert!(!l.is_sparse_discovery());
+        assert!(l.set_sparse_discovery(true, ANCHOR_US));
+        assert_eq!(
+            l.schedule().slots(),
+            &[149, 0, 149, 0, 0, 0, 0, 0, 149, 0, 149, 0, 0, 0, 0, 0]
+        );
+        // Step through one full 16-slot superframe: only the 4 active social slots send MIFs.
+        let mut t = ANCHOR_US;
+        let end = ANCHOR_US + 16 * SLOT_US;
+        while t < end {
+            l.announce(t).unwrap();
+            t += 8 * TU_US;
+        }
+        assert!(
+            l.stats().mif <= 5,
+            "sparse discovery should emit ~4 MIFs/superframe, got {}",
+            l.stats().mif
+        );
+        // Promoting back to full mode restores all 16 slots and arms immediate PSF+MIF.
+        assert!(l.set_sparse_discovery(false, end));
+        assert_eq!(l.schedule().slots(), &[149; SLOTS]);
+        let before_mif = l.stats().mif;
+        l.announce(end).unwrap();
+        assert!(l.stats().mif > before_mif);
+    }
+
+    #[test]
+    fn sparse_discovery_overlaps_apple_5ghz_social_slots_and_never_deadlocks() {
+        // Real iPhone initial discovery map: ch 6 on slots 0/8, ch 149 on slots 2/10.
+        let mut l = link();
+        let apple_disc: [u8; SLOTS] = [6, 0, 149, 0, 0, 0, 0, 0, 6, 0, 149, 0, 0, 0, 0, 0];
+        for _ in 0..3 {
+            l.schedule.offer_map(apple_disc, ANCHOR_US);
+        }
+        assert!(l.set_sparse_discovery(true, ANCHOR_US));
+        // Slot 2 and slot 10 must both be owned (non-zero overlap with Apple's 5 GHz discovery).
+        assert!(l.schedule().owns_now(ANCHOR_US + 2 * SLOT_US + 16 * TU_US));
+        assert!(l.schedule().owns_now(ANCHOR_US + 10 * SLOT_US + 16 * TU_US));
+
+        // Even against a hypothetical peer using non-standard slots (e.g. 4 & 12 only),
+        // sparse mode automatically unions those slots so owns_now() never deadlocks.
+        let mut l2 = link();
+        let custom: [u8; SLOTS] = [6, 0, 0, 0, 149, 0, 0, 0, 6, 0, 0, 0, 149, 0, 0, 0];
+        for _ in 0..3 {
+            l2.schedule.offer_map(custom, ANCHOR_US);
+        }
+        assert!(l2.set_sparse_discovery(true, ANCHOR_US));
+        assert!(l2.schedule().owns_now(ANCHOR_US + 4 * SLOT_US + 16 * TU_US));
+        assert!(l2
+            .schedule()
+            .owns_now(ANCHOR_US + 12 * SLOT_US + 16 * TU_US));
     }
 }

@@ -172,7 +172,14 @@ public final class StackKeeper {
                 }
                 boolean before = linked;
                 linked = link();
-                if (linked) {
+                if (AwdlPower.sleeping() || AwdlPower.waking()) {
+                    // 链路按省电策略主动休眠（热挂起保活 awdltun0 或已拆隧道）或正在秒级唤醒中：
+                    // 不误报「未建立」，也绝不趁热挂起时误调用 retryAnnouncing 重起 mDNS/BLE。
+                    if (before != linked || !note.isEmpty()) {
+                        note = "";
+                        push(context);
+                    }
+                } else if (linked) {
                     if (!before || !note.isEmpty()) {
                         // 链路从无到有，或者上一次那句话已经不成立：两个表面都要改。字没变而
                         // 磁贴那一格必须变的事也在这里——只按字去重会让一块红灯亮到底。
@@ -182,12 +189,6 @@ public final class StackKeeper {
                     // 链路在而广播没在，是另一条独立的失败（换网卡、守护进程重启换了 ifindex、
                     // 上次启动时链路还没建好就放弃了）。这一句幂等，起来之后什么都不做。
                     Listener.of(context).retryAnnouncing();
-                } else if (AwdlPower.sleeping() || AwdlPower.waking()) {
-                    // 链路是按省电策略主动休眠或正在秒级唤醒中，不误报「未建立，请去功能页建链」。
-                    if (before || !note.isEmpty()) {
-                        note = "";
-                        push(context);
-                    }
                 } else if (before || note.isEmpty()) {
                     // 只写一次。这句话要去通知栏，不是去日志，而它每八秒重复一次会让那条
                     // 常驻通知一直重绘。
@@ -198,8 +199,8 @@ public final class StackKeeper {
                 if (!wanted) {
                     continue;
                 }
-                if (!linked && AwdlPower.sleeping() && !AwdlPower.waking()) {
-                    // 休眠态零轮询：挂起在监视器上，直到 AwdlPower.doWake() 或 unwatch() 唤醒。
+                if (AwdlPower.sleeping() && !AwdlPower.waking()) {
+                    // 休眠态零轮询（含热挂起保活 awdltun0）：挂起在监视器上，直到 AwdlPower.doWake() 或 unwatch() 唤醒。
                     synchronized (StackKeeper.class) {
                         if (wanted && AwdlPower.sleeping() && !AwdlPower.waking()) {
                             try {

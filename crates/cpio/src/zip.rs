@@ -9,8 +9,7 @@
 use std::io::{self, BufReader, Read, Write};
 
 use flate2::bufread::DeflateDecoder;
-use flate2::write::DeflateEncoder;
-use flate2::{Compression, Crc};
+use flate2::Crc;
 
 use crate::{safe_name, Error, Sink, MODE_DIRECTORY, MODE_REGULAR, TYPE_DIRECTORY};
 
@@ -331,30 +330,13 @@ struct CentralEntry {
     flags: u16,
 }
 
-struct CountingWriter<'a, W: Write> {
-    inner: &'a mut W,
-    written: u64,
-}
-
-impl<W: Write> Write for CountingWriter<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.written += n as u64;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-/// Streaming ZIP64 archive builder (`DEFLATE` level-0 stored blocks + single-pass CRC32
+/// Streaming ZIP64 archive builder (`DEFLATE` RFC 1951 stored blocks + single-pass CRC32
 /// Data Descriptor).
 ///
-/// Uses `method = 8` (DEFLATE) with `Compression::none()` so the wire header matches
-/// Apple `BOMCopier`'s streaming ZIP64 format (`ver=45, flags=0x0008, method=8, crc=0,
-/// csz=0, usz=0, extra 0x0001`) while keeping zero compression CPU overhead and
-/// single-pass streaming.
+/// Uses `method = 8` (DEFLATE) with direct RFC 1951 §3.2.4 stored blocks (`BTYPE=00`, up to
+/// 65,535 bytes per block) so the wire header matches Apple `BOMCopier`'s streaming ZIP64
+/// format (`ver=45, flags=0x0008, method=8, crc=0, csz=0, usz=0, extra 0x0001`) without
+/// `miniz_oxide`'s 32 KiB sliding-window copy overhead on multi-gigabyte uploads.
 pub struct Zip64Builder<W: Write> {
     out: W,
     offset: u64,
@@ -476,12 +458,14 @@ impl<W: Write> Zip64Builder<W> {
 
         let mut crc = Crc::new();
         let mut buf = vec![0u8; COPY_BUF];
-        let comp_size = {
-            let cw = CountingWriter {
-                inner: &mut self.out,
-                written: 0,
-            };
-            let mut enc = DeflateEncoder::new(cw, Compression::none());
+        let mut comp_size = 0u64;
+        if size == 0 {
+            // RFC 1951 §3.2.4: an empty DEFLATE stream still carries one final 0-byte stored block.
+            let empty_block = [0x01u8, 0x00, 0x00, 0xff, 0xff];
+            self.out.write_all(&empty_block)?;
+            comp_size = empty_block.len() as u64;
+        } else {
+            const MAX_STORED_BLOCK: usize = u16::MAX as usize;
             let mut left = size;
             while left > 0 {
                 let want = (left as usize).min(buf.len());
@@ -490,12 +474,24 @@ impl<W: Write> Zip64Builder<W> {
                     return Err(Error::Truncated);
                 }
                 crc.update(&buf[..got]);
-                enc.write_all(&buf[..got])?;
                 left -= got as u64;
+                let mut pos = 0;
+                while pos < got {
+                    let block_len = (got - pos).min(MAX_STORED_BLOCK);
+                    let is_final = left == 0 && pos + block_len == got;
+                    let len16 = block_len as u16;
+                    let nlen16 = !len16;
+                    let mut bh = [0u8; 5];
+                    bh[0] = u8::from(is_final);
+                    bh[1..3].copy_from_slice(&len16.to_le_bytes());
+                    bh[3..5].copy_from_slice(&nlen16.to_le_bytes());
+                    self.out.write_all(&bh)?;
+                    self.out.write_all(&buf[pos..pos + block_len])?;
+                    comp_size += 5 + block_len as u64;
+                    pos += block_len;
+                }
             }
-            let cw = enc.finish()?;
-            cw.written
-        };
+        }
         self.offset += comp_size;
 
         let checksum = crc.sum();
@@ -636,6 +632,33 @@ mod tests {
         assert!(entries[0].is_directory());
         assert_eq!(entries[1].name, "photos/big.bin");
         assert_eq!(entries[1].data, payload);
+    }
+
+    #[test]
+    fn zip64_empty_and_multiblock_stored_deflate_roundtrip() {
+        let mut buf = Vec::new();
+        let mut b = Zip64Builder::new(&mut buf);
+
+        let mut empty: &[u8] = &[];
+        b.add_reader("./empty.bin", MODE_REGULAR, 0, &mut empty)
+            .unwrap();
+
+        // Spans 4 RFC 1951 stored blocks (3 * 65,535 + 3,395 = 200,000 bytes).
+        let big: Vec<u8> = (0..200_000usize).map(|i| ((i * 31) & 0xff) as u8).collect();
+        let mut big_r = big.as_slice();
+        b.add_reader("./multi.bin", MODE_REGULAR, big.len() as u64, &mut big_r)
+            .unwrap();
+        b.finish().unwrap();
+
+        let mut sink = MemorySink::default();
+        let count = extract(buf.as_slice(), &mut sink).unwrap();
+        assert_eq!(count, 2);
+        let entries = sink.into_entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "empty.bin");
+        assert!(entries[0].data.is_empty());
+        assert_eq!(entries[1].name, "multi.bin");
+        assert_eq!(entries[1].data, big);
     }
 
     #[test]

@@ -284,8 +284,19 @@ BA_AMSDU=${BA_AMSDU:-1}
 # `link_freq=5745 source=no-sta` and the radio never moved. The override is now
 # inert by design, but the assignment is still guarded so that passing one gets a
 # message instead of a shrug.
+if [ -z "${AWDL_FREQ:-}" ]; then
+    _sf_app="$(dirname "$BASE")/social-freq"
+    if [ -f "$_sf_app" ]; then
+        AWDL_FREQ=$(tr -d ' \t\r\n' < "$_sf_app" 2>/dev/null) || true
+    elif [ -f "$STATE/social-freq" ]; then
+        AWDL_FREQ=$(tr -d ' \t\r\n' < "$STATE/social-freq" 2>/dev/null) || true
+    fi
+fi
 AWDL_FREQ=${AWDL_FREQ:-}
-SOCIAL_FREQ=5745
+case "${AWDL_FREQ:-}" in
+    5220|5745) SOCIAL_FREQ=$AWDL_FREQ ;;
+    *) SOCIAL_FREQ=5745 ;;
+esac
 
 # Whether `start` puts Wi-Fi back the way it found it before bringing the link up.
 #
@@ -354,6 +365,14 @@ STACK_LOCK=$STATE/stack.lock
 STACK_LOCK_HELD=
 STACK_LOCK_BUSY=
 
+# Safely read a process's /proc/<pid>/cmdline without directly redirecting
+# toybox `tr`'s stdin from procfs (on Android toybox, `tr < /proc/$pid/cmdline`
+# can spin at 100% CPU forever if the target exits and read() returns ESRCH).
+proc_cmdline() {
+    [ -r "/proc/$1/cmdline" ] || return 1
+    dd if="/proc/$1/cmdline" bs=4096 count=1 2>/dev/null | tr '\0' ' '
+}
+
 # 打印仍然活着的持锁者「pid 入口」；锁空闲、或持有者已经不在时什么都不打印。
 stack_lock_holder() {
     [ -r "$STACK_LOCK/pid" ] || return 0
@@ -365,7 +384,7 @@ stack_lock_holder() {
     [ "$_lk_pid" = "$$" ] && [ -z "$STACK_LOCK_HELD" ] && return 0
     kill -0 "$_lk_pid" 2>/dev/null || return 0
     # pid 可能已被别的进程复用：只认还在跑本脚本的进程。
-    tr '\0' ' ' < "/proc/$_lk_pid/cmdline" 2>/dev/null | grep -q 'awdl-stack' || return 0
+    proc_cmdline "$_lk_pid" | grep -q 'awdl-stack' || return 0
     echo "$_lk_pid ${_lk_cmd:-?}"
 }
 
@@ -1027,6 +1046,9 @@ load_stack() {
     # 让 5745 MHz 窄频 AP 建链即走 80 MHz 超集容器，与 80 MHz AWDL 真同频共存不断网；
     # 通过 sysfs 写入保持对不含该参数的旧版/其他平台模块兼容。
     printf '%s' "${STA_149_WIDE:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null || true
+    # 5G NR_SA n78 传输期 MWS 参数（mode=2 默认不覆盖 5GNR 功率/chavd_delay，仅按需透传）。
+    printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
+    printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
     if rmmod mac80211; then
         mark mac-swapped
         insmod_safe "$BASE/mac80211.ko" || return 14
@@ -1096,10 +1118,9 @@ load_stack() {
 }
 
 find_wonder_phy() {
-    for anchor in "$AWDL_IF" wondertap0; do
-        link="$PCI/$anchor/phy80211"
-        [ -e "$link" ] && { basename "$(readlink -f "$link")"; return 0; }
-    done
+    [ -e /sys/class/ieee80211/wonder ] && { echo wonder; return 0; }
+    link="$PCI/$AWDL_IF/phy80211"
+    [ -e "$link" ] && { basename "$(readlink -f "$link")"; return 0; }
     for phy in /sys/class/ieee80211/*; do
         [ -e "$phy" ] || continue
         [ "$(cat "$phy/name" 2>/dev/null)" = wonder ] && { basename "$phy"; return 0; }
@@ -1163,11 +1184,8 @@ sta_freq() {
 # have moved it. What is left for this function is to say which world the STA is
 # in, so `status` and the daemon's `phy=` line can be read against each other.
 pick_freq() {
-    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != "$SOCIAL_FREQ" ]; then
-        # Left as a one-line escape hatch for a driver that does support hopping,
-        # but on today's driver obeying it can only produce a link that will not
-        # come up, so it is reported and then ignored.
-        say "AWDL_FREQ=$AWDL_FREQ ignored: fixed149 profile refuses any other frequency"
+    if [ -n "$AWDL_FREQ" ] && [ "$AWDL_FREQ" != 5745 ] && [ "$AWDL_FREQ" != 5220 ]; then
+        say "AWDL_FREQ=$AWDL_FREQ ignored: only 5745 (ch149) and 5220 (ch44) are supported"
     fi
     mhz=$(sta_freq)
     if [ -z "$mhz" ]; then echo "$SOCIAL_FREQ no-sta"; return 0; fi
@@ -1299,11 +1317,10 @@ apply_tuning() {
 # and a qdisc. Neither survives a reboot, and the qdisc does not even survive a
 # daemon restart (the tunnel is recreated), which is why this is re-asserted at
 # every daemon start instead of written once.
-# 2026-12-05: Switch default CC from bbr -> cubic (with hystart=0): on AWDL
-# with hardware DP TX, min_rtt is ~2.2-2.5 ms while real transfer RTT is
-# 15-45 ms across periodic channel-6 slots. BBR's 2*bw*min_rtt cwnd cap
-# starved the pipe at 72-82 segments (~5 MB/s), whereas cubic + 1 MiB SO_SNDBUF
-# opens cwnd to 350-430+ segments and sustains 7.1-8.45 MB/s TX (50+ MB/s RX).
+# 2026-12-05 / 2026-12-18: Keep default CC = cubic (hystart=0, beta=870): on AWDL
+# with hardware DP TX, min_rtt is ~2.2-2.5 ms while real transfer RTT across ch6
+# slot 8 / RF retries is 15-45 ms. BBR's 2*bw*min_rtt cap starves the pipe,
+# whereas cubic (hystart=0, beta=870) sustains 89.5-95.3 MB/s TX and 92+ MB/s RX.
 TUNE_CC=cubic
 TUNE_QDISC=fq
 
@@ -1344,17 +1361,28 @@ tune_tcp() {
                 # Soften multiplicative decrease from 0.70 (717) -> 0.85 (870) so an isolated
                 # AWDL slot-boundary RF drop doesn't slash HE80 cwnd by 30%.
                 printf '870' > /sys/module/tcp_cubic/parameters/beta 2>/dev/null || true
-                printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
-                printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
-                # AWDL is a 1-hop link-local tunnel (fixed MTU 1458). ColorOS 17 defaults
-                # tcp_mtu_probing=1 + tcp_min_snd_mss=48, which mistakes brief RF/slot-8
-                # RTOs for an ICMP blackhole and collapses MSS 1386 -> 689 -> 170 -> 48 B!
-                printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
-                [ -e "$STATE/wmem-before" ] || cat /proc/sys/net/core/wmem_max > "$STATE/wmem-before" 2>/dev/null || true
-                [ -e "$STATE/tcp-wmem-before" ] || cat /proc/sys/net/ipv4/tcp_wmem > "$STATE/tcp-wmem-before" 2>/dev/null || true
-                printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
-                printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
             fi
+            printf '0' > /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null || true
+            printf '1' > /proc/sys/net/ipv4/tcp_no_metrics_save 2>/dev/null || true
+            # AWDL is a 1-hop link-local tunnel (fixed MTU 1458). ColorOS 17 defaults
+            # tcp_mtu_probing=1 + tcp_min_snd_mss=48, which mistakes brief RF/slot-8
+            # RTOs for an ICMP blackhole and collapses MSS 1386 -> 689 -> 170 -> 48 B!
+            printf '0' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
+            [ -e "$STATE/wmem-before" ] || cat /proc/sys/net/core/wmem_max > "$STATE/wmem-before" 2>/dev/null || true
+            [ -e "$STATE/tcp-wmem-before" ] || cat /proc/sys/net/ipv4/tcp_wmem > "$STATE/tcp-wmem-before" 2>/dev/null || true
+            [ -e "$STATE/rmem-before" ] || cat /proc/sys/net/core/rmem_max > "$STATE/rmem-before" 2>/dev/null || true
+            [ -e "$STATE/tcp-rmem-before" ] || cat /proc/sys/net/ipv4/tcp_rmem > "$STATE/tcp-rmem-before" 2>/dev/null || true
+            printf '16777216' > /proc/sys/net/core/wmem_max 2>/dev/null || true
+            printf '524288 2097152 16777216' > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
+            printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
+            # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
+            printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
+            # 同步 5G NR_SA MWS 参数与 5G MCC 传输期配额，确保热唤醒/未重载驱动场景同样生效。
+            printf '%s' "${COEX_MODEM_MODE:-2}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
+            printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
+            printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
+            printf '%s' "${MCC_QUOTA:-80}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_quota 2>/dev/null || true
+            printf '%s' "${MCC_RTSCTS:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_rtscts 2>/dev/null || true
             ;;
         *)
             say "TCP_TUNING cc=$TUNE_CC unavailable (have:${avail:-none}), leaving $cc"
@@ -1364,18 +1392,22 @@ tune_tcp() {
     command -v tc >/dev/null 2>&1 || { say "TCP_TUNING cc=$cc qdisc=no-tc"; return 0; }
     dev=$(tun_dev) || { say "TCP_TUNING cc=$cc qdisc=no-tun"; return 0; }
     have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
+    need_qdisc=0
     case "$have" in
+        "qdisc $TUNE_QDISC "*"nopacing"*) need_qdisc=1 ;;
         "qdisc $TUNE_QDISC "*) ;;
-        *)
-            # `replace`, not `add`: a tunnel that came back keeps nothing, and a
-            # tunnel that never went away already has a root qdisc. Both are the
-            # same command. Raise fq flow_limit from 100p -> 1000p so cubic's
-            # 350-430+ segment cwnd is never dropped inside the TUN qdisc.
-            tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
-                || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
-            have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
-            ;;
+        *) need_qdisc=1 ;;
     esac
+    if [ "$need_qdisc" = 1 ]; then
+        # Keep fq pacing enabled (`nopacing` regressed HE80 TX by -6.7 MB/s and
+        # doubled awdld TX queue wait). Use `del` + `add` when replacing an old
+        # `nopacing` instance because `tc qdisc replace` preserves existing flags.
+        tc qdisc del dev "$dev" root 2>/dev/null || true
+        tc qdisc add dev "$dev" root "$TUNE_QDISC" flow_limit 4000 pacing 2>/dev/null \
+            || tc qdisc replace dev "$dev" root "$TUNE_QDISC" flow_limit 4000 2>/dev/null \
+            || tc qdisc replace dev "$dev" root "$TUNE_QDISC" 2>/dev/null
+        have=$(tc qdisc show dev "$dev" 2>/dev/null | head -n 1)
+    fi
     ip link set dev "$dev" txqueuelen 2500 2>/dev/null || true
     # Offload softirq / TCP stack processing off CPU 0 (100% WLAN DP IRQ) onto CPUs 1-7 (including Prime cores 6-7).
     for rps_if in wondertap0 "$dev"; do
@@ -1383,7 +1415,8 @@ tune_tcp() {
             [ -w "$rps_f" ] && printf 'fe' > "$rps_f" 2>/dev/null || true
         done
     done
-    # Keep awdld off CPU 0 so it does not compete with WLAN DP IRQ / softirq.
+    # Keep awdld off CPU 0 without pinning it solely to Prime cores 6-7 (`c0`),
+    # which contend directly with top-app AirDrop TLS/IO threads.
     for dpid in $(pidof awdld 2>/dev/null); do
         taskset -p fe "$dpid" >/dev/null 2>&1 || true
     done
@@ -1412,6 +1445,16 @@ restore_cc() {
         twmem_was=$(cat "$STATE/tcp-wmem-before" 2>/dev/null)
         [ -n "$twmem_was" ] && printf '%s' "$twmem_was" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
         rm -f "$STATE/tcp-wmem-before"
+    fi
+    if [ -e "$STATE/rmem-before" ]; then
+        rmem_was=$(cat "$STATE/rmem-before" 2>/dev/null)
+        [ -n "$rmem_was" ] && printf '%s' "$rmem_was" > /proc/sys/net/core/rmem_max 2>/dev/null || true
+        rm -f "$STATE/rmem-before"
+    fi
+    if [ -e "$STATE/tcp-rmem-before" ]; then
+        trmem_was=$(cat "$STATE/tcp-rmem-before" 2>/dev/null)
+        [ -n "$trmem_was" ] && printf '%s' "$trmem_was" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
+        rm -f "$STATE/tcp-rmem-before"
     fi
     was=$(cat "$STATE/cc-before" 2>/dev/null)
     [ -n "$was" ] || return 0
@@ -1473,10 +1516,38 @@ link_up() {
         say "link_freq=$freq source=$freq_source"
     fi
 
+# 持久化本机随机本地管理单播 MAC，供 wonder0 / wondertap0 跨休眠与冷重启复用，
+# 保持 awdltun0 的 EUI-64 link-local IPv6 稳定，使对端 iPhone XNU rt_metrics 路由缓存长期命中。
+ensure_awdl_mac() {
+    mac_file="$(dirname "$BASE")/awdl-mac"
+    mac=$(cat "$mac_file" 2>/dev/null | tr -d '\r\n ' || true)
+    case "$mac" in
+        [0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+            echo "$mac"
+            return 0
+            ;;
+    esac
+    set -- $(od -An -N6 -tx1 /dev/urandom 2>/dev/null)
+    [ "$#" -ge 6 ] || return 1
+    b0=$(printf '%02x' $(( (0x$1 | 0x02) & 0xfe )))
+    mac="$b0:$2:$3:$4:$5:$6"
+    printf '%s\n' "$mac" > "$mac_file" 2>/dev/null && chmod 0644 "$mac_file" 2>/dev/null || true
+    echo "$mac"
+}
+
+apply_awdl_mac() {
+    dev=$1
+    mac=$(ensure_awdl_mac) || return 0
+    if ip link set dev "$dev" address "$mac" 2>/dev/null; then
+        say "awdl_mac=$mac dev=$dev"
+    fi
+}
+
     if [ ! -e "$PCI/$AWDL_IF" ]; then
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
             || iw phy "$phy" interface add "$AWDL_IF" type managed 2>/dev/null \
             || { LINK_UP_ERR='interface add failed'; say "$LINK_UP_ERR"; return 1; }
+        apply_awdl_mac "$AWDL_IF"
         say "created $AWDL_IF"
     else
         # A vif that already exists is left exactly where it is. It has to be:
@@ -1495,8 +1566,8 @@ link_up() {
         if [ -n "$here" ] && [ "$here" != "$freq" ]; then
             say "refuse retune $here -> $freq: a loaded tap cannot be moved; keeping $here"
             freq=$here
-        elif [ -z "$here" ] && [ "$freq" != "$SOCIAL_FREQ" ]; then
-            say "refuse $freq: the tap only initialises on $SOCIAL_FREQ; using $SOCIAL_FREQ"
+        elif [ -z "$here" ] && [ "$freq" != 5745 ] && [ "$freq" != 5220 ]; then
+            say "refuse $freq: the tap only initialises on 5745 or 5220; using $SOCIAL_FREQ"
             freq=$SOCIAL_FREQ
         fi
     fi
@@ -1516,6 +1587,7 @@ link_up() {
         iw dev "$AWDL_IF" del 2>/dev/null
         iw phy "$phy" interface add "$AWDL_IF" type ibss 2>/dev/null \
             || { LINK_UP_ERR='interface add failed on retry'; say "$LINK_UP_ERR"; return 1; }
+        apply_awdl_mac "$AWDL_IF"
         echo 0 > "/proc/sys/net/ipv6/conf/$AWDL_IF/accept_dad" 2>/dev/null
         "$BASE/wonder-ven" "$AWDL_IF" feed "$freq" "$AWDL_BSSID" || {
             LINK_UP_ERR='wonder-ven feed failed'
@@ -2199,7 +2271,7 @@ guard_alive() {
     pid=$(cat "$GUARD_PID" 2>/dev/null)
     [ -n "$pid" ] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
-    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'awdl-stack\.sh guard'
+    proc_cmdline "$pid" | grep -q 'awdl-stack\.sh guard'
 }
 
 # Idempotent: a second `boot` in the same session keeps the guard it has and
@@ -2321,9 +2393,14 @@ cmd_guard() {
     revive_n=0
     while :; do
         if [ ! -d "/data/data/$APP" ]; then
-            say 'GUARD_EXIT app uninstalled; stopping awdld'
-            stop_daemon || true
-            break
+            # FBE 解锁前 /data/data 尚未解密挂载；仅当安装包目录也不存在时才判定为已卸载。
+            if ! ls -d /data/app/*/"$APP"-* /data/app/"$APP"-* >/dev/null 2>&1; then
+                say 'GUARD_EXIT app uninstalled; stopping awdld'
+                stop_daemon || true
+                break
+            fi
+            sleep 2
+            continue
         fi
         if [ -e "$STATE/stack-sleeping" ]; then
             say 'GUARD_EXIT stack is sleeping (zero-poll power save)'
@@ -2826,7 +2903,7 @@ radio_state_line() {
 # 25 s for an answer that was never coming.
 ctl_daemon() {
     for pid in $(pidof awdld 2>/dev/null); do
-        if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- '--ctl'; then
+        if proc_cmdline "$pid" | grep -q -- '--ctl'; then
             echo "$pid"
             return 0
         fi
@@ -3062,6 +3139,7 @@ cmd_sleep() {
     stop_guard || true
     stop_daemon || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -3083,6 +3161,7 @@ cmd_sleep_iface() {
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
     printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -3169,7 +3248,8 @@ cmd_wake() {
         say 'WAKE_SKIPPED driver not loaded'
         return 2
     fi
-    if [ ! -e "$STATE/stack-sleeping" ] && [ -e "$PCI/$AWDL_IF" ] && \
+    _hot_susp=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    if [ ! -e "$STATE/stack-sleeping" ] && [ "$_hot_susp" != 1 ] && [ -e "$PCI/$AWDL_IF" ] && \
        ctl_daemon >/dev/null 2>&1 && tun_dev >/dev/null 2>&1; then
         ensure_tun_route
         say 'WAKE_ALREADY_UP'
@@ -3177,8 +3257,11 @@ cmd_wake() {
     fi
     # If a dormant `awdld` is still alive while waking via fallback `su`, stop it so
     # `start_daemon` launches a fresh active instance attached to the new `wonder0`.
-    if [ -e "$STATE/stack-sleeping" ] || [ ! -e "$PCI/$AWDL_IF" ]; then
+    if [ -e "$STATE/stack-sleeping" ] || [ "$_hot_susp" = 1 ] || [ ! -e "$PCI/$AWDL_IF" ]; then
         stop_daemon || true
+        if [ "$_hot_susp" = 1 ]; then
+            printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+        fi
     fi
     rm -f "$STATE/stack-sleeping"
     FAST_WAKE=1

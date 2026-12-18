@@ -79,8 +79,7 @@ public final class PersonalizationActivity extends Activity {
 
         // 1. 外观：颜色模式 + 界面风格 + 底栏模式 + 全局模糊（所有风格均可用）
         body.addView(chrome.sectionTitle(L10n.tr(
-                "外观", "外觀", "Appearance", "外観", "외관")),
-                chrome.margins(8, 0));
+                "外观", "外觀", "Appearance", "外観", "외관")));
         body.addView(appearanceCard(), chrome.margins(0, 16));
 
         // 2. Material 3 专属定制项（Material 3 色彩在上方，主题色在其下方且左侧不加图标）
@@ -103,7 +102,7 @@ public final class PersonalizationActivity extends Activity {
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int diameter = AboutActivity.measureTopCapsuleHeight(chrome, S);
+        int diameter = chrome.capsuleHeight();
         RealtimeBlurView frostVeil = S.useBlur
                 ? AboutActivity.createTopFrostVeil(this, chrome, lightMode, scroll) : null;
         if (frostVeil != null) {
@@ -117,7 +116,7 @@ public final class PersonalizationActivity extends Activity {
             FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.START);
-            headerLp.leftMargin = chrome.dp(18);
+            headerLp.leftMargin = chrome.dp(Chrome.PAGE_SIDE_DP);
             root.addView(header, headerLp);
         } else {
             root.addView(header, new FrameLayout.LayoutParams(
@@ -126,26 +125,9 @@ public final class PersonalizationActivity extends Activity {
         }
 
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets bars =
+            AboutActivity.layoutHeader(chrome, header, frostVeil, scroll, diameter,
                     insets.getInsets(WindowInsets.Type.systemBars()
-                            | WindowInsets.Type.displayCutout());
-            if (S.isLiquid()) {
-                int topMargin = Math.max(chrome.dp(8), bars.top);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) header.getLayoutParams();
-                if (lp.topMargin != topMargin) {
-                    lp.topMargin = topMargin;
-                    header.setLayoutParams(lp);
-                }
-                AboutActivity.syncTopFrostVeil(frostVeil, topMargin, diameter);
-                scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
-            } else {
-                header.setPadding(0, bars.top, 0, 0);
-                int barH = chrome.dp(S.isMaterial3() ? 64 : 56);
-                if (frostVeil != null) {
-                    AboutActivity.syncTopFrostVeil(frostVeil, bars.top, barH);
-                }
-                scroll.setPadding(0, bars.top + barH + chrome.dp(8), 0, bars.bottom + chrome.dp(24));
-            }
+                            | WindowInsets.Type.displayCutout()));
             return insets;
         });
 

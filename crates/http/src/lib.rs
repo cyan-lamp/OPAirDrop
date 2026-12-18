@@ -60,9 +60,11 @@ pub const TRACE_HEAD_CAP: usize = 300;
 
 /// Payload bytes per chunked frame on the way out.
 ///
-/// 64 KiB matches `dvzip::CHUNK` and JNI `READ_CHUNK`, cutting JNI `WriteCallback`
-/// crossings and TLS record overhead by 4x at 60+ MB/s while staying bounded.
-pub const UPLOAD_CHUNK: usize = 64 * 1024;
+/// `256 KiB - 9` (`0x3fff7`): `"3fff7\r\n"` (7 B) + payload (262,135 B) + `"\r\n"` (2 B) =
+/// exactly 262,144 B (`16 * 16,384 B`). This matches JNI `WRITE_CHUNK` and aligns cleanly to
+/// TLS 1.3's 16 KiB max plaintext record size, eliminating the 9-byte tail TLS record that
+/// `64 * 1024` (`65,545 B = 4 * 16,384 + 9`) otherwise flushed on every chunk under TCP_NODELAY.
+pub const UPLOAD_CHUNK: usize = 256 * 1024 - 9;
 
 /// Everything that can go wrong reading a request head or body.
 ///
@@ -1115,6 +1117,39 @@ mod tests {
             ]
             .concat()
         );
+    }
+
+    #[test]
+    fn upload_chunk_frame_aligns_to_tls_record_size() {
+        struct Recorder {
+            writes: Vec<usize>,
+            buf: Vec<u8>,
+        }
+        impl std::io::Write for Recorder {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.writes.push(data.len());
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut rec = Recorder {
+            writes: Vec::new(),
+            buf: Vec::new(),
+        };
+        let payload = vec![0x5au8; UPLOAD_CHUNK];
+        let mut writer = ChunkedWriter::new(&mut rec, UPLOAD_CHUNK);
+        std::io::Write::write_all(&mut writer, &payload).unwrap();
+        writer.finish().unwrap();
+
+        // One full chunk emits in a single write of exactly 256 KiB = 16 * 16 KiB TLS records,
+        // followed only by the 5-byte terminal chunk `"0\r\n\r\n"`.
+        assert_eq!(rec.writes, vec![256 * 1024, 5]);
+        assert_eq!(rec.writes[0] % 16_384, 0);
+        assert!(rec.buf.ends_with(b"\r\n0\r\n\r\n"));
     }
 
     #[test]

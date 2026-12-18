@@ -4,6 +4,7 @@ import com.oshare.airdrop.L10n;
 import com.oshare.airdrop.Log;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.LocaleManager;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -11,6 +12,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.LocaleList;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -45,9 +47,16 @@ public final class UiPrefs {
     public static final String LANG_EN = "en";
     public static final String LANG_JA = "ja";
     public static final String LANG_KO = "ko";
+    public static final String LANG_ES = "es";
+    public static final String LANG_AR = "ar";
+    public static final String LANG_FR = "fr";
+    public static final String LANG_DE = "de";
+    public static final String LANG_RU = "ru";
+    public static final String LANG_HI = "hi";
 
     public static final String[] LANG_ORDER = {
-            LANG_SYSTEM, LANG_ZH_CN, LANG_ZH_TW, LANG_EN, LANG_JA, LANG_KO
+            LANG_SYSTEM, LANG_ZH_CN, LANG_ZH_TW, LANG_EN, LANG_JA, LANG_KO,
+            LANG_ES, LANG_AR, LANG_FR, LANG_DE, LANG_RU, LANG_HI
     };
 
     // -------------------------------------------------------------- 枚举定义
@@ -332,7 +341,46 @@ public final class UiPrefs {
                 + globalBlur(context) + "|"
                 + m3ColorStyle(context).key + "|"
                 + m3ColorSpec(context).key + "|"
-                + languageTag(context);
+                + languageTag(context) + "|"
+                + isForceRtlEnabled(context);
+    }
+
+    /** 读取系统开发者选项「强制使用从右到左的布局方向」（Settings.Global.DEVELOPMENT_FORCE_RTL）。 */
+    public static boolean isForceRtlEnabled(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            return Settings.Global.getInt(
+                    context.getContentResolver(),
+                    "force_rtl_layout_all_locales",
+                    0) != 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 布局方向仅跟随系统「强制使用从右到左的布局方向」，不随单个语言（如阿拉伯语）自动镜像。
+     */
+    public static void applyLayoutDirection(Activity activity) {
+        if (activity == null || activity.getWindow() == null) {
+            return;
+        }
+        int dir = isForceRtlEnabled(activity)
+                ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR;
+        activity.getWindow().getDecorView().setLayoutDirection(dir);
+    }
+
+    public static void applyLayoutDirection(Dialog dialog, Context context) {
+        if (dialog == null || dialog.getWindow() == null) {
+            return;
+        }
+        int dir = isForceRtlEnabled(context)
+                ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR;
+        dialog.getWindow().getDecorView().setLayoutDirection(dir);
     }
 
     // -------------------------------------------------------------- 颜色模式
@@ -565,6 +613,18 @@ public final class UiPrefs {
                 return "日本語";
             case LANG_KO:
                 return "한국어";
+            case LANG_ES:
+                return "Español";
+            case LANG_AR:
+                return "العربية";
+            case LANG_FR:
+                return "Français";
+            case LANG_DE:
+                return "Deutsch";
+            case LANG_RU:
+                return "Русский";
+            case LANG_HI:
+                return "हिन्दी";
             case LANG_SYSTEM:
             default:
                 return L10n.tr("跟随系统", "跟隨系統", "Follow System", "システムに従う", "시스템 설정 따르기");
@@ -593,6 +653,18 @@ public final class UiPrefs {
                 return LANG_JA;
             case KO:
                 return LANG_KO;
+            case ES:
+                return LANG_ES;
+            case AR:
+                return LANG_AR;
+            case FR:
+                return LANG_FR;
+            case DE:
+                return LANG_DE;
+            case RU:
+                return LANG_RU;
+            case HI:
+                return LANG_HI;
             case ZH_CN:
             default:
                 return LANG_ZH_CN;

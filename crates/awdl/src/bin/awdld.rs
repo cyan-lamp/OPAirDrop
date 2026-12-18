@@ -247,10 +247,12 @@ mod cli {
         }
     }
 
-    /// Power-state command written to `<ctl>/power-req` as `sleep <seq>` or `wake <seq>`.
+    /// Power-state command written to `<ctl>/power-req` as `sleep <seq>`, `sleep-full <seq>`,
+    /// or `wake <seq>`.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum PowerCmd {
         Sleep,
+        SleepFull,
         Wake,
     }
 
@@ -265,6 +267,7 @@ mod cli {
             let mut parts = text.split_whitespace();
             let cmd = match parts.next()? {
                 "sleep" => PowerCmd::Sleep,
+                "sleep-full" => PowerCmd::SleepFull,
                 "wake" => PowerCmd::Wake,
                 _ => return None,
             };
@@ -383,6 +386,13 @@ mod cli {
                     seq: 1765432100001
                 })
             );
+            assert_eq!(
+                PowerReq::parse("sleep-full 7\n"),
+                Some(PowerReq {
+                    cmd: PowerCmd::SleepFull,
+                    seq: 7
+                })
+            );
             assert_eq!(PowerReq::parse("sleep 0"), None);
             assert_eq!(PowerReq::parse("sleep"), None);
             assert_eq!(PowerReq::parse("sleep 1 extra"), None);
@@ -409,7 +419,7 @@ mod device {
     use crate::cli::{self, Args};
     use opairdrop_awdl::link::Step;
     use opairdrop_awdl::linux::{poll_fixed, RawSocket, TunDevice};
-    use opairdrop_awdl::{Link, Mac, NodeInfo};
+    use opairdrop_awdl::{Link, Mac, NodeInfo, Tunnel};
 
     /// The largest frame this link will ever see: a full-size 802.11 A-MSDU (up to 11,454 B)
     /// plus MAC header and radiotap.
@@ -448,7 +458,7 @@ mod device {
     /// How many TX packets to move per wakeup before returning to the poll.
     const DRAIN: usize = 512;
     /// Cap RX drain per turn so TCP ACKs generated on `awdltun0` are flushed back over the
-    /// air every ~1-2 ms instead of starving for ~20 ms behind 512 serial RX frames.
+    /// air every ~1 ms instead of starving behind 512 serial RX frames.
     const RX_DRAIN: usize = 48;
     /// How often the status line repeats.
     const STATUS_EVERY_US: u64 = 5_000_000;
@@ -459,24 +469,57 @@ mod device {
         }
     }
 
-    fn open_link(
+    fn open_link_with_tun(
         args: &Args,
         last_service_raw: &str,
+        existing_tun: Option<TunDevice>,
     ) -> Result<Link<RawSocket, TunDevice>, String> {
         let mac = read_mac(&args.iface)
             .map_err(|err| format!("cannot read {}'s address: {err}", args.iface))?;
-        let tun =
-            TunDevice::open(&args.tun).map_err(|err| format!("cannot open a TUN device: {err}"))?;
-        if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
-            eprintln!("awdld: warning: could not configure {}: {err}", args.tun);
-        }
-        let local = link_local(&args.tun).ok().flatten();
-        println!(
-            "TUN_READY name={} ll={} mtu={}",
-            args.tun,
-            local.as_deref().unwrap_or("none"),
-            mtu(&args.tun).unwrap_or(0)
-        );
+        let tun = match existing_tun {
+            Some(mut reused) => {
+                // Drain any stray packets queued while the radio was hot-suspended.
+                let mut discard = [0u8; PACKET_BUF];
+                for _ in 0..64 {
+                    match reused.recv(&mut discard) {
+                        Ok(Some(_)) => {}
+                        _ => break,
+                    }
+                }
+                // Guard against MAC/IPv6 EUI-64 divergence if the underlying radio iface
+                // was recreated while the TUN fd stayed open across hot-suspend.
+                let expected_ll = opairdrop_awdl::mac::format_ipv6(&mac.link_local());
+                let current_ll = link_local(&args.tun).ok().flatten();
+                if current_ll.as_deref() != Some(expected_ll.as_str()) {
+                    eprintln!(
+                        "awdld: TUN_RECONFIG {} ll={} -> {}",
+                        args.tun,
+                        current_ll.as_deref().unwrap_or("none"),
+                        expected_ll
+                    );
+                    if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
+                        eprintln!("awdld: warning: could not reconfigure {}: {err}", args.tun);
+                    }
+                }
+                reused
+            }
+            None => {
+                let fresh = TunDevice::open(&args.tun)
+                    .map_err(|err| format!("cannot open a TUN device: {err}"))?;
+                if let Err(err) = configure_tun(&args.tun, mac, args.uid) {
+                    eprintln!("awdld: warning: could not configure {}: {err}", args.tun);
+                }
+                let local = link_local(&args.tun).ok().flatten();
+                println!(
+                    "TUN_READY name={} ll={} mtu={} vnet={}",
+                    args.tun,
+                    local.as_deref().unwrap_or("none"),
+                    mtu(&args.tun).unwrap_or(0),
+                    u8::from(fresh.vnet_hdr())
+                );
+                fresh
+            }
+        };
         let radio = RawSocket::open(&args.iface)
             .map_err(|err| format!("cannot open {}: {err}", args.iface))?;
         if !args.quiet {
@@ -559,7 +602,7 @@ mod device {
             return Err(1);
         }
 
-        let mut link = match open_link(&args, "") {
+        let mut link = match open_link_with_tun(&args, "", None) {
             Ok(link) => Some(link),
             Err(err) => {
                 eprintln!("awdld: {err}");
@@ -603,6 +646,15 @@ mod device {
         let mut packet_buf = vec![0u8; PACKET_BUF];
         let mut last_status = start;
         let mut last_stats = link.as_ref().unwrap().stats();
+        // Tier-1 sparse discovery gate: stay in full 16/16 mode for 15 s after boot/wake or
+        // service-state toggle so the user has plenty of time to open the iPhone Share Sheet,
+        // then drop to Apple-aligned 4/16 social slots (`0, 2, 8, 10`) + 20% idle MCC quota,
+        // and immediately promote back to 16/16 on the first inbound/outbound IPv6 packet.
+        const SPARSE_IDLE_US: u64 = 15_000_000;
+        const PEER_ACTIVITY_PUB_US: u64 = 4_000_000;
+        let mut last_traffic_us = start;
+        let mut last_peer_act_pub_us = 0u64;
+        let mut last_peer_data_us = 0u64;
         // 只打一次：这台 iPhone 的 presence 帧长什么样，看一行就够。
         let mut tlvs_logged = false;
         let mut mismatch_reported = false;
@@ -622,12 +674,22 @@ mod device {
             .ctl
             .as_deref()
             .map(|dir| std::path::Path::new(dir).join("service-state"));
-        // Event-driven inotify watcher on `--ctl` so `service-state` and `radio-share`
-        // changes wake `poll()` immediately without a 50 ms busy-poll timer.
+        let transfer_prep_path = args
+            .ctl
+            .as_deref()
+            .map(|dir| std::path::Path::new(dir).join("transfer-prep"));
+        // Event-driven inotify watcher on `--ctl` so `service-state`, `transfer-prep`, and
+        // `radio-share` changes wake `poll()` immediately without a 50 ms busy-poll timer.
         let ctl_watch = args.ctl.as_deref().and_then(CtlWatch::open);
         let ctl_fd: RawFd = ctl_watch.as_ref().map(|w| w.fd()).unwrap_or(-1);
         let mut last_service_poll = 0u64;
         let mut last_service_raw = String::new();
+        // Ignore any stale `transfer-prep` left on disk before this daemon started.
+        let mut last_transfer_prep_raw = transfer_prep_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let mut rate_ctl = args.wonder_ven.as_deref().map(|bin| {
             RateController::new(
                 bin,
@@ -674,7 +736,7 @@ mod device {
             // When `inotify` is watching `--ctl`, remove the 50 ms idle cap and sleep up
             // to the real schedule/rate timer (<= 1000 ms).
             let max_sleep_us = if ctl_fd >= 0 { 1_000_000 } else { 200_000 };
-            let wait = if active_link.has_buffered_rx() {
+            let wait = if active_link.has_buffered_rx() || active_link.has_buffered_tx() {
                 0
             } else if due == 0 {
                 if active_link.tx_backpressured() {
@@ -741,7 +803,7 @@ mod device {
             }
             // Also drain `awdltun0` immediately after an RX burst even if `ready[1]` was
             // false at poll time, so freshly generated TCP ACKs leave the host right away.
-            if ready[1] || rx_moved > 0 {
+            if ready[1] || rx_moved > 0 || active_link.has_buffered_tx() {
                 // One instant for the whole drain, for the reason the radio drain gives:
                 // every packet read here was waiting at the same moment, and stamping them
                 // one at a time would charge the later ones for the earlier ones' copies.
@@ -768,6 +830,30 @@ mod device {
                             return Err(1);
                         }
                     }
+                }
+            }
+
+            {
+                let mode_now = now_us();
+                let peer_data_us = active_link.last_unicast_or_rx_us();
+                let peer_data_moved = peer_data_us > last_peer_data_us;
+                if peer_data_moved {
+                    last_peer_data_us = peer_data_us;
+                }
+                let is_wide = rate_ctl.as_ref().map(|rc| rc.is_wide()).unwrap_or(false);
+                if peer_data_moved || is_wide {
+                    last_traffic_us = mode_now;
+                    if active_link.set_sparse_discovery(false, mode_now) {
+                        let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
+                        println!("DISCOVERY_MODE mode=full");
+                        let _ = io::stdout().flush();
+                    }
+                } else if mode_now.saturating_sub(last_traffic_us) >= SPARSE_IDLE_US
+                    && active_link.set_sparse_discovery(true, mode_now)
+                {
+                    let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "20");
+                    println!("DISCOVERY_MODE mode=sparse mcc_idle_quota=20");
+                    let _ = io::stdout().flush();
                 }
             }
 
@@ -818,8 +904,33 @@ mod device {
                         if !trimmed.is_empty() && trimmed != last_service_raw {
                             last_service_raw = trimmed.to_string();
                             let active = trimmed.starts_with("on");
+                            last_traffic_us = poll_now;
+                            if active_link.set_sparse_discovery(false, poll_now) {
+                                let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
+                            }
                             let (on, sui) = active_link.set_service_state(active, poll_now);
                             println!("SERVICE_STATE active={on} sui=0x{sui:04x} raw='{trimmed}'");
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                }
+            }
+
+            if let Some(path) = transfer_prep_path.as_ref() {
+                if ctl_event {
+                    if let Ok(raw) = std::fs::read_to_string(path) {
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() && trimmed != last_transfer_prep_raw {
+                            last_transfer_prep_raw = trimmed.to_string();
+                            let prep_now = now_us();
+                            last_traffic_us = prep_now;
+                            let exited_sparse = active_link.set_sparse_discovery(false, prep_now);
+                            let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
+                            let widened =
+                                rate_ctl.as_mut().map(|rc| rc.pre_widen()).unwrap_or(false);
+                            println!(
+                                "TRANSFER_PREP seq={trimmed} exited_sparse={exited_sparse} widened={widened}"
+                            );
                             let _ = io::stdout().flush();
                         }
                     }
@@ -829,10 +940,25 @@ mod device {
             if let Some(rc) = rate_ctl.as_mut() {
                 let tick_now = now_us();
                 let win_open = active_link.peer_window_open(tick_now);
-                rc.tick(tick_now, win_open, || active_link.schedule().describe_peer());
+                rc.tick(tick_now, win_open, || {
+                    active_link.schedule().describe_peer()
+                });
             }
 
             let now = now_us();
+            if let Some(pc) = power_ctl.as_ref() {
+                if let Some(age_ms) = active_link.peer_age_ms(now) {
+                    let has_active_sync = active_link.schedule().has_peer_map()
+                        || now.saturating_sub(active_link.last_unicast_or_rx_us()) <= 5_000_000;
+                    if age_ms <= 5_000
+                        && has_active_sync
+                        && now.saturating_sub(last_peer_act_pub_us) >= PEER_ACTIVITY_PUB_US
+                    {
+                        last_peer_act_pub_us = now;
+                        pc.publish_peer_activity(active_link.stats().anchored);
+                    }
+                }
+            }
             // RX-blackout watchdog: when wlan0 switches 5G -> 2.4G DBS mid-transfer,
             // WCN7851's 5 GHz MAC can go completely deaf (~5s post-connect) until
             // re-tuned. Detect 3s of total L2 RX silence while a peer was recently
@@ -952,31 +1078,125 @@ mod device {
                         println!("POWER_WAKE_ALIVE seq={}", req.seq);
                         let _ = io::stdout().flush();
                     }
-                    cli::PowerCmd::Sleep => {
+                    cli::PowerCmd::Sleep | cli::PowerCmd::SleepFull => {
+                        let force_full = req.cmd == cli::PowerCmd::SleepFull;
+                        let sleep_t0 = now_us();
                         pc.publish(&format!("working {}", req.seq));
                         if let Some(rc) = rate_ctl.as_mut() {
                             rc.reset();
                         }
-                        drop(link.take());
-                        // The link is already dropped, so the dormant loop below is entered even
-                        // when `sleep-iface` fails (e.g. the stack lock was busy: rc=23). Remember
-                        // that: a later `sleep` must redo the interface step instead of answering
-                        // `sleeping` while wonder0 is still up and holding its wakelocks.
-                        let mut iface_asleep = pc.sleep_iface(req.seq);
+                        let mut kept_tun: Option<TunDevice> = None;
+                        let mut hot_suspended = false;
+                        let mut pre_sleep_ifindex: Option<u32> = None;
+                        let mut pre_sleep_mac: Option<Mac> = None;
+                        let mut iface_asleep = if force_full {
+                            drop(link.take());
+                            pc.sleep_iface(req.seq)
+                        } else if let Some(old_link) = link.take() {
+                            let (old_radio, old_tun) = old_link.into_parts();
+                            let saved_idx = old_radio.ifindex();
+                            let saved_mac = read_mac(&args.iface).ok();
+                            drop(old_radio);
+                            match pc.try_hot_suspend() {
+                                Ok(()) => {
+                                    kept_tun = Some(old_tun);
+                                    hot_suspended = true;
+                                    pre_sleep_ifindex = Some(saved_idx);
+                                    pre_sleep_mac = saved_mac;
+                                    pc.publish(&format!("sleeping {}", req.seq));
+                                    let dt_ms = now_us().saturating_sub(sleep_t0) / 1_000;
+                                    println!(
+                                        "POWER_SLEEP_HOT seq={} elapsed_ms={dt_ms} tun_kept=1",
+                                        req.seq
+                                    );
+                                    let _ = io::stdout().flush();
+                                    true
+                                }
+                                Err(err) => {
+                                    eprintln!("awdld: hot-suspend unavailable ({err}), fallback sleep-iface");
+                                    drop(old_tun);
+                                    pc.sleep_iface(req.seq)
+                                }
+                            }
+                        } else {
+                            pc.sleep_iface(req.seq)
+                        };
+                        // Watch RTNL link events during sleep (zero timer wakeups): if the Wi-Fi
+                        // driver resets or recreates `wondertap0` while we are hot-suspended,
+                        // `wlan_hdd_wondertap_init()` re-acquires `wlan_passthrough` and resets
+                        // `passthru_hot_suspend` to 0. Detect the drift immediately and run
+                        // `sleep-iface` to release all kernel wakelocks.
+                        let rtnl_watch = RtnlLinkWatch::open();
+                        let mut last_drift_heal_us: u64 = 0;
+                        let mut drift_heals: u32 = 0;
                         // Pure dormant loop: zero network FDs, zero timer wakeups, blocks in
-                        // kernel `poll([ctl_fd], -1)` until the app writes `power-req`.
+                        // kernel `poll([ctl_fd, rtnl_fd], -1)` until `power-req` or link drift.
                         loop {
                             let wait_ms = if ctl_fd >= 0 { -1 } else { 500 };
-                            let dready = match poll_fixed([ctl_fd], wait_ms) {
+                            let rtnl_fd = rtnl_watch.as_ref().map(|w| w.fd()).unwrap_or(-1);
+                            let dready = match poll_fixed([ctl_fd, rtnl_fd], wait_ms) {
                                 Ok(r) => r,
                                 Err(_) => {
                                     std::thread::sleep(std::time::Duration::from_millis(200));
-                                    [false]
+                                    [false, false]
                                 }
                             };
                             if dready[0] {
                                 if let Some(watch) = ctl_watch.as_ref() {
                                     watch.drain();
+                                }
+                            }
+                            if dready[1] {
+                                if let Some(watch) = rtnl_watch.as_ref() {
+                                    watch.drain();
+                                }
+                                if hot_suspended
+                                    && hot_suspend_drifted(
+                                        &args.iface,
+                                        pre_sleep_ifindex,
+                                        pre_sleep_mac,
+                                    )
+                                {
+                                    let cur_hot = PowerControl::is_hot_suspended();
+                                    let cur_idx = iface_index(&args.iface);
+                                    let cur_mac = read_mac(&args.iface).ok();
+                                    println!(
+                                        "POWER_SLEEP_DRIFT seq={} hot={} idx={:?}->{:?} mac={:?}->{:?}",
+                                        pc.last_seq,
+                                        u8::from(cur_hot),
+                                        pre_sleep_ifindex,
+                                        cur_idx,
+                                        pre_sleep_mac,
+                                        cur_mac
+                                    );
+                                    let _ = io::stdout().flush();
+                                    drop(kept_tun.take());
+                                    hot_suspended = false;
+                                    pre_sleep_ifindex = None;
+                                    pre_sleep_mac = None;
+                                    last_drift_heal_us = now_us();
+                                    drift_heals = drift_heals.saturating_add(1);
+                                    iface_asleep = pc.sleep_iface(pc.last_seq);
+                                    if let Some(watch) = rtnl_watch.as_ref() {
+                                        watch.drain();
+                                    }
+                                } else if !hot_suspended
+                                    && iface_asleep
+                                    && drift_heals < 4
+                                    && iface_index("wonder0").is_some()
+                                    && now_us().saturating_sub(last_drift_heal_us) >= 2_000_000
+                                {
+                                    println!(
+                                        "POWER_SLEEP_REAPPEARED seq={} heals={}",
+                                        pc.last_seq, drift_heals
+                                    );
+                                    let _ = io::stdout().flush();
+                                    last_drift_heal_us = now_us();
+                                    drift_heals = drift_heals.saturating_add(1);
+                                    iface_asleep = pc.sleep_iface(pc.last_seq);
+                                    if let Some(watch) = rtnl_watch.as_ref() {
+                                        watch.drain();
+                                    }
                                 }
                             }
                             if let Some(dreq) = pc.poll_req() {
@@ -990,30 +1210,99 @@ mod device {
                                             println!("POWER_SLEEP_RETRY seq={}", dreq.seq);
                                             let _ = io::stdout().flush();
                                             iface_asleep = pc.sleep_iface(dreq.seq);
+                                            if let Some(watch) = rtnl_watch.as_ref() {
+                                                watch.drain();
+                                            }
+                                        }
+                                    }
+                                    cli::PowerCmd::SleepFull => {
+                                        if hot_suspended || !iface_asleep {
+                                            pc.publish(&format!("working {}", dreq.seq));
+                                            drop(kept_tun.take());
+                                            hot_suspended = false;
+                                            pre_sleep_ifindex = None;
+                                            pre_sleep_mac = None;
+                                            iface_asleep = pc.sleep_iface(dreq.seq);
+                                            if let Some(watch) = rtnl_watch.as_ref() {
+                                                watch.drain();
+                                            }
+                                        } else {
+                                            pc.publish(&format!("sleeping {}", dreq.seq));
                                         }
                                     }
                                     cli::PowerCmd::Wake => {
-                                        // `wake-iface` clears stack-sleeping and runs link_up before
-                                        // it can fail, so after any wake attempt the next `sleep`
-                                        // has to run `sleep-iface` again.
-                                        iface_asleep = false;
+                                        let wake_t0 = now_us();
                                         pc.publish(&format!("working {}", dreq.seq));
-                                        if let Err(err) = pc.run_script("wake-iface") {
-                                            eprintln!("awdld: POWER_WAKE_FAILED {err}");
-                                            pc.publish(&format!("failed {} {err}", dreq.seq));
-                                            continue;
-                                        }
-                                        if !args.channel_given {
-                                            if let Some(channel) = link_freq_channel() {
-                                                args.channel = channel;
+                                        let mut woke_hot = false;
+                                        let mut new_link_res: Option<
+                                            Result<Link<RawSocket, TunDevice>, String>,
+                                        > = None;
+                                        if hot_suspended {
+                                            hot_suspended = false;
+                                            if hot_suspend_drifted(
+                                                &args.iface,
+                                                pre_sleep_ifindex,
+                                                pre_sleep_mac,
+                                            ) {
+                                                eprintln!("awdld: hot-resume skipped (interface drifted while sleeping), fallback wake-iface");
+                                                drop(kept_tun.take());
+                                            } else {
+                                                match pc.try_hot_resume() {
+                                                    Ok(()) => {
+                                                        let reused = kept_tun.take();
+                                                        match open_link_with_tun(
+                                                            &args,
+                                                            &last_service_raw,
+                                                            reused,
+                                                        ) {
+                                                            Ok(nl) => {
+                                                                woke_hot = true;
+                                                                new_link_res = Some(Ok(nl));
+                                                            }
+                                                            Err(err) => {
+                                                                eprintln!("awdld: hot-resume open failed ({err}), fallback wake-iface");
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(err) => {
+                                                        eprintln!("awdld: hot-resume failed ({err}), fallback wake-iface");
+                                                        drop(kept_tun.take());
+                                                    }
+                                                }
                                             }
                                         }
-                                        match open_link(&args, &last_service_raw) {
+                                        if new_link_res.is_none() {
+                                            drop(kept_tun.take());
+                                            // `wake-iface` clears stack-sleeping and runs link_up before
+                                            // it can fail, so after any wake attempt the next `sleep`
+                                            // has to run `sleep-iface` again.
+                                            iface_asleep = false;
+                                            if let Err(err) = pc.run_script("wake-iface") {
+                                                eprintln!("awdld: POWER_WAKE_FAILED {err}");
+                                                pc.publish(&format!("failed {} {err}", dreq.seq));
+                                                continue;
+                                            }
+                                            if !args.channel_given {
+                                                if let Some(channel) = link_freq_channel() {
+                                                    args.channel = channel;
+                                                }
+                                            }
+                                            new_link_res = Some(open_link_with_tun(
+                                                &args,
+                                                &last_service_raw,
+                                                None,
+                                            ));
+                                        }
+                                        match new_link_res.unwrap() {
                                             Ok(new_link) => {
+                                                let now_woke = now_us();
                                                 radio_fd = new_link.radio().as_raw_fd();
                                                 tun_fd = new_link.tunnel().fd();
                                                 last_stats = new_link.stats();
-                                                last_status = now_us();
+                                                last_peer_data_us =
+                                                    new_link.last_unicast_or_rx_us();
+                                                last_traffic_us = now_woke;
+                                                last_status = now_woke;
                                                 mismatch_reported = false;
                                                 rx_wd_last_total = 0;
                                                 rx_wd_last_rx_us = 0;
@@ -1024,9 +1313,23 @@ mod device {
                                                     rc.reset();
                                                 }
                                                 link = Some(new_link);
-                                                let _ = pc.run_script("post-wake");
+                                                if !woke_hot {
+                                                    let _ = pc.run_script("post-wake");
+                                                }
                                                 pc.publish(&format!("awake {}", dreq.seq));
-                                                println!("POWER_WAKE seq={}", dreq.seq);
+                                                let dt_ms =
+                                                    now_woke.saturating_sub(wake_t0) / 1_000;
+                                                if woke_hot {
+                                                    println!(
+                                                        "POWER_WAKE_HOT seq={} elapsed_ms={dt_ms}",
+                                                        dreq.seq
+                                                    );
+                                                } else {
+                                                    println!(
+                                                        "POWER_WAKE seq={} elapsed_ms={dt_ms}",
+                                                        dreq.seq
+                                                    );
+                                                }
                                                 let _ = io::stdout().flush();
                                                 break;
                                             }
@@ -1096,6 +1399,81 @@ mod device {
         }
     }
 
+    /// Non-blocking `AF_NETLINK` (`NETLINK_ROUTE`, `RTMGRP_LINK`) watcher used only
+    /// inside the dormant sleep loop so interface teardown/recreation by the Wi-Fi
+    /// driver wakes `poll()` immediately without any timer wakeup.
+    struct RtnlLinkWatch {
+        fd: RawFd,
+    }
+
+    impl RtnlLinkWatch {
+        fn open() -> Option<Self> {
+            // SAFETY: creates a non-blocking close-on-exec NETLINK_ROUTE socket.
+            let fd = unsafe {
+                libc::socket(
+                    libc::AF_NETLINK,
+                    libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    libc::NETLINK_ROUTE,
+                )
+            };
+            if fd < 0 {
+                return None;
+            }
+            // Linux UAPI `<linux/rtnetlink.h>`: `RTMGRP_LINK = 1` (not re-exported by
+            // `libc` on Android targets).
+            const RTMGRP_LINK: u32 = 1;
+            let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+            addr.nl_pid = 0;
+            addr.nl_groups = RTMGRP_LINK;
+            // SAFETY: `fd` is a valid netlink socket and `addr` is properly sized.
+            let rc = unsafe {
+                libc::bind(
+                    fd,
+                    (&addr as *const libc::sockaddr_nl).cast::<libc::sockaddr>(),
+                    std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+                )
+            };
+            if rc < 0 {
+                // SAFETY: `fd` is owned by this scope.
+                unsafe { libc::close(fd) };
+                return None;
+            }
+            Some(Self { fd })
+        }
+
+        fn fd(&self) -> RawFd {
+            self.fd
+        }
+
+        fn drain(&self) {
+            let mut buf = [0u8; 4096];
+            loop {
+                // SAFETY: `fd` is a valid non-blocking netlink socket and `buf` is writable.
+                let n = unsafe {
+                    libc::recv(
+                        self.fd,
+                        buf.as_mut_ptr().cast(),
+                        buf.len(),
+                        libc::MSG_DONTWAIT,
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    impl Drop for RtnlLinkWatch {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                // SAFETY: `self.fd` is owned by `RtnlLinkWatch` and closed once on drop.
+                unsafe { libc::close(self.fd) };
+            }
+        }
+    }
+
     /// Built-in 2-phase narrow/wide TX rate & 5G MWS coex controller.
     /// Replaces the external `awdl-stack.sh ratewatch` shell loop (which previously
     /// forked ~10 subprocesses every second) with zero-fork 1 Hz in-process checks.
@@ -1109,17 +1487,63 @@ mod device {
         busy_bytes: u64,
         wide: bool,
         pending_addba_kick: bool,
+        tx_active: bool,
         quiet_ticks: u32,
-        last_bytes: Option<u64>,
+        last_rx: Option<u64>,
+        last_tx: Option<u64>,
         last_tick_us: u64,
     }
 
     impl RateController {
-        const TICK_US: u64 = 1_000_000;
+        /// Poll at 5 Hz (200 ms) so outbound transfers enter wide mode and mute
+        /// MWS modem coexistence immediately instead of waiting a full second.
+        const TICK_US: u64 = 200_000;
+        const TICKS_PER_SEC: u32 = 5;
+        /// SM8850 only: see the window-gated kick in `tick`.
         const ADDBA_PARAM: &'static str =
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_awdl_fw_addba_trigger";
         const MODEM_ACTIVE_PARAM: &'static str =
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active";
+        const IDLE_MCC_QUOTA_PARAM: &'static str =
+            "/sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota";
+        const TCP_RMEM_WANT: &'static str = "2097152 6291456 16777216";
+        const TCP_WMEM_WANT: &'static str = "524288 2097152 16777216";
+        const CORE_MEM_WANT: &'static str = "16777216";
+        const TCP_REORDERING_WANT: &'static str = "16";
+
+        /// Guard TCP socket buffers against Android ConnectivityService downgrading
+        /// `tcp_rmem`/`tcp_wmem` to cellular/airplane defaults (1 MiB default, 8.4/6.7 MiB max)
+        /// whenever Wi-Fi disconnects or Airplane Mode toggles. Runs in <0.1 ms as root.
+        fn ensure_tcp_buffers() {
+            let normalize = |path: &str| -> Option<String> {
+                let raw = std::fs::read_to_string(path).ok()?;
+                Some(raw.split_whitespace().collect::<Vec<_>>().join(" "))
+            };
+            if normalize("/proc/sys/net/core/rmem_max").as_deref() != Some(Self::CORE_MEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/core/rmem_max", Self::CORE_MEM_WANT);
+            }
+            if normalize("/proc/sys/net/core/wmem_max").as_deref() != Some(Self::CORE_MEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/core/wmem_max", Self::CORE_MEM_WANT);
+            }
+            if normalize("/proc/sys/net/ipv4/tcp_rmem").as_deref() != Some(Self::TCP_RMEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/ipv4/tcp_rmem", Self::TCP_RMEM_WANT);
+            }
+            if normalize("/proc/sys/net/ipv4/tcp_wmem").as_deref() != Some(Self::TCP_WMEM_WANT) {
+                let _ = std::fs::write("/proc/sys/net/ipv4/tcp_wmem", Self::TCP_WMEM_WANT);
+            }
+            if normalize("/proc/sys/net/ipv4/tcp_reordering").as_deref()
+                != Some(Self::TCP_REORDERING_WANT)
+            {
+                let _ = std::fs::write(
+                    "/proc/sys/net/ipv4/tcp_reordering",
+                    Self::TCP_REORDERING_WANT,
+                );
+            }
+        }
+
+        fn is_wide(&self) -> bool {
+            self.wide
+        }
 
         fn new(
             wonder_ven: &str,
@@ -1152,13 +1576,15 @@ mod device {
                 busy_bytes,
                 wide: false,
                 pending_addba_kick: false,
+                tx_active: false,
                 quiet_ticks: 0,
-                last_bytes: None,
+                last_rx: None,
+                last_tx: None,
                 last_tick_us: now_us,
             }
         }
 
-        fn read_total_bytes(&self) -> Option<u64> {
+        fn read_counters(&self) -> Option<(u64, u64)> {
             let rx = std::fs::read_to_string(&self.rx_path)
                 .ok()?
                 .trim()
@@ -1169,7 +1595,7 @@ mod device {
                 .trim()
                 .parse::<u64>()
                 .ok()?;
-            Some(rx.saturating_add(tx))
+            Some((rx, tx))
         }
 
         fn apply_rate(&self, spec: &[String]) -> bool {
@@ -1220,6 +1646,8 @@ mod device {
         }
 
         fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, window_open: bool, peer_map: F) {
+            // SM8850: the driver build on this branch predates main's SM8750 BA fast path,
+            // so wide entry still kicks FW ADDBA once, but only inside the peer's window.
             if self.pending_addba_kick && window_open {
                 let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
                 self.pending_addba_kick = false;
@@ -1229,24 +1657,32 @@ mod device {
             }
             self.last_tick_us = now_us;
             let peer_map = peer_map();
-            let moved = match self.read_total_bytes() {
-                Some(total) => {
-                    let delta = self
-                        .last_bytes
-                        .map(|prev| total.saturating_sub(prev))
+            let (rx_delta, tx_delta) = match self.read_counters() {
+                Some((rx, tx)) => {
+                    let drx = self
+                        .last_rx
+                        .map(|prev| rx.saturating_sub(prev))
                         .unwrap_or(0);
-                    self.last_bytes = Some(total);
-                    delta
+                    let dtx = self
+                        .last_tx
+                        .map(|prev| tx.saturating_sub(prev))
+                        .unwrap_or(0);
+                    self.last_rx = Some(rx);
+                    self.last_tx = Some(tx);
+                    (drx, dtx)
                 }
-                None => 0,
+                None => (0, 0),
             };
+            let moved = rx_delta.saturating_add(tx_delta);
+            let tick_busy = (self.busy_bytes / u64::from(Self::TICKS_PER_SEC)).max(4096);
             let slots_149 = peer_map.split(',').filter(|s| *s == "149").count();
 
-            if !self.wide && moved >= self.busy_bytes {
+            if !self.wide && moved >= tick_busy {
                 let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
                 if ok {
                     self.wide = true;
                     self.quiet_ticks = 0;
+                    self.tx_active = tx_delta > rx_delta && tx_delta >= tick_busy;
                     if window_open {
                         let _ = std::fs::write(Self::ADDBA_PARAM, "all:0");
                         self.pending_addba_kick = false;
@@ -1254,29 +1690,39 @@ mod device {
                         self.pending_addba_kick = true;
                     }
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+                    Self::ensure_tcp_buffers();
                     Self::boost_app_cgroups();
                 }
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
                 let _ = io::stdout().flush();
             } else if self.wide {
-                if moved < self.busy_bytes {
+                if tx_delta > rx_delta && tx_delta >= tick_busy {
+                    self.tx_active = true;
+                }
+                if moved < tick_busy {
                     self.quiet_ticks += 1;
                 } else {
                     self.quiet_ticks = 0;
                     Self::boost_app_cgroups();
                 }
-                if self.quiet_ticks == 2 && slots_149 >= 10 {
+                if self.quiet_ticks == 2 * Self::TICKS_PER_SEC
+                    && slots_149 >= 10
+                    && self.tx_active
+                    && tx_delta == 0
+                    && rx_delta == 0
+                {
                     let _ = self.apply_rate(&self.narrow_args);
                     let ok = self.apply_rate(&self.wide_args);
                     println!(
                         "RATECTL_RECOVER_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}"
                     );
                     let _ = io::stdout().flush();
-                } else if self.quiet_ticks >= 6 {
+                } else if self.quiet_ticks >= 6 * Self::TICKS_PER_SEC {
                     let ok = self.apply_rate(&self.narrow_args);
                     if ok {
                         self.wide = false;
                         self.pending_addba_kick = false;
+                        self.tx_active = false;
                         self.quiet_ticks = 0;
                         let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
                     }
@@ -1288,14 +1734,38 @@ mod device {
             }
         }
 
+        /// Proactively enters wide 80 MHz mode when `/Ask` is received/accepted (before
+        /// `/Upload` data starts), immediately muting MWS modem coexistence.
+        fn pre_widen(&mut self) -> bool {
+            let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
+            let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
+            Self::ensure_tcp_buffers();
+            self.quiet_ticks = 0;
+            if self.wide {
+                Self::boost_app_cgroups();
+                return true;
+            }
+            let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
+            if ok {
+                self.wide = true;
+                self.tx_active = false;
+                Self::boost_app_cgroups();
+            }
+            ok
+        }
+
         fn reset(&mut self) {
             if self.wide {
+                let _ = self.apply_rate(&self.narrow_args);
                 let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
             }
+            let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
             self.wide = false;
             self.pending_addba_kick = false;
+            self.tx_active = false;
             self.quiet_ticks = 0;
-            self.last_bytes = None;
+            self.last_rx = None;
+            self.last_tx = None;
         }
     }
 
@@ -1303,6 +1773,8 @@ mod device {
     struct PowerControl {
         req: std::path::PathBuf,
         state: std::path::PathBuf,
+        peer_activity: std::path::PathBuf,
+        stack_sleeping: std::path::PathBuf,
         owner: Option<u32>,
         script: String,
         script_dir: std::path::PathBuf,
@@ -1311,6 +1783,9 @@ mod device {
     }
 
     impl PowerControl {
+        const HOT_SUSPEND_PARAM: &'static str =
+            "/sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend";
+
         fn open(ctl_dir: &str, script: &str, owner: Option<u32>) -> Option<Self> {
             let base = std::path::Path::new(ctl_dir);
             let script_path = std::path::Path::new(script);
@@ -1320,6 +1795,8 @@ mod device {
             let script_dir = script_path.parent()?.to_path_buf();
             let req = base.join("power-req");
             let state = base.join("power-state");
+            let peer_activity = base.join("peer-activity");
+            let stack_sleeping = script_dir.join("state").join("stack-sleeping");
             // Ignore any stale request left on disk from an earlier daemon run.
             let last_seq = std::fs::read_to_string(&req)
                 .ok()
@@ -1329,6 +1806,8 @@ mod device {
             let pc = Self {
                 req,
                 state,
+                peer_activity,
+                stack_sleeping,
                 owner,
                 script: script.to_string(),
                 script_dir,
@@ -1382,6 +1861,61 @@ mod device {
             let _ = std::fs::rename(&tmp, &self.state);
         }
 
+        fn publish_peer_activity(&self, anchored: u64) {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let tmp = self.peer_activity.with_extension("tmp");
+            if std::fs::write(&tmp, format!("{now_ms} {anchored}\n")).is_err() {
+                return;
+            }
+            if let Ok(c) = std::ffi::CString::new(tmp.as_os_str().as_encoded_bytes()) {
+                // SAFETY: `c` is a valid NUL-terminated path.
+                unsafe {
+                    libc::chmod(c.as_ptr(), 0o644);
+                }
+            }
+            let _ = std::fs::rename(&tmp, &self.peer_activity);
+        }
+
+        fn is_hot_suspended() -> bool {
+            std::fs::read_to_string(Self::HOT_SUSPEND_PARAM)
+                .ok()
+                .map(|s| s.trim() == "1")
+                .unwrap_or(false)
+        }
+
+        fn try_hot_suspend(&self) -> Result<(), String> {
+            let _ = std::fs::write(RateController::MODEM_ACTIVE_PARAM, "0");
+            let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
+            std::fs::write(Self::HOT_SUSPEND_PARAM, "1")
+                .map_err(|e| format!("hot_suspend=1: {e}"))?;
+            if let Some(parent) = self.stack_sleeping.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(1);
+            let _ = std::fs::write(&self.stack_sleeping, format!("{epoch}\n"));
+            Ok(())
+        }
+
+        fn try_hot_resume(&self) -> Result<(), String> {
+            let _ = std::fs::remove_file(&self.stack_sleeping);
+            for attempt in 0..3 {
+                match std::fs::write(Self::HOT_SUSPEND_PARAM, "0") {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.raw_os_error() == Some(libc::EBUSY) && attempt < 2 => {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                    }
+                    Err(e) => return Err(format!("hot_suspend=0: {e}")),
+                }
+            }
+            Err("hot_suspend=0: busy".to_string())
+        }
+
         /// Runs `sleep-iface` for request `seq` and publishes the outcome; true when the
         /// interface is now asleep.
         fn sleep_iface(&self, seq: u64) -> bool {
@@ -1418,6 +1952,7 @@ mod device {
     impl Drop for RateController {
         fn drop(&mut self) {
             let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
+            let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
         }
     }
 
@@ -1555,6 +2090,38 @@ mod device {
         let text = std::fs::read_to_string(path.as_str())?;
         Mac::parse(text.trim())
             .ok_or_else(|| io::Error::other(format!("{path} does not hold an address")))
+    }
+
+    fn iface_index(iface: &str) -> Option<u32> {
+        let c = std::ffi::CString::new(iface).ok()?;
+        // SAFETY: `c` is a valid NUL-terminated interface name.
+        let idx = unsafe { libc::if_nametoindex(c.as_ptr()) };
+        if idx == 0 {
+            None
+        } else {
+            Some(idx)
+        }
+    }
+
+    fn hot_suspend_drifted(
+        iface: &str,
+        expected_ifindex: Option<u32>,
+        expected_mac: Option<Mac>,
+    ) -> bool {
+        if !PowerControl::is_hot_suspended() {
+            return true;
+        }
+        if let Some(exp_idx) = expected_ifindex {
+            if iface_index(iface) != Some(exp_idx) {
+                return true;
+            }
+        }
+        if let Some(exp_mac) = expected_mac {
+            if read_mac(iface).ok() != Some(exp_mac) {
+                return true;
+            }
+        }
+        false
     }
 
     fn mtu(iface: &str) -> Option<u32> {
@@ -1801,17 +2368,36 @@ mod device {
             }
 
             /// Called once per wakeup. Cheap while settled: one `stat` four times a
-            /// second, and nothing at all for the rest of the loop.
+            /// second, plus a lightweight STA frequency refresh every 3 s while sharing
+            /// so band transitions (e.g. 5G -> 2.4G DBS or disconnect) are never stale.
             pub fn tick(&mut self, now: u64) {
+                const SETTLED_PROBE_US: u64 = 3_000_000;
                 if now >= self.next_poll {
                     self.next_poll = now + POLL_US;
                     self.poll_request(now);
                 }
-                if let Phase::Pending { since } = self.phase {
-                    if now >= self.next_probe {
-                        self.next_probe = now + PROBE_US;
-                        self.probe(now, since);
+                match self.phase {
+                    Phase::Pending { since } => {
+                        if now >= self.next_probe {
+                            self.next_probe = now + PROBE_US;
+                            self.probe(now, since);
+                        }
                     }
+                    Phase::Settled if self.want == Want::Share && now >= self.next_probe => {
+                        self.next_probe = now + SETTLED_PROBE_US;
+                        let cur = sta_mhz();
+                        if cur != self.sta_mhz {
+                            println!(
+                                "RADIO_STA_CHANGE old={} new={}",
+                                self.sta_mhz.unwrap_or(0),
+                                cur.unwrap_or(0)
+                            );
+                            self.sta_mhz = cur;
+                            self.publish();
+                            super::RateController::ensure_tcp_buffers();
+                        }
+                    }
+                    _ => {}
                 }
             }
 

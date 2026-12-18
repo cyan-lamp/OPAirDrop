@@ -192,20 +192,22 @@ pub enum Inbound<'a> {
     },
 }
 
-/// Build the frame that carries one IPv6 packet.
-///
-/// Address 1 is the peer's AWDL address, or broadcast. An AWDL interface is not part of a
-/// distribution system, so a broadcast MSDU is delivered to every node on the air and
-/// needs no acknowledgement.
-pub fn data_frame(
+/// Build the frame that carries one IPv6 packet into a caller-owned buffer, reusing its
+/// allocation across batches in the steady-state TX path.
+pub fn data_frame_into(
+    out: &mut Vec<u8>,
     src: Mac,
     dst: Mac,
     seq: u16,
     awdl_seq: u16,
     packet: &[u8],
     rate_mbps: u8,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(RADIOTAP_LEN + 36 + packet.len());
+) {
+    out.clear();
+    let need = RADIOTAP_LEN + 36 + packet.len();
+    if out.capacity() < need {
+        out.reserve(need - out.capacity());
+    }
     out.extend_from_slice(&radiotap(rate_mbps));
 
     out.extend_from_slice(&FC_QOS_DATA.to_le_bytes());
@@ -226,6 +228,23 @@ pub fn data_frame(
     out.extend_from_slice(&[0, 0]); // reserved
     out.extend_from_slice(&ETHERTYPE_IPV6.to_be_bytes());
     out.extend_from_slice(packet);
+}
+
+/// Build the frame that carries one IPv6 packet.
+///
+/// Address 1 is the peer's AWDL address, or broadcast. An AWDL interface is not part of a
+/// distribution system, so a broadcast MSDU is delivered to every node on the air and
+/// needs no acknowledgement.
+pub fn data_frame(
+    src: Mac,
+    dst: Mac,
+    seq: u16,
+    awdl_seq: u16,
+    packet: &[u8],
+    rate_mbps: u8,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RADIOTAP_LEN + 36 + packet.len());
+    data_frame_into(&mut out, src, dst, seq, awdl_seq, packet, rate_mbps);
     out
 }
 

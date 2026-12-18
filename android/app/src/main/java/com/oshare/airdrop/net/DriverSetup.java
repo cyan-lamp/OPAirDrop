@@ -273,6 +273,7 @@ public final class DriverSetup {
             if (result.code() == 0) {
                 AwdlPower.onBooted();
                 AwdlPower.evaluate(context);
+                BootModuleManager.syncIfNeededAsync(context);
             }
             if (answered) {
                 RootInfo.probe(context, null);
@@ -325,7 +326,18 @@ public final class DriverSetup {
         return runRuntime("heal-5g", context, "heal-5g");
     }
 
-    /** Lightweight suspend: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
+    /** 仅增量同步脚本与守护进程（不动 `.ko`），确保零 su 控制通道调用的是新版 {@code awdl-stack.sh}。 */
+    public static void syncRuntimeScripts(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            unpackRuntimeOnly(context.getApplicationContext(), dir(context.getApplicationContext()));
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** Lightweight suspend: prefers zero-su `awdld` ctl channel (kernel hot-suspend + persistent awdltun0); falls back to `su` script. */
     public static Result sleep(Context context) {
         Result fast = tryCtlPower(context, "sleep");
         if (fast != null) {
@@ -333,6 +345,54 @@ public final class DriverSetup {
         }
         // su 回退不常走，但走到时往往正是出问题的时候，逐行记下来。
         return runRuntime("sleep", context, "sleep-su");
+    }
+
+    /** Full interface teardown suspend (tears down wonder0 & awdltun0; used for 149 <-> 44 channel switch). */
+    public static Result sleepFull(Context context) {
+        Result fast = tryCtlPower(context, "sleep-full");
+        if (fast != null) {
+            return fast;
+        }
+        return runRuntime("sleep", context, "sleep-su");
+    }
+
+    /** Whether resident {@code awdld} last published {@code sleeping <seq>} (true during hot-suspend even while {@code awdltun0} stays persistent). */
+    public static boolean isDaemonSleeping(Context context) {
+        if (context == null) {
+            return false;
+        }
+        File stateFile = new File(context.getApplicationContext().getFilesDir(), POWER_STATE_FILE);
+        if (!stateFile.isFile()) {
+            return false;
+        }
+        String line = readPowerState(stateFile);
+        return line != null && line.startsWith("sleeping ");
+    }
+
+    /** Age in ms since {@code awdld} last observed a live AWDL peer presence frame, or {@link Long#MAX_VALUE} if absent. */
+    public static long lastDaemonPeerActivityAgeMs(Context context) {
+        if (context == null) {
+            return Long.MAX_VALUE;
+        }
+        File f = new File(context.getApplicationContext().getFilesDir(), "peer-activity");
+        if (!f.isFile()) {
+            return Long.MAX_VALUE;
+        }
+        String line = readPowerState(f);
+        if (line == null || line.isEmpty()) {
+            return Long.MAX_VALUE;
+        }
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length < 1) {
+            return Long.MAX_VALUE;
+        }
+        try {
+            long ts = Long.parseLong(parts[0]);
+            long age = System.currentTimeMillis() - ts;
+            return age < 0 ? 0L : age;
+        } catch (NumberFormatException ignored) {
+            return Long.MAX_VALUE;
+        }
     }
 
     /** Lightweight resume: prefers zero-su `awdld` ctl channel; falls back to `su` script. */
@@ -382,7 +442,8 @@ public final class DriverSetup {
             return null;
         }
 
-        String wantDone = "sleep".equals(verb) ? ("sleeping " + seqStr) : ("awake " + seqStr);
+        String wantDone = ("sleep".equals(verb) || "sleep-full".equals(verb))
+                ? ("sleeping " + seqStr) : ("awake " + seqStr);
         String workingPrefix = "working " + seqStr;
         String failedPrefix = "failed " + seqStr;
 
@@ -665,9 +726,11 @@ public final class DriverSetup {
         if (!local.isDirectory() && !local.mkdirs()) {
             throw new IOException("建不了目录 " + local.getAbsolutePath());
         }
+        String manifestText;
         Map<String, String> entries;
         try {
-            entries = parseManifest(read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
+            manifestText = read(context.getAssets().open(ASSETS + "/" + MANIFEST));
+            entries = parseManifest(manifestText);
         } catch (IOException e) {
             throw describeUnpackError(MANIFEST, local, e);
         }
@@ -693,6 +756,20 @@ public final class DriverSetup {
             written++;
             if (name.equals("awdl-stack.sh") || name.equals("wonder-ven") || name.equals("awdld")) {
                 target.setExecutable(true, false);
+            }
+        }
+        // 所有载荷解包校验完成后，再同步落盘 SHA256SUMS，确保 files/kernel/SHA256SUMS 与当前 APK 载荷一致。
+        File manifestFile = new File(local, MANIFEST);
+        String wantManifestSha = sha256(manifestText.getBytes(StandardCharsets.UTF_8));
+        if (!manifestFile.isFile() || !wantManifestSha.equals(sha256(manifestFile))) {
+            if (manifestFile.exists()) {
+                manifestFile.delete();
+            }
+            try (FileOutputStream out = new FileOutputStream(manifestFile)) {
+                out.write(manifestText.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException io) {
+                manifestFile.delete();
+                throw describeUnpackError(MANIFEST, local, io);
             }
         }
         return written;
@@ -735,6 +812,36 @@ public final class DriverSetup {
                 copy(in, out);
             }
             target.setExecutable(true, false);
+        }
+    }
+
+    /** SHA-256 of raw bytes, lowercase hex, or empty on error. */
+    static String sha256(byte[] data) {
+        if (data == null) {
+            return "";
+        }
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(data);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) {
+                hex.append(String.format("%02x", b & 0xff));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException unreadable) {
+            return "";
+        }
+    }
+
+    /** SHA-256 of APK's bundled {@code assets/kernel/SHA256SUMS}, or empty when unreadable. */
+    static String bundledManifestSha256(Context context) {
+        if (context == null) {
+            return "";
+        }
+        try (InputStream in = context.getAssets().open(ASSETS + "/" + MANIFEST)) {
+            return sha256(read(in).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException unreadable) {
+            return "";
         }
     }
 

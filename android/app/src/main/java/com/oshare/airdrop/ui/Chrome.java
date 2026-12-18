@@ -48,10 +48,33 @@ public final class Chrome {
     private static final int TILE = 24;
     /** 行内左右内边距。卡片自己是 0 内边距，全部下放到行上，按下高亮才能满幅。 */
     private static final int ROW_PAD = 18;
+    /**
+     * 正文左右留白，也就是卡片离屏幕边多远。三种风格、所有页面同一个数，卡片一样宽；璃光的
+     * 标题胶囊与子页圆形返回键也对齐这条边。
+     */
+    public static final int PAGE_SIDE_DP = 18;
+    /** 分组标题相对卡片左缘的缩进。三种风格一致，题头左缘都在屏幕边往里 PAGE_SIDE_DP + 6dp。 */
+    private static final int SECTION_INSET_DP = 6;
     /** 图标与文字之间的间隙。 */
     private static final int GAP = 14;
     /** 设备信息类的行高。 */
     private static final int ROW_HEIGHT = 66;
+
+    /**
+     * 标题栏的高度：系统状态栏下面那一条。三种风格、主页与子页共用这一个数——COUI / Material 3
+     * 的整条顶栏就是这么高，璃光的浮动胶囊与子页圆形返回键在这条带子里垂直居中，于是所有页面
+     * 的标题文字落在同一条水平线上。
+     */
+    public static final int TITLE_BAR_DP = 56;
+    /** 标题字号：主页「OPAirDrop」与子页返回键旁的页名同一个字号，一律粗体。 */
+    public static final float TITLE_SP = 20f;
+    /** 分组标题字号：三种风格、主页子页一样大（{@link #sectionTitle}）。 */
+    public static final float SECTION_SP = 13f;
+    /**
+     * 正文与标题栏之间的留白。加上 {@link #pageBody} 自带的 4dp，第一行内容（分组标题或卡片）
+     * 落在标题栏下沿往下 14dp：分组标题自己没有上留白，再近就顶到胶囊下沿上了。
+     */
+    private static final int BODY_GAP_DP = 10;
 
     /** 提示条：外壳里那颗浮动玻璃胶囊。页面自己弹 toast 的话，材质就断在那一处。 */
     public interface Notice {
@@ -85,6 +108,7 @@ public final class Chrome {
 
     public void trackDialog(Dialog dialog) {
         if (dialog != null) {
+            UiPrefs.applyLayoutDirection(dialog, host);
             trackedDialogs.add(dialog);
         }
     }
@@ -152,15 +176,17 @@ public final class Chrome {
         return line;
     }
 
-    /** 一张卡片：按当前风格取圆角与表面色（璃光 22dp、COUI 16dp、Material 3 20dp）。 */
+    /**
+     * 一张卡片：按当前风格取圆角与表面色（璃光 22dp、COUI 16dp、Material 3 20dp）。左右内边距
+     * 三种风格都是 {@link #ROW_PAD}，和整行按钮卡片里的行一样——同一页上两种卡片的内容左缘对齐。
+     */
     public LinearLayout card() {
         LinearLayout box = column();
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(scheme.card);
         bg.setCornerRadius(dp(scheme.cardRadiusDp));
         box.setBackground(bg);
-        int hPad = scheme.isLiquid() ? ROW_PAD : 16;
-        box.setPadding(dp(hPad), dp(16), dp(hPad), dp(16));
+        box.setPadding(dp(ROW_PAD), dp(16), dp(ROW_PAD), dp(16));
         return box;
     }
 
@@ -176,13 +202,15 @@ public final class Chrome {
         return box;
     }
 
-    /** 页面正文：按风格取左右留白，底部留给底栏。真正的让位在 applyInsets 里改。 */
+    /**
+     * 页面正文：左右留白 {@link #PAGE_SIDE_DP}（三种风格、所有页面一样，卡片一样宽），底部留给
+     * 底栏。真正的让位在 applyInsets 里改。
+     */
     public LinearLayout pageBody() {
         LinearLayout body = column();
         body.setClipChildren(false);
         body.setClipToPadding(false);
-        int side = scheme.isLiquid() ? 18 : 16;
-        body.setPadding(dp(side), dp(4), dp(side), dp(28));
+        body.setPadding(dp(PAGE_SIDE_DP), dp(4), dp(PAGE_SIDE_DP), dp(28));
         return body;
     }
 
@@ -237,6 +265,9 @@ public final class Chrome {
                 : Typeface.DEFAULT,
                 bold ? Typeface.BOLD : Typeface.NORMAL);
         view.setTextColor(color);
+        view.setTextDirection(UiPrefs.isForceRtlEnabled(host)
+                ? View.TEXT_DIRECTION_RTL
+                : View.TEXT_DIRECTION_LTR);
         return view;
     }
 
@@ -244,26 +275,62 @@ public final class Chrome {
         return text(value, 12.5f, false, scheme.textDim);
     }
 
-    /** 分组标题：璃光小号全大写宽字距；COUI 中性灰常规体；Material 3 主色标题。 */
+    /** 标题文字：主页标题栏与子页顶栏共用（{@link #TITLE_SP}，粗体）。 */
+    public TextView titleText(String value) {
+        return text(value, TITLE_SP, true, scheme.text);
+    }
+
+    /**
+     * 璃光浮动标题胶囊的高度，也是子页圆形返回键的直径：标题字加上下各 4dp，至少 36dp。两处都
+     * 按这一个数排，主页胶囊和子页返回键才严格一样大。
+     */
+    public int capsuleHeight() {
+        TextView sample = titleText("OPAirDrop");
+        sample.setPadding(dp(11), dp(4), dp(11), dp(4));
+        int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        sample.measure(unspec, unspec);
+        return Math.max(dp(36), sample.getMeasuredHeight());
+    }
+
+    /** 浮动胶囊 / 圆形返回键的上边距：在状态栏下那条 {@link #TITLE_BAR_DP} 高的带子里垂直居中。 */
+    public int floatingTop(int insetTop, int height) {
+        return insetTop + Math.max(0, (dp(TITLE_BAR_DP) - height) / 2);
+    }
+
+    /**
+     * 正文滚动区的上内边距：状态栏 + 标题栏 + 留白。主页三页与子页都用它，正文从同一高度开始。
+     * 大字号下璃光胶囊可能比标题栏还高，那时按胶囊算，正文不会钻到胶囊底下。
+     */
+    public int bodyTop(int insetTop) {
+        int bar = dp(TITLE_BAR_DP);
+        if (scheme.isLiquid()) {
+            bar = Math.max(bar, capsuleHeight());
+        }
+        return insetTop + bar + dp(BODY_GAP_DP);
+    }
+
+    /**
+     * 分组标题。字号（{@link #SECTION_SP}）、上下留白（上 0、下 8dp）和左缩进
+     * （{@link #SECTION_INSET_DP}）三种风格一样：每一页正文的第一个分组标题都落在同一高度、
+     * 一样大，左缘都在同一条竖线上，换风格、进子页都不跳。风格只体现在颜色、字重和字距上——
+     * 璃光灰色粗体全大写宽字距；COUI 中性灰常规体；Material 3 主色粗体。
+     */
     public TextView sectionTitle(String label) {
+        TextView view;
         if (scheme.isMaterial3()) {
-            TextView view = text(label, 14f, true, scheme.accent);
+            view = text(label, SECTION_SP, true, scheme.accent);
             view.setAllCaps(false);
             view.setLetterSpacing(0.01f);
-            view.setPadding(dp(12), dp(2), dp(12), dp(8));
-            return view;
-        }
-        if (scheme.isCoui()) {
-            TextView view = text(label, 13f, false, scheme.textDim);
+        } else if (scheme.isCoui()) {
+            view = text(label, SECTION_SP, false, scheme.textDim);
             view.setAllCaps(false);
             view.setLetterSpacing(0.01f);
-            view.setPadding(dp(12), dp(2), dp(12), dp(8));
-            return view;
+        } else {
+            view = text(label, SECTION_SP, true, scheme.textDim);
+            view.setAllCaps(true);
+            view.setLetterSpacing(0.08f);
         }
-        TextView view = text(label, 12.5f, true, scheme.textDim);
-        view.setAllCaps(true);
-        view.setLetterSpacing(0.08f);
-        view.setPadding(dp(6), 0, dp(6), dp(8));
+        view.setPadding(dp(SECTION_INSET_DP), 0, dp(SECTION_INSET_DP), dp(8));
         return view;
     }
 
@@ -552,6 +619,8 @@ public final class Chrome {
                 return light ? 0xFFEA580C : 0xFFFB923C;
             case IconView.CHIP:
                 return light ? 0xFF4F46E5 : 0xFF818CF8;
+            case IconView.COLOROS:
+                return light ? 0xFFEC4899 : 0xFFF472B6;
             case IconView.ANDROID:
                 return light ? 0xFF16A34A : 0xFF4ADE80;
             case IconView.PATCH:
@@ -612,6 +681,8 @@ public final class Chrome {
             case IconView.KERNEL:
                 return R.drawable.ic_home_kernel;
             case IconView.CHIP:
+                return R.drawable.ic_home_chip;
+            case IconView.COLOROS:
                 return R.drawable.ic_home_coloros;
             case IconView.ANDROID:
                 return R.drawable.ic_home_android;
@@ -643,6 +714,8 @@ public final class Chrome {
             case IconView.KERNEL:
                 return R.color.home_icon_kernel;
             case IconView.CHIP:
+                return R.color.home_icon_chip;
+            case IconView.COLOROS:
                 return R.color.home_icon_coloros;
             case IconView.ANDROID:
                 return R.color.home_icon_android;

@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -218,28 +219,39 @@ public final class RadioSession {
         }
     }
 
-    /** 判断频率是否为冲突 5 GHz 信道（非 149 / 5745 MHz，含非 DFS MCC 与 DFS；2.4 GHz、6 GHz 与 5745 MHz 80 MHz 返回 false）。 */
+    /** 判断频率是否为冲突 5 GHz 信道（默认相对 149 / 5745 MHz 社交信道；2.4 GHz、6 GHz 与同频 80 MHz 返回 false）。 */
     static boolean isConflicting5gMhz(int mhz) {
-        return isConflicting5g(mhz, 80);
+        return isConflicting5g(mhz, 80, false, AwdlPower.SOCIAL_FREQ_CH149);
     }
 
     /**
-     * 判断当前 STA 关联是否与 80 MHz ch 149 AWDL 存在 5 GHz 冲突：
-     * 非 149 信道（异频 MCC / DFS）；149 信道 20/40 MHz 在未开启驱动层
-     * {@code passthru_sta_149_wide} 超集 SCC 时视为冲突，开启后直接以 80 MHz 超集容器
-     * 同频共存（实测 9.36 GB 全程 79.2 MB/s、空口 85–88 MB/s、零乱序），无需断网。
-     * 2.4 GHz（DBS）、6 GHz（SBS）与 149 信道 80 MHz（SCC）均放行不断网。
+     * 判断当前 STA 关联是否与指定 AWDL 5 GHz 社交信道（149 / 5745 MHz 或 44 / 5220 MHz）存在冲突：
+     * <ul>
+     *   <li>非当前 AWDL 社交信道的 5 GHz STA（异频 MCC / DFS）一律视为冲突；</li>
+     *   <li>同频 80 MHz（149↔149 或 44↔44）走 80 MHz SCC 放行不断网；</li>
+     *   <li>149 信道 20/40 MHz 在开启驱动层 {@code passthru_sta_149_wide} 超集 SCC 时放行不断网；
+     *       44 信道 20/40 MHz 窄频保守按冲突处理以防 44 窄频拖慢 80 MHz AWDL；</li>
+     *   <li>2.4 GHz（DBS）、6 GHz（SBS）与未关联均放行不断网。</li>
+     * </ul>
      */
     static boolean isConflicting5g(int mhz, int widthMhz) {
-        return isConflicting5g(mhz, widthMhz, false);
+        return isConflicting5g(mhz, widthMhz, false, AwdlPower.SOCIAL_FREQ_CH149);
     }
 
     static boolean isConflicting5g(int mhz, int widthMhz, boolean sta149WideEnabled) {
+        return isConflicting5g(mhz, widthMhz, sta149WideEnabled, AwdlPower.SOCIAL_FREQ_CH149);
+    }
+
+    static boolean isConflicting5g(int mhz, int widthMhz, boolean sta149WideEnabled, int awdlFreqMhz) {
         if (mhz < 5000 || mhz >= 5955) {
             return false;
         }
-        if (mhz == 5745) {
-            return !sta149WideEnabled && widthMhz > 0 && widthMhz < 80;
+        int activeAwdl = awdlFreqMhz > 0 ? awdlFreqMhz : AwdlPower.SOCIAL_FREQ_CH149;
+        if (mhz == activeAwdl) {
+            if (activeAwdl == AwdlPower.SOCIAL_FREQ_CH149 && sta149WideEnabled) {
+                return false;
+            }
+            return widthMhz > 0 && widthMhz < 80;
         }
         return true;
     }
@@ -313,6 +325,9 @@ public final class RadioSession {
         if (count == 1) {
             BleRadio.enterTransferPowerSave();
         }
+        // 零 su 通知 awdld 提前退出发现态 4/16 稀疏槽并预切 80 MHz WIDE，
+        // 避免 /Upload 首包撞在稀疏槽边界拉高初始 RTT。
+        signalTransferPrep(app);
         if (!transferExclusive5gEnabled(app)) {
             return;
         }
@@ -327,6 +342,23 @@ public final class RadioSession {
             }
             evaluateTransferConflict(app, true);
         });
+    }
+
+    /** 零 su 写 {@code files/transfer-prep} 通知常驻 {@code awdld} 提前切满槽与 80 MHz WIDE。 */
+    private static void signalTransferPrep(Context app) {
+        try {
+            File dir = app.getFilesDir();
+            if (dir == null) {
+                return;
+            }
+            File f = new File(dir, "transfer-prep");
+            byte[] data = (System.currentTimeMillis() + "\n").getBytes(StandardCharsets.UTF_8);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                out.write(data);
+            }
+        } catch (Throwable ignored) {
+            // Best effort: awdld 仍会在首包数据到达时自动切满槽与 WIDE。
+        }
     }
 
     /** 收发传输结束（成功、失败、拒绝或取消）时调用，最后一个传输结束后延迟恢复 Wi-Fi。 */
@@ -390,15 +422,19 @@ public final class RadioSession {
         lastStaProbeAt = System.currentTimeMillis();
         lastObservedOperUp = isOperUp();
         StaRadio sta = readLiveStaRadio(app);
-        boolean sta149Wide = sta.mhz == 5745 && sta.widthMhz > 0 && sta.widthMhz < 80
+        int awdlFreq = AwdlPower.activeSocialFreq(app);
+        boolean sta149Wide = awdlFreq == AwdlPower.SOCIAL_FREQ_CH149
+                && sta.mhz == AwdlPower.SOCIAL_FREQ_CH149
+                && sta.widthMhz > 0 && sta.widthMhz < 80
                 && isSta149WideEnabled();
-        if (!isConflicting5g(sta.mhz, sta.widthMhz, sta149Wide)) {
+        if (!isConflicting5g(sta.mhz, sta.widthMhz, sta149Wide, awdlFreq)) {
             if (logNonConflict || sta.mhz != lastLoggedStaMhz || sta.widthMhz != lastLoggedStaWidth) {
                 lastLoggedStaMhz = sta.mhz;
                 lastLoggedStaWidth = sta.widthMhz;
                 Log.i("OPAirDrop", "射频共存：当前 STA=" + sta.mhz + " MHz width=" + sta.widthMhz
-                        + " MHz" + (sta149Wide ? " (149超集SCC)" : "")
-                        + "，无需断开（2.4G / 6G / 5G 149 SCC / 未连接，传输期继续巡检）");
+                        + " MHz awdl=" + awdlFreq + " MHz"
+                        + (sta149Wide ? " (149超集SCC)" : "")
+                        + "，无需断开（2.4G / 6G / 同频 SCC / 未连接，传输期继续巡检）");
             }
             return false;
         }
@@ -406,7 +442,7 @@ public final class RadioSession {
         lastLoggedStaWidth = sta.widthMhz;
         pausedForTransfer = true;
         String desc = sta.widthMhz > 0 ? (sta.mhz + " MHz / " + sta.widthMhz + " MHz") : (sta.mhz + " MHz");
-        action("大文件避让：检测到冲突 5G Wi-Fi（" + desc + "），临时断开 Wi-Fi 提速");
+        action("传输期避让：检测到冲突 5G Wi-Fi（" + desc + "，AWDL=" + awdlFreq + " MHz），临时断开 Wi-Fi 提速");
         startWatchdog();
         return true;
     }
@@ -539,6 +575,7 @@ public final class RadioSession {
                 && (ACTIVE_TRANSFERS.get() > 0 || (session && restoreScheduled))) {
             return;
         }
+        boolean wasPausedByUs = pausedForTransfer;
         TRANSFER_EPOCH.incrementAndGet();
         cancelPendingRestore();
         stopConflictMonitor();
@@ -549,7 +586,9 @@ public final class RadioSession {
         } catch (java.io.IOException failed) {
             Log.w("OPAirDrop", "射频请求写不进去：" + failed);
         }
-        if (isDown()) {
+        // 仅在我们曾因冲突 5G 主动拉下 wlan0 时才负责拉回 UP；
+        // 用户主动关闭 Wi-Fi 或开启飞行模式时绝不强行 `ip link set wlan0 up`。
+        if (wasPausedByUs && isDown()) {
             action("自动共存：恢复 Wi-Fi 接口连接");
             bringUp();
         }

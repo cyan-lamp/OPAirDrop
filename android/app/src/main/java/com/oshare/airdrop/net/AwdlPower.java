@@ -67,16 +67,26 @@ public final class AwdlPower {
     private static final long BLE_IDLE_SLEEP_DELAY_MS = 300L;
     /** doSleep 主动停播 mDNS 后给 TTL=0 撤回包穿过对端 ch149 时隙的缓冲（ms）。 */
     private static final long GOODBYE_FLUSH_MS = 350L;
-    /** 方案 C：收到附近 Apple AirDrop BLE 敲门广播后保持 AWDL 清醒的窗口（45 秒，新敲门/传输自动续期）。 */
-    private static final long BLE_WAKE_WINDOW_MS = 45_000L;
+    /** 两阶段活性租约（阶段 A）：收到附近 Apple AirDrop BLE 0x0512 敲门后先给 12 秒探针确认窗。 */
+    static final long BLE_PROBE_WINDOW_MS = 12_000L;
+    /** 连续 BLE 敲门但无任何 mDNS / TCP 真实对端活性时的单次上限（18 秒），防止公共场所路人持续误唤醒。 */
+    static final long MAX_UNVERIFIED_BLE_WINDOW_MS = 18_000L;
+    /** 未核实 BLE 探针空跑超时后，对弱信号（< -62 dBm）敲门静默 30 秒（近距强信号/亮屏/手动开关即刻解除）。 */
+    static final long UNVERIFIED_BLE_BACKOFF_MS = 30_000L;
+    /** 贴身强信号门限（dBm）：>= -62 dBm 时穿透未核实退避，确保本机旁真机立即唤醒。 */
+    static final int STRONG_KNOCK_RSSI = -62;
+    /** 两阶段活性租约（阶段 B）：收到真实对端 mDNS `_airdrop._tcp` 查询或 TCP 探活后滚动续期 20 秒。 */
+    static final long PEER_ACTIVITY_LEASE_MS = 20_000L;
+    /** 已核实对端会话租约到期前，检查 awdld 最近 6 秒是否仍在收活跃同步对端存在帧，避免长选图时断连。 */
+    private static final long DAEMON_PEER_FRESH_MS = 6_000L;
+    /** 纯空口存在帧（无新 mDNS/TCP 活动时）最多续期 1 次（+20s），防止周边其他 Apple 设备后台帧导致永不休眠。 */
+    private static final int MAX_DAEMON_AIR_EXTENDS = 1;
     /** 传输结束后的短冷却窗口（15 秒）：允许对方连续发第二波文件，之后快速休眠省电。 */
     private static final long POST_TRANSFER_COOLDOWN_MS = 15_000L;
     /** 手动刚打开接收开关时给 12 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
     private static final long MANUAL_WARM_WINDOW_MS = 12_000L;
-    /** 亮屏/解锁且接收开关开启时给 8 秒预热唤醒窗口，提前拉起 AWDL 实现解锁即秒显，超时无活动自动睡回省电态。 */
-    private static final long SCREEN_ON_WARM_WINDOW_MS = 8_000L;
-    /** 关闭发送面板时给 BLE 硬件扫描 5 秒交接窗口，避免刚关面板就先睡掉 AWDL（导致对端 iPhone 掉线）再被对端 BLE 敲醒闪回。 */
-    private static final long POST_SEND_HANDOFF_MS = 5_000L;
+    /** 关闭发送面板时给 BLE 硬件扫描 3 秒交接窗口，无缝承接附近仍在发送的 iPhone。 */
+    private static final long POST_SEND_HANDOFF_MS = 3_000L;
     /** 休眠态亮屏/解锁且未连 5G 时，最多每 10 分钟做一次保守的 5G 失明检查（已连 5G 或关 Wi-Fi 零开销）。 */
     private static final long HEAL_5G_CHECK_INTERVAL_MS = 10 * 60_000L;
     private static volatile long lastHeal5gCheckMs;
@@ -103,6 +113,11 @@ public final class AwdlPower {
     private static volatile State state = State.AWAKE;
     private static volatile long lastRepairAt;
     private static volatile long bleWakeUntil;
+    private static volatile long bleBurstStartAt;
+    private static volatile boolean peerVerifiedThisWake;
+    private static volatile int daemonAirExtends;
+    private static volatile long unverifiedBackoffUntil;
+    private static volatile long lastPeerLogAt;
     private static volatile Runnable pendingSleep;
     private static volatile Runnable pendingBleExpire;
     /** 连续唤醒失败次数与下一次允许自动重试的时刻（elapsedRealtime），都在 {@link #STATE_LOCK} 下改。 */
@@ -186,24 +201,32 @@ public final class AwdlPower {
                 app.registerReceiver(receiver, filter);
             }
             installed = true;
-            boolean linkUp = StackKeeper.link();
+            boolean radioLive = isRadioLive(app);
             boolean driverReady = driverReadyThisBoot(app);
-            State initial = Policy.initialState(linkUp, driverReady);
+            State initial = Policy.initialState(radioLive, driverReady);
             synchronized (STATE_LOCK) {
                 state = initial;
             }
             Log.i(TAG, "power| installed screenOn=" + screenOn
-                    + " link=" + linkUp + " driverReady=" + driverReady + " state=" + initial);
+                    + " radioLive=" + radioLive + " tun=" + StackKeeper.link()
+                    + " driverReady=" + driverReady + " state=" + initial);
             if (initial == State.AWAKE && driverReady) {
-                // 进程冷启（例如被划卡重建）时若底层隧道仍在线且亮屏开着接收，先给一段 BLE 交接窗口，
-                // 避免重启后 300 ms 就误睡发 mDNS TTL=0 把附近正在看隔空投送的 iPhone 闪掉。
+                // 进程冷启（例如被划卡重建）时若底层射频仍在线且亮屏开着接收，先给短交接窗口。
                 if (screenOn && ReceiveService.listening(app)) {
                     BleWakeScanner.boost(app);
                     extendBleWindow(app, POST_SEND_HANDOFF_MS);
                 }
                 MAIN.post(() -> evaluate(app));
+            } else if (screenOn && ReceiveService.listening(app)) {
+                // 进程冷启时驱动已处于休眠态：直接拉起 BLE 硬件监听待机（不唤醒 5G AWDL）。
+                MAIN.post(() -> evaluate(app));
             }
         }
+    }
+
+    /** 底层 AWDL 射频是否真正清醒：热挂起保活 awdltun0 时虽有隧道，但 daemon 已发布 sleeping。 */
+    private static boolean isRadioLive(Context app) {
+        return StackKeeper.link() && !DriverSetup.isDaemonSleeping(app);
     }
 
     private static void onScreenChange(Context app, boolean on, String source) {
@@ -212,9 +235,15 @@ public final class AwdlPower {
         }
         screenOn = on;
         Log.i(TAG, "power| screen " + (on ? "ON" : "OFF") + " (" + source + ")");
-        if (on && ReceiveService.listening(app)) {
-            BleWakeScanner.boost(app);
-            extendBleWindow(app, SCREEN_ON_WARM_WINDOW_MS);
+        if (on) {
+            synchronized (STATE_LOCK) {
+                unverifiedBackoffUntil = 0L;
+            }
+            if (ReceiveService.listening(app)) {
+                // 对齐 Apple 策略：亮屏仅把蓝牙硬件滤波提到 LOW_LATENCY（15s 后自动降回 BALANCED），
+                // 不再每次亮屏无条件拆建 wonder0 或主动狂发 BLE 0x05 广播。
+                BleWakeScanner.boost(app);
+            }
         }
         evaluate(app, on);
         if (on) {
@@ -223,15 +252,16 @@ public final class AwdlPower {
     }
 
     private static void onUserUnlocked(Context app) {
+        synchronized (STATE_LOCK) {
+            unverifiedBackoffUntil = 0L;
+        }
         if (!screenOn) {
             onScreenChange(app, true, Intent.ACTION_USER_PRESENT);
             return;
         }
         if (ReceiveService.listening(app)) {
-            Log.i(TAG, "power| user unlocked — warming AWDL for "
-                    + (SCREEN_ON_WARM_WINDOW_MS / 1000L) + "s");
+            Log.i(TAG, "power| user unlocked — boosting BLE hardware scan (zero Wi-Fi wake)");
             BleWakeScanner.boost(app);
-            extendBleWindow(app, SCREEN_ON_WARM_WINDOW_MS);
             evaluate(app, true);
         }
         maybeCheck5gHealth(app);
@@ -327,7 +357,7 @@ public final class AwdlPower {
                 || DriverSetup.busy() || !driverReadyThisBoot(app)) {
             return;
         }
-        if (cur == State.SLEEPING || !StackKeeper.link()) {
+        if (cur == State.SLEEPING || !isRadioLive(app)) {
             // 隧道本身不在，不是路由被冲掉：交给 evaluate 走正常唤醒（带失败退避），
             // 不在这里另起一路 wake——那一路可能转进整套换驱动，而且不受退避约束。
             MAIN.post(() -> evaluate(app));
@@ -393,17 +423,17 @@ public final class AwdlPower {
             return;
         }
         if (cur == State.SLEEPING) {
-            if (!StackKeeper.link()) {
+            if (!isRadioLive(app)) {
                 return;
             }
-            // 底层 awdltun0 实际在线（例如外部 boot 或看护进程拉起），与内存态 SLEEPING 失步：
+            // 底层射频实际在线（非热挂起且 awdltun0 在），与内存态 SLEEPING 失步：
             // 对齐回 AWAKE 后走正常休眠调度，避免 awdld 空转数小时持续触发 mgmt_txrx 内核唤醒。
             synchronized (STATE_LOCK) {
                 if (state == State.SLEEPING) {
                     state = State.AWAKE;
                 }
             }
-            Log.i(TAG, "power| reconciled stale SLEEPING state with live awdltun0 -> scheduling sleep");
+            Log.i(TAG, "power| reconciled stale SLEEPING state with live AWDL radio -> scheduling sleep");
         }
         scheduleSleep(app);
     }
@@ -441,14 +471,14 @@ public final class AwdlPower {
         if (state == State.SLEEPING_OUT) {
             return true;
         }
-        boolean linkUp = StackKeeper.link();
-        if (state != State.SLEEPING && linkUp) {
+        boolean radioLive = isRadioLive(app);
+        if (state != State.SLEEPING && radioLive) {
             return false;
         }
         if (!driverReadyThisBoot(app)) {
             return false;
         }
-        return linkUp || Policy.wakeAllowed(
+        return radioLive || Policy.wakeAllowed(
                 wakeFailures, android.os.SystemClock.elapsedRealtime(), wakeRetryAt);
     }
 
@@ -515,12 +545,18 @@ public final class AwdlPower {
         }
         Context app = context.getApplicationContext();
         clearWakeBackoff("receive switched on");
+        synchronized (STATE_LOCK) {
+            unverifiedBackoffUntil = 0L;
+            bleBurstStartAt = 0L;
+            peerVerifiedThisWake = true;
+            daemonAirExtends = 0;
+        }
         BleWakeScanner.boost(app);
         extendBleWindow(app, MANUAL_WARM_WINDOW_MS);
         evaluate(app);
     }
 
-    /** 活跃传输结束时收敛剩余 BLE 唤醒窗口至 15 秒，允许连续传输同时避免传完后白醒 45 秒。 */
+    /** 活跃传输结束时将唤醒窗口刷新为完整冷却期（15 秒），避免租约恰好剩余 1-2 秒导致传完立刻休眠、对端面板短暂消失。 */
     public static void onTransferEnded(Context context) {
         if (context == null) {
             return;
@@ -529,48 +565,84 @@ public final class AwdlPower {
         long now = android.os.SystemClock.elapsedRealtime();
         long cap = now + POST_TRANSFER_COOLDOWN_MS;
         synchronized (STATE_LOCK) {
-            if (bleWakeUntil > cap || bleWakeUntil < now) {
-                bleWakeUntil = cap;
-                Runnable old = pendingBleExpire;
-                if (old != null) {
-                    MAIN.removeCallbacks(old);
-                }
-                Runnable[] holder = new Runnable[1];
-                Runnable expire = () -> {
-                    synchronized (STATE_LOCK) {
-                        if (pendingBleExpire == holder[0]) {
-                            pendingBleExpire = null;
-                        }
-                    }
-                    evaluate(app);
-                };
-                holder[0] = expire;
-                pendingBleExpire = expire;
-                MAIN.postDelayed(expire, POST_TRANSFER_COOLDOWN_MS + 250L);
-            }
+            peerVerifiedThisWake = true;
+            daemonAirExtends = MAX_DAEMON_AIR_EXTENDS;
+            bleBurstStartAt = 0L;
+            unverifiedBackoffUntil = 0L;
+            bleWakeUntil = cap;
+            scheduleBleExpireLocked(app, POST_TRANSFER_COOLDOWN_MS + 250L);
         }
         evaluate(app);
     }
 
-    /** 方案 C：{@link BleWakeScanner} 硬件过滤命中附近 Apple AirDrop 敲门广播。 */
+    /**
+     * 两阶段活性租约（阶段 B）：收到真实对端 mDNS {@code _airdrop._tcp} 查询或入站 TCP 探活，
+     * 解除未核实上限并滚动续期 20 秒，确保对端长选图不中途断连。
+     */
+    public static void onPeerActivity(Context context, String source) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean logNow;
+        synchronized (STATE_LOCK) {
+            peerVerifiedThisWake = true;
+            daemonAirExtends = 0;
+            bleBurstStartAt = 0L;
+            unverifiedBackoffUntil = 0L;
+            logNow = now - lastPeerLogAt >= 5_000L;
+            if (logNow) {
+                lastPeerLogAt = now;
+            }
+        }
+        if (logNow) {
+            Log.i(TAG, "power| peer activity (" + source + "), rolling lease +"
+                    + (PEER_ACTIVITY_LEASE_MS / 1000L) + "s");
+        }
+        extendBleWindow(app, PEER_ACTIVITY_LEASE_MS);
+    }
+
+    /**
+     * 两阶段活性租约（阶段 A）：{@link BleWakeScanner} 硬件过滤命中 Apple {@code 0x004c/0x0512} 敲门广播。
+     * 先给 12 秒探针窗（无真实对端活性上限 18 秒），避免路人误敲门白醒 45 秒。
+     */
     public static void onBleKnock(Context context, int rssi) {
         if (context == null) {
             return;
         }
         Context app = context.getApplicationContext();
+        long now = android.os.SystemClock.elapsedRealtime();
+        synchronized (STATE_LOCK) {
+            if (!Policy.allowBleKnock(rssi, now, unverifiedBackoffUntil)) {
+                return;
+            }
+            if (!peerVerifiedThisWake && bleBurstStartAt == 0L) {
+                bleBurstStartAt = now;
+            }
+            long target = Policy.computeBleKnockDeadline(
+                    now, bleWakeUntil, bleBurstStartAt, peerVerifiedThisWake);
+            if (target <= now) {
+                // 未核实敲门已触及 18 秒上限，静待本次窗口自然休眠，不再无限续期。
+                return;
+            }
+            if (target > bleWakeUntil) {
+                bleWakeUntil = target;
+                scheduleBleExpireLocked(app, Math.max(500L, bleWakeUntil - now + 250L));
+            }
+        }
         State current = state;
-        extendBleWindow(app, BLE_WAKE_WINDOW_MS);
-        // 已清醒且链路在线，或正在唤醒中：纯续期窗口，避免每条敲门广播重复触发 evaluate/syncBleScanner。
-        if ((current == State.AWAKE && StackKeeper.link()) || current == State.WAKING) {
+        // 已清醒且射频在线，或正在唤醒中：纯续期窗口，避免每条敲门广播重复触发 evaluate/syncBleScanner。
+        if ((current == State.AWAKE && isRadioLive(app)) || current == State.WAKING) {
             return;
         }
-        if (!StackKeeper.link() && !Policy.wakeAllowed(
-                wakeFailures, android.os.SystemClock.elapsedRealtime(), wakeRetryAt)) {
+        if (!isRadioLive(app) && !Policy.wakeAllowed(
+                wakeFailures, now, wakeRetryAt)) {
             // 失败退避中：窗口照样续，到点的那次重试会读到它；这里不再每 3 秒刷一行日志。
             return;
         }
         Log.i(TAG, "power| BLE knock detected (rssi=" + rssi + "), waking AWDL for "
-                + (BLE_WAKE_WINDOW_MS / 1000L) + "s");
+                + (BLE_PROBE_WINDOW_MS / 1000L) + "s probe");
         evaluate(app);
     }
 
@@ -581,24 +653,65 @@ public final class AwdlPower {
             if (target > bleWakeUntil) {
                 bleWakeUntil = target;
             }
-            Runnable old = pendingBleExpire;
-            if (old != null) {
-                MAIN.removeCallbacks(old);
-            }
-            long delay = Math.max(500L, bleWakeUntil - now + 250L);
-            Runnable[] holder = new Runnable[1];
-            Runnable expire = () -> {
-                synchronized (STATE_LOCK) {
-                    if (pendingBleExpire == holder[0]) {
-                        pendingBleExpire = null;
-                    }
-                }
-                evaluate(app);
-            };
-            holder[0] = expire;
-            pendingBleExpire = expire;
-            MAIN.postDelayed(expire, delay);
+            scheduleBleExpireLocked(app, Math.max(500L, bleWakeUntil - now + 250L));
         }
+    }
+
+    private static void scheduleBleExpireLocked(Context app, long delayMs) {
+        Runnable old = pendingBleExpire;
+        if (old != null) {
+            MAIN.removeCallbacks(old);
+        }
+        Runnable[] holder = new Runnable[1];
+        Runnable expire = () -> onBleLeaseExpired(app, holder[0]);
+        holder[0] = expire;
+        pendingBleExpire = expire;
+        MAIN.postDelayed(expire, delayMs);
+    }
+
+    private static void onBleLeaseExpired(Context app, Runnable self) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean verified;
+        synchronized (STATE_LOCK) {
+            if (pendingBleExpire == self) {
+                pendingBleExpire = null;
+            }
+            if (now < bleWakeUntil) {
+                scheduleBleExpireLocked(app, Math.max(500L, bleWakeUntil - now + 250L));
+                return;
+            }
+            verified = peerVerifiedThisWake;
+        }
+        // 已核实过 AirDrop 对端的会话，到期前复核一次 awdld 最近 6 秒是否仍在收活跃同步对端存在帧，
+        // 防止对端开着分享面板长选图（已暂停 BLE 与 mDNS 查询）时中途闪退；
+        // 但纯空口存在帧最多续期 MAX_DAEMON_AIR_EXTENDS 次，避免周边其他 Apple 设备导致永不休眠。
+        boolean allowAirExtend;
+        synchronized (STATE_LOCK) {
+            allowAirExtend = verified && daemonAirExtends < MAX_DAEMON_AIR_EXTENDS;
+        }
+        if (allowAirExtend && screenOn && ReceiveService.listening(app)
+                && !HotspotState.active(app)
+                && DriverSetup.lastDaemonPeerActivityAgeMs(app) <= DAEMON_PEER_FRESH_MS) {
+            int used;
+            synchronized (STATE_LOCK) {
+                used = ++daemonAirExtends;
+            }
+            Log.i(TAG, "power| live AWDL peer still present on air, extending lease +"
+                    + (PEER_ACTIVITY_LEASE_MS / 1000L) + "s (" + used + "/" + MAX_DAEMON_AIR_EXTENDS + ")");
+            extendBleWindow(app, PEER_ACTIVITY_LEASE_MS);
+            return;
+        }
+        synchronized (STATE_LOCK) {
+            if (!verified && bleBurstStartAt > 0L) {
+                unverifiedBackoffUntil = now + UNVERIFIED_BLE_BACKOFF_MS;
+                Log.i(TAG, "power| unverified BLE probe expired with no peer activity; sleeping (weak-knock backoff "
+                        + (UNVERIFIED_BLE_BACKOFF_MS / 1000L) + "s)");
+            }
+            bleBurstStartAt = 0L;
+            peerVerifiedThisWake = false;
+            daemonAirExtends = 0;
+        }
+        evaluate(app);
     }
 
     /** 显式同步 BLE 硬件扫描开关（有副作用，仅由 {@link #evaluate} 统一调用）。 */
@@ -675,8 +788,30 @@ public final class AwdlPower {
          * 以避免内存态卡在 {@link State#AWAKE} 导致磁贴状态失真或热点误判；驱动未装时保持 {@link State#AWAKE}
          * 使磁贴按「链路缺失」提示前往功能页建链。
          */
-        static State initialState(boolean linkUp, boolean driverReadyThisBoot) {
-            return (!linkUp && driverReadyThisBoot) ? State.SLEEPING : State.AWAKE;
+        static State initialState(boolean radioLive, boolean driverReadyThisBoot) {
+            return (!radioLive && driverReadyThisBoot) ? State.SLEEPING : State.AWAKE;
+        }
+
+        /** 未核实退避期间是否放行当前 BLE 敲门（贴身强信号 >= -62 dBm 始终穿透）。 */
+        static boolean allowBleKnock(int rssi, long nowElapsedMs, long backoffUntilMs) {
+            if (backoffUntilMs <= nowElapsedMs) {
+                return true;
+            }
+            return rssi != 0 && rssi >= STRONG_KNOCK_RSSI;
+        }
+
+        /** 计算两阶段 BLE 敲门截止时刻：未核实前封顶 burstStart + 18s，核实后正常滚动。 */
+        static long computeBleKnockDeadline(long nowElapsedMs, long currentUntilMs,
+                long burstStartMs, boolean peerVerified) {
+            if (peerVerified) {
+                return Math.max(currentUntilMs, nowElapsedMs + BLE_PROBE_WINDOW_MS);
+            }
+            long start = burstStartMs > 0L ? burstStartMs : nowElapsedMs;
+            long cap = start + MAX_UNVERIFIED_BLE_WINDOW_MS;
+            if (nowElapsedMs >= cap) {
+                return currentUntilMs;
+            }
+            return Math.min(cap, Math.max(currentUntilMs, nowElapsedMs + BLE_PROBE_WINDOW_MS));
         }
 
         static boolean shouldKeepAwake(boolean busy, boolean hotspotActive, boolean sendActive,
@@ -782,6 +917,8 @@ public final class AwdlPower {
         if (result.code() == 0) {
             boolean alreadyWaking = false;
             synchronized (STATE_LOCK) {
+                bleBurstStartAt = 0L;
+                peerVerifiedThisWake = false;
                 if (state == State.WAKING) {
                     alreadyWaking = true;
                 } else {
@@ -824,13 +961,13 @@ public final class AwdlPower {
         if (!needAwake(app) || DriverSetup.busy()) {
             synchronized (STATE_LOCK) {
                 if (state == State.WAKING) {
-                    state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                    state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
                 }
             }
             return;
         }
         synchronized (STATE_LOCK) {
-            if (state == State.AWAKE && StackKeeper.link()) {
+            if (state == State.AWAKE && isRadioLive(app)) {
                 return;
             }
             state = State.WAKING;
@@ -839,7 +976,7 @@ public final class AwdlPower {
         boolean completed = false;
         try {
             Log.i(TAG, "power| waking AWDL link...");
-            // 与 DriverSetup.wake 并行提前预热 BLE 广播（不提前 bind awdltun0 mDNS，避免网卡未就绪报错）。
+            // 与 DriverSetup.wake 并行预热 4 秒短脉冲 BLE（仅在本次唤醒确实有接收需求时发出）。
             if (ReceiveService.running()) {
                 Listener.of(app).prewarmBle();
             }
@@ -849,12 +986,13 @@ public final class AwdlPower {
             if (!completed) {
                 synchronized (STATE_LOCK) {
                     if (state == State.WAKING) {
-                        state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                        state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
                     }
                 }
             }
         }
-        if (result.code() == 0 && StackKeeper.link()) {
+        boolean liveAfter = isRadioLive(app);
+        if (result.code() == 0 && liveAfter) {
             synchronized (STATE_LOCK) {
                 state = State.AWAKE;
             }
@@ -866,23 +1004,274 @@ public final class AwdlPower {
             Peers.nudgeAwake();
             StackKeeper.nudge();
             AirdropTile.refresh(app);
-            // 唤醒耗时 1-2 s；若期间已息屏或关开关，补挂一次休眠裁决。
+            // 唤醒期间若已息屏或关开关，补挂一次休眠裁决。
             if (!needAwake(app)) {
                 scheduleSleep(app);
             }
         } else {
             synchronized (STATE_LOCK) {
                 if (state == State.WAKING) {
-                    state = StackKeeper.link() ? State.AWAKE : State.SLEEPING;
+                    state = liveAfter ? State.AWAKE : State.SLEEPING;
                 }
             }
             Log.w(TAG, "power| wake failed rc=" + result.code()
-                    + " tun=" + StackKeeper.link() + " " + result.problem()
+                    + " radioLive=" + liveAfter + " tun=" + StackKeeper.link() + " " + result.problem()
                     + tailOutput(result));
-            if (!StackKeeper.link()) {
+            if (!liveAfter) {
                 noteWakeFailure(app);
             }
             AirdropTile.refresh(app);
+        }
+    }
+
+    /** 默认 AWDL 5 GHz 社交信道（ch 149 / 5745 MHz，中国大陆与北美）。 */
+    public static final int SOCIAL_FREQ_CH149 = 5745;
+    /** 备选 AWDL 5 GHz 社交信道（ch 44 / 5220 MHz，日欧港等海外苹果设备）。 */
+    public static final int SOCIAL_FREQ_CH44 = 5220;
+
+    /**
+     * 读取当前生效的 AWDL 社交信道频率（MHz）：读取应用私有目录下的 {@code files/social-freq}，
+     * 值为 {@code 5220} 时返回 {@link #SOCIAL_FREQ_CH44}，否则默认返回 {@link #SOCIAL_FREQ_CH149}。
+     */
+    public static int activeSocialFreq(Context context) {
+        if (context == null) {
+            return SOCIAL_FREQ_CH149;
+        }
+        try {
+            java.io.File f = new java.io.File(context.getApplicationContext().getFilesDir(), "social-freq");
+            if (!f.isFile()) {
+                return SOCIAL_FREQ_CH149;
+            }
+            String v = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            return "5220".equals(v) ? SOCIAL_FREQ_CH44 : SOCIAL_FREQ_CH149;
+        } catch (Throwable ignored) {
+            return SOCIAL_FREQ_CH149;
+        }
+    }
+
+    /** 信道热切换完成回调（总在主线程触发）。 */
+    public interface SwitchCallback {
+        void onComplete(boolean ok, boolean hotSwitched);
+    }
+
+    /**
+     * 新版驱动已加载时的快速热切社交信道（149 ↔ 44）：
+     * <ul>
+     *   <li>若 AWDL 当前处于休眠态（{@code wonder0} 已释放），直接成功返回，下次唤醒自动按新
+     *       {@code social-freq} 建链；</li>
+     *   <li>若 AWDL 当前清醒，在 {@link #WORKER} 串行队列里执行一次轻量 {@code sleep + wake}
+     *       （优先走 {@code awdld} 的零 {@code su} 控制通道，仅重建 {@code wonder0} 与
+     *       {@code awdltun0}，不卸载内核模块、不断开 Wi-Fi），并立即重绑 mDNS 与对端浏览。</li>
+     * </ul>
+     */
+    public static void switchSocialChannel(Context context, SwitchCallback callback) {
+        if (context == null) {
+            if (callback != null) {
+                MAIN.post(() -> callback.onComplete(false, false));
+            }
+            return;
+        }
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> {
+            if (DriverSetup.busy()) {
+                Log.w(TAG, "power| channel switch skipped: driver setup busy");
+                if (callback != null) {
+                    MAIN.post(() -> callback.onComplete(false, false));
+                }
+                return;
+            }
+            DriverSetup.syncRuntimeScripts(app);
+            boolean wasRadioLive = isRadioLive(app);
+            if (!StackKeeper.link() && !wasRadioLive) {
+                Log.i(TAG, "power| social channel updated while fully asleep; takes effect on next wake");
+                if (callback != null) {
+                    MAIN.post(() -> callback.onComplete(true, false));
+                }
+                return;
+            }
+            if (!wasRadioLive) {
+                // 热挂起中（wonder0 仍保活旧信道）：做一次 sleep-full 拆掉旧 wonder0，让下次唤醒直接建新信道。
+                Log.i(TAG, "power| tearing down hot-suspended wonder0 for new social channel...");
+                DriverSetup.Result fullSleep = DriverSetup.sleepFull(app);
+                boolean okSleep = fullSleep.code() == 0;
+                if (callback != null) {
+                    MAIN.post(() -> callback.onComplete(okSleep, false));
+                }
+                return;
+            }
+            cancelSleep();
+            synchronized (STATE_LOCK) {
+                state = State.SLEEPING_OUT;
+            }
+            boolean ok = false;
+            try {
+                Log.i(TAG, "power| hot-switching AWDL social channel (sleep-full + wake)...");
+                if (ReceiveService.running()) {
+                    Listener.of(app).pauseAnnouncing();
+                }
+                DriverSetup.Result sleepRes = DriverSetup.sleepFull(app);
+                if (sleepRes.code() != 0) {
+                    Log.w(TAG, "power| channel switch sleep failed rc=" + sleepRes.code()
+                            + " " + sleepRes.problem() + tailOutput(sleepRes));
+                    synchronized (STATE_LOCK) {
+                        state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                    }
+                } else {
+                    synchronized (STATE_LOCK) {
+                        state = State.WAKING;
+                    }
+                    if (ReceiveService.running()) {
+                        Listener.of(app).prewarmBle();
+                    }
+                    DriverSetup.Result wakeRes = DriverSetup.wake(app);
+                    if (wakeRes.code() == 0 && isRadioLive(app)) {
+                        synchronized (STATE_LOCK) {
+                            state = State.AWAKE;
+                        }
+                        clearWakeBackoff("channel switch ok");
+                        Log.i(TAG, "power| AWDL social channel hot-switched ok");
+                        if (ReceiveService.running()) {
+                            Listener.of(app).rebindAnnouncing();
+                        }
+                        Peers.nudgeAwake();
+                        StackKeeper.nudge();
+                        AirdropTile.refresh(app);
+                        if (!needAwake(app)) {
+                            scheduleSleep(app);
+                        }
+                        ok = true;
+                    } else {
+                        synchronized (STATE_LOCK) {
+                            state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                        }
+                        Log.w(TAG, "power| channel switch wake failed rc=" + wakeRes.code()
+                                + " radioLive=" + isRadioLive(app) + " " + wakeRes.problem()
+                                + tailOutput(wakeRes));
+                        AirdropTile.refresh(app);
+                    }
+                }
+            } catch (Throwable failed) {
+                synchronized (STATE_LOCK) {
+                    state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                }
+                Log.w(TAG, "power| channel switch exception: " + failed);
+            }
+            final boolean success = ok;
+            if (callback != null) {
+                MAIN.post(() -> callback.onComplete(success, success));
+            }
+        });
+    }
+
+    private static final long ROTATE_AFTER_ABORT_DELAY_MS = 1600L;
+    private static Runnable pendingIdentityRotate;
+
+    /**
+     * 传输被用户取消或异常中断后，后台轮换本机 AWDL MAC 与 EUI-64 link-local IPv6。
+     *
+     * <p>原因：iPhone XNU 内核按目的 IPv6 地址缓存 TCP {@code rmx_ssthresh}（约 10 分钟）。
+     * 一旦某次大文件传输在低速/掉速瞬间被取消或 Broken pipe，iPhone 会把极低的 {@code ssthresh}
+     * （实测 12 MSS）记在固定 {@code fe80::} 路由里，导致后续多次接收全部被迫在 12 MSS 退出慢启动、
+     * 线性爬坡 16 秒。仅在异常中止后轮换 MAC（正常完成仍复用热缓存），既保住正常连传的 2 秒起飞，
+     * 又彻底避免取消后的脏缓存污染。
+     */
+    public static void rotateIdentityAfterAbort(Context context) {
+        if (context == null) {
+            return;
+        }
+        final Context app = context.getApplicationContext();
+        MAIN.post(() -> {
+            if (pendingIdentityRotate != null) {
+                MAIN.removeCallbacks(pendingIdentityRotate);
+            }
+            pendingIdentityRotate = () -> {
+                pendingIdentityRotate = null;
+                WORKER.execute(() -> performIdentityRotate(app));
+            };
+            MAIN.postDelayed(pendingIdentityRotate, ROTATE_AFTER_ABORT_DELAY_MS);
+        });
+    }
+
+    private static void performIdentityRotate(Context app) {
+        if (Listener.busy() || SendSession.active()) {
+            Log.i(TAG, "power| skip MAC rotate after abort: another transfer is active");
+            return;
+        }
+        if (DriverSetup.busy()) {
+            Log.i(TAG, "power| skip MAC rotate after abort: driver setup busy");
+            return;
+        }
+        java.io.File macFile = new java.io.File(app.getFilesDir(), "awdl-mac");
+        boolean deleted = !macFile.exists() || macFile.delete();
+        if (!deleted) {
+            Log.w(TAG, "power| failed to remove awdl-mac before rotate");
+            return;
+        }
+        boolean wasRadioLive = isRadioLive(app);
+        if (!StackKeeper.link() && !wasRadioLive) {
+            Log.i(TAG, "power| cleared awdl-mac while fully asleep; new MAC applies on next wake");
+            return;
+        }
+        if (!wasRadioLive) {
+            Log.i(TAG, "power| tearing down hot-suspended wonder0 to rotate AWDL MAC after abort...");
+            DriverSetup.sleepFull(app);
+            return;
+        }
+        cancelSleep();
+        synchronized (STATE_LOCK) {
+            state = State.SLEEPING_OUT;
+        }
+        try {
+            Log.i(TAG, "power| rotating AWDL MAC/IPv6 after aborted transfer (sleep-full + wake)...");
+            if (ReceiveService.running()) {
+                Listener.of(app).pauseAnnouncing();
+            }
+            DriverSetup.Result sleepRes = DriverSetup.sleepFull(app);
+            if (sleepRes.code() != 0) {
+                Log.w(TAG, "power| MAC rotate sleep-full failed rc=" + sleepRes.code()
+                        + " " + sleepRes.problem() + tailOutput(sleepRes));
+                synchronized (STATE_LOCK) {
+                    state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                }
+                return;
+            }
+            synchronized (STATE_LOCK) {
+                state = State.WAKING;
+            }
+            if (ReceiveService.running()) {
+                Listener.of(app).prewarmBle();
+            }
+            DriverSetup.Result wakeRes = DriverSetup.wake(app);
+            if (wakeRes.code() == 0 && isRadioLive(app)) {
+                synchronized (STATE_LOCK) {
+                    state = State.AWAKE;
+                }
+                clearWakeBackoff("mac rotate ok");
+                Log.i(TAG, "power| rotated AWDL MAC/IPv6 after abort ok");
+                if (ReceiveService.running()) {
+                    Listener.of(app).rebindAnnouncing();
+                }
+                Peers.nudgeAwake();
+                StackKeeper.nudge();
+                AirdropTile.refresh(app);
+                if (!needAwake(app)) {
+                    scheduleSleep(app);
+                }
+            } else {
+                synchronized (STATE_LOCK) {
+                    state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+                }
+                Log.w(TAG, "power| MAC rotate wake failed rc=" + wakeRes.code()
+                        + " radioLive=" + isRadioLive(app) + " " + wakeRes.problem()
+                        + tailOutput(wakeRes));
+                AirdropTile.refresh(app);
+            }
+        } catch (Throwable failed) {
+            synchronized (STATE_LOCK) {
+                state = isRadioLive(app) ? State.AWAKE : State.SLEEPING;
+            }
+            Log.w(TAG, "power| MAC rotate exception: " + failed);
         }
     }
 

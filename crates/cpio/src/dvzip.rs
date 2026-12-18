@@ -14,8 +14,14 @@
 
 use std::io::{self, Read, Write};
 
-/// Input bytes per block when we write a body.
+/// Input bytes per block when we write a body with adaptive compression.
 pub const CHUNK: usize = 64 * 1024;
+
+/// Input bytes per block when writing uncompressed (`STORED`) DVZip blocks.
+///
+/// Matches Apple iPhone's 128 KiB DVZip slice size, halving 4-byte framing headers
+/// while staying well inside [`MAX_BLOCK`].
+pub const STORED_CHUNK: usize = 128 * 1024;
 
 /// Largest payload length accepted from a block header when reading.
 ///
@@ -81,6 +87,10 @@ pub fn looks_like_block(header: &[u8]) -> bool {
 pub struct Encoder<W: Write> {
     out: W,
     block: Vec<u8>,
+    /// When `true`, emit verbatim `STORED` blocks without running `miniz_oxide` DEFLATE.
+    /// Over an 80–120 MB/s Wi-Fi 6 HE80 link, single-threaded software DEFLATE (~15–25 MB/s)
+    /// is 4–6× slower than transmitting raw bytes on compressible files (`.img`, `.tar`, etc.).
+    store_only: bool,
     /// Consecutive blocks that did not shrink under deflate.
     ///
     /// Media files — photos, HEIC, MP4, ZIP — are already compressed, so deflating them
@@ -92,13 +102,34 @@ pub struct Encoder<W: Write> {
 }
 
 impl<W: Write> Encoder<W> {
-    /// Wraps `out`; every block is written to it as it fills.
+    /// Wraps `out`; every block is written to it as it fills, with adaptive deflate.
     pub fn new(out: W) -> Self {
         Self {
             out,
             block: Vec::with_capacity(CHUNK),
+            store_only: false,
             streak: 0,
             skip: 0,
+        }
+    }
+
+    /// Wraps `out` in store-only mode: every block is emitted verbatim with the DVZip
+    /// `STORED` flag (`0x8000_0000 | len`) and zero DEFLATE CPU overhead.
+    pub fn new_stored(out: W) -> Self {
+        Self {
+            out,
+            block: Vec::with_capacity(STORED_CHUNK),
+            store_only: true,
+            streak: 0,
+            skip: 0,
+        }
+    }
+
+    fn chunk_size(&self) -> usize {
+        if self.store_only {
+            STORED_CHUNK
+        } else {
+            CHUNK
         }
     }
 
@@ -121,8 +152,10 @@ impl<W: Write> Encoder<W> {
         // Sustained incompressible run: stop paying for deflate. The probe comes back
         // every [`STORE_RUN`] blocks so a mixed archive (a PDF next to a video) still
         // compresses the half that can be compressed.
-        if self.skip > 0 {
-            self.skip -= 1;
+        if self.store_only || self.skip > 0 {
+            if !self.store_only {
+                self.skip -= 1;
+            }
             self.store()?;
             self.block.clear();
             return Ok(());
@@ -157,12 +190,24 @@ impl<W: Write> Encoder<W> {
 
 impl<W: Write> Write for Encoder<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let limit = self.chunk_size();
         let mut rest = buf;
+        // Fast path for store-only streaming: emit full blocks directly from the caller's
+        // slice without an intermediate copy into `self.block`.
+        if self.store_only && self.block.is_empty() {
+            while rest.len() >= limit {
+                let (head, tail) = rest.split_at(limit);
+                let header = STORED | limit as u32;
+                self.out.write_all(&header.to_be_bytes())?;
+                self.out.write_all(head)?;
+                rest = tail;
+            }
+        }
         while !rest.is_empty() {
-            if self.block.len() == CHUNK {
+            if self.block.len() == limit {
                 self.emit()?;
             }
-            let take = (CHUNK - self.block.len()).min(rest.len());
+            let take = (limit - self.block.len()).min(rest.len());
             self.block.extend_from_slice(&rest[..take]);
             rest = &rest[take..];
         }
@@ -526,6 +571,23 @@ mod tests {
         let mut decoded = Vec::new();
         Decoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
         decoded
+    }
+
+    #[test]
+    fn stored_only_encoder_emits_verbatim_blocks_for_compressible_data() {
+        let data = vec![b'a'; STORED_CHUNK * 2 + 1234];
+        let mut encoder = Encoder::new_stored(Vec::new());
+        encoder.write_all(&data).unwrap();
+        encoder.finish().unwrap();
+        let body = encoder.into_inner();
+        let blocks = frames(&body);
+        assert_eq!(
+            blocks,
+            vec![(true, STORED_CHUNK), (true, STORED_CHUNK), (true, 1234)]
+        );
+        let mut decoded = Vec::new();
+        Decoder::new(&body[..]).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, data);
     }
 
     #[test]

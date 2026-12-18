@@ -967,7 +967,9 @@ fn is_image(name: &str) -> bool {
 /// it.
 fn archive(out: &mut dyn Write, files: &[(Item, Source)], meter: Option<&Meter>) -> io::Result<()> {
     // Odc is what the protocol's upload section asks a sender to produce.
-    let mut builder = Builder::new(dvzip::Encoder::new(out), Format::Odc);
+    // Emit stored DVZip blocks directly: over HE80 (80-120 MB/s), single-threaded software
+    // DEFLATE (~15-25 MB/s) bottlenecks compressible files like `.img`/`.tar` by 4-6x.
+    let mut builder = Builder::new(dvzip::Encoder::new_stored(out), Format::Odc);
     // An empty `.` member: a directory with no contents costs a header and a name byte, and
     // it is what makes the members after it land in one folder rather than at the root.
     builder

@@ -2,6 +2,7 @@ package com.oshare.airdrop.ui;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.view.MotionEvent;
@@ -27,6 +28,12 @@ import android.widget.ScrollView;
  * <p>{@link ScrollView} 的 scroller 是私有的，而「甩到底之后橡皮筋要弹回来」需要一个可靠的
  * 结束信号。自己持有一个 {@link OverScroller}，在 {@link #computeScroll} 里就能同时拿到位置
  * 与速度，也就能按速度决定弹回来要多深。
+ *
+ * <p># 浮窗里换成平移
+ *
+ * <p>拉伸是给页面的。浮窗里的长列表（目前是「语言」选项）用 {@link #setSlideRubber}：越界时
+ * 整块平移、不缩放，选项文字不会被拉高变形；阻尼放到中等，松手按临界阻尼弹簧回位。记账（越界
+ * 量怎么攒、甩到边怎么下潜）两种模式共用，只有「越界量画成什么样」和回位曲线不同。
  */
 public final class BounceScrollView extends ScrollView {
     private ValueAnimator bounce;
@@ -46,6 +53,24 @@ public final class BounceScrollView extends ScrollView {
     private static final float FLING_GAIN = 0.06f;
     /** 甩出冲击的下潜动画。 */
     private ValueAnimator rubberOut;
+
+    /** 越界画成整块平移而不是拉伸，见 {@link #setSlideRubber}。 */
+    private boolean slideRubber;
+    /** 平移式起步时内容跟手的比例：中等阻尼（拉伸式只让 {@link #RUBBER}）。 */
+    private static final float SLIDE_FOLLOW = 0.35f;
+    /** 平移式的渐近上限，占视口高度的比例：越拉越紧，最远只到这里。 */
+    private static final float SLIDE_LIMIT = 0.5f;
+    /** 平移式松手回位的时长。 */
+    private static final long SLIDE_SETTLE_MS = 380L;
+    /**
+     * 临界阻尼弹簧从静止松开的位移曲线 1 - (1 + kt)·e^(-kt)：起步柔、不回摆。k = 7 时到 t = 1
+     * 只剩 0.7%，再除以终值归一化，让最后一帧正好落在 0。
+     */
+    private static final TimeInterpolator SLIDE_SETTLE = t -> {
+        float k = 7f;
+        float end = 1f - (1f + k) * (float) Math.exp(-k);
+        return (1f - (1f + k * t) * (float) Math.exp(-k * t)) / end;
+    };
     /** 程序恢复滚动位置期间置 true，避免被外层滚动方向钩子误判为用户手动上滑。 */
     private boolean restoring;
 
@@ -73,6 +98,13 @@ public final class BounceScrollView extends ScrollView {
 
     public void setHorizontalBounceEnabled(boolean enabled) {
         this.horizontalBounceEnabled = enabled;
+    }
+
+    /**
+     * 纵向越界改成中等阻尼、无畸变的平移橡皮筋（默认是贴边拉伸）。挂上窗口之前设好。
+     */
+    public void setSlideRubber(boolean slide) {
+        this.slideRubber = slide;
     }
 
     public boolean isRestoring() {
@@ -355,6 +387,10 @@ public final class BounceScrollView extends ScrollView {
         float cap = height > 0 ? height : 2400f;
         accum = Math.max(-cap, Math.min(cap, accum));
         overscrollAccum = accum;
+        if (slideRubber) {
+            content.setTranslationY(slideShift(accum, height));
+            return;
+        }
         float over = Math.abs(accum) * RUBBER;
         if (over > 0.5f && height > 0) {
             content.setPivotY(accum < 0 ? 0f : content.getHeight());
@@ -363,6 +399,32 @@ public final class BounceScrollView extends ScrollView {
             content.setScaleY(1f);
             content.setPivotY(height / 2f);
         }
+    }
+
+    /**
+     * 平移式：越界 {@code accum} 个滚动像素时内容挪多远。
+     *
+     * <p>曲线和 iOS 的橡皮筋同形 (1 - 1 / (c·x / d + 1))·d：起步跟手 c = {@link #SLIDE_FOLLOW}，
+     * 越拉越紧，渐近 d = 视口高 × {@link #SLIDE_LIMIT}。顶部越界 accum 为负，内容往下挪；底部
+     * 相反。
+     */
+    private static float slideShift(float accum, float height) {
+        if (accum == 0f || height <= 0f) {
+            return 0f;
+        }
+        float limit = height * SLIDE_LIMIT;
+        float shift = (1f - 1f / (SLIDE_FOLLOW * Math.abs(accum) / limit + 1f)) * limit;
+        return accum < 0f ? shift : -shift;
+    }
+
+    /** {@link #slideShift} 的反函数：内容挪了 |shift| 时对应的越界量（正数）。 */
+    private static float slideAccum(float shift, float height) {
+        float limit = height * SLIDE_LIMIT;
+        if (limit <= 0f) {
+            return 0f;
+        }
+        float s = Math.min(Math.abs(shift), limit * 0.999f);
+        return s / (SLIDE_FOLLOW * (1f - s / limit));
     }
 
     @Override
@@ -557,6 +619,22 @@ public final class BounceScrollView extends ScrollView {
         }
         // 下潜动画结束时会接上这里；它跑着的时候 computeScroll 每帧都在调，会重复进来
         if (rubberOut != null && rubberOut.isRunning()) {
+            return;
+        }
+        if (slideRubber) {
+            // 弹簧曲线插在「看得见的位移」上：越界量经过曲线压缩，直接插它会起步更慢、
+            // 收尾更急，回位就不是弹簧的形状了
+            float height = getHeight();
+            float sign = Math.signum(accum);
+            float from = Math.abs(slideShift(accum, height));
+            bounce = ValueAnimator.ofFloat(from, 0f);
+            bounce.setInterpolator(SLIDE_SETTLE);
+            bounce.setDuration(SLIDE_SETTLE_MS);
+            bounce.addUpdateListener(a -> {
+                float shift = (Float) a.getAnimatedValue();
+                setRubberY(shift <= 0f ? 0f : sign * slideAccum(shift, height));
+            });
+            bounce.start();
             return;
         }
         bounce = ValueAnimator.ofFloat(accum, 0f);

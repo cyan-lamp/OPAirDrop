@@ -23,9 +23,10 @@ printed once and the crates that rely on it are listed above it. The copyright l
 *not* deduplicated away — that is the part of MIT that names someone, so each crate keeps
 its own.
 
-The Java side has no third-party dependencies (`android/app/build.gradle` declares no
-`dependencies` block), so there is nothing to add from Gradle. If that ever changes, this
-script is where the gap becomes visible, because it prints that fact.
+Note: The Java side now ships one runtime dependency in `android/app/build.gradle`:
+`io.github.libxposed:service:102.0.0` (Apache-2.0), plus `compileOnly`
+`io.github.libxposed:api:102.0.0` and `testImplementation` `junit:junit:4.13.2`.
+Ensure that notice is preserved whenever regenerating `open_source_licenses.txt`.
 """
 
 import hashlib
@@ -57,7 +58,40 @@ RULE = "=" * WIDTH
 THIN = "-" * WIDTH
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "android", "app", "src", "main", "res", "raw", "licenses.txt")
+OUT = os.path.join(ROOT, "android", "app", "src", "main", "res", "raw", "open_source_licenses.txt")
+GRADLE_FILE = os.path.join(ROOT, "android", "app", "build.gradle")
+
+KNOWN_GRADLE_LICENSES = {
+    "io.github.libxposed:service": ("Apache-2.0", "LSPosed 服务接口，随 APK 打包"),
+    "io.github.libxposed:api": ("Apache-2.0", "LSPosed Xposed API"),
+    "junit:junit": ("EPL-1.0", "JUnit 单元测试"),
+}
+
+
+def gradle_dependencies():
+    """Parse runtime/compileOnly/testImplementation coordinates from android/app/build.gradle."""
+    runtime_deps = []
+    non_runtime_deps = []
+    if not os.path.isfile(GRADLE_FILE):
+        return runtime_deps, non_runtime_deps
+    with open(GRADLE_FILE, encoding="utf-8", errors="replace") as handle:
+        content = handle.read()
+    block = re.search(r"\bdependencies\s*\{(.*?)\n\}", content, re.DOTALL)
+    if not block:
+        return runtime_deps, non_runtime_deps
+    pattern = re.compile(
+        r"^\s*(implementation|api|compileOnly|testImplementation|androidTestImplementation)"
+        r"\s+['\"]([^:'\"]+:[^:'\"]+):([^'\"]+)['\"]",
+        re.MULTILINE,
+    )
+    for scope, coord, version in pattern.findall(block.group(1)):
+        lic, note = KNOWN_GRADLE_LICENSES.get(coord, ("见上游声明", ""))
+        entry = (scope, coord, version, lic, note)
+        if scope in ("implementation", "api"):
+            runtime_deps.append(entry)
+        else:
+            non_runtime_deps.append(entry)
+    return runtime_deps, non_runtime_deps
 
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|unlicen[cs]e)", re.IGNORECASE)
 
@@ -362,15 +396,38 @@ def main():
     for extra in own[1:]:
         add("      " + extra)
     add("")
+    runtime_gradle, non_runtime_gradle = gradle_dependencies()
+
     add("本应用不包含 Google QuickShare / Nearby 的任何源码或二进制，")
-    add("不包含任何 Google Play 服务组件，Java 侧除 Android 框架外")
-    add("只有一个 compileOnly 依赖：io.github.libxposed:api——设备")
-    add("驱动安装的回调要用它，由 LSPosed 框架在目标进程提供，不随")
-    add("包分发，也只在用户显式安装驱动时才会被走到。")
-    add("下面列出的全部是 Rust 依赖。")
+    if runtime_gradle:
+        add("不包含任何 Google Play 服务组件。Java 侧随包分发的第三方")
+        add("依赖有 %d 条（见下「二、Java / Android 依赖」），其余为" % len(runtime_gradle))
+        add("Rust 依赖。")
+    else:
+        add("不包含任何 Google Play 服务组件，Java 侧除 Android 框架外")
+        add("没有随包分发的第三方依赖。下面列出的全部是 Rust 依赖。")
     add("")
     add(RULE)
-    add("二、随包分发的 Rust crate（%d 个）" % len(crates))
+    add("二、随包分发的 Java / Android 依赖（%d 个）" % len(runtime_gradle))
+    add(RULE)
+    add("")
+    if runtime_gradle:
+        add(pad("名称", 31) + pad("版本", 9) + "许可")
+        add(THIN)
+        for _, coord, version, lic, note in runtime_gradle:
+            add(pad(coord, 31) + pad(version, 9) + lic)
+            if note:
+                add("  （%s；许可原文见第四节）" % note)
+    else:
+        add("（无）")
+    if non_runtime_gradle:
+        add("")
+        add("仅编译期 / 测试期引用、不打进 APK：")
+        for scope, coord, version, lic, _ in non_runtime_gradle:
+            add("  · %s:%s (%s, %s)" % (coord, version, scope, lic))
+    add("")
+    add(RULE)
+    add("三、随包分发的 Rust crate（%d 个）" % len(crates))
     add(RULE)
     add("")
     add(pad("名称", 15) + pad("版本", 9) + "许可")
@@ -388,7 +445,7 @@ def main():
 
     add("")
     add(RULE)
-    add("三、许可原文")
+    add("四、许可原文")
     add(RULE)
     add("")
     add("同一份原文只印一次，上面列出的是依赖它的 crate；")
@@ -435,20 +492,28 @@ def main():
 
     add("")
     add(RULE)
-    add("四、Android 框架")
+    add("五、Android 框架")
     add(RULE)
     add("")
-    add("本应用没有 jar 依赖，只用 Android 框架（android.*）")
-    add("与 Java 标准库。")
+    add("除第二节列出的声明依赖外，本应用只用 Android 框架")
+    add("（android.*）与 Java 标准库。")
     add("Android SDK 的使用受 Android SDK License Agreement")
     add("约束；该协议约束的是编译与分发行为本身，不对应某个")
     add("随包文件，所以它的文本不在本文件里。")
 
-    text = "\n".join(lines) + "\n"
+    third_party = "\n".join(lines) + "\n"
+    root_license_path = os.path.join(ROOT, "LICENSE")
+    if os.path.isfile(root_license_path):
+        with open(root_license_path, encoding="utf-8", errors="replace") as handle:
+            own_full = handle.read().rstrip("\r\n")
+        text = own_full + "\n\n=== THIRD-PARTY LICENSES ===\n\n" + third_party
+    else:
+        text = third_party
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
-    print("wrote %s (%d crates, %d bytes)" % (OUT, len(crates), len(text.encode("utf-8"))))
+    print("wrote %s (%d gradle, %d crates, %d bytes)"
+          % (OUT, len(runtime_gradle), len(crates), len(text.encode("utf-8"))))
 
 
 if __name__ == "__main__":

@@ -163,8 +163,7 @@ public final class SettingsPage {
         }
 
         body.addView(chrome.sectionTitle(L10n.tr(
-                "个性化与语言", "個人化與語言", "Appearance & Language", "外観と言語", "개인화 및 언어")),
-                chrome.margins(6, 0));
+                "个性化与语言", "個人化與語言", "Appearance & Language", "外観と言語", "개인화 및 언어")));
         body.addView(appearanceAndLanguageCard(), chrome.margins(0, 16));
 
         body.addView(chrome.sectionTitle(L10n.tr("诊断", "診斷", "Diagnostics", "診断", "진단")), chrome.margins(4, 0));
@@ -357,7 +356,10 @@ public final class SettingsPage {
             rowView.setForeground(rowHighlight);
         }
 
-        int estHeight = chrome.dp(46 * labels.length + 16);
+        int rawEstHeight = chrome.dp(46 * labels.length + 16);
+        int maxPopupH = Math.max(chrome.dp(240), Math.round(screenH * 0.62f));
+        boolean scrollable = rawEstHeight > maxPopupH;
+        int estHeight = scrollable ? maxPopupH : rawEstHeight;
         boolean openUp = loc[1] + estHeight > screenH - chrome.dp(32);
         float density = host.getResources().getDisplayMetrics().density;
 
@@ -416,18 +418,30 @@ public final class SettingsPage {
         }
 
         GlassDialog.installBlur(host, card, S, radius);
-        card.addView(list, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (scrollable) {
+            BounceScrollView sv = new BounceScrollView(host);
+            sv.setVerticalScrollBarEnabled(false);
+            // 只有「语言」长到要滚动：越界整块平移、中等阻尼，不像页面那样贴边拉伸
+            sv.setSlideRubber(true);
+            sv.addView(list, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(sv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, maxPopupH));
+        } else {
+            card.addView(list, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         shadowHost.addView(sideShadow);
         shadowHost.addView(card);
 
+        boolean rtl = UiPrefs.isForceRtlEnabled(host);
         shadowHost.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
             public void onViewAttachedToWindow(View v) {
                 shadowHost.removeOnAttachStateChangeListener(this);
                 shadowHost.postOnAnimation(() -> {
-                    shadowHost.setPivotX(shadowPadX + popupW);
+                    shadowHost.setPivotX(rtl ? shadowPadX : (shadowPadX + popupW));
                     shadowHost.setPivotY(openUp ? Math.max(shadowPadY, shadowHost.getHeight() - shadowPadY) : shadowPadY);
                     GlassDialog.animateOptionPopupOpen(shadowHost, openUp, density);
                 });
@@ -440,6 +454,7 @@ public final class SettingsPage {
         int dragPadX = chrome.dp(24);
         int dragPadY = chrome.dp(22);
         FrameLayout dragHost = GlassDialog.wrapPopupForDrag(host, shadowHost, dragPadX, dragPadY, closePopup);
+        dragHost.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         popup.setContentView(dragHost, new ViewGroup.LayoutParams(
                 popupW + (shadowPadX + dragPadX) * 2, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -450,8 +465,10 @@ public final class SettingsPage {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             WindowManager.LayoutParams lp = window.getAttributes();
-            lp.gravity = Gravity.TOP | Gravity.START;
-            lp.x = Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX) - dragPadX;
+            lp.gravity = Gravity.TOP | Gravity.LEFT;
+            lp.x = (rtl
+                    ? Math.max(chrome.dp(4), loc[0] - shadowPadX)
+                    : Math.max(chrome.dp(4), loc[0] + anchorWidth - popupW - shadowPadX)) - dragPadX;
             lp.y = (openUp
                     ? Math.max(chrome.dp(24), loc[1] + anchorHeight - estHeight)
                     : loc[1]) - shadowPadY - dragPadY;
@@ -501,11 +518,11 @@ public final class SettingsPage {
                 IconView.VIEW_LOG,
                 L10n.tr("查看日志", "檢視日誌", "View logs", "ログを見る", "로그 보기"),
                 L10n.tr(
-                        "查看应用私有目录中的运行日志（保留 7 天）",
-                        "檢視應用私有目錄中的執行日誌（保留 7 天）",
-                        "View runtime logs in app storage (7-day retention)",
-                        "アプリ専用ディレクトリの実行ログを表示（7日間保持）",
-                        "앱 전용 폴더의 실행 로그 보기(7일 보관)"),
+                        "查看应用运行日志（保留7天）",
+                        "檢視應用執行日誌（保留7天）",
+                        "View app runtime logs (7-day retention)",
+                        "アプリの実行ログを表示（7日間保持）",
+                        "앱 실행 로그 보기(7일 보관)"),
                 chrome.rightChevron());
         chrome.addRow(card, viewLogRow, chrome.rowHeight());
         chrome.setRowAction(viewLogRow, true, null, this::showLogViewer);

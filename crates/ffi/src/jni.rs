@@ -59,6 +59,13 @@ use crate::settings;
 /// writes — inside one read, so nothing below depends on where a block happened to be cut.
 const READ_CHUNK: usize = 64 * 1024;
 
+/// Bytes handed to Java `OutputStream.write` per JNI crossing.
+///
+/// Matches the 256 KiB wire size of one framed `opairdrop_http::UPLOAD_CHUNK`
+/// (`"3fff7\r\n"` plus 262,135 B payload plus `"\r\n"` = 262,144 B = 16 * 16 KiB TLS
+/// records) so each upload frame crosses JNI in a single call with zero tiny tail writes.
+const WRITE_CHUNK: usize = 256 * 1024;
+
 /// One entry from the table.
 ///
 /// `Option` is how the C header describes a slot that a JVM older than the entry's version
@@ -1583,7 +1590,7 @@ impl Stream {
         }
 
         // SAFETY: a fresh local array of a fixed size.
-        let local_buffer = unsafe { (entry!(table, NewByteArray))(env, READ_CHUNK as jsize) };
+        let local_buffer = unsafe { (entry!(table, NewByteArray))(env, WRITE_CHUNK as jsize) };
         if local_buffer.is_null() || unsafe { pending(env) } {
             return Err(());
         }
@@ -1767,7 +1774,7 @@ impl Sink {
         }
 
         // SAFETY: a fresh local array of a fixed size.
-        let local_buffer = unsafe { (entry!(table, NewByteArray))(env, READ_CHUNK as jsize) };
+        let local_buffer = unsafe { (entry!(table, NewByteArray))(env, WRITE_CHUNK as jsize) };
         if local_buffer.is_null() || unsafe { pending(env) } {
             return Err(());
         }
@@ -1866,7 +1873,7 @@ unsafe extern "C" fn write_sink(context: *mut c_void, buf: *const u8, len: usize
 
     let mut written = 0;
     while written < len {
-        let take = (len - written).min(READ_CHUNK);
+        let take = (len - written).min(WRITE_CHUNK);
         // SAFETY: `buf` has `len` readable bytes and `written < len`, so the tail from
         // `written` is at least `take` long; `sink.buffer` has room for `take`.
         unsafe {

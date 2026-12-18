@@ -858,6 +858,8 @@ public final class Responder {
             return;
         }
         // The first byte is the send mode: see Native#mdnsReply.
+        // 真实对端发来 _airdrop._tcp 或本机名查询：刷新两阶段活性租约，防止长选图时误休眠。
+        AwdlPower.onPeerActivity(context, "mdns");
         boolean unicast = answer[0] == 1;
         long now = System.currentTimeMillis();
         if (!unicast && now - lastMulticastReplyAt < 80L) {
@@ -873,6 +875,20 @@ public final class Responder {
         } catch (IOException failed) {
             Log.w(TAG, "mDNS answer failed", failed);
         }
+    }
+
+    /** 在已有 socket 上立刻补发一包公告（热恢复保活 awdltun0 时免重建直发）。 */
+    public void announceNow() {
+        if (!running || socket == null) {
+            return;
+        }
+        com.oshare.airdrop.AppExecutors.net().execute(() -> {
+            if (!running || socket == null) {
+                return;
+            }
+            announcedAt = System.currentTimeMillis();
+            announce();
+        });
     }
 
     /** Announces on a schedule, and re-pins the socket when the link was rebuilt under it. */

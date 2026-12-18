@@ -379,6 +379,47 @@ public final class GlassDialog {
      * 在非 ColorOS 或低版本系统上自动回退为半透明圆形底色 + 细边光描边 + 轻度 elevation 阴影。
      */
     public static void applyGalleryBackButton(View view, float radiusPx, boolean light) {
+        applyGalleryGlass(view, radiusPx, light, true);
+    }
+
+    /**
+     * 把 {@link #applyGalleryBackButton} 的整套材质铺到一颗胶囊上（璃光主界面的标题胶囊）：背景模糊
+     * 与双层混合、原生边光与内阴影、圆角权重、焦散外阴影逐项相同，只有形状从正圆换成高度一半的
+     * 全圆角。从主页进子页，左上角那块玻璃的材质不变。
+     */
+    public static void applyGalleryCapsule(View view, boolean light) {
+        applyGalleryGlass(view, 0f, light, false);
+    }
+
+    /**
+     * 已套上 {@link #applyGalleryCapsule} 的那块玻璃随滚动长出 / 退掉的强度 {@code [0..1]}。
+     *
+     * <p>0 是页顶：玻璃整块隐藏（{@code INVISIBLE}，仍占位），胶囊里只剩字；1 与子页返回键逐项
+     * 相同。中间态不用 view alpha——满强度的模糊半透明地叠在清晰的正文上，会成一块灰浆——而是
+     * 同一块玻璃按比例变浅：模糊半径、两层混合色的不透明度、边光与内阴影、焦散外阴影和投影一起
+     * 从零长出来。回退材质（非 ColorOS）没有背景采样，按透明度淡入即可。
+     *
+     * <p>每次都要重建几个 {@link RenderEffect}、走几次反射，调用方只在强度变化时调用。
+     */
+    public static void setGalleryGlassStrength(View view, boolean light, float strength) {
+        if (view == null) {
+            return;
+        }
+        float s = Math.max(0f, Math.min(1f, strength));
+        if (s <= 0f) {
+            view.setVisibility(View.INVISIBLE);
+            return;
+        }
+        view.setVisibility(View.VISIBLE);
+        float density = view.getResources().getDisplayMetrics().density;
+        if (!applyGalleryBackdropBlur(view, light, s)) {
+            view.setAlpha(s);
+        }
+        applyGalleryEdge(view, density, light, s);
+        applyGalleryShadowStrength(view, density, light, s);
+    }
+
+    private static void applyGalleryGlass(View view, float radiusPx, boolean light, boolean circle) {
         if (view == null) {
             return;
         }
@@ -386,9 +427,15 @@ public final class GlassDialog {
         float defaultRadius = radiusPx > 0f ? radiusPx : 20.0f * density;
         int rippleColor = light ? 0x14000000 : 0x22FFFFFF;
 
-        boolean bgBlurApplied = applyGalleryBackdropBlur(view, light);
+        boolean bgBlurApplied = applyGalleryBackdropBlur(view, light, 1f);
         GradientDrawable maskOrFill = new GradientDrawable();
-        maskOrFill.setShape(GradientDrawable.OVAL);
+        if (circle) {
+            maskOrFill.setShape(GradientDrawable.OVAL);
+        } else {
+            // GradientDrawable 会把圆角夹到短边的一半，给一个足够大的数就是任意宽度下的真胶囊
+            maskOrFill.setShape(GradientDrawable.RECTANGLE);
+            maskOrFill.setCornerRadius(999f * density);
+        }
         if (bgBlurApplied) {
             maskOrFill.setColor(Color.WHITE);
             view.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, maskOrFill));
@@ -396,7 +443,8 @@ public final class GlassDialog {
         } else {
             maskOrFill.setColor(light ? 0xD9F5F5F5 : 0xCC2E2E2E);
             view.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), maskOrFill, null));
-            view.setForeground(circleButtonEdgeForeground(defaultRadius, density, light));
+            view.setForeground(circleButtonEdgeForeground(
+                    circle ? defaultRadius : 999f * density, density, light));
         }
 
         view.setOutlineProvider(new ViewOutlineProvider() {
@@ -421,24 +469,30 @@ public final class GlassDialog {
         });
     }
 
-    private static boolean applyGalleryBackdropBlur(View view, boolean light) {
+    /**
+     * 背景模糊与两层混合，{@code s} 是强度：模糊半径与两层混合色的不透明度按它缩放，1 即
+     * 相册工具栏原值。
+     */
+    private static boolean applyGalleryBackdropBlur(View view, boolean light, float s) {
         if (Build.VERSION.SDK_INT < 31 || OplusReflect.BG_EFFECT_SET == null) {
             return false;
         }
         try {
-            RenderEffect blur = RenderEffect.createBlurEffect(20.0f, 20.0f, Shader.TileMode.MIRROR);
+            // 半径 0 时 Skia 会直接交回一个空滤镜，最弱也留 0.5
+            float radius = Math.max(0.5f, 20.0f * s);
+            RenderEffect blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.MIRROR);
             RenderEffect c1;
             RenderEffect c2;
             if (light) {
                 c1 = RenderEffect.createColorFilterEffect(
-                        new BlendModeColorFilter(0x66333333, BlendMode.COLOR_DODGE), blur);
+                        new BlendModeColorFilter(scaleAlpha(0x66333333, s), BlendMode.COLOR_DODGE), blur);
                 c2 = RenderEffect.createColorFilterEffect(
-                        new BlendModeColorFilter(0x99F5F5F5, BlendMode.LUMINOSITY), c1);
+                        new BlendModeColorFilter(scaleAlpha(0x99F5F5F5, s), BlendMode.LUMINOSITY), c1);
             } else {
                 c1 = RenderEffect.createColorFilterEffect(
-                        new BlendModeColorFilter(0xCC262626, BlendMode.SRC_OVER), blur);
+                        new BlendModeColorFilter(scaleAlpha(0xCC262626, s), BlendMode.SRC_OVER), blur);
                 c2 = RenderEffect.createColorFilterEffect(
-                        new BlendModeColorFilter(0xB37F7F7F, BlendMode.OVERLAY), c1);
+                        new BlendModeColorFilter(scaleAlpha(0xB37F7F7F, s), BlendMode.OVERLAY), c1);
             }
             OplusReflect.BG_EFFECT_SET.invoke(null, c2, view);
             return true;
@@ -447,32 +501,66 @@ public final class GlassDialog {
         }
     }
 
+    /** 颜色的不透明度乘上 {@code s}，RGB 不变。 */
+    private static int scaleAlpha(int color, float s) {
+        int a = Math.round(((color >>> 24) & 0xFF) * s);
+        return (a << 24) | (color & 0x00FFFFFF);
+    }
+
     private static void applyGalleryCircleStroke(View view, float density, boolean light, float radiusPx) {
-        if (OplusReflect.EDGE_CTOR == null || OplusReflect.SHADOW_CTOR == null
-                || OplusReflect.MATERIAL_SET_EDGE == null || OplusReflect.MATERIAL_SET_SHADOW == null) {
-            return;
-        }
-        try {
-            float edgeAlpha = light ? 0.20f : 0.60f;
-            float shadowFadeIn = light ? 0.15f : 0.10f;
-            // TYPE_FRAMEWORK_CIRCLE_1: strokeType=2 (circle), edgeWidth=1.9dp, edgeAngle=0.0f
-            Object edge = OplusReflect.EDGE_CTOR.newInstance(2, 1.9f * density, edgeAlpha, 0.0f);
-            Object shadow = OplusReflect.SHADOW_CTOR.newInstance(2, 1.0f, shadowFadeIn, 1.0f);
-            OplusReflect.MATERIAL_SET_EDGE.invoke(null, view, edge);
-            OplusReflect.MATERIAL_SET_SHADOW.invoke(null, view, shadow);
+        if (applyGalleryEdge(view, density, light, 1f)) {
             applyNativeCornerParams(view, radiusPx, 2.0f);
-        } catch (Throwable ignored) {
         }
     }
 
-    private static void applyGalleryCausticShadow(View view, float density, boolean light) {
+    /**
+     * 原生边光与内阴影（{@code TYPE_FRAMEWORK_CIRCLE_1}），{@code s} 是强度：边光不透明度与
+     * 内阴影的 scale 按它缩放。圆角参数不在这里动——它跟着尺寸走，由布局监听去设。
+     */
+    private static boolean applyGalleryEdge(View view, float density, boolean light, float s) {
+        if (OplusReflect.EDGE_CTOR == null || OplusReflect.SHADOW_CTOR == null
+                || OplusReflect.MATERIAL_SET_EDGE == null || OplusReflect.MATERIAL_SET_SHADOW == null) {
+            return false;
+        }
+        try {
+            float edgeAlpha = (light ? 0.20f : 0.60f) * s;
+            float shadowFadeIn = light ? 0.15f : 0.10f;
+            // TYPE_FRAMEWORK_CIRCLE_1: strokeType=2 (circle), edgeWidth=1.9dp, edgeAngle=0.0f
+            Object edge = OplusReflect.EDGE_CTOR.newInstance(2, 1.9f * density, edgeAlpha, 0.0f);
+            Object shadow = OplusReflect.SHADOW_CTOR.newInstance(2, 1.0f * s, shadowFadeIn, 1.0f);
+            OplusReflect.MATERIAL_SET_EDGE.invoke(null, view, edge);
+            OplusReflect.MATERIAL_SET_SHADOW.invoke(null, view, shadow);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 投影与焦散的强度：elevation（16dp）、投影色不透明度（30/255）与焦散色不透明度按 {@code s}
+     * 缩放。光源几何与焦散的版式参数不随强度变，只在 {@link #applyGalleryCausticShadow} 设一次。
+     */
+    private static void applyGalleryShadowStrength(View view, float density, boolean light, float s) {
         // SHADOW_CAUSTIC_UPPER (6): elevation=16dp, shadowAlpha=30/255 (#1E000000)
-        int shadowColor = Color.argb(30, 0, 0, 0);
+        int shadowColor = Color.argb(Math.round(30 * s), 0, 0, 0);
         if (Build.VERSION.SDK_INT >= 28) {
             view.setOutlineAmbientShadowColor(shadowColor);
             view.setOutlineSpotShadowColor(shadowColor);
         }
-        view.setElevation(16.0f * density);
+        view.setElevation(16.0f * density * s);
+        if (OplusReflect.MATERIAL_SET_CAUSTIC_COLOR != null
+                && OplusReflect.MATERIAL_SET_CAUSTIC_LAYOUT != null
+                && OplusReflect.MATERIAL_SET_CAUSTIC_PARAMS != null) {
+            try {
+                OplusReflect.MATERIAL_SET_CAUSTIC_COLOR.invoke(
+                        null, view, scaleAlpha(light ? 0x2EFFFFFF : 0x33FFFFFF, s));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void applyGalleryCausticShadow(View view, float density, boolean light) {
+        applyGalleryShadowStrength(view, density, light, 1f);
 
         if (OplusReflect.OPLUS_VIEW_CTOR != null) {
             try {
@@ -495,8 +583,7 @@ public final class GlassDialog {
                 && OplusReflect.MATERIAL_SET_CAUSTIC_LAYOUT != null
                 && OplusReflect.MATERIAL_SET_CAUSTIC_PARAMS != null) {
             try {
-                int causticColor = light ? 0x2EFFFFFF : 0x33FFFFFF;
-                OplusReflect.MATERIAL_SET_CAUSTIC_COLOR.invoke(null, view, causticColor);
+                // 焦散色（#2EFFFFFF / #33FFFFFF）已由 applyGalleryShadowStrength 设好
                 OplusReflect.MATERIAL_SET_CAUSTIC_LAYOUT.invoke(null, view, 0, 0, 0, Math.round(4.9f * density));
                 OplusReflect.MATERIAL_SET_CAUSTIC_PARAMS.invoke(
                         null, view, 9.23f * density, 0.6f, 0.6f, 18.0f, 0.45f, 0.6f);

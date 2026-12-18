@@ -81,8 +81,7 @@ public final class LicenseActivity extends Activity {
         LinearLayout body = chrome.pageBody();
 
         body.addView(chrome.sectionTitle(L10n.tr(
-                "许可概览", "授權概覽", "License Overview", "ライセンス概要", "라이선스 개요")),
-                chrome.margins(8, 0));
+                "许可概览", "授權概覽", "License Overview", "ライセンス概要", "라이선스 개요")));
         body.addView(overviewCard(crates.size()), chrome.margins(0, 16));
 
         if (!crates.isEmpty()) {
@@ -107,7 +106,7 @@ public final class LicenseActivity extends Activity {
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int diameter = AboutActivity.measureTopCapsuleHeight(chrome, S);
+        int diameter = chrome.capsuleHeight();
         com.oshare.airdrop.ui.RealtimeBlurView frostVeil = S.useBlur
                 ? AboutActivity.createTopFrostVeil(this, chrome, lightMode, scroll) : null;
         if (frostVeil != null) {
@@ -121,7 +120,7 @@ public final class LicenseActivity extends Activity {
             FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.START);
-            headerLp.leftMargin = chrome.dp(18);
+            headerLp.leftMargin = chrome.dp(Chrome.PAGE_SIDE_DP);
             root.addView(header, headerLp);
         } else {
             root.addView(header, new FrameLayout.LayoutParams(
@@ -130,26 +129,9 @@ public final class LicenseActivity extends Activity {
         }
 
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets bars =
+            AboutActivity.layoutHeader(chrome, header, frostVeil, scroll, diameter,
                     insets.getInsets(WindowInsets.Type.systemBars()
-                            | WindowInsets.Type.displayCutout());
-            if (S.isLiquid()) {
-                int topMargin = Math.max(chrome.dp(8), bars.top);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) header.getLayoutParams();
-                if (lp.topMargin != topMargin) {
-                    lp.topMargin = topMargin;
-                    header.setLayoutParams(lp);
-                }
-                AboutActivity.syncTopFrostVeil(frostVeil, topMargin, diameter);
-                scroll.setPadding(0, topMargin + diameter + chrome.dp(14), 0, bars.bottom + chrome.dp(24));
-            } else {
-                header.setPadding(0, bars.top, 0, 0);
-                int barH = chrome.dp(S.isMaterial3() ? 64 : 56);
-                if (frostVeil != null) {
-                    AboutActivity.syncTopFrostVeil(frostVeil, bars.top, barH);
-                }
-                scroll.setPadding(0, bars.top + barH + chrome.dp(8), 0, bars.bottom + chrome.dp(24));
-            }
+                            | WindowInsets.Type.displayCutout()));
             return insets;
         });
         setContentView(root);

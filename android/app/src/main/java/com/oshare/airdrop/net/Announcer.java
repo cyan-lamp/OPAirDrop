@@ -9,7 +9,7 @@ import com.oshare.airdrop.Native;
 import com.oshare.airdrop.send.SendSession;
 
 import android.content.Context;
-import android.util.Log;
+import com.oshare.airdrop.Log;
 
 /**
  * 接收端的广播（评审拆分路线：从 {@code Listener} 里切出来的发现层）——mDNS 记录
@@ -22,6 +22,9 @@ import android.util.Log;
 public final class Announcer {
 
     private static final String TAG = "OPAirDrop";
+    /** 接收端 BLE 0x05 敲门脉冲时长：连发 4 秒（约 40 帧低延迟广播）足以唤醒已开分享面板的 iPhone，随后自动停播防双机互敲与误唤醒路人。 */
+    private static final long RECEIVE_BLE_PULSE_MS = 4_000L;
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
 
     /** 广播状态变了（起来/失败/停了），页面该刷新一下。 */
     public interface Tell {
@@ -96,6 +99,9 @@ public final class Announcer {
      * 正是「点完允许、重新敲一次」那个窟窿。
      */
     private volatile boolean announced;
+    /** 接收端短脉冲 BLE 广播是否已按计划停播（避免 StackKeeper 每 8 秒误重新拉起形成双机互敲循环）。 */
+    private volatile boolean blePulseCompleted;
+    private Runnable pendingBlePulseStop;
 
     private static final java.util.concurrent.atomic.AtomicInteger SERVICE_SEQ =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -129,6 +135,8 @@ public final class Announcer {
                 return;
             }
             begun = true;
+            blePulseCompleted = false;
+            cancelBlePulseStopLocked();
         }
         try {
             ServiceId service = ServiceId.loadOrCreate(context.getFilesDir());
@@ -191,6 +199,10 @@ public final class Announcer {
             // `already started` 要算醒：那是栈在说「已经有一份在播」（{@code ADVERTISE_FAILED_
             // ALREADY_STARTED}，见 {@code ble::explained}）。它比我们这本账更权威，所以照旧认它。
             announced = line.startsWith("advertising") || line.contains("already started");
+            if (announced) {
+                blePulseCompleted = false;
+                scheduleBlePulseStop();
+            }
         } catch (Throwable refused) {
             // 一个没有蓝牙权限的接收端仍然能在 8770 上收东西，所以这里不是错误路径。
             announced = false;
@@ -231,9 +243,57 @@ public final class Announcer {
         return announcing != null && announcing.boundToCurrentInterface();
     }
 
+    private void scheduleBlePulseStop() {
+        synchronized (lock) {
+            cancelBlePulseStopLocked();
+            Runnable[] holder = new Runnable[1];
+            Runnable stopTask = () -> {
+                synchronized (lock) {
+                    if (pendingBlePulseStop != holder[0]) {
+                        return;
+                    }
+                    pendingBlePulseStop = null;
+                    if (!begun || !announced) {
+                        return;
+                    }
+                    blePulseCompleted = true;
+                    announced = false;
+                }
+                if (!SendSession.active()) {
+                    try {
+                        Log.i(TAG, "ble pulse done (4s), stopped: "
+                                + new String(Native.bleStop(), java.nio.charset.StandardCharsets.UTF_8));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            holder[0] = stopTask;
+            pendingBlePulseStop = stopTask;
+            MAIN.postDelayed(stopTask, RECEIVE_BLE_PULSE_MS);
+        }
+    }
+
+    private void cancelBlePulseStopLocked() {
+        if (pendingBlePulseStop != null) {
+            MAIN.removeCallbacks(pendingBlePulseStop);
+            pendingBlePulseStop = null;
+        }
+    }
+
+    /** 立即触发一次 mDNS 宣告（热恢复复用了旧 awdltun0 socket 时免重建直接宣告）。 */
+    public void announceNow() {
+        Responder announcing;
+        synchronized (lock) {
+            announcing = announcer;
+        }
+        if (announcing != null) {
+            announcing.announceNow();
+        }
+    }
+
     public void reannounce() {
         synchronized (lock) {
-            if (announcer == null || announced) {
+            if (announcer == null || announced || blePulseCompleted) {
                 return;
             }
         }
@@ -271,15 +331,7 @@ public final class Announcer {
             return;
         }
         if (announcing.running()) {
-            // mDNS 在，蓝牙不在。这是「磁贴关掉再打开」之后真机上落到的那条缝：Responder 被
-            // stop 之后再 start 是一次全新的 bind，成功了；而 BLE 那一次 advertise 落在 stop
-            // 的尾巴上（{@code ble stopped: idle} 之后紧接着的一次 start），r0 侧没有重新注册，
-            // 于是 iPhone 的分享面板永远等不到那二十字节——mDNS 发得再对也没人听。
-            //
-            // {@code announceOverBluetooth} 幂等：{@code bleAdvertise} 见到 {@code is_awake}
-            // 就回流状态行，不会重复注册。所以这里可以每 tick 叫一次；真卡在 {@code starting}
-            // 时它还会每 tick 留一行，那正是我们想看见的那种「没动静」。
-            if (!announced) {
+            if (!announced && !blePulseCompleted) {
                 overBluetooth(false);
             }
             return;
@@ -287,8 +339,12 @@ public final class Announcer {
         announcing.start();
     }
 
-    /** 仅预热 BLE 广播（不触碰 mDNS/awdltun0），供 AWDL 唤醒前并行拉起发现信号。 */
+    /** 仅预热 BLE 广播（不触碰 mDNS/awdltun0），供 AWDL 唤醒前并行拉起发现信号（自动 4 秒短脉冲停播）。 */
     public void prewarmBle() {
+        synchronized (lock) {
+            blePulseCompleted = false;
+            cancelBlePulseStopLocked();
+        }
         if (!announced) {
             overBluetooth(false);
         }
@@ -301,6 +357,8 @@ public final class Announcer {
             announcer = null;
             // 下一次 start 是新的一次「谁去公告」，{@link #begun} 得跟着这条生命周期一起回来。
             begun = false;
+            blePulseCompleted = false;
+            cancelBlePulseStopLocked();
         }
         boolean stoppedResponder = announcing != null;
         if (announcing != null) {
