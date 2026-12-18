@@ -48,6 +48,11 @@ void opairshare_pas_native_rx_trace(struct dp_soc *soc, qdf_nbuf_t nbuf,
 		unsigned int src, unsigned int reason, unsigned int code,
 		unsigned int peer_id);
 
+static unsigned int passthru_sg_min_bufs = 3;
+module_param(passthru_sg_min_bufs, uint, 0644);
+MODULE_PARM_DESC(passthru_sg_min_bufs,
+		 "Minimum ring buffers to wait for when RAW SG head reports len==0 (2..6, default 3)");
+
 static atomic64_t opairshare_pas_null_unauthorized = ATOMIC64_INIT(0);
 static atomic64_t opairshare_pas_null_raw_delivered = ATOMIC64_INIT(0);
 static int opairshare_null_count_get(char *out, const struct kernel_param *kp)
@@ -626,8 +631,15 @@ more_data:
 				uint32_t sg_len = QDF_NBUF_CB_RX_PKT_LEN(rx_desc->nbuf);
 				uint32_t payload_cap = buf_size > soc->rx_pkt_tlv_size ?
 					(buf_size - soc->rx_pkt_tlv_size) : 1;
+#ifdef DRIVER_PASSTHRU_MODE
+				uint32_t sg_min = clamp_t(uint32_t,
+					READ_ONCE(passthru_sg_min_bufs), 2, 6);
+				uint32_t bufs_needed = sg_len ?
+					(sg_len / payload_cap + 1) : sg_min;
+#else
 				uint32_t bufs_needed = sg_len ?
 					(sg_len / payload_cap + 1) : 2;
+#endif
 
 				if (bufs_needed < 2)
 					bufs_needed = 2;

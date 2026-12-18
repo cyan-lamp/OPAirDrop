@@ -57,7 +57,7 @@ bool opairshare_aux_monitor_coexist_owned(void)
 
 
 static bool passthru_sta_regular_rx;
-module_param(passthru_sta_regular_rx, bool, 0444);
+module_param(passthru_sta_regular_rx, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_regular_rx,
 	"Opt-in native STA HOST_BUF selection with auxiliary monitor status/delivery");
 
@@ -68,7 +68,7 @@ bool opairshare_aux_monitor_regular_rx(void)
 
 
 static bool passthru_sta_action_rx;
-module_param(passthru_sta_action_rx, bool, 0444);
+module_param(passthru_sta_action_rx, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_action_rx,
 	"Opt-in Action/Action-no-ACK FP reception with native STA HOST_BUF");
 
@@ -78,7 +78,7 @@ bool opairshare_aux_monitor_action_rx(void)
 }
 
 static bool passthru_pas_discovery_actions;
-module_param(passthru_pas_discovery_actions, bool, 0444);
+module_param(passthru_pas_discovery_actions, bool, 0644);
 MODULE_PARM_DESC(passthru_pas_discovery_actions, "Opt-in MO Action discovery alongside native FP RAW data");
 bool opairshare_pas_discovery_actions(void)
 {
@@ -86,7 +86,7 @@ bool opairshare_pas_discovery_actions(void)
 }
 
 static bool passthru_sta_rx_probe;
-module_param(passthru_sta_rx_probe, bool, 0444);
+module_param(passthru_sta_rx_probe, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_rx_probe,
 	"Diagnostic only: phase pauses and regular RX selection with live monitor");
 extern int opairshare_coexist_rx_probe(void *handle, unsigned int action);
@@ -181,6 +181,11 @@ static struct packet_type opairshare_aux_tap;
 static void opairshare_aux_dbs_resync_fn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(opairshare_aux_dbs_work, opairshare_aux_dbs_resync_fn);
 static atomic_t opairshare_aux_last_sta_freq = ATOMIC_INIT(0);
+static atomic_t opairshare_aux_last_pas_mac = ATOMIC_INIT(-1);
+static unsigned int passthru_aux_dbs_defer_ms = 500;
+module_param(passthru_aux_dbs_defer_ms, uint, 0644);
+MODULE_PARM_DESC(passthru_aux_dbs_defer_ms,
+	"Defer same-MAC mon_vdev retune during active transfer (ms, 0=disable defer)");
 extern bool opairshare_coex_transfer_active(void);
 extern bool opairshare_passthru_bulk_active(void);
 
@@ -209,18 +214,32 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 	struct osif_vdev_sync *sync;
 	void *soc;
 	uint32_t target_freq;
+	uint8_t cur_pas_mac = 0xff;
+	int last_pas_mac;
+	unsigned int defer_ms;
 	int ret;
 
 	(void)work;
 	if (!READ_ONCE(opairshare_aux_flags_owned) ||
 	    !READ_ONCE(opairshare_aux_forward_enabled))
 		return;
-	if (opairshare_coex_transfer_active() ||
-	    opairshare_passthru_bulk_active()) {
-		pr_info_ratelimited("OPAIRSHAREAUXDBS: deferring mon_vdev retune during active transfer (sta_freq=%d)\n",
-				    atomic_read(&opairshare_aux_last_sta_freq));
+	mon = READ_ONCE(opairshare_aux_adapter);
+	if (mon && mon->hdd_ctx)
+		cur_pas_mac = policy_mgr_opairshare_pas_mac(mon->hdd_ctx->psoc);
+	last_pas_mac = atomic_read(&opairshare_aux_last_pas_mac);
+	defer_ms = READ_ONCE(passthru_aux_dbs_defer_ms);
+	/* Only defer same-MAC jitter (e.g. SCC reassoc) during active transfer.
+	 * If pas_mac actually migrated across MACs (mac0 <-> mac1 on DBS/SBS),
+	 * retune immediately so opairsharerx0 is never stranded on the old MAC.
+	 */
+	if (defer_ms &&
+	    (cur_pas_mac >= 2 || last_pas_mac < 0 || (int)cur_pas_mac == last_pas_mac) &&
+	    (opairshare_coex_transfer_active() ||
+	     opairshare_passthru_bulk_active())) {
+		pr_info_ratelimited("OPAIRSHAREAUXDBS: deferring same-MAC mon_vdev retune during active transfer (sta_freq=%d pas_mac=%u)\n",
+				    atomic_read(&opairshare_aux_last_sta_freq), cur_pas_mac);
 		mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
-				 msecs_to_jiffies(500));
+				 msecs_to_jiffies(defer_ms));
 		return;
 	}
 	if (!rtnl_trylock()) {
@@ -254,6 +273,8 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 			uint8_t pas_mac = mon->hdd_ctx
 				? policy_mgr_opairshare_pas_mac(mon->hdd_ctx->psoc)
 				: 0xff;
+			if (pas_mac < 2)
+				atomic_set(&opairshare_aux_last_pas_mac, pas_mac);
 			opairshare_coexist_sync_lmac(
 				soc, pas_mac < 2 ? pas_mac : 0xff, false);
 			if (opairshare_aux_native_ring_active())

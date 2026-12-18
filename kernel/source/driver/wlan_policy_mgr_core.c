@@ -1006,6 +1006,7 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 #ifdef DRIVER_PASSTHRU_MODE
 	{
 		uint8_t pas_mac = 255, pas_vdev = 255;
+		uint32_t sta_freq_cur = 0;
 		extern int opairshare_coexist_sync_lmac(void *handle,
 							uint8_t target_lmac,
 							bool force_rearm);
@@ -1013,20 +1014,23 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 		if (policy_mgr_opairshare_sta_coexist_enabled()) {
 			qdf_mutex_acquire(&pm_ctx->qdf_conc_list_lock);
 			for (i = 0; i < MAX_NUMBER_OF_CONC_CONNECTIONS; i++) {
-				if (pm_conc_connection_list[i].in_use &&
-				    pm_conc_connection_list[i].mode == PM_PASSTHRU_MODE) {
+				if (!pm_conc_connection_list[i].in_use)
+					continue;
+				if (pm_conc_connection_list[i].mode == PM_PASSTHRU_MODE) {
 					pas_mac = pm_conc_connection_list[i].mac;
 					pas_vdev = pm_conc_connection_list[i].vdev_id;
-					break;
+				} else if (pm_conc_connection_list[i].mode == PM_STA_MODE &&
+					   pm_conc_connection_list[i].freq) {
+					sta_freq_cur = pm_conc_connection_list[i].freq;
 				}
 			}
 			qdf_mutex_release(&pm_ctx->qdf_conc_list_lock);
 			for (i = 0; i < num_vdev_mac_entries; i++)
-				pr_info("OPAIRSHARECOEXDBS: dbs=%u sbs=%u map[%u] vdev=%u mac=%u pas_vdev=%u pas_mac=%u\n",
+				pr_info("OPAIRSHARECOEXDBS: dbs=%u sbs=%u map[%u] vdev=%u mac=%u pas_vdev=%u pas_mac=%u sta_freq=%u\n",
 					hw_mode.dbs_cap, hw_mode.sbs_cap, i,
 					vdev_mac_map[i].vdev_id,
 					vdev_mac_map[i].mac_id,
-					pas_vdev, pas_mac);
+					pas_vdev, pas_mac, sta_freq_cur);
 			if (pas_mac < 2) {
 				extern void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq);
 
@@ -1034,7 +1038,8 @@ void policy_mgr_update_hw_mode_conn_info(struct wlan_objmgr_psoc *psoc,
 					wlan_psoc_get_dp_handle(psoc),
 					pas_mac, false);
 				opairshare_aux_schedule_dbs_resync(
-					hw_mode.dbs_cap ? 2437 : 0);
+					sta_freq_cur ? sta_freq_cur :
+					(hw_mode.dbs_cap ? 2437 : 0));
 			}
 		}
 	}

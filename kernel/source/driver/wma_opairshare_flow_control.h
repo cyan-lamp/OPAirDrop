@@ -3,7 +3,7 @@
 int opairshare_pas_flow_queue_control(struct net_device *dev, unsigned int action,
 				   unsigned int trace_id);
 static bool passthru_awdl_backpressure;
-module_param(passthru_awdl_backpressure, bool, 0444);
+module_param(passthru_awdl_backpressure, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_backpressure, "Opt-in PAS completion-backed capacity32/low16; no queue growth");
 static bool opairshare_flow_paused;
 static struct net_device *opairshare_flow_dev;

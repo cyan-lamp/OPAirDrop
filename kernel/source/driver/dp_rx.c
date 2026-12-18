@@ -1175,7 +1175,7 @@ qdf_export_symbol(__dp_rx_buffers_replenish);
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 static bool passthru_native_data_rx;
-module_param(passthru_native_data_rx, bool, 0444);
+module_param(passthru_native_data_rx, bool, 0644);
 MODULE_PARM_DESC(passthru_native_data_rx, "Opt-in PAS-only linear RAW from native data rings");
 static bool passthru_rx_err_deliver = true;
 module_param(passthru_rx_err_deliver, bool, 0644);

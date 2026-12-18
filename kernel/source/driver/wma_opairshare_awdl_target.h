@@ -35,7 +35,7 @@ MODULE_PARM_DESC(passthru_awdl_target_mac,
 static unsigned int passthru_awdl_target_auth;
 bool opairshare_pas_native_rx_enabled(void);
 static bool passthru_awdl_raw_rx;
-module_param(passthru_awdl_raw_rx, bool, 0444);
+module_param(passthru_awdl_raw_rx, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_raw_rx,
 	"Opt-in per-PAS-vdev firmware RAW RX before diagnostic target creation");
 static bool passthru_awdl_target_enable;
@@ -43,7 +43,7 @@ module_param(passthru_awdl_target_auth, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_target_auth, "Target authorization diagnostic 0..2; not association emulation");
 /* Learn the target MAC from the first unicast TCP frame instead of a load-time MAC. */
 static bool passthru_awdl_target_auto;
-module_param(passthru_awdl_target_auto, bool, 0444);
+module_param(passthru_awdl_target_auto, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_target_auto,
 	"With an empty passthru_awdl_target_mac, learn up to 16 owned NDI peers from unicast TCP or directed ADDBA per radio session");
 static unsigned int passthru_awdl_dp_tx;
@@ -67,30 +67,30 @@ static unsigned int passthru_awdl_tx_amsdu_size = 4;
 module_param(passthru_awdl_tx_amsdu_size, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_amsdu_size,
 	"VDEV custom hardware TQM TX A-MSDU subframe count (0=off, 1..8, default 4)");
-static int passthru_awdl_amsdu_opt = -1;
+static int passthru_awdl_amsdu_opt = 0;
 module_param(passthru_awdl_amsdu_opt, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_amsdu_opt,
-	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip default, 0=disable, 1=enable)");
+	"VDEV AMSDU_AGGREGATION_SIZE_OPTIMIZATION (-1=skip, 0=disable default, 1=enable)");
 static unsigned int passthru_awdl_mpdu_density = 4;
 module_param(passthru_awdl_mpdu_density, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_mpdu_density,
 	"Peer min MPDU start spacing density (0=none, 2=0.5us, 4=2us default, 7=16us)");
-static int passthru_awdl_tx_ldpc = -1;
+static int passthru_awdl_tx_ldpc = 1;
 module_param(passthru_awdl_tx_ldpc, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_ldpc,
-	"WMI_VDEV_PARAM_LDPC (-1=skip default, 0=off, 1=on)");
+	"WMI_VDEV_PARAM_LDPC (-1=skip, 0=off, 1=on default)");
 static int passthru_awdl_tx_sgi = 1;
 module_param(passthru_awdl_tx_sgi, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_sgi,
 	"WMI_VDEV_PARAM_SGI (1=default, -1=auto, or explicit bitmask)");
-static int passthru_awdl_autorate_misc = -1;
+static int passthru_awdl_autorate_misc = 0;
 module_param(passthru_awdl_autorate_misc, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_autorate_misc,
-	"WMI_VDEV_PARAM_AUTORATE_MISC_CFG (-1=skip default, or explicit bitmask)");
-static int passthru_awdl_txbf = -1;
+	"WMI_VDEV_PARAM_AUTORATE_MISC_CFG (-1=skip, 0=default, or explicit bitmask)");
+static int passthru_awdl_txbf = 0;
 module_param(passthru_awdl_txbf, int, 0644);
 MODULE_PARM_DESC(passthru_awdl_txbf,
-	"WMI_VDEV_PARAM_TXBF (-1=skip default, 0=off, or explicit bitmask)");
+	"WMI_VDEV_PARAM_TXBF (-1=skip, 0=off default, or explicit bitmask)");
 unsigned int passthru_awdl_tx_he = 3;
 module_param(passthru_awdl_tx_he, uint, 0644);
 MODULE_PARM_DESC(passthru_awdl_tx_he,

@@ -17,7 +17,7 @@ extern bool opairshare_passthru_is_active(void);
 #include <linux/ieee80211.h>
 
 static bool passthru_mgmt_bridge;
-module_param(passthru_mgmt_bridge, bool, 0444);
+module_param(passthru_mgmt_bridge, bool, 0644);
 MODULE_PARM_DESC(passthru_mgmt_bridge, "Opt-in PAS/NDI netdev management TX via native WMI");
 
 static bool passthru_mgmt_home_channel;
@@ -1188,11 +1188,15 @@ static void opairshare_flow_maybe_wake_locked(void);
 #include "wma_opairshare_channel_state.h"
 #include "wma_opairshare_flow_control.h"
 static bool passthru_awdl_rx_auto;
-module_param(passthru_awdl_rx_auto, bool, 0444);
-MODULE_PARM_DESC(passthru_awdl_rx_auto, "Automatic RX match; fixed149; rearm requires confirmed clean lifecycle");
+module_param(passthru_awdl_rx_auto, bool, 0644);
+MODULE_PARM_DESC(passthru_awdl_rx_auto, "Automatic RX match; fixed149/44; rearm requires confirmed clean lifecycle");
 static bool passthru_awdl_rx_rearm;
-module_param(passthru_awdl_rx_rearm, bool, 0444);
+module_param(passthru_awdl_rx_rearm, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_rx_rearm, "Reuse normal RX sessions after real delete and host teardown; uncertain replies quarantine");
+static bool passthru_bridge_drop_preassoc_data = true;
+module_param(passthru_bridge_drop_preassoc_data, bool, 0644);
+MODULE_PARM_DESC(passthru_bridge_drop_preassoc_data,
+	"Drop pre-assoc unicast QoS Data (fc=0088) after peer learn/ensure so it cannot HoL-block WMI_MGMT_TX/ADDBA Response");
 #include "wma_opairshare_awdl_rx_mac_filter.h"
 
 /* Fixed149 profile: this does not establish general hopping support. */
@@ -2117,8 +2121,19 @@ static void opairshare_bridge_worker(struct work_struct *work)
 			opairshare_bridge_done();
 			continue;
 		}
-		if (data[0] == 0x88 && data[1] == 0 && !(data[4] & 1))
+		if (data[0] == 0x88 && data[1] == 0 && !(data[4] & 1)) {
 			opairshare_awdl_target_touch(id, data + 4);
+			/* Prevent pre-assoc unicast QoS Data from entering
+			 * WMI_MGMT_TX where firmware stalls it 1.50s (status=1)
+			 * and head-of-line blocks ADDBA Responses queued behind
+			 * it. Peer learning & target_ensure already ran above.
+			 */
+			if (READ_ONCE(passthru_bridge_drop_preassoc_data) &&
+			    READ_ONCE(passthru_awdl_dp_tx)) {
+				cds_packet_free(buf);
+				goto drop;
+			}
+		}
 		/* Pin the self peer of this PAS instance, rather than letting a
 		 * global destination lookup select a peer on another STA vdev.
 		 */

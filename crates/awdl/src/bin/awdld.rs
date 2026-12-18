@@ -2345,17 +2345,37 @@ mod device {
             }
 
             /// Called once per wakeup. Cheap while settled: one `stat` four times a
-            /// second, and nothing at all for the rest of the loop.
+            /// second, plus a lightweight STA frequency refresh every 3 s while sharing
+            /// so band transitions (e.g. 5G -> 2.4G DBS or disconnect) are never stale.
             pub fn tick(&mut self, now: u64) {
+                const SETTLED_PROBE_US: u64 = 3_000_000;
                 if now >= self.next_poll {
                     self.next_poll = now + POLL_US;
                     self.poll_request(now);
                 }
-                if let Phase::Pending { since } = self.phase {
-                    if now >= self.next_probe {
-                        self.next_probe = now + PROBE_US;
-                        self.probe(now, since);
+                match self.phase {
+                    Phase::Pending { since } => {
+                        if now >= self.next_probe {
+                            self.next_probe = now + PROBE_US;
+                            self.probe(now, since);
+                        }
                     }
+                    Phase::Settled if self.want == Want::Share => {
+                        if now >= self.next_probe {
+                            self.next_probe = now + SETTLED_PROBE_US;
+                            let cur = sta_mhz();
+                            if cur != self.sta_mhz {
+                                println!(
+                                    "RADIO_STA_CHANGE old={} new={}",
+                                    self.sta_mhz.unwrap_or(0),
+                                    cur.unwrap_or(0)
+                                );
+                                self.sta_mhz = cur;
+                                self.publish();
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
 

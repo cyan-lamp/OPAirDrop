@@ -70,7 +70,7 @@ static void wt_reset_diagnostic_monitor_rx(void)
 static bool passthru_dry_run;
 module_param(passthru_dry_run, bool, 0644);
 static bool passthru_ht;
-module_param(passthru_ht, bool, 0444);
+module_param(passthru_ht, bool, 0644);
 MODULE_PARM_DESC(passthru_ht, "Diagnostic: use HT instead of EHT for passthru");
 /* Route the passthru channel change through 11ac.  Needed because SME rejects
  * any width above 40 MHz for an 11n session, which is why every 80 MHz request
@@ -86,11 +86,11 @@ MODULE_PARM_DESC(passthru_ht, "Diagnostic: use HT instead of EHT for passthru");
  * bypasses the concurrency gate in wlan_hdd_set_wondertap_channel().
  */
 static bool passthru_chan_11ac;
-module_param(passthru_chan_11ac, bool, 0444);
+module_param(passthru_chan_11ac, bool, 0644);
 MODULE_PARM_DESC(passthru_chan_11ac,
 	"Allow the wide (80 MHz) passthru channel change; phy mode stays 11be");
 static bool passthru_ndi_fw_authorize;
-module_param(passthru_ndi_fw_authorize, bool, 0444);
+module_param(passthru_ndi_fw_authorize, bool, 0644);
 MODULE_PARM_DESC(passthru_ndi_fw_authorize,
                 "Diagnostic: firmware authorize PAS/NDI self peer");
 
@@ -186,10 +186,10 @@ wlan_hdd_wondertap_bw_to_hw_mode_bw(qdf_wondertap_rate_bw_t bw)
 }
 
 
-static bool passthru_sta_force_dbs;
-module_param(passthru_sta_force_dbs, bool, 0444);
+static bool passthru_sta_force_dbs = true;
+module_param(passthru_sta_force_dbs, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_force_dbs,
-	"Opt-in native DBS request for a single 2.4G STA plus fixed149 PAS");
+	"Proactive native DBS/SBS request for STA plus PASSTHRU (ch149/ch44) coexist");
 
 static void opairshare_trace_sta_hw(struct hdd_context *hdd_ctx, const char *phase)
 {
