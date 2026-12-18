@@ -2367,20 +2367,18 @@ mod device {
                             self.probe(now, since);
                         }
                     }
-                    Phase::Settled if self.want == Want::Share => {
-                        if now >= self.next_probe {
-                            self.next_probe = now + SETTLED_PROBE_US;
-                            let cur = sta_mhz();
-                            if cur != self.sta_mhz {
-                                println!(
-                                    "RADIO_STA_CHANGE old={} new={}",
-                                    self.sta_mhz.unwrap_or(0),
-                                    cur.unwrap_or(0)
-                                );
-                                self.sta_mhz = cur;
-                                self.publish();
-                                super::RateController::ensure_tcp_buffers();
-                            }
+                    Phase::Settled if self.want == Want::Share && now >= self.next_probe => {
+                        self.next_probe = now + SETTLED_PROBE_US;
+                        let cur = sta_mhz();
+                        if cur != self.sta_mhz {
+                            println!(
+                                "RADIO_STA_CHANGE old={} new={}",
+                                self.sta_mhz.unwrap_or(0),
+                                cur.unwrap_or(0)
+                            );
+                            self.sta_mhz = cur;
+                            self.publish();
+                            super::RateController::ensure_tcp_buffers();
                         }
                     }
                     _ => {}
