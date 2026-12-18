@@ -575,6 +575,7 @@ public final class RadioSession {
                 && (ACTIVE_TRANSFERS.get() > 0 || (session && restoreScheduled))) {
             return;
         }
+        boolean wasPausedByUs = pausedForTransfer;
         TRANSFER_EPOCH.incrementAndGet();
         cancelPendingRestore();
         stopConflictMonitor();
@@ -585,7 +586,9 @@ public final class RadioSession {
         } catch (java.io.IOException failed) {
             Log.w("OPAirDrop", "射频请求写不进去：" + failed);
         }
-        if (isDown()) {
+        // 仅在我们曾因冲突 5G 主动拉下 wlan0 时才负责拉回 UP；
+        // 用户主动关闭 Wi-Fi 或开启飞行模式时绝不强行 `ip link set wlan0 up`。
+        if (wasPausedByUs && isDown()) {
             action("自动共存：恢复 Wi-Fi 接口连接");
             bringUp();
         }

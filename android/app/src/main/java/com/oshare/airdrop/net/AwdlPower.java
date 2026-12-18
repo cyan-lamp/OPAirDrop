@@ -81,8 +81,8 @@ public final class AwdlPower {
     private static final long DAEMON_PEER_FRESH_MS = 6_000L;
     /** 纯空口存在帧（无新 mDNS/TCP 活动时）最多续期 1 次（+20s），防止周边其他 Apple 设备后台帧导致永不休眠。 */
     private static final int MAX_DAEMON_AIR_EXTENDS = 1;
-    /** 传输结束后的短冷却窗口（10 秒）：允许对方连续发第二波文件，之后快速休眠省电。 */
-    private static final long POST_TRANSFER_COOLDOWN_MS = 10_000L;
+    /** 传输结束后的短冷却窗口（15 秒）：允许对方连续发第二波文件，之后快速休眠省电。 */
+    private static final long POST_TRANSFER_COOLDOWN_MS = 15_000L;
     /** 手动刚打开接收开关时给 12 秒热身窗口，随后若周围无人发文件则进入 BLE 硬件监听待机。 */
     private static final long MANUAL_WARM_WINDOW_MS = 12_000L;
     /** 关闭发送面板时给 BLE 硬件扫描 3 秒交接窗口，无缝承接附近仍在发送的 iPhone。 */
@@ -556,7 +556,7 @@ public final class AwdlPower {
         evaluate(app);
     }
 
-    /** 活跃传输结束时收敛剩余唤醒窗口至 10 秒，允许连续传输同时避免传完后长时间空转。 */
+    /** 活跃传输结束时将唤醒窗口刷新为完整冷却期（15 秒），避免租约恰好剩余 1-2 秒导致传完立刻休眠、对端面板短暂消失。 */
     public static void onTransferEnded(Context context) {
         if (context == null) {
             return;
@@ -569,10 +569,8 @@ public final class AwdlPower {
             daemonAirExtends = MAX_DAEMON_AIR_EXTENDS;
             bleBurstStartAt = 0L;
             unverifiedBackoffUntil = 0L;
-            if (bleWakeUntil > cap || bleWakeUntil < now) {
-                bleWakeUntil = cap;
-                scheduleBleExpireLocked(app, POST_TRANSFER_COOLDOWN_MS + 250L);
-            }
+            bleWakeUntil = cap;
+            scheduleBleExpireLocked(app, POST_TRANSFER_COOLDOWN_MS + 250L);
         }
         evaluate(app);
     }

@@ -1507,6 +1507,7 @@ mod device {
         const TCP_RMEM_WANT: &'static str = "2097152 6291456 16777216";
         const TCP_WMEM_WANT: &'static str = "524288 2097152 16777216";
         const CORE_MEM_WANT: &'static str = "16777216";
+        const TCP_REORDERING_WANT: &'static str = "16";
 
         /// Guard TCP socket buffers against Android ConnectivityService downgrading
         /// `tcp_rmem`/`tcp_wmem` to cellular/airplane defaults (1 MiB default, 8.4/6.7 MiB max)
@@ -1527,6 +1528,14 @@ mod device {
             }
             if normalize("/proc/sys/net/ipv4/tcp_wmem").as_deref() != Some(Self::TCP_WMEM_WANT) {
                 let _ = std::fs::write("/proc/sys/net/ipv4/tcp_wmem", Self::TCP_WMEM_WANT);
+            }
+            if normalize("/proc/sys/net/ipv4/tcp_reordering").as_deref()
+                != Some(Self::TCP_REORDERING_WANT)
+            {
+                let _ = std::fs::write(
+                    "/proc/sys/net/ipv4/tcp_reordering",
+                    Self::TCP_REORDERING_WANT,
+                );
             }
         }
 
@@ -2372,6 +2381,7 @@ mod device {
                                 );
                                 self.sta_mhz = cur;
                                 self.publish();
+                                super::RateController::ensure_tcp_buffers();
                             }
                         }
                     }
