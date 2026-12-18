@@ -48,10 +48,10 @@ void opairshare_pas_native_rx_trace(struct dp_soc *soc, qdf_nbuf_t nbuf,
 		unsigned int src, unsigned int reason, unsigned int code,
 		unsigned int peer_id);
 
-static unsigned int passthru_sg_min_bufs = 3;
+static unsigned int passthru_sg_min_bufs = 2;
 module_param(passthru_sg_min_bufs, uint, 0644);
 MODULE_PARM_DESC(passthru_sg_min_bufs,
-		 "Minimum ring buffers to wait for when RAW SG head reports len==0 (2..6, default 3)");
+		 "Minimum ring buffers to wait for when RAW SG head reports len==0 (2..6, default 2; >=3 stalls 2-buf VHT80 tails)");
 
 static atomic64_t opairshare_pas_null_unauthorized = ATOMIC64_INIT(0);
 static atomic64_t opairshare_pas_null_raw_delivered = ATOMIC64_INIT(0);

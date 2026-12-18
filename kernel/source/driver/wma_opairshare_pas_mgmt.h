@@ -15,6 +15,7 @@ extern bool opairshare_passthru_is_active(void);
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/ieee80211.h>
+#include "wlan_cm_roam_api.h"
 
 static bool passthru_mgmt_bridge;
 module_param(passthru_mgmt_bridge, bool, 0644);
@@ -78,8 +79,15 @@ module_param(passthru_mcc_rtscts, bool, 0644);
 MODULE_PARM_DESC(passthru_mcc_rtscts,
 		 "Enable WMI_VDEV_PARAM_MCC_RTSCTS_PROTECTION_ENABLE on PAS vdev when MCC quota is applied");
 
+static bool passthru_coex_pause_rso = true;
+module_param(passthru_coex_pause_rso, bool, 0644);
+MODULE_PARM_DESC(passthru_coex_pause_rso,
+		 "Pause STA firmware roam scan offload (RSO) during active AWDL transfer");
+
 static bool passthru_coex_modem_active;
 static atomic_t opairshare_coex_modem_suppressed = ATOMIC_INIT(0);
+static atomic_t opairshare_coex_rso_paused = ATOMIC_INIT(0);
+static uint8_t opairshare_coex_rso_vdev = WLAN_INVALID_VDEV_ID;
 static atomic_t opairshare_mcc_quota_applied = ATOMIC_INIT(0);
 static uint8_t opairshare_mcc_rtscts_vdev = WLAN_INVALID_VDEV_ID;
 static uint32_t opairshare_mcc_lat_freq;
@@ -525,8 +533,46 @@ static int opairshare_send_modem_power_state(uint32_t state,
 	return 0;
 }
 
+static void opairshare_coex_rso_pause(tp_wma_handle wma, uint8_t sta_vdev)
+{
+	QDF_STATUS status;
+
+	if (!READ_ONCE(passthru_coex_pause_rso) || !wma || !wma->pdev ||
+	    sta_vdev == WLAN_INVALID_VDEV_ID)
+		return;
+	if (atomic_xchg(&opairshare_coex_rso_paused, 1) != 0)
+		return;
+	opairshare_coex_rso_vdev = sta_vdev;
+	status = wlan_cm_disable_rso(wma->pdev, sta_vdev,
+				     RSO_PASSTHRU_SET_CHANNEL,
+				     REASON_DRIVER_DISABLED);
+	pr_info("OPAIRSHARECOEXRSO: PAUSE sta_vdev=%u status=%d\n",
+		sta_vdev, status);
+}
+
+static void opairshare_coex_rso_restore(void)
+{
+	tp_wma_handle wma;
+	uint8_t sta_vdev;
+	QDF_STATUS status;
+
+	if (atomic_xchg(&opairshare_coex_rso_paused, 0) == 0)
+		return;
+	sta_vdev = opairshare_coex_rso_vdev;
+	opairshare_coex_rso_vdev = WLAN_INVALID_VDEV_ID;
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma || !wma->pdev || sta_vdev == WLAN_INVALID_VDEV_ID)
+		return;
+	status = wlan_cm_enable_rso(wma->pdev, sta_vdev,
+				    RSO_PASSTHRU_SET_CHANNEL,
+				    REASON_DRIVER_ENABLED);
+	pr_info("OPAIRSHARECOEXRSO: RESTORE sta_vdev=%u status=%d\n",
+		sta_vdev, status);
+}
+
 static void opairshare_coex_modem_restore(void)
 {
+	opairshare_coex_rso_restore();
 	opairshare_mcc_quota_restore();
 	if (atomic_xchg(&opairshare_coex_modem_suppressed, 0) == 1) {
 		struct opairshare_coex_snap snap = opairshare_coex_saved;
@@ -539,6 +585,9 @@ static void opairshare_coex_modem_restore(void)
 static int opairshare_coex_modem_active_set(const char *value,
 					    const struct kernel_param *kp)
 {
+	tp_wma_handle wma;
+	uint8_t pas_vdev = WLAN_INVALID_VDEV_ID, sta_vdev = WLAN_INVALID_VDEV_ID;
+	uint32_t pas_freq = 0, sta_freq = 0;
 	bool want;
 	unsigned int mode, quota;
 	int rc = kstrtobool(value, &want);
@@ -556,14 +605,11 @@ static int opairshare_coex_modem_active_set(const char *value,
 			opairshare_mcc_quota_apply(idle_q);
 		return 0;
 	}
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (wma)
+		opairshare_find_active_vdevs(wma, &pas_vdev, &pas_freq,
+					     &sta_vdev, &sta_freq);
 	if (mode > 0 && atomic_xchg(&opairshare_coex_modem_suppressed, 1) == 0) {
-		tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
-		uint8_t pas_vdev = WLAN_INVALID_VDEV_ID, sta_vdev = WLAN_INVALID_VDEV_ID;
-		uint32_t pas_freq = 0, sta_freq = 0;
-
-		if (wma)
-			opairshare_find_active_vdevs(wma, &pas_vdev, &pas_freq,
-						     &sta_vdev, &sta_freq);
 		opairshare_coex_saved.mode = mode;
 		opairshare_coex_saved.disable_mcc_tdm = READ_ONCE(passthru_coex_disable_mcc_tdm);
 		opairshare_coex_saved.chavd_delay = READ_ONCE(passthru_coex_chavd_delay);
@@ -578,6 +624,7 @@ static int opairshare_coex_modem_active_set(const char *value,
 		}
 	}
 	WRITE_ONCE(*(bool *)kp->arg, true);
+	opairshare_coex_rso_pause(wma, sta_vdev);
 	if (quota >= 20 && quota <= 80)
 		opairshare_mcc_quota_apply(quota);
 	else
