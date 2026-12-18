@@ -66,6 +66,8 @@ mod cli {
         pub rate: u8,
         pub uid: Option<u32>,
         pub burst: Option<u8>,
+        /// Zero-window parking lead in TU before a peer departure; 0 turns it off.
+        pub ack_park_tu: u8,
         pub ctl: Option<String>,
         pub no_live: bool,
         pub he80: bool,
@@ -90,6 +92,7 @@ mod cli {
                 rate: 36,
                 uid: None,
                 burst: None,
+                ack_park_tu: 6,
                 ctl: None,
                 no_live: false,
                 he80: false,
@@ -208,6 +211,14 @@ mod cli {
                             .map_err(|_| "--burst is not a number")?,
                     );
                 }
+                "--ack-park-tu" => {
+                    args.ack_park_tu = it
+                        .next()
+                        .ok_or("--ack-park-tu needs a value")?
+                        .as_ref()
+                        .parse()
+                        .map_err(|_| "--ack-park-tu is not a number")?;
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -300,6 +311,7 @@ mod cli {
             assert_eq!(args.rate, 36);
             assert_eq!(args.uid, None);
             assert_eq!(args.burst, None);
+            assert_eq!(args.ack_park_tu, 6);
             assert_eq!(args.ctl, None);
             assert_eq!(args.stack_script, None);
             assert!(!args.he80);
@@ -327,6 +339,8 @@ mod cli {
                 "65536",
                 "--burst",
                 "4",
+                "--ack-park-tu",
+                "0",
                 "--ctl",
                 "/data/data/com.oshare.airdrop/files",
                 "--stack-script",
@@ -341,6 +355,7 @@ mod cli {
             assert!(args.tx_addba);
             assert_eq!(args.rate_busy_bytes, 65536);
             assert_eq!(args.burst, Some(4));
+            assert_eq!(args.ack_park_tu, 0);
             assert_eq!(
                 args.ctl.as_deref(),
                 Some("/data/data/com.oshare.airdrop/files")
@@ -546,6 +561,7 @@ mod device {
         if let Some(copies) = args.burst {
             link.set_burst(copies);
         }
+        link.set_ack_park(args.ack_park_tu);
         if args.no_live {
             link.set_live_override(false);
         }
@@ -926,8 +942,10 @@ mod device {
                             last_traffic_us = prep_now;
                             let exited_sparse = active_link.set_sparse_discovery(false, prep_now);
                             let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
-                            let widened =
-                                rate_ctl.as_mut().map(|rc| rc.pre_widen()).unwrap_or(false);
+                            let widened = rate_ctl
+                                .as_mut()
+                                .map(|rc| rc.pre_widen(now_us()))
+                                .unwrap_or(false);
                             println!(
                                 "TRANSFER_PREP seq={trimmed} exited_sparse={exited_sparse} widened={widened}"
                             );
@@ -1491,6 +1509,7 @@ mod device {
         last_rx: Option<u64>,
         last_tx: Option<u64>,
         last_tick_us: u64,
+        last_boost_us: u64,
     }
 
     impl RateController {
@@ -1498,6 +1517,7 @@ mod device {
         /// MWS modem coexistence immediately instead of waiting a full second.
         const TICK_US: u64 = 200_000;
         const TICKS_PER_SEC: u32 = 5;
+        const BOOST_EVERY_US: u64 = 5_000_000;
         const MODEM_ACTIVE_PARAM: &'static str =
             "/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active";
         const IDLE_MCC_QUOTA_PARAM: &'static str =
@@ -1576,6 +1596,7 @@ mod device {
                 last_rx: None,
                 last_tx: None,
                 last_tick_us: now_us,
+                last_boost_us: 0,
             }
         }
 
@@ -1601,28 +1622,72 @@ mod device {
             cmd.status().map(|s| s.success()).unwrap_or(false)
         }
 
+        /// Run [`Self::boost_app_cgroups`] off the radio loop, at most once per
+        /// [`Self::BOOST_EVERY_US`] and never two at a time.
+        ///
+        /// Reading `/proc/<pid>/cmdline` for every process takes each target's `mmap` lock
+        /// and can stall the radio loop when another process is in GC or compaction.
+        fn boost_app_cgroups_async(&mut self, now_us: u64) {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static RUNNING: AtomicBool = AtomicBool::new(false);
+            if self.last_boost_us != 0
+                && now_us.saturating_sub(self.last_boost_us) < Self::BOOST_EVERY_US
+            {
+                return;
+            }
+            if RUNNING.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            self.last_boost_us = now_us;
+            let spawned = std::thread::Builder::new()
+                .name("cgroup-boost".into())
+                .spawn(|| {
+                    Self::boost_app_cgroups();
+                    RUNNING.store(false, Ordering::Release);
+                });
+            if spawned.is_err() {
+                RUNNING.store(false, Ordering::Release);
+            }
+        }
+
         /// Promote the OPAirDrop app process out of `/background` cpuset/cpuctl/blkio
         /// into `top-app` + root `blkio` during active high-speed transfers so swiping
         /// the app away never strips Prime cores (6-7) or throttles UFS disk writes.
+        ///
+        /// Runs on a helper thread only (see [`Self::boost_app_cgroups_async`]). The app
+        /// pid is cached so the full `/proc` walk happens once per app process.
         fn boost_app_cgroups() {
-            let Ok(entries) = std::fs::read_dir("/proc") else {
-                return;
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static APP_PID: AtomicU32 = AtomicU32::new(0);
+            let is_app = |pid: &str| {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .map(|c| c.starts_with(b"com.oshare.airdrop\0"))
+                    .unwrap_or(false)
             };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(pid_str) = name.to_str() else {
-                    continue;
+            let cached = APP_PID.load(Ordering::Relaxed);
+            let mut pids: Vec<String> = Vec::new();
+            if cached != 0 && is_app(&cached.to_string()) {
+                pids.push(cached.to_string());
+            } else {
+                let Ok(entries) = std::fs::read_dir("/proc") else {
+                    return;
                 };
-                if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-                    continue;
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let Some(pid_str) = name.to_str() else {
+                        continue;
+                    };
+                    if !pid_str.bytes().all(|b| b.is_ascii_digit()) || !is_app(pid_str) {
+                        continue;
+                    }
+                    if let Ok(pid) = pid_str.parse::<u32>() {
+                        APP_PID.store(pid, Ordering::Relaxed);
+                    }
+                    pids.push(pid_str.to_string());
                 }
-                let cmdline_path = format!("/proc/{pid_str}/cmdline");
-                let Ok(cmdline) = std::fs::read(&cmdline_path) else {
-                    continue;
-                };
-                if !cmdline.starts_with(b"com.oshare.airdrop\0") {
-                    continue;
-                }
+            }
+            for pid_str in &pids {
+                let pid_str = pid_str.as_str();
                 let cgroup_path = format!("/proc/{pid_str}/cgroup");
                 let cgroup = std::fs::read_to_string(&cgroup_path).unwrap_or_default();
                 if cgroup.contains(":/apps/") {
@@ -1677,7 +1742,7 @@ mod device {
                     // never blindly fire `FWDELBA + FWADDBA` into TCP Slow Start.
                     let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
                     Self::ensure_tcp_buffers();
-                    Self::boost_app_cgroups();
+                    self.boost_app_cgroups_async(now_us);
                 }
                 println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
                 let _ = io::stdout().flush();
@@ -1689,7 +1754,7 @@ mod device {
                     self.quiet_ticks += 1;
                 } else {
                     self.quiet_ticks = 0;
-                    Self::boost_app_cgroups();
+                    self.boost_app_cgroups_async(now_us);
                 }
                 if self.quiet_ticks == 2 * Self::TICKS_PER_SEC
                     && slots_149 >= 10
@@ -1721,20 +1786,20 @@ mod device {
 
         /// Proactively enters wide 80 MHz mode when `/Ask` is received/accepted (before
         /// `/Upload` data starts), immediately muting MWS modem coexistence.
-        fn pre_widen(&mut self) -> bool {
+        fn pre_widen(&mut self, now_us: u64) -> bool {
             let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
             let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
             Self::ensure_tcp_buffers();
             self.quiet_ticks = 0;
             if self.wide {
-                Self::boost_app_cgroups();
+                self.boost_app_cgroups_async(now_us);
                 return true;
             }
             let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
             if ok {
                 self.wide = true;
                 self.tx_active = false;
-                Self::boost_app_cgroups();
+                self.boost_app_cgroups_async(now_us);
             }
             ok
         }

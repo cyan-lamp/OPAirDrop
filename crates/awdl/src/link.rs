@@ -46,6 +46,7 @@
 //! measured exactly that, and [`AW_BURST`] records it.
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io;
 
@@ -107,6 +108,14 @@ pub trait Tunnel {
 /// What has crossed the link, in totals a status line can print.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
+    /// Pure TCP ACKs sent with their window zeroed ahead of a peer departure
+    /// (see [`Link::set_ack_park`]).
+    pub park_acks: u64,
+    /// Original ACKs re-sent after the peer came back, to reopen the window.
+    pub park_reopens: u64,
+    /// Departures predicted from the peer's map that it did not take: it was heard on
+    /// this channel inside the absence. Each one stops parking for that peer for a while.
+    pub park_mispredicts: u64,
     /// IPv6 packets wrapped and transmitted.
     pub tx_packets: u64,
     /// Bytes of IPv6 payload transmitted, before framing.
@@ -241,6 +250,13 @@ impl fmt::Display for Stats {
             self.maps_refused,
             self.tx_live
         )?;
+        if self.park_acks > 0 {
+            write!(
+                f,
+                " park={}/{}/{}",
+                self.park_acks, self.park_reopens, self.park_mispredicts
+            )?;
+        }
         // Silent until something has actually been sent: a link that has never carried a
         // packet should not print a row of zeroes that reads like a measurement.
         if let Some(avg) = self.tx_wait_sum_us.checked_div(self.tx_wait_n) {
@@ -593,6 +609,101 @@ impl PureTcpAck {
     }
 }
 
+/// Rewrites the TCP window of an IPv6 packet whose next header is TCP (what
+/// [`PureTcpAck::parse`] accepted) and patches the checksum incrementally (RFC 1624).
+/// Returns `false` and leaves the packet alone when it is not that shape.
+fn set_tcp_window(packet: &mut [u8], window: u16) -> bool {
+    if packet.len() < 60 || packet[0] >> 4 != 6 || packet[6] != 6 {
+        return false;
+    }
+    let old = u16::from_be_bytes([packet[54], packet[55]]);
+    if old == window {
+        return true;
+    }
+    let check = u16::from_be_bytes([packet[56], packet[57]]);
+    // HC' = ~(~HC + ~m + m')
+    let mut sum = u32::from(!check) + u32::from(!old) + u32::from(window);
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let new_check = !(sum as u16);
+    packet[54..56].copy_from_slice(&window.to_be_bytes());
+    packet[56..58].copy_from_slice(&new_check.to_be_bytes());
+    true
+}
+
+/// Flows whose window was closed for one departure of the anchor peer, with the ACK that
+/// reopens each (the newest sent, as the kernel wrote it), and the state of the reopen.
+struct Park {
+    peer: Mac,
+    departs_at_us: u64,
+    returns_at_us: u64,
+    acks: Vec<(PureTcpAck, Mac, Vec<u8>)>,
+    /// A frame from `peer` arrived well inside the predicted absence: its map is stale and
+    /// it is here, so the reopen goes now rather than at the predicted return.
+    heard_back: bool,
+    /// Reopen copies sent so far, when the first went and when the next is due.
+    reopen_sent: u8,
+    first_reopen_us: u64,
+    next_reopen_us: u64,
+}
+
+/// A pure ACK sent with its window closed, by its index in a `sendmmsg` batch: the
+/// flow, the packet as the kernel wrote it, and the absence (departure, return) it closes.
+type BatchPark = (usize, PureTcpAck, Vec<u8>, (u64, u64));
+
+/// How recently bulk data must have arrived from the anchor peer for a departure to be
+/// worth parking for: it is the sender's window that is at stake.
+const PARK_RX_RECENT_US: u64 = 100_000;
+/// A frame at least this long from the peer counts as bulk data.
+const PARK_RX_BULK_BYTES: usize = 1_000;
+/// Only absences at least this long are parked for. XNU's retransmission timer cannot go
+/// below about 230 ms (30 ms `TCPTV_REXMTMIN` + 200 ms slop), so a shorter absence — an
+/// iPhone's single ch 6 slot, 65.5 ms — never fires it and closing the window would be
+/// pure cost.
+const PARK_MIN_ABSENCE_US: u64 = 200_000;
+/// Zero-window ACKs elicit no data, so they may go later in the departure slot than
+/// ordinary traffic ([`OFF_CHAN_LAST_TU`]): up to this TU, eight short of the boundary.
+const PARKED_ACK_LAST_TU: u8 = WINDOW_LAST_TU;
+/// The reopen goes this many TU after the peer's return boundary: a tiny frame, no head
+/// guard ([`OFF_CHAN_START_TU`]) needed, and every TU of it is a TU the sender sits idle.
+const REOPEN_AT_TU: u8 = 1;
+/// Spacing between reopen copies until bulk data from the peer shows one was heard.
+///
+/// Longer than the sender's answer: the MacBook's first new data came 4.2–5.0 ms after
+/// the reopen, and mid-run echo lag is 5.0 ms median, 7.7 ms p90. A copy sent sooner
+/// reaches a sender that has data outstanding again as a duplicate ACK, and three of
+/// those are a fast retransmit on a stack without RACK.
+const REOPEN_RETRY_US: u64 = 10_000;
+/// After this many unanswered copies the retries slow down to [`REOPEN_SLOW_RETRY_US`].
+/// They never stop before [`PARK_FORGET_US`]: a lost reopen leaves the sender in persist,
+/// whose first probe is 5 s away, and a parked sender retransmits nothing on its own.
+const REOPEN_FAST: u8 = 3;
+const REOPEN_SLOW_RETRY_US: u64 = 30_000;
+/// Two departures this close are the same one, re-derived after a clock re-follow.
+const SAME_DEPARTURE_US: u64 = 5_000;
+/// "Well inside the absence" for [`Park::heard_back`]: frames stamped just past the
+/// predicted departure are the peer's last ones, arriving through our ~1.5 ms grid offset.
+const HEARD_BACK_AFTER_US: u64 = 15_000;
+/// A park is given up this long after its departure; the peer went away or its map changed
+/// beyond recognition. One last reopen is sent first. Longer than XNU's first persist
+/// probe (5 s), which is what would otherwise be left to reopen it.
+const PARK_FORGET_US: u64 = 10_000_000;
+/// Data frames count as "still here" only this long after the predicted departure: a
+/// sequence hole at the end of a run can hold the frames behind it in receive reorder for
+/// ~100 ms and release them into the absence.
+const HEARD_BACK_DATA_AFTER_US: u64 = 150_000;
+/// A peer that was heard inside an absence its map predicted is not parked for this long.
+///
+/// Measured 2026-12-15: an iPhone Air sending to a OnePlus 15T stayed on 149 for over a
+/// second past a departure its map announced (Apple extends presence while it has data),
+/// took the zero window, drained its queue and sat idle; with the reopen aimed at the
+/// predicted return it stalled for up to 10 s (its persist probe). A MacBook in the same
+/// setup left exactly on its map. Prediction is only trusted per peer, by observation.
+const PARK_DISTRUST_US: u64 = 60_000_000;
+/// Flows tracked per departure. Bulk receive is one or two; this only bounds memory.
+const PARK_FLOWS_MAX: usize = 8;
+
 /// A packet waiting for the slot phases that may carry it.
 struct Pending {
     /// The IPv6 packet, still unwrapped.
@@ -770,6 +881,14 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// Pre-allocated TX frame slab reused across `send_batch` calls to avoid 45k+/s heap allocs.
     tx_batch_bufs: Vec<Vec<u8>>,
     tx_batch_meta: Vec<(Mac, usize, u64, bool, u64)>,
+    /// Zero-window parking lead in TU; 0 is off (see [`Link::set_ack_park`]).
+    park_lead_tu: u8,
+    /// When the last bulk data frame from the air was forwarded to the tunnel.
+    rx_bulk_us: u64,
+    /// The departure currently parked for, if any.
+    park: Option<Park>,
+    /// A peer whose predicted departures proved wrong, and until when it is not parked.
+    park_distrust: Option<(Mac, u64)>,
 }
 
 impl<R: Radio, T: Tunnel> Link<R, T> {
@@ -822,6 +941,10 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             tx_backpressured: false,
             tx_batch_bufs: (0..128).map(|_| Vec::with_capacity(1600)).collect(),
             tx_batch_meta: Vec::with_capacity(128),
+            park_lead_tu: 0,
+            rx_bulk_us: 0,
+            park: None,
+            park_distrust: None,
         }
     }
 
@@ -1050,9 +1173,315 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.burst = copies.clamp(1, BURST_LIMIT);
     }
 
+    /// Close the anchor peer's TCP window shortly before it leaves the channel for long,
+    /// and reopen it the moment it is back. `lead_tu` is how many TU before this node's
+    /// own last ordinary transmit point ([`OFF_CHAN_LAST_TU`]) the closing starts; 0 stops
+    /// parking new departures.
+    ///
+    /// Why. An Apple peer associated to an AP on another channel spends only part of its
+    /// sequence here (a MacBook on ch 36: 7 of 16 slots on 149, away 262 or 328 ms). It
+    /// sends right up to the end of its run, and this node's ACKs stop
+    /// [`OFF_CHAN_LAST_TU`] into the last slot, so its whole last flight is unacknowledged
+    /// when it leaves. Measured 2026-12-14, MacBook → OnePlus 15T:
+    ///
+    /// * Its tail-loss probe goes 10–15 ms after the last group and its RTO exactly 231 ms
+    ///   later, always inside the absence. XNU recognises that RTO as spurious (timestamps)
+    ///   and keeps ssthresh, but restarts cwnd at the initial window, so every run begins
+    ///   with 17–59 ms of slow start.
+    /// * Worse, as cwnd grows the probe slips past the departure boundary, waits out the
+    ///   absence in the peer's queue and is lost; the next run is held behind the hole and
+    ///   the sender takes a genuine RTO (cwnd 1, ssthresh ~11 segments). Every ~3 s, which
+    ///   is what kept the average near 50–80 Mbps against ~240 Mbps inside a run.
+    ///
+    /// A zero window removes the trigger of both. On XNU a window shrunk to zero with data
+    /// outstanding cancels the retransmit and probe timers, pulls `snd_nxt` back to
+    /// `snd_una` and arms persist (first probe after 5 s), so nothing fires while the peer
+    /// is away. The reopen — the original ACK again, same sequence and acknowledgement and
+    /// the kernel's window — passes the window-update rule and is not a duplicate ACK; CUBIC
+    /// restarts nothing after an absence this short, so the sender resumes at its cwnd.
+    pub fn set_ack_park(&mut self, lead_tu: u8) {
+        self.park_lead_tu = lead_tu.min(OFF_CHAN_LAST_TU);
+    }
+
     /// How many copies a small packet is repeated into.
     pub fn burst(&self) -> u8 {
         self.burst
+    }
+
+    /// If pure ACKs to the anchor sent at `at` should carry a zero window: the departure
+    /// and return instants of the absence they close for.
+    fn park_departure(&self, at: u64) -> Option<(u64, u64)> {
+        if self.park_lead_tu == 0
+            || self.peer.is_none()
+            || self.rx_bulk_us == 0
+            || at.saturating_sub(self.rx_bulk_us) > PARK_RX_RECENT_US
+        {
+            return None;
+        }
+        if let Some((who, until)) = self.park_distrust {
+            if self.peer == Some(who) && at < until {
+                return None;
+            }
+        }
+        let (left, away) = self.schedule.peer_departure(at)?;
+        if away < PARK_MIN_ABSENCE_US {
+            return None;
+        }
+        let cutoff = u64::from(SLOT_TU - OFF_CHAN_LAST_TU + self.park_lead_tu) * TU_US;
+        (left <= cutoff).then_some((at + left, at + left + away))
+    }
+
+    /// The absence a pure ACK in `head` would be closed for if sent at `at`, after every
+    /// check: the anchor, a believed long absence close enough, and room to remember the
+    /// flow (a flow that could not be remembered must not be closed: nothing would reopen
+    /// it). [`Link::parked_ack_open`] and [`Link::wire_packet`] both ask this, so the tail
+    /// allowance and the rewrite never disagree.
+    fn park_decision(&self, head: &Pending, at: u64) -> Option<(u64, u64)> {
+        let ack = head.pure_ack?;
+        if ack.window == 0 || head.group || self.peer != Some(head.dst) {
+            return None;
+        }
+        let absence = self.park_departure(at)?;
+        if let Some(p) = &self.park {
+            if p.departs_at_us.abs_diff(absence.0) < SAME_DEPARTURE_US
+                && !p.acks.iter().any(|(a, _, _)| a.same_flow(ack))
+                && p.acks.len() >= PARK_FLOWS_MAX
+            {
+                return None;
+            }
+        }
+        Some(absence)
+    }
+
+    /// Whether `head` is a pure ACK that may go at `at` because it is parked: such ACKs
+    /// elicit no data and may run on to [`PARKED_ACK_LAST_TU`] where ordinary traffic stops
+    /// at [`OFF_CHAN_LAST_TU`].
+    fn parked_ack_open(&self, head: &Pending, at: u64) -> bool {
+        self.schedule.owns_now(at)
+            && self.slot_position_tu(at) < PARKED_ACK_LAST_TU
+            && self.park_decision(head, at).is_some()
+    }
+
+    /// The bytes to put on the air for `head` at `at`: the packet itself, or a copy with a
+    /// zero window plus the absence it was closed for.
+    fn wire_packet<'a>(&self, head: &'a Pending, at: u64) -> (Cow<'a, [u8]>, Option<(u64, u64)>) {
+        let Some(absence) = self.park_decision(head, at) else {
+            return (Cow::Borrowed(&head.packet), None);
+        };
+        let mut copy = head.packet.clone();
+        if !set_tcp_window(&mut copy, 0) {
+            return (Cow::Borrowed(&head.packet), None);
+        }
+        (Cow::Owned(copy), Some(absence))
+    }
+
+    /// Remember a closed flow and the ACK that reopens it: the newest acknowledgement per
+    /// flow, since an older one would be ignored by a sender that has seen a newer.
+    fn note_parked(&mut self, ack: PureTcpAck, dst: Mac, original: Vec<u8>, absence: (u64, u64)) {
+        let (departs_at_us, returns_at_us) = absence;
+        self.stats.park_acks += 1;
+        let fresh = match &self.park {
+            Some(p) => p.departs_at_us.abs_diff(departs_at_us) >= SAME_DEPARTURE_US,
+            None => true,
+        };
+        if fresh {
+            // A park for an earlier departure that never reopened: reopen it on its own
+            // schedule would now be late, so carry its flows into this one.
+            let carried = self.park.take().map(|p| p.acks).unwrap_or_default();
+            self.park = Some(Park {
+                peer: dst,
+                departs_at_us,
+                returns_at_us,
+                acks: carried,
+                heard_back: false,
+                reopen_sent: 0,
+                first_reopen_us: 0,
+                next_reopen_us: 0,
+            });
+        }
+        let Some(park) = self.park.as_mut() else {
+            return;
+        };
+        if let Some(slot) = park.acks.iter_mut().find(|(a, _, _)| a.same_flow(ack)) {
+            let newer = (ack.ack_seq.wrapping_sub(slot.0.ack_seq) as i32) >= 0;
+            if newer {
+                *slot = (ack, dst, original);
+            }
+        } else if park.acks.len() < PARK_FLOWS_MAX {
+            park.acks.push((ack, dst, original));
+        }
+    }
+
+    /// A frame from `src` arrived. If it is the parked peer, inside the absence its map
+    /// predicted, the prediction was wrong: it is still here, with a zero window and
+    /// nothing to send. Reopen now, and stop parking for it for [`PARK_DISTRUST_US`].
+    ///
+    /// Action frames count from [`HEARD_BACK_AFTER_US`] past the predicted departure
+    /// (they are not held by receive reorder); data frames only from
+    /// [`HEARD_BACK_DATA_AFTER_US`], past any reorder hold that could release the end of
+    /// the run into the absence. A reopen this triggers does not use up the one due at the
+    /// predicted return.
+    fn note_heard_for_park(&mut self, src: Mac, now_us: u64, action: bool) {
+        let after = if action {
+            HEARD_BACK_AFTER_US
+        } else {
+            HEARD_BACK_DATA_AFTER_US
+        };
+        let Some(park) = self.park.as_mut() else {
+            return;
+        };
+        if park.peer != src || now_us < park.departs_at_us + after || now_us >= park.returns_at_us {
+            return;
+        }
+        if !park.heard_back {
+            park.heard_back = true;
+            self.stats.park_mispredicts += 1;
+        }
+        self.park_distrust = Some((src, now_us + PARK_DISTRUST_US));
+    }
+
+    /// When the next reopen copy can go, if a park is waiting for one: the predicted
+    /// return plus [`REOPEN_AT_TU`] (or the retry time) moved forward to the next instant
+    /// the peer is believed here, or now if it was just heard; never later than the forget
+    /// deadline. Never "now" while the peer is believed away, so [`Link::wake_in`] cannot
+    /// spin on it.
+    fn reopen_due_us(&self, now_us: u64) -> Option<u64> {
+        let park = self.park.as_ref()?;
+        let forget_at = park.departs_at_us + PARK_FORGET_US;
+        if park.heard_back {
+            return Some(park.next_reopen_us.max(now_us).min(forget_at));
+        }
+        let first = park.returns_at_us + u64::from(REOPEN_AT_TU) * TU_US;
+        let t = first.max(park.next_reopen_us).max(now_us);
+        let owned_in = self.schedule.next_owned_us(t);
+        let at = if owned_in == 0 {
+            let pos = self.slot_position_tu(t);
+            if pos < REOPEN_AT_TU {
+                t + u64::from(REOPEN_AT_TU - pos) * TU_US
+            } else {
+                t
+            }
+        } else {
+            t + owned_in + u64::from(REOPEN_AT_TU) * TU_US
+        };
+        Some(at.min(forget_at))
+    }
+
+    /// Send the reopen ACKs of a park once the peer is back, straight to the radio and
+    /// ahead of the queue, repeating until bulk data from the peer shows one was heard.
+    ///
+    /// They bypass the head guard on purpose: the guard protects bulk data from a peer that
+    /// may still be retuning, and a 60-byte window update lost to that is simply repeated,
+    /// while every TU it waits is a TU the sender sits idle.
+    ///
+    /// Each flow reopens with the newest pure ACK known for it — the remembered one or a
+    /// newer one still queued — and queued ACKs of that flow are dropped: a sender that
+    /// reopens on an older acknowledgement resends data this node already has, and a
+    /// queued copy of the same one would follow as a duplicate ACK.
+    fn service_reopen(&mut self, now_us: u64) {
+        let Some(park) = self.park.as_ref() else {
+            return;
+        };
+        // Bulk data from the peer after the first reopen: it was heard.
+        if park.first_reopen_us != 0 && self.rx_bulk_us >= park.first_reopen_us {
+            self.park = None;
+            return;
+        }
+        let forget = now_us.saturating_sub(park.departs_at_us) > PARK_FORGET_US;
+        let heard = park.heard_back;
+        if !forget {
+            let Some(due) = self.reopen_due_us(now_us) else {
+                return;
+            };
+            if now_us < due {
+                return;
+            }
+            let here = self.schedule.owns_now(now_us)
+                && self.slot_position_tu(now_us) >= REOPEN_AT_TU
+                && now_us >= park.returns_at_us;
+            if !here && !heard {
+                return;
+            }
+        }
+        let Some(mut park) = self.park.take() else {
+            return;
+        };
+        let mut to_send: Vec<(Mac, Vec<u8>)> = Vec::new();
+        for entry in park.acks.iter_mut() {
+            let flow = entry.0;
+            // Newest by acknowledgement, and among equals the latest queued: a later equal
+            // ACK is a window update or fresher SACK. `max_by_key` returns the last maximum.
+            let newest = self
+                .queue
+                .iter()
+                .filter_map(|e| e.pure_ack.map(|a| (a, e)))
+                .filter(|(a, _)| a.same_flow(flow))
+                .filter(|(a, _)| (a.ack_seq.wrapping_sub(entry.0.ack_seq) as i32) >= 0)
+                .max_by_key(|(a, _)| a.ack_seq.wrapping_sub(flow.ack_seq))
+                .map(|(a, e)| (a, e.dst, e.packet.clone()));
+            if let Some(newer) = newest {
+                *entry = newer;
+            }
+            // A zero window is no reopen: the kernel's buffer is full, and its own window
+            // update will come through `up_step` and be sent from here. Nothing of this
+            // flow is purged from the queue meanwhile.
+            if entry.0.window == 0 {
+                continue;
+            }
+            self.queue
+                .retain(|e| !e.pure_ack.is_some_and(|a| a.same_flow(flow)));
+            to_send.push((entry.1, entry.2.clone()));
+        }
+        if to_send.is_empty() {
+            park.next_reopen_us = now_us + REOPEN_RETRY_US;
+            if !forget {
+                self.park = Some(park);
+            }
+            return;
+        }
+        for (dst, packet) in &to_send {
+            let frame = frame::data_frame(
+                self.node.addr,
+                *dst,
+                self.seq,
+                self.awdl_seq,
+                packet,
+                self.rate_mbps,
+            );
+            match self.radio.send(&frame) {
+                Ok(()) => {
+                    self.seq = self.seq.wrapping_add(1);
+                    self.awdl_seq = self.awdl_seq.wrapping_add(1);
+                    self.stats.park_reopens += 1;
+                    self.stats.tx_frames += 1;
+                }
+                Err(ref err) if is_tx_backpressure(err) => {
+                    // Not sent: keep the park as it was and let the next tick retry.
+                    self.tx_backpressured = true;
+                    self.park = Some(park);
+                    return;
+                }
+                Err(_) => {
+                    self.seq = self.seq.wrapping_add(1);
+                    self.awdl_seq = self.awdl_seq.wrapping_add(1);
+                    self.stats.tx_errors += 1;
+                }
+            }
+        }
+        if park.first_reopen_us == 0 {
+            park.first_reopen_us = now_us;
+        }
+        park.reopen_sent = park.reopen_sent.saturating_add(1);
+        park.heard_back = false;
+        park.next_reopen_us = now_us
+            + if park.reopen_sent < REOPEN_FAST {
+                REOPEN_RETRY_US
+            } else {
+                REOPEN_SLOW_RETRY_US
+            };
+        if !forget {
+            self.park = Some(park);
+        }
     }
 
     /// Turn the freshly-heard-payload override off, to measure what it is worth.
@@ -1216,6 +1645,17 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             return Ok(Step::Discarded);
         };
         let pure_ack = PureTcpAck::parse(packet);
+        if let (Some(newer), Some(park)) = (pure_ack, self.park.as_mut()) {
+            // Keep the reopen current: the newest acknowledgement of a parked flow is the
+            // one to reopen with, even if this ACK itself leaves through the queue.
+            // An equal acknowledgement read later is newer too: it is how the kernel
+            // announces a window that opened, or carries fresher SACK blocks.
+            if let Some(slot) = park.acks.iter_mut().find(|(a, _, _)| a.same_flow(newer)) {
+                if (newer.ack_seq.wrapping_sub(slot.0.ack_seq) as i32) >= 0 {
+                    *slot = (newer, dst, packet.to_vec());
+                }
+            }
+        }
         if let Some(newer) = pure_ack {
             // 1. Plain cumulative ACK supersedes older ACKs on the same flow (including
             //    remaining +16/+32/+48 ms burst copies).
@@ -1490,6 +1930,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             self.stats.anchor_released += 1;
         }
         self.maybe_end_idle_tx_ba(now_us);
+        self.service_reopen(now_us);
         let mut frames = 0;
         let mut at = now_us;
         // How many heads in a row have been stepped over while looking for one that may go.
@@ -1522,7 +1963,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 ),
                 None => break,
             };
-            if !self.window_open_for(at, group, bulk_data) {
+            let parked_open = self
+                .queue
+                .front()
+                .is_some_and(|head| self.parked_ack_open(head, at));
+            if !self.window_open_for(at, group, bulk_data) && !parked_open {
                 if passed >= self.queue.len() {
                     break;
                 }
@@ -1547,6 +1992,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     .min(SEND_BATCH_MAX)
                     .min(self.tx_batch_bufs.len());
                 self.tx_batch_meta.clear();
+                // Only parked frames are listed, by batch index: with nothing parked this
+                // never allocates.
+                let mut batch_park: Vec<BatchPark> = Vec::new();
                 let mut batch_len = 0usize;
                 let mut sim_at = at;
                 let mut sim_seq = self.seq;
@@ -1556,19 +2004,25 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     if head.copies != 1 || head.remaining != 1 || head.due_us > sim_at {
                         break;
                     }
-                    if !self.window_open_for(sim_at, head.group, head.bulk_data) {
+                    if !self.window_open_for(sim_at, head.group, head.bulk_data)
+                        && !self.parked_ack_open(head, sim_at)
+                    {
                         break;
                     }
                     let h_live = !self.schedule.owns_now(sim_at);
+                    let (wire, parked) = self.wire_packet(head, sim_at);
                     frame::data_frame_into(
                         &mut self.tx_batch_bufs[batch_len],
                         self.node.addr,
                         head.dst,
                         sim_seq,
                         sim_awdl,
-                        &head.packet,
+                        &wire,
                         self.rate_mbps,
                     );
+                    if let (Some(absence), Some(ack)) = (parked, head.pure_ack) {
+                        batch_park.push((batch_len, ack, head.packet.clone(), absence));
+                    }
                     let frame_len = self.tx_batch_bufs[batch_len].len();
                     batch_len += 1;
                     self.tx_batch_meta.push((
@@ -1602,6 +2056,10 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                             for i in 0..sent {
                                 let (dst, pkt_len, q_us, h_live, send_at) = self.tx_batch_meta[i];
                                 let _ = self.queue.pop_front();
+                                if let Some(at_i) = batch_park.iter().position(|e| e.0 == i) {
+                                    let (_, ack, original, absence) = batch_park.swap_remove(at_i);
+                                    self.note_parked(ack, dst, original, absence);
+                                }
                                 if !dst.is_group() {
                                     self.note_data_peer(dst, pkt_len, send_at);
                                 }
@@ -1682,17 +2140,28 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                     self.maybe_send_tx_addba(dst, pkt_len, at);
                 }
             }
+            let (frame, parked) = {
+                let Some(head) = self.queue.front() else {
+                    break;
+                };
+                let (wire, parked) = self.wire_packet(head, at);
+                let frame = frame::data_frame(
+                    self.node.addr,
+                    head.dst,
+                    self.seq,
+                    self.awdl_seq,
+                    &wire,
+                    self.rate_mbps,
+                );
+                let parked = parked.and_then(|absence| {
+                    head.pure_ack
+                        .map(|ack| (ack, head.dst, head.packet.clone(), absence))
+                });
+                (frame, parked)
+            };
             let Some(head) = self.queue.front_mut() else {
                 break;
             };
-            let frame = frame::data_frame(
-                self.node.addr,
-                head.dst,
-                self.seq,
-                self.awdl_seq,
-                &head.packet,
-                self.rate_mbps,
-            );
             self.seq = self.seq.wrapping_add(1);
             self.awdl_seq = self.awdl_seq.wrapping_add(1);
 
@@ -1735,6 +2204,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                         // its predecessor, and the IPv6 packets underneath are reassembled
                         // by the peer's own stack.
                         self.queue.rotate_left(1);
+                    }
+                    if let Some((ack, dst, original, absence)) = parked {
+                        self.note_parked(ack, dst, original, absence);
                     }
                 }
                 Err(ref err) if is_tx_backpressure(err) => {
@@ -1931,12 +2403,16 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             if self.peer == Some(sub.src) {
                 self.last_anchor_us = now_us;
             }
+            self.note_heard_for_park(sub.src, now_us, false);
             if sub.dst != self.node.addr && !sub.dst.is_group() {
                 self.stats.rx_not_ours += 1;
                 return;
             }
             if sub.dst == self.node.addr {
                 self.note_data_peer(sub.src, sub.packet.len(), now_us);
+                if sub.packet.len() >= PARK_RX_BULK_BYTES && self.peer == Some(sub.src) {
+                    self.rx_bulk_us = now_us;
+                }
             }
             match self.tunnel.send(sub.packet) {
                 Ok(()) => {
@@ -2012,12 +2488,16 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 if self.peer == Some(src) {
                     self.last_anchor_us = now_us;
                 }
+                self.note_heard_for_park(src, now_us, false);
                 if dst != self.node.addr && !dst.is_group() {
                     self.stats.rx_not_ours += 1;
                     return Ok(Step::Discarded);
                 }
                 if dst == self.node.addr {
                     self.note_data_peer(src, packet.len(), now_us);
+                    if packet.len() >= PARK_RX_BULK_BYTES && self.peer == Some(src) {
+                        self.rx_bulk_us = now_us;
+                    }
                 }
                 match self.tunnel.send(packet) {
                     Ok(()) => {
@@ -2152,6 +2632,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         // rather than after: a frame from this node that this crate cannot read a clock
         // out of is still a reason not to hand the anchor to somebody else.
         self.last_anchor_us = now_us;
+        self.note_heard_for_park(src, now_us, true);
 
         // 刚认下的对端：把 MIF 拉到 20 ms 内。它此刻正在扫，而我们的名字只在 MIF 里，
         // 等半个时隙（约 56 ms）之后再发就等于让它的这一轮白扫。只提前、不推后。
@@ -2419,7 +2900,12 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     ///
     /// [`send_due_in`]: Self::send_due_in
     pub fn wake_in(&self, now_us: u64) -> u64 {
-        let presence = self.presence_due_in(now_us);
+        let mut presence = self.presence_due_in(now_us);
+        // A pending reopen is a deadline of its own: the queue may be empty while the
+        // sender sits in a zero window waiting for it.
+        if let Some(due) = self.reopen_due_us(now_us) {
+            presence = presence.min(due.saturating_sub(now_us));
+        }
         if self.queue.is_empty() {
             return presence;
         }
@@ -3832,6 +4318,410 @@ mod tests {
         let mut l = Link::new(Failing, Failing, node(), 0, 36);
         assert!(!l.announce(0).expect("swallowed"), "not an error");
         assert_eq!(l.stats.tx_errors, 1);
+    }
+
+    /// A pure ACK from this node to `dst` with a correct TCP checksum.
+    fn checked_ack(dst: Mac, ack_seq: u32, window: u16) -> Vec<u8> {
+        let mut pkt = vec![0u8; 60];
+        pkt[0] = 0x60;
+        pkt[4..6].copy_from_slice(&20u16.to_be_bytes());
+        pkt[6] = 6;
+        pkt[7] = 64;
+        pkt[8..24].copy_from_slice(&node().addr.link_local());
+        pkt[24..40].copy_from_slice(&dst.link_local());
+        pkt[40..42].copy_from_slice(&8770u16.to_be_bytes());
+        pkt[42..44].copy_from_slice(&59861u16.to_be_bytes());
+        pkt[44..48].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        pkt[48..52].copy_from_slice(&ack_seq.to_be_bytes());
+        pkt[52] = 5 << 4;
+        pkt[53] = 0x10;
+        pkt[54..56].copy_from_slice(&window.to_be_bytes());
+        let sum = tcp_checksum(&pkt);
+        pkt[56..58].copy_from_slice(&sum.to_be_bytes());
+        pkt
+    }
+
+    /// The TCP checksum over the IPv6 pseudo-header, computed from scratch.
+    fn tcp_checksum(pkt: &[u8]) -> u16 {
+        let tcp_len = pkt.len() - 40;
+        let mut words: Vec<u8> = Vec::new();
+        words.extend_from_slice(&pkt[8..40]);
+        words.extend_from_slice(&(tcp_len as u32).to_be_bytes());
+        words.extend_from_slice(&[0, 0, 0, 6]);
+        let mut tcp = pkt[40..].to_vec();
+        tcp[16] = 0;
+        tcp[17] = 0;
+        words.extend_from_slice(&tcp);
+        if words.len() % 2 == 1 {
+            words.push(0);
+        }
+        let mut sum: u32 = words
+            .chunks(2)
+            .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+            .sum();
+        while sum >> 16 != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        !(sum as u16)
+    }
+
+    fn window_of(pkt: &[u8]) -> u16 {
+        u16::from_be_bytes([pkt[54], pkt[55]])
+    }
+
+    /// A MacBook associated to an AP on ch 36, as captured 2026-12-14: four slots on
+    /// 149, four away, one on 6, three on 149, four away.
+    fn mac_on_infra_map() -> [u8; SLOTS] {
+        [149, 149, 149, 149, 0, 0, 0, 0, 6, 149, 149, 149, 0, 0, 0, 0]
+    }
+
+    #[test]
+    fn rewriting_the_window_keeps_the_tcp_checksum_valid() {
+        for window in [0u16, 1, 0x7fff, 0xffff] {
+            for ack in [0u32, 1, 0xdead_beef, u32::MAX] {
+                let mut pkt = checked_ack(peer(), ack, 0x09a0);
+                assert!(set_tcp_window(&mut pkt, window));
+                assert_eq!(window_of(&pkt), window);
+                assert_eq!(
+                    u16::from_be_bytes([pkt[56], pkt[57]]),
+                    tcp_checksum(&pkt),
+                    "window={window:#x} ack={ack:#x}"
+                );
+            }
+        }
+        let mut udp = ipv6_to(&peer().link_local(), 40);
+        assert!(!set_tcp_window(&mut udp, 0), "not TCP: left alone");
+    }
+
+    #[test]
+    fn the_peer_departs_at_the_end_of_its_run_and_stays_away_for_the_gap() {
+        let mut l = link();
+        assert_eq!(
+            l.schedule.peer_departure(open_us()),
+            None,
+            "no believed map: the peer is taken as present everywhere"
+        );
+        for _ in 0..3 {
+            l.schedule.offer_map(mac_on_infra_map(), ANCHOR_US);
+        }
+        // Slot 0 of a four-slot run: the rest of this slot and three more, then four slots
+        // on its AP and one on ch 6.
+        assert_eq!(
+            l.schedule.peer_departure(open_us()),
+            Some((SLOT_US - 30 * TU_US + 3 * SLOT_US, 5 * SLOT_US))
+        );
+        // Inside the gap: already away.
+        assert_eq!(
+            l.schedule
+                .peer_departure(ANCHOR_US + 5 * SLOT_US + 30 * TU_US),
+            None
+        );
+        // Slot 11, the last of the three-slot run; slots 12–15 away, back at slot 0.
+        assert_eq!(
+            l.schedule
+                .peer_departure(ANCHOR_US + 11 * SLOT_US + 40 * TU_US),
+            Some((24 * TU_US, 4 * SLOT_US))
+        );
+    }
+
+    /// A link anchored on [`peer`] with the MacBook's map believed, parking at `lead` TU,
+    /// and bulk data from the peer just received at `rx_at`.
+    fn parking_link(lead: u8, rx_at: u64) -> Link<Mock, Mock> {
+        parking_link_with(lead, rx_at, mac_on_infra_map())
+    }
+
+    fn parking_link_with(lead: u8, rx_at: u64, map: [u8; SLOTS]) -> Link<Mock, Mock> {
+        let mut l = single_link();
+        l.set_ack_park(lead);
+        l.peer = Some(peer());
+        for _ in 0..3 {
+            l.schedule.offer_map(map, ANCHOR_US);
+        }
+        l.rx_bulk_us = rx_at;
+        l
+    }
+
+    fn sent_window(l: &Link<Mock, Mock>, i: usize) -> u16 {
+        let f = &l.radio.outbound[i];
+        window_of(&f[f.len() - 60..])
+    }
+
+    #[test]
+    fn acks_close_the_window_before_a_long_absence_and_reopen_it_on_return() {
+        let mid = ANCHOR_US + SLOT_US + 30 * TU_US;
+        let mut l = parking_link(6, mid - 1_000);
+        let mut buf = [0u8; 2048];
+
+        // Mid-run, receiving: the ACK goes out as the kernel wrote it.
+        l.tunnel.inbound.push(checked_ack(peer(), 1_000, 0x09a0));
+        assert!(l.up(&mut buf, mid).expect("up"));
+        assert_eq!(l.flush(mid), 1);
+        assert_eq!(sent_window(&l, 0), 0x09a0);
+
+        // TU 44 of the run's last slot (within 16 + 6 TU of the boundary): closed, with an
+        // intact checksum.
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        l.rx_bulk_us = late - 1_000;
+        l.tunnel.inbound.push(checked_ack(peer(), 2_386, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        assert_eq!(l.flush(late), 1);
+        let closed = &l.radio.outbound[1];
+        let closed = &closed[closed.len() - 60..];
+        assert_eq!(window_of(closed), 0);
+        assert_eq!(
+            u16::from_be_bytes([closed[56], closed[57]]),
+            tcp_checksum(closed)
+        );
+
+        // TU 52: past where ordinary traffic stops (48), a zero-window ACK still goes.
+        let later = ANCHOR_US + 3 * SLOT_US + 52 * TU_US;
+        l.tunnel.inbound.push(checked_ack(peer(), 3_772, 0x09a0));
+        assert!(l.up(&mut buf, later).expect("up"));
+        assert_eq!(l.flush(later), 1);
+        assert_eq!(sent_window(&l, 2), 0);
+        assert_eq!(l.stats.park_acks, 2);
+
+        // Away: nothing sent, no reopen.
+        assert_eq!(l.flush(ANCHOR_US + 6 * SLOT_US + 30 * TU_US), 0);
+        assert_eq!(l.radio.outbound.len(), 3);
+
+        // The wake deadline points at the reopen, one TU after the return to slot 9.
+        let reopen_at = ANCHOR_US + 9 * SLOT_US + TU_US;
+        let gap = ANCHOR_US + 8 * SLOT_US + 30 * TU_US;
+        assert_eq!(l.reopen_due_us(gap), Some(reopen_at));
+        assert!(l.wake_in(gap) <= reopen_at - gap);
+
+        // Back: the newest ACK again, the kernel's window, without waiting the head guard.
+        l.flush(reopen_at);
+        assert_eq!(l.radio.outbound.len(), 4);
+        let reopened = &l.radio.outbound[3];
+        let reopened = &reopened[reopened.len() - 60..];
+        assert_eq!(window_of(reopened), 0x09a0);
+        assert_eq!(
+            u32::from_be_bytes([reopened[48], reopened[49], reopened[50], reopened[51]]),
+            3_772
+        );
+
+        // Not confirmed yet: repeated after the retry interval.
+        l.flush(reopen_at + REOPEN_RETRY_US / 2);
+        assert_eq!(l.radio.outbound.len(), 4, "not before the interval");
+        l.flush(reopen_at + REOPEN_RETRY_US);
+        assert_eq!(l.radio.outbound.len(), 5);
+        assert_eq!(l.stats.park_reopens, 2);
+
+        // Bulk data from the peer: heard, the park is done.
+        l.rx_bulk_us = reopen_at + REOPEN_RETRY_US + 500;
+        l.flush(reopen_at + 2 * REOPEN_RETRY_US);
+        assert!(l.park.is_none());
+        assert_eq!(l.radio.outbound.len(), 5);
+        assert!(l.stats.to_string().contains(" park=2/2/0"));
+    }
+
+    #[test]
+    fn a_peer_heard_inside_its_absence_is_reopened_at_once() {
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        let mut l = parking_link(6, late - 1_000);
+        let mut buf = [0u8; 2048];
+        l.tunnel.inbound.push(checked_ack(peer(), 2_386, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        assert_eq!(l.flush(late), 1);
+        let departs = ANCHOR_US + 4 * SLOT_US;
+
+        // Its last frames, stamped just past the predicted boundary, are not proof.
+        l.note_heard_for_park(peer(), departs + 2_000, true);
+        l.flush(departs + 3_000);
+        assert_eq!(l.radio.outbound.len(), 1);
+
+        // A frame well inside the absence is: its map was stale, reopen now.
+        l.note_heard_for_park(peer(), departs + 40_000, true);
+        l.flush(departs + 41_000);
+        assert_eq!(l.radio.outbound.len(), 2);
+        assert_eq!(sent_window(&l, 1), 0x09a0);
+
+        // Unanswered, it does not use up the reopen due at the predicted return.
+        let reopen_at = ANCHOR_US + 9 * SLOT_US + TU_US;
+        l.flush(reopen_at);
+        assert_eq!(l.radio.outbound.len(), 3);
+    }
+
+    #[test]
+    fn a_peer_that_stays_past_its_map_is_reopened_and_not_parked_again() {
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        let mut l = parking_link(6, late - 1_000);
+        let mut buf = [0u8; 2048];
+        l.tunnel.inbound.push(checked_ack(peer(), 2_386, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        assert_eq!(l.flush(late), 1);
+        assert_eq!(sent_window(&l, 0), 0);
+        let departs = ANCHOR_US + 4 * SLOT_US;
+
+        // A data frame released into the absence by reorder hold: not yet proof.
+        l.note_heard_for_park(peer(), departs + 100_000, false);
+        assert_eq!(l.stats.park_mispredicts, 0);
+        // Still sending well inside the predicted absence: it never left.
+        l.note_heard_for_park(peer(), departs + 160_000, false);
+        assert_eq!(l.stats.park_mispredicts, 1);
+        l.flush(departs + 161_000);
+        assert_eq!(l.radio.outbound.len(), 2, "reopened at once");
+        assert_eq!(sent_window(&l, 1), 0x09a0);
+
+        // The next departure of this peer, a whole cycle later, is not parked.
+        let next = late + 16 * SLOT_US;
+        l.rx_bulk_us = next - 1_000;
+        l.tunnel.inbound.push(checked_ack(peer(), 9_000, 0x09a0));
+        assert!(l.up(&mut buf, next).expect("up"));
+        l.flush(next);
+        let last = l.radio.outbound.last().expect("sent");
+        assert_eq!(window_of(&last[last.len() - 60..]), 0x09a0);
+    }
+
+    #[test]
+    fn an_unanswered_reopen_keeps_trying_in_later_runs_until_forgotten() {
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        let mut l = parking_link(6, late - 1_000);
+        let mut buf = [0u8; 2048];
+        l.tunnel.inbound.push(checked_ack(peer(), 2_386, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        assert_eq!(l.flush(late), 1);
+
+        // Walk the next two seconds in 1 ms steps. The peer never answers.
+        let start = ANCHOR_US + 4 * SLOT_US;
+        let mut sent_while_away = 0;
+        let mut t = start;
+        while t < start + 2_000_000 {
+            let before = l.radio.outbound.len();
+            l.flush(t);
+            if l.radio.outbound.len() > before && !l.schedule.owns_now(t) {
+                sent_while_away += 1;
+            }
+            if l.park.is_some() && !l.schedule.owns_now(t) {
+                let due = l.reopen_due_us(t).expect("parked");
+                assert!(due > t, "no spin while the peer is away (t={t})");
+            }
+            t += 1_000;
+        }
+        assert_eq!(sent_while_away, 0, "never into an absence");
+        assert!(l.park.is_some(), "kept until confirmed or forgotten");
+        // Three fast copies and slow ones after, in every run the peer is believed here.
+        assert!(l.stats.park_reopens > 8, "reopens={}", l.stats.park_reopens);
+
+        // Past the forget deadline: one last copy, then dropped.
+        let n = l.radio.outbound.len();
+        l.flush(start + PARK_FORGET_US + 1_000);
+        assert_eq!(l.radio.outbound.len(), n + 1);
+        assert!(l.park.is_none());
+    }
+
+    #[test]
+    fn a_zero_window_is_never_the_reopen_and_a_later_equal_ack_wins() {
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        let mut l = parking_link(6, late - 1_000);
+        let mut buf = [0u8; 2048];
+        // The phone's buffer is full at departure: the kernel itself says window 0.
+        l.tunnel.inbound.push(checked_ack(peer(), 9_999, 0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        // Not parked (nothing to close), but a park from a normal ACK just before:
+        l.tunnel.inbound.push(checked_ack(peer(), 9_000, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        l.flush(late);
+        assert!(l.park.is_some());
+
+        // While away the kernel's own window-0 ACK is adopted, not a reopen.
+        let away = ANCHOR_US + 5 * SLOT_US;
+        l.tunnel.inbound.push(checked_ack(peer(), 9_999, 0));
+        assert!(l.up(&mut buf, away).expect("up"));
+        let reopen_at = ANCHOR_US + 9 * SLOT_US + TU_US;
+        let n = l.radio.outbound.len();
+        l.flush(reopen_at);
+        let zero_reopens = l.radio.outbound[n..]
+            .iter()
+            .filter(|f| window_of(&f[f.len() - 60..]) == 0)
+            .count();
+        assert_eq!(zero_reopens, 0, "a zero window is not sent as a reopen");
+        assert_eq!(l.stats.park_reopens, 0);
+
+        // The kernel's window update: same acknowledgement, window open. It wins.
+        l.tunnel.inbound.push(checked_ack(peer(), 9_999, 0x09a0));
+        let upd = reopen_at + 2_000;
+        assert!(l.up(&mut buf, upd).expect("up"));
+        l.flush(upd + REOPEN_RETRY_US);
+        let last = l.radio.outbound.last().expect("sent");
+        let last = &last[last.len() - 60..];
+        assert_eq!(window_of(last), 0x09a0);
+        assert_eq!(
+            u32::from_be_bytes([last[48], last[49], last[50], last[51]]),
+            9_999
+        );
+    }
+
+    #[test]
+    fn the_reopen_uses_the_newest_ack_and_clears_queued_copies() {
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        let mut l = parking_link(6, late - 1_000);
+        l.set_burst(4);
+        let mut buf = [0u8; 2048];
+        l.tunnel.inbound.push(checked_ack(peer(), 2_386, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        assert_eq!(l.flush(late), 1);
+        assert_eq!(sent_window(&l, 0), 0);
+
+        // While away the kernel acknowledges data that arrived at the very end.
+        let away = ANCHOR_US + 5 * SLOT_US;
+        l.tunnel.inbound.push(checked_ack(peer(), 9_999, 0x09a0));
+        assert!(l.up(&mut buf, away).expect("up"));
+        assert!(!l.queue.is_empty());
+
+        let reopen_at = ANCHOR_US + 9 * SLOT_US + TU_US;
+        l.flush(reopen_at);
+        let last = l.radio.outbound.last().expect("reopen sent");
+        let last = &last[last.len() - 60..];
+        assert_eq!(
+            u32::from_be_bytes([last[48], last[49], last[50], last[51]]),
+            9_999,
+            "the newer acknowledgement"
+        );
+        assert_eq!(window_of(last), 0x09a0);
+        assert!(
+            l.queue.iter().all(|e| e.pure_ack.is_none()),
+            "no queued copy left to follow as a duplicate"
+        );
+    }
+
+    #[test]
+    fn short_absences_other_peers_and_idle_links_are_not_parked() {
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        // An iPhone-style map: one ch 6 slot between runs on 149 (65.5 ms away).
+        let mut iphone = [149u8; SLOTS];
+        iphone[4] = 6;
+        type Case = (&'static str, u8, bool, Option<[u8; SLOTS]>, Mac);
+        let cases: [Case; 4] = [
+            ("off", 0, true, None, peer()),
+            ("no bulk receive", 6, false, None, peer()),
+            ("short absence", 6, true, Some(iphone), peer()),
+            (
+                "not the anchor",
+                6,
+                true,
+                None,
+                Mac::parse("4a:11:22:33:44:55").expect("valid"),
+            ),
+        ];
+        for (what, lead, bulk, map, dst) in cases {
+            let mut l = parking_link_with(
+                lead,
+                if bulk { late - 1_000 } else { 0 },
+                map.unwrap_or_else(mac_on_infra_map),
+            );
+            let mut buf = [0u8; 2048];
+            l.tunnel.inbound.push(checked_ack(dst, 2_386, 0x09a0));
+            assert!(l.up(&mut buf, late).expect("up"));
+            l.flush(late);
+            if let Some(f) = l.radio.outbound.first() {
+                assert_eq!(window_of(&f[f.len() - 60..]), 0x09a0, "{what}");
+            }
+            assert_eq!(l.stats.park_acks, 0, "{what}");
+            assert!(l.park.is_none(), "{what}");
+        }
     }
 
     #[test]

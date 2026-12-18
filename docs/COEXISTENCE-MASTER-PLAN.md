@@ -1,6 +1,6 @@
 # OPAirDrop 全场景无线共存架构与实施计划（OnePlus 13 / WCN7851）
 
-更新日期：2026-12-17  
+更新日期：2026-12-18  
 目标平台：OnePlus 13（`PJZ110`，SM8750 / `sun`，高通 WCN7851 / `peach_v2`，Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）  
 定位：面向 **Wi-Fi 6 / Wi-Fi 7（MLO）、STA+SAP、蜂窝+SAP、双通道网络加速（WLAN+蜂窝）、双 WLAN 加速、5G 自动/NSA/SA 蜂窝数据** 等全量日常网络形态的驱动层 + 协议栈 + 应用层综合共存方案。
 

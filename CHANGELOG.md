@@ -3,6 +3,12 @@
 ## 1.0.7（2026-12-18）
 
 ### 内核驱动、数据通路与漫游追踪优化
+- **零窗口 ACK 驻留、异步 cgroup 提权、MLO 频率兜底与原厂驱动重载检测**：
+  - **对端长离开前零窗口 ACK 驻留（`crates/awdl/src/{link.rs,schedule.rs,bin/awdld.rs}`）**：对挂在异信道 AP 上的稀疏时隙苹果对端（单次离开 ≥ 200 ms），在离开前提前发送 TCP 零窗口 ACK 暂停对端发送、返回后 +1 TU 立即重开，避免离开期间触发 XNU 伪超时与真超时（默认 `--ack-park-tu 6`，`0` 可关），内置 15–150 ms 误判重开与 60 s 拉黑保护，并在 STAT 行输出 `park=关窗/重开/误判`。
+  - **异步 cgroup 提权（`crates/awdl/src/bin/awdld.rs`）**：将 `boost_app_cgroups()` 移至后台线程并缓存 App PID、限频 5 秒，消除在射频主循环中同步扫 `/proc/<pid>/cmdline` 抢占 mmap 锁引起的偶发卡顿。
+  - **Wi-Fi 7 MLO STA 频率兜底（`tools/awdl-stack.sh`、`RadioSession.java`、`IwOutput.java`、`RadioSessionIwTest.java`）**：`iw dev wlan0 info` 无 `channel` 行时自动回退解析 `iw dev wlan0 link` 的 `freq:`，避免 MLO 关联下被误判为未连接 Wi-Fi。
+  - **原厂 `qca` 重载检测（`tools/awdl-stack.sh`）**：新增 `our_qca_loaded()`，检测到系统触发 `wifiDriverReload` 换回原厂驱动时直接中止 `link_up`，`status` 输出 `qca=ours|factory`。
+  - **验证（一加 13，5745 MHz 共存，15/16 满槽对端，40 个视频 1.88 GB）**：TX 5 秒采样稳定 **63.9–67.5 MB/s**，RX 正文峰值 **79.23 MB/s**（L3 峰值 **76.69 MB/s**），零拷贝批量落盘 `40/40 (403 ms)`，全程 `txerr=0 / drop=0 / rxerr=0 / bad=0`，满槽位零误触发、无吞吐回退。
 - **稀疏 Map 反向 ACK 防阻塞、取消传输身份轮换与驱动稳定性加固**：
   - **稀疏 Map 扩窗与反向 ACK 防阻塞（`crates/awdl/src/{schedule.rs,link.rs}`）**：`offer_map()` 在对端从稀疏发现表扩窗至活跃传输（`>=8` 槽且含新增槽位）时绕过 `SEQ_HOLD_US`（1.05 s）扣押；`peer_live()` 区分 `ch=0` 空闲槽与显式异频槽，不再截断反向 TCP ACK；`flush()` 遇队首关窗改为跳过而非 `break`，避免多播/大包阻塞纯 ACK（`awdld` 排队均时降至 `~47–56 µs`）。
   - **取消传输后 AWDL MAC/IPv6 轮换（`AwdlPower.java` + `Listener.java`）**：大文件接收异常中止或取消 `1.6 s` 后删除 `files/awdl-mac` 并重建 AWDL 身份，避开对端 XNU 缓存中残留的 `rmx_ssthresh` 限制；正常完成的传输保持原地址不轮换。

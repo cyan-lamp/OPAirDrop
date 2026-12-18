@@ -342,6 +342,8 @@ boot_id() { cat /proc/sys/kernel/random/boot_id; }
 # phone shows the previous run's `daemon=` and calls itself ready.
 boot_short() { boot_id 2>/dev/null | cut -d- -f1 | grep . || echo unknown; }
 loaded() { grep -q "^$1 " /proc/modules; }
+# Ours carries the passthru_* parameters; the factory qca has none.
+our_qca_loaded() { loaded qca_cld3_peach_v2 && [ -e /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype ]; }
 same_boot() { [ -r "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$(boot_id)" ]; }
 mark() { boot_id > "$STATE/$1"; }
 say() { echo "$*"; }
@@ -1136,7 +1138,12 @@ iface_freq() {
 }
 
 sta_freq() {
-    iface_freq wlan0
+    # Wi-Fi 7 MLO: `iw dev wlan0 info` carries no `channel` line while associated;
+    # `iw dev wlan0 link` still prints `freq:`.
+    iface_freq wlan0 && return 0
+    mhz=$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ {print int($2); exit}')
+    [ -n "$mhz" ] && [ "$mhz" != 0 ] || return 1
+    echo "$mhz"
 }
 
 # Echo `<freq> <source>` for the link to use. The frequency is always the social
@@ -1647,6 +1654,13 @@ apply_awdl_mac() {
         [ "$rc" = 0 ] && break
         LINK_UP_ERR=$err
         n=$((n + 1))
+        # After failed tap inits ColorOS may set sys.oplus.wifi.driver.reload=1
+        # and reload the factory qca under us; stop instead of retrying onto it.
+        if ! our_qca_loaded; then
+            LINK_UP_ERR='qca replaced by the factory driver (ColorOS wifiDriverReload)'
+            say "link up aborted: $LINK_UP_ERR"
+            return 1
+        fi
         if [ "$n" -ge "$max_tries" ]; then
             say "link up failed after $n tries: $err"
             say 'see dmesg for wonder_start'
@@ -1752,6 +1766,7 @@ cmd_status() {
     for m in opairshare_wonder_provider qca_cld3_peach_v2 mac80211 wonder; do
         if loaded "$m"; then say "module $m=loaded"; else say "module $m=absent"; fi
     done
+    if our_qca_loaded; then say "qca=ours"; elif loaded qca_cld3_peach_v2; then say "qca=factory"; fi
     if [ -e "$PCI/$AWDL_IF" ]; then
         say "iface $AWDL_IF mac=$(cat "$PCI/$AWDL_IF/address") operstate=$(cat "$PCI/$AWDL_IF/operstate" 2>/dev/null) carrier=$(cat "$PCI/$AWDL_IF/carrier" 2>/dev/null)"
         iw dev "$AWDL_IF" info 2>/dev/null | grep -E 'ssid|type|channel'
