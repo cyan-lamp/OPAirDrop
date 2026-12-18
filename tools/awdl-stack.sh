@@ -1350,10 +1350,12 @@ tune_tcp() {
             printf '16777216' > /proc/sys/net/core/rmem_max 2>/dev/null || true
             # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
             printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
-            # 同步 5G NR_SA MWS 参数，确保热唤醒/未重载驱动场景同样生效。
+            # 同步 5G NR_SA MWS 参数与 5G MCC 传输期配额，确保热唤醒/未重载驱动场景同样生效。
             printf '%s' "${COEX_MODEM_MODE:-2}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
             printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
             printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
+            printf '%s' "${MCC_QUOTA:-80}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_quota 2>/dev/null || true
+            printf '%s' "${MCC_RTSCTS:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_rtscts 2>/dev/null || true
             ;;
         *)
             say "TCP_TUNING cc=$TUNE_CC unavailable (have:${avail:-none}), leaving $cc"

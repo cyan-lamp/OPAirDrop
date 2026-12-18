@@ -182,6 +182,7 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(opairshare_aux_dbs_work, opairshare_aux_dbs_resync_fn);
 static atomic_t opairshare_aux_last_sta_freq = ATOMIC_INIT(0);
 extern bool opairshare_coex_transfer_active(void);
+extern bool opairshare_passthru_bulk_active(void);
 
 void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq)
 {
@@ -214,6 +215,14 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 	if (!READ_ONCE(opairshare_aux_flags_owned) ||
 	    !READ_ONCE(opairshare_aux_forward_enabled))
 		return;
+	if (opairshare_coex_transfer_active() ||
+	    opairshare_passthru_bulk_active()) {
+		pr_info_ratelimited("OPAIRSHAREAUXDBS: deferring mon_vdev retune during active transfer (sta_freq=%d)\n",
+				    atomic_read(&opairshare_aux_last_sta_freq));
+		mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
+				 msecs_to_jiffies(500));
+		return;
+	}
 	if (!rtnl_trylock()) {
 		if (READ_ONCE(opairshare_aux_forward_enabled))
 			mod_delayed_work(system_wq, &opairshare_aux_dbs_work,

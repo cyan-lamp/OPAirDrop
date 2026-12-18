@@ -534,14 +534,20 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 			 * Defer wide multi-channel background scans (e.g. Android
 			 * Location 26-ch scans even with Wi-Fi off) during active
 			 * bulk AWDL transfers so the radio does not leave ch 149
-			 * for ~3.5 s mid-stream. Single/targeted connect or roam
-			 * scans (<= 4 channels) and idle scans are never blocked.
+			 * for ~3.5 s mid-stream. Also defer targeted 1..4 ch roam
+			 * scans while STA is already associated (observed taking
+			 * 51..526 ms off-channel mid-transfer); only allow targeted
+			 * connect scans when STA is disconnected.
 			 */
-			if (before > 4 &&
-			    (opairshare_coex_transfer_active() ||
-			     opairshare_passthru_bulk_active())) {
-				pr_info_ratelimited("OPAIRSHARECOEXSCAN: deferring vdev=%u bg scan (%u ch) during bulk transfer\n",
-						    link_info->vdev_id, before);
+			if ((opairshare_coex_transfer_active() ||
+			     opairshare_passthru_bulk_active()) &&
+			    (before > 4 ||
+			     (adapter->device_mode == QDF_STA_MODE &&
+			      hdd_cm_is_vdev_associated(link_info)))) {
+				pr_info_ratelimited("OPAIRSHARECOEXSCAN: deferring vdev=%u %s scan (%u ch) during bulk transfer\n",
+						    link_info->vdev_id,
+						    before > 4 ? "bg" : "roam",
+						    before);
 				return -EBUSY;
 			}
 			for (i = 0; i < before; i++) {

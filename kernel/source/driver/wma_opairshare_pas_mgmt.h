@@ -70,10 +70,10 @@ bool opairshare_passthru_sta_149_wide(void)
 	return READ_ONCE(passthru_sta_149_wide);
 }
 
-static unsigned int passthru_mcc_quota;
+static unsigned int passthru_mcc_quota = 80;
 static unsigned int passthru_mcc_idle_quota;
 static unsigned int passthru_mcc_latency = 100;
-static bool passthru_mcc_rtscts;
+static bool passthru_mcc_rtscts = true;
 module_param(passthru_mcc_rtscts, bool, 0644);
 MODULE_PARM_DESC(passthru_mcc_rtscts,
 		 "Enable WMI_VDEV_PARAM_MCC_RTSCTS_PROTECTION_ENABLE on PAS vdev when MCC quota is applied");
