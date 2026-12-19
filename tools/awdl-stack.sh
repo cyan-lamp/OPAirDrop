@@ -1663,10 +1663,17 @@ apply_awdl_mac() {
             freq=$SOCIAL_FREQ
         fi
     fi
-    # If wonder0 is already up with carrier and wondertap0 is attached, keep
-    # the live link instead of running `wonder-ven feed` (which returns -EINVAL
-    # on an active tap and would trigger a destructive del/recreate -> -EPERM).
-    if [ -e "$PCI/$AWDL_IF" ] && [ -e "$PCI/wondertap0" ]         && grep -q '^1$' "$PCI/$AWDL_IF/carrier" 2>/dev/null; then
+    # If wonder0 + wondertap0 are BOTH truly up with carrier and NOT stuck in
+    # hot-suspend, keep the live link instead of running `wonder-ven feed`
+    # (which returns -EINVAL on an active tap and would trigger a destructive
+    # del/recreate -> -EPERM). If hot-suspend failed (-95) leaving wondertap0
+    # NO-CARRIER or passthru_hot_suspend=1, we MUST fall through and rebuild.
+    local _hs_cur
+    _hs_cur=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    if [ "$_hs_cur" != "1" ] \
+        && [ -e "$PCI/$AWDL_IF" ] && [ -e "$PCI/wondertap0" ] \
+        && grep -q '^1$' "$PCI/$AWDL_IF/carrier" 2>/dev/null \
+        && grep -q '^1$' "$PCI/wondertap0/carrier" 2>/dev/null; then
         say 'link already up and joined; keeping live interface'
         apply_tuning || true
         return 0
@@ -3281,6 +3288,18 @@ cmd_wake_iface() {
         return 1
     fi
     rm -f "$STATE/stack-sleeping"
+    # If awdld fell back to wake-iface after a failed hot-resume (passthru_hot_suspend=1
+    # or wondertap0 NO-CARRIER), tear down the suspended wonder0 first so link_up()
+    # creates a fresh wondertap0 + opairsharerx0 with active PAS vdev.
+    local _hs_cur
+    _hs_cur=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    if [ "$_hs_cur" = "1" ] \
+        || { [ -e "$PCI/wondertap0" ] && ! grep -q '^1$' "$PCI/wondertap0/carrier" 2>/dev/null; }; then
+        say "wake-iface: tearing down suspended/no-carrier interface (hot_suspend=$_hs_cur)"
+        [ -e "$PCI/$AWDL_IF" ] && { ip link set "$AWDL_IF" down 2>/dev/null || true; iw dev "$AWDL_IF" del 2>/dev/null || true; }
+        safe_del_aux_rx
+        printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+    fi
     FAST_WAKE=1
     LINK_UP_MAX_TRIES=2
     if ! link_up; then

@@ -10,8 +10,9 @@
   - **脚本第三层（`tools/awdl-stack.sh`）**：新增 `safe_del_aux_rx()`，当 `wondertap0` 仍存活时仅 `ip link set opairsharerx0 down`、不再盲删 `opairsharerx0`。
 - **安装期白名单双段 CRC 动态同步（`KoCrcSync.java`、`DriverSetup.java`、`BootModuleManager.java`）**：
   - 兼容官方 OGKI / OTA 基线与本地编译基线之间的 12 个已验证 0 ABI 变化 QMI/IPA/CNSS 符号 CRC 差异（双段 `__versions` + `__version_ext_crcs` 同步），任何非白名单符号差异或异源 `vermagic` 严格拒绝修改。
-- **`WCNSS_qcom_cfg.ini` 固件路径兜底（`tools/awdl-stack.sh`）**：
+- **`WCNSS_qcom_cfg.ini` 固件路径兜底与热唤醒 `-95` 故障自愈（`tools/awdl-stack.sh`）**：
   - 新增 `prepare_wlan_fw_fallback()` / `restore_wlan_fw_fallback()`：若标准 `firmware_class` 目录缺少 `WCNSS_qcom_cfg.ini`（第三方模块/ROM 导致 `probe err=-1`），自动在 ROM 分区检索并临时挂载回退路径，加载完成后原样恢复。
+  - 修复 `hot-resume` 偶发 `-95` 回退 `wake-iface` 时 `link_up()` 仅凭 `wonder0` `carrier=1` 误判跳过重建、导致 `wondertap0 NO-CARRIER` / `opairsharerx0` 缺失且与对端互不可见的问题：`link_up()` 与 `cmd_wake_iface()` 联合校验 `passthru_hot_suspend=0` 与 `wondertap0` `carrier=1`，异常时主动拆建并清零挂起标志。
 - **控制中心隔空投送 / 5 GHz 个人热点实时前置仲裁（`CoexDialogHook.java`、`CoexArbiter.java`、`HotspotState.java`、`AirdropTile.java`、`ReceiveModeReceiver.java`、`ReceiveService.java`）**：
   - **SystemUI 0 ms 前置拦截**：`CoexDialogHook` 挂载 `HotspotControllerImpl.setHotspotEnabled(boolean)` 与 `TetheringManager.startTethering(...)` 前置拦截钩子；隔空投送开启时点按 5 GHz/6 GHz 个人热点直接拦截启动并即时弹出毛玻璃裁决窗（2.4 GHz 可共存热点直接放行）。
   - **双向零滞后与连点防抖**：SystemUI 实时同步 SoftAP 配置频段，`HotspotState.activeOrEnabling()` 覆盖热点 `ENABLING (12)` 瞬态，新增 `isDialogOrTransitionActive()` 防重入锁与弹窗已展示防重建保护，禁止在隔空投送活跃时静默关停，消除控制中心快点/连点导致的竞态。
