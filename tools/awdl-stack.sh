@@ -1551,6 +1551,16 @@ apply_awdl_mac() {
             freq=$SOCIAL_FREQ
         fi
     fi
+    # If wonder0 is already up with carrier and wondertap0 is attached, keep
+    # the live link instead of running `wonder-ven feed` (which returns -EINVAL
+    # on an active tap and would trigger a destructive del/recreate -> -EPERM).
+    if [ -e "$PCI/$AWDL_IF" ] && [ -e "$PCI/wondertap0" ] \
+        && grep -q '^1$' "$PCI/$AWDL_IF/carrier" 2>/dev/null; then
+        say 'link already up and joined; keeping live interface'
+        apply_tuning || true
+        return 0
+    fi
+
     # DAD would keep the link-local tentative for ~1s and leave a server that
     # binds right after `up` without an address.
     echo 0 > "/proc/sys/net/ipv6/conf/$AWDL_IF/accept_dad" 2>/dev/null
@@ -2634,6 +2644,10 @@ cmd_boot() {
             # Already swapped in this boot with matching kernel modules. Try fast link recovery.
             say 'stack already swapped this boot'
             freezer_off || true
+            _hot_susp=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+            if [ "$_hot_susp" = 1 ]; then
+                printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+            fi
             had_vif=0
             [ -e "$PCI/$AWDL_IF" ] && had_vif=1
             LINK_UP_MAX_TRIES=2
