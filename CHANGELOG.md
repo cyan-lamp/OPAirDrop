@@ -2,6 +2,14 @@
 
 ## 1.0.7（2026-12-18，SM8850 专属正式版）
 
+### 2026-12-19 SM8850 RX 吞吐修复、重复安装幂等与 Minidump 自动采集
+- **SM8850 RX 吞吐、热挂起与持久化 MAC 移植（`qca_cld3_peach_v2.ko` + `wonder.ko`，`ko_sha=33d743a40175`）**：
+  - 修复 `dp_rx_err.c` 2-buffer SG RAW A-MSDU `tail_nbuf` 误传导致的 OOR 丢包，补齐 `dp_rx.c` `opairshare_pas_deliver_rx_err_frame()`（SG 分片免二次 `pull_head`），并在 `wlan_dp_bus_bandwidth.c` + `wlan_hdd_scan.c` 接入传输期多信道后台扫描避让（`>4` 信道返 `-EBUSY`）；同步移植 `passthru_hot_suspend` 内核热挂起/热唤醒、`wlan_hdd_tx_rx.c` 挂起态保护及 `wonder.ko` 持久化 MAC。
+  - 社区实测（OPPO `PMA120`）：`1.90 GB` 接收均速由先前偏低提升至 **55.93 MB/s**（2s 峰值 **62.82 MB/s**、L3 峰值 **64.58 MB/s**），`oor_drop` 由 `364` 降至 `10`，热挂起 `87 ms` / 热唤醒 `184 ms`，跨唤醒 MAC 持久化生效。
+- **崩溃日志自动抓取扩展（`DiagBundle.java`）与重复安装幂等加固（`tools/awdl-stack.sh`）**：
+  - 诊断包 `pstore.log` 新增自动采集 OPLUS / 高通 Minidump 目录及 `/data/system/dropbox` `SYSTEM_LAST_KMSG*` 文本摘要（脱敏并跳过二进制大镜像）；
+  - `link_up()` 增加 `wonder0` + `wondertap0` + `carrier=1` 健康态短路保护，修复驱动已在线时重按「安装驱动」删建 `wonder0` 报 `-EPERM` 的问题，并在 `cmd_boot` 清理残留 `passthru_hot_suspend=1`。
+
 ### 5 GHz ch 44 海外信道支持与 `main` 1.0.7 稳定性同步
 - **5 GHz ch 44（`5220 MHz`）双信道全栈适配（日本 / 欧盟等海外地区）**：
   - **内核驱动（6 文件移植至 SM8850 Linux 6.12，重编 `qca_cld3_peach_v2.ko` 裸 `21,578,264 B` / `.ko.gz` `5,662,216 B`，双段 CRC 与 `vermagic` 零回归）**：`target_if_vdev_mgr_tx_ops.c` 支持将 `5220 MHz` 窄频 STA 容器升格为 `cfreq1=5210` 80 MHz 超集；`wlan_hdd_wondertap.c`、`wlan_policy_mgr_action.c`、`wlan_policy_mgr_opairshare_sta_coexist.h`、`wma_opairshare_awdl_rx_mac_filter.h`、`wma_opairshare_pas_mgmt.h` 同步支持动态 `pas_freq`（`5745` / `5220 MHz`）的 SBS 判定、共存拓扑校验、AWDL RX MAC 过滤与固定信道放行。
