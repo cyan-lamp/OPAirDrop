@@ -85,6 +85,7 @@ public final class AirdropTile extends TileService {
         super.onStartListening();
         App.syncLocale(this);
         bound = this;
+        CoexArbiter.syncAirdropStateToSystemUi(this, true);
         Log.i(TAG, "tile| listening");
         render();
     }
@@ -100,7 +101,12 @@ public final class AirdropTile extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        if (HotspotState.active(this)) {
+        if (CoexArbiter.isDialogOrTransitionActive()) {
+            Log.i(TAG, "tile| coex arbitration or transition active -> ignoring fast tap");
+            render();
+            return;
+        }
+        if (HotspotState.activeOrEnabling(this)) {
             Log.i(TAG, "tile| hotspot hard conflict -> requesting system-level coex dialog");
             CoexArbiter.requestResolve(this, () -> {
                 if (!HotspotState.active(this)) {

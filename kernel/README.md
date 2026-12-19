@@ -12,7 +12,7 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 | 文件 | 原始字节 | gz | sha256（原始字节） | 是什么 |
 | --- | --- | --- | --- | --- |
-| `qca_cld3_peach_v2.ko.gz` | 20 188 760 | 5 328 638 | `71ea170971302a7b586776464f21780d22707f4e450ef4bcb13e005a1addad17` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU + Wi-Fi 6 HE80 + 三层 AWDL 热挂起与稀疏发现 + `beta16` 加固现役版（2026-12-17，`899426a`）**：在 SG REO OOR、扫描避让、RX ADDBA 代次化抢占、`passthru_hot_suspend` 热挂起/热恢复与 `passthru_mcc_idle_quota` 发现态稀疏 MCC 配额之上，移植 `sm8850` 的 SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复与 `OPAIRSHAREBA: response ... req=%u` 诊断日志。一加 13 实机收 50 个视频（2.35 GB）稳态 **68.2–71.4 MB/s**（`fcs_err=0`、`oor_drop=0`、`j2k_delba=0`、`rxdma_err=0`），`setup_failed=0 / tx_failed=0`，传后热挂起 `124 ms`、`tun_kept=1`，KMI `604/604` 零新增零变动。gz sha256 `937d2b68d79e8c68a1dee6282b9d18ad5a8d0f676ad2fc80fa82b235db7250b4` |
+| `qca_cld3_peach_v2.ko.gz` | 20 211 872 | 5 335 435 | `a66cbbb6b45043be1547630a18cfc7f947272d1686fbd7102e241427afde03bd` | qcacld-3.0，**自建原厂 `amss20.bin` 零修改双向硬件 A-MPDU + Wi-Fi 6 HE80 + 三层 AWDL 热挂起与稀疏发现 + `v1.0.8` `netdev_run_todo` 防崩溃现役版（2026-12-19）**：在 SG REO OOR、扫描避让、RX ADDBA 代次化抢占、`passthru_hot_suspend`、`passthru_mcc_idle_quota` 与 `beta16` 加固之上，新增 `wlan_hdd_opairshare_aux_rx.h` `NETDEV_UNREGISTER` `netdevice_notifier` 兜底摘除 `opairshare_aux_tap` 与 `wlan_hdd_wondertap.c` `opairshare_pas_mgmt_stop()` 失败路径强制 `opairshare_aux_route_stop()`，根治 `wondertap0` 停止超时隔离态下的 `netdev_run_todo()` `BUG_ON(!list_empty(&dev->ptype_all))` 内核 Panic。KMI `604/604` 零新增零变动，`vermagic` 原生对齐。gz sha256 `19adda34ff7d136a9e0a671583be8376532e3339ab8b491995299bce72a34d68` |
 | `mac80211.ko.gz` | 1 708 824 | 475 815 | `49418bbae2de053e6ad76d9c79fead905d7d8417f1adccb381495fcfd1f12860` | mac80211，编入 `minstrel_ht` 并通过 `0012-mac80211-kvcalloc-cvars.patch` 将 `ieee80211_txq_setup_flows()` 中的 `local->cvars` 由 `kcalloc()` 改为 `kvcalloc()`/`kvfree()`（允许回退 `vmalloc`，修复长时间开机内存碎片化导致 `wonder.ko` 注册 `Ret: -12` / `rc=16` 失败；136/136 导出符号与 319/319 导入符号 CRC 零变化，已 `llvm-strip --strip-debug`，gz sha256 `04405db05d334e9a06732b09e4153698e994e2ea8af1420a8691bf66bd8dc969`） |
 | `wonder.ko.gz` | 87 344 | 22 886 | `b9b5c8298b18ba62e29e0ff2a950583ac12f302f8fbf2c5c9dd421788d8ee83d` | `wonder0` 的驱动（mac80211，2026-12-17 `beta17` / `899426a` 加固重编）：在 `wondertap_ops_rwsem`、`wonder_top_filter_policy`、`dev_get_by_name()` 判空、`strscpy()` 与 `rcu_read_lock()` 保护基础上，合入 `sm8850` 的 SSR/卸载 RTNL AB-BA 死锁修复（仅新增标准 KMI 符号 `synchronize_net`，符号表 `91→92`；gz sha256 `e6b65d1836464345fcf9b615b7509c0c05621d0c0689acd9966a5593329923fd`） |
 | `opairshare_wonder_provider.ko.gz` | 271 472 | 95 401 | `b13eb6e1497611cec6f0c8724e7aef2b19ea2e151b9b202d06f3da94fdb6d6f2` | 将上述两颗模块绑定的 provider |
@@ -25,9 +25,9 @@ OPAirDrop 需要在骁龙 8 Elite（sm8750）上运行 Apple AWDL 链路。标�
 
 原厂模块取自设备 `/vendor/lib/modules`。随包四颗的 `vermagic` 逐字符相同：`6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64`，因此与原厂比较的是内容而非版本。
 
-**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 188 760 B）
+**`qca_cld3_peach_v2`**（原厂 19 736 456 B → 现役自建 20 211 872 B）
 
-版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ … → 自建 20 188 696 B（`4cbcd8b7…`，2026-12-17 新增 `passthru_hot_suspend` 热挂起/热恢复与 `passthru_mcc_idle_quota` 发现态稀疏 MCC 配额）→ **现役自建 20 188 760 B（`71ea1709…`，2026-12-17 `899426a` / `beta16` 移植 SG 尾分片 `HAL_RX_MSDU_END` RX 遥测修复与 `OPAIRSHAREBA: response ... req=%u` 诊断日志，KMI 604/604 零新增零变动）**，与载荷表第一行一致。
+版本关系：原厂 `0555d6c4…`（19 736 456 B，待核）→ … → 自建 20 188 760 B（`71ea1709…`，2026-12-17 `beta16`）→ **现役自建 20 211 872 B（`a66cbbb6…`，2026-12-19 `v1.0.8` 新增 `NETDEV_UNREGISTER` notifier 与 `wondertap_stop` 失败路径 `opairshare_aux_route_stop()` 根治 `netdev_run_todo` Panic，KMI 604/604 零新增零变动）**，与载荷表第一行一致。
 
 - 符号 CRC：`__versions` 604 条，其中 588 条与原厂逐条相同，0 条不一致，0 条只存在于原厂，其余 16 条为标准 KMI 导出依赖（相对 2026-12-16 基线 604/604 零新增、零 CRC 变动）。这是本模块可 `insmod` 的根本原因：`MODVERSIONS=y` 时 `same_magic()` 只比较第一段之后的部分，release 串不同也照装，真正的门槛是符号 CRC。
 - 新增 12 条依赖：`cnss_set_vendor_wonder_priv_data`、`dev_add_pack`、`dev_close`、`dev_open`、`dev_remove_pack`、`get_random_u32`、`kstrtobool`、`module_put`、`param_get_bool`、`param_get_uint`、`schedule_timeout`、`try_module_get`，均为标准 KMI 导出。

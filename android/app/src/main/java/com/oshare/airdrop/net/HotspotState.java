@@ -238,6 +238,7 @@ public final class HotspotState {
                 app.registerReceiver(receiver, filter);
             }
             installed = true;
+            CoexArbiter.ensureInstalled(app);
             Log.i(TAG, "hotspot| installed active=" + active);
         }
     }
@@ -249,7 +250,7 @@ public final class HotspotState {
      * 即便底层仍处在 500 ms 休眠防抖/收尾途中，也不应弹仲裁窗打扰用户，直接走 {@link #update}
      * 静默触发 {@link AwdlPower#evaluate} 即可。
      */
-    private static boolean isAirdropActive(Context app) {
+    static boolean isAirdropActive(Context app) {
         return isAirdropActive(
                 ReceiveService.running(),
                 ReceiveService.manual(app),
@@ -300,9 +301,53 @@ public final class HotspotState {
         }
     }
 
+    /**
+     * 实时判定个人热点是否处于「已开启（13）或正在启动中（12）」且构成射频硬冲突。
+     * 供控制中心隔空投送磁贴点击入口调用，防止热点刚点开（ENABLING）时快点隔空投送绕过仲裁窗。
+     */
+    public static boolean activeOrEnabling(Context context) {
+        if (context == null) {
+            return active;
+        }
+        Context app = context.getApplicationContext();
+        appContext = app;
+        if (active(app)) {
+            return true;
+        }
+        if (probeRawHotspotOrEnabling(app)) {
+            return CoexArbiter.isHotspotHardConflictCached(app, () -> onRadioFreqsRefreshed(app));
+        }
+        return false;
+    }
+
+    private static boolean probeRawHotspotOrEnabling(Context app) {
+        WifiManager wm = app.getSystemService(WifiManager.class);
+        if (wm != null) {
+            try {
+                Method m = WifiManager.class.getMethod("getWifiApState");
+                Object val = m.invoke(wm);
+                if (val instanceof Integer) {
+                    int st = (Integer) val;
+                    return st == WIFI_AP_STATE_ENABLED || st == WIFI_AP_STATE_ENABLING;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        long enablingAt = lastEnablingAt;
+        if (enablingAt != 0L && (SystemClock.uptimeMillis() - enablingAt) <= 4000L) {
+            return true;
+        }
+        return probeRawHotspot(app);
+    }
+
     private static void update(Context app, boolean now, String source) {
-        if (now && CoexArbiter.isYieldPending()) {
-            Log.i(TAG, "hotspot| 反向让位弹窗等待用户选择，暂不更新热点冲突态 (" + source + ")");
+        if (now && CoexArbiter.isDialogOrTransitionActive()) {
+            Log.i(TAG, "hotspot| 仲裁弹窗或切换执行中，暂不更新热点冲突态 (" + source + ")");
+            return;
+        }
+        if (now && isAirdropActive(app) && !CoexArbiter.isSuppressingYieldDialog()) {
+            Log.i(TAG, "hotspot| 检测到热点冲突但隔空投送活跃，优先弹窗裁决而非静默关闭 (" + source + ")");
+            CoexArbiter.requestYieldForActiveHotspot(app);
             return;
         }
         boolean changed;

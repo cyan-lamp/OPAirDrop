@@ -28,7 +28,12 @@ public final class ReceiveModeReceiver extends BroadcastReceiver {
         Log.i(TAG, "tile-panel| set mode=" + mode);
 
         if (MODE_EVERYONE_10M.equals(mode)) {
-            if (HotspotState.active(app)) {
+            if (CoexArbiter.isDialogOrTransitionActive()) {
+                Log.i(TAG, "tile-panel| coex arbitration or transition active -> ignoring fast tap");
+                AirdropTile.refresh(app);
+                return;
+            }
+            if (HotspotState.activeOrEnabling(app)) {
                 Log.i(TAG, "tile-panel| hotspot active -> requesting coex resolve");
                 CoexArbiter.requestResolve(app, () -> {
                     if (!HotspotState.active(app)) {

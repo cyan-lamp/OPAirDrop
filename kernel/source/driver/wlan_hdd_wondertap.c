@@ -581,8 +581,10 @@ int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 
 	{
 		int ret = opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
-		if (ret)
+		if (ret) {
+			opairshare_aux_route_stop();
 			return ret;
+		}
 	}
 
 	{
@@ -1519,7 +1521,11 @@ EXPORT_SYMBOL_GPL(opairshare_wondertap_test_priv);
 
 int wlan_hdd_wondertap_register_ops(struct device *dev)
 {
-	return pld_set_vendor_wonder_priv_data(dev, &wlan_drv_wondertap_priv);
+	int ret = pld_set_vendor_wonder_priv_data(dev, &wlan_drv_wondertap_priv);
+
+	if (!ret)
+		opairshare_aux_register_notifier();
+	return ret;
 }
 
 void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
@@ -1606,6 +1612,7 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 	}
 
 	hdd_release_rtnl_lock();
+	opairshare_aux_unregister_notifier();
 	hdd_exit();
 }
 

@@ -660,6 +660,7 @@ public final class BootModuleManager {
         File local = DriverSetup.dir(app);
         try {
             DriverSetup.unpack(app, local);
+            KoCrcSync.syncIfNeeded(app, local, DriverSetup.bundledQcaSha(app));
             // DriverSetup.unpack 已同步落盘 SHA256SUMS，这里兜底确保清单文件存在。
             File manifestFile = new File(local, "SHA256SUMS");
             if (!manifestFile.isFile()) {

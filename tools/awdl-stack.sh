@@ -885,10 +885,97 @@ restore_drivers() {
     return "$_err"
 }
 
+# Firmware path fallback for `WCNSS_qcom_cfg.ini`: on some ROMs / third-party
+# module setups, `ueventd` cannot find `wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini`
+# in standard firmware paths and `qca_cld3_peach_v2.ko` probe fails with err=-1.
+# When missing from standard firmware dirs, stage a temporary fallback dir and
+# temporarily point `/sys/module/firmware_class/parameters/path` at it during insmod.
+FW_FALLBACK_ACTIVE=0
+FW_FALLBACK_OLD_PATH=
+prepare_wlan_fw_fallback() {
+    FW_FALLBACK_ACTIVE=0
+    FW_FALLBACK_OLD_PATH=
+    local _p _src _stage
+    for _p in \
+        /vendor/firmware/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini \
+        /vendor/firmware_mnt/image/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini \
+        /odm/firmware/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini \
+        /vendor/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /odm/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /vendor/firmware/wlan/WCNSS_qcom_cfg.ini \
+        /vendor/firmware_mnt/image/wlan/WCNSS_qcom_cfg.ini \
+        /odm/firmware/wlan/WCNSS_qcom_cfg.ini \
+        /odm/etc/wifi/WCNSS_qcom_cfg.ini; do
+        [ -r "$_p" ] && return 0
+    done
+    [ -w /sys/module/firmware_class/parameters/path ] || return 0
+    _src=
+    for _p in \
+        /my_product/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /my_region/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /my_engineering/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /vendor/etc/wifi/WCNSS_qcom_cfg.ini \
+        /my_product/etc/wifi/WCNSS_qcom_cfg.ini \
+        /my_engineering/etc/wifi/WCNSS_qcom_cfg.ini \
+        /my_region/etc/wifi/WCNSS_qcom_cfg.ini \
+        /data/vendor/wifi/WCNSS_qcom_cfg.ini; do
+        if [ -r "$_p" ]; then
+            _src="$_p"
+            break
+        fi
+    done
+    if [ -z "$_src" ]; then
+        _src=$(find /vendor/etc /odm/etc /my_product/etc /vendor/firmware /vendor/firmware_mnt /odm/firmware \
+            -maxdepth 5 -name 'WCNSS_qcom_cfg.ini' 2>/dev/null | grep -m1 'peach_v2' || true)
+    fi
+    if [ -z "$_src" ]; then
+        _src=$(find /vendor/etc /odm/etc /my_product/etc /vendor/firmware /vendor/firmware_mnt /odm/firmware \
+            -maxdepth 5 -name 'WCNSS_qcom_cfg.ini' 2>/dev/null | head -n 1)
+    fi
+    [ -n "$_src" ] && [ -r "$_src" ] || return 0
+    _stage="$STATE/fw-fallback"
+    mkdir -p "$_stage/wlan/qca_cld/peach_v2" 2>/dev/null || return 0
+    cp -f "$_src" "$_stage/WCNSS_qcom_cfg.ini" 2>/dev/null || true
+    cp -f "$_src" "$_stage/wlan/WCNSS_qcom_cfg.ini" 2>/dev/null || true
+    cp -f "$_src" "$_stage/wlan/qca_cld/WCNSS_qcom_cfg.ini" 2>/dev/null || true
+    cp -f "$_src" "$_stage/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini" 2>/dev/null || true
+    FW_FALLBACK_OLD_PATH=$(cat /sys/module/firmware_class/parameters/path 2>/dev/null || true)
+    if printf '%s\n' "$_stage" > /sys/module/firmware_class/parameters/path 2>/dev/null; then
+        FW_FALLBACK_ACTIVE=1
+        say "FW_FALLBACK_ENABLED src=$_src stage=$_stage"
+    fi
+}
+
+restore_wlan_fw_fallback() {
+    [ "$FW_FALLBACK_ACTIVE" = 1 ] || return 0
+    printf '%s\n' "$FW_FALLBACK_OLD_PATH" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+    FW_FALLBACK_ACTIVE=0
+}
+
+# Safe teardown of opairsharerx0: only delete the netdev when wondertap0 is
+# already gone. If wondertap0 survived a -110 stop failure (quarantine),
+# deleting opairsharerx0 while opairshare_aux_tap is still attached could hit
+# netdev_run_todo BUG_ON(!list_empty(&dev->ptype_all)).
+safe_del_aux_rx() {
+    [ -e "$PCI/opairsharerx0" ] || return 0
+    ip link set opairsharerx0 down 2>/dev/null || true
+    if [ -e "$PCI/wondertap0" ]; then
+        say 'AUX_RX_DEL_DEFERRED wondertap0 still present; keeping opairsharerx0 down only'
+        return 0
+    fi
+    iw dev opairsharerx0 del 2>/dev/null || ip link del opairsharerx0 2>/dev/null || true
+}
+
 # The qca passthru arguments. Copied verbatim from control.sh (the values were
 # tuned on this phone; every one of them is read by the patched driver).
 load_stack() {
     local _rm_err _rm_rc
+    # Some platforms ship a stock wonder.ko that may already be loaded at boot;
+    # unload it first so mac80211 and wonder can be swapped cleanly.
+    if loaded wonder; then
+        say 'unloading preloaded stock wonder module before swap'
+        rmmod wonder 2>/dev/null || true
+    fi
     _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
     _rm_rc=$?
     if [ "$_rm_rc" != 0 ]; then
@@ -920,8 +1007,12 @@ load_stack() {
         fi
     fi
     mark qca-swapped
-    insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
-    mark provider-added
+    if grep -qw cnss_set_vendor_wonder_priv_data /proc/kallsyms 2>/dev/null; then
+        say 'cnss2 already exports cnss_set_vendor_wonder_priv_data; skipping opairshare_wonder_provider.ko'
+    else
+        insmod_safe "$BASE/opairshare_wonder_provider.ko" || return 11
+        mark provider-added
+    fi
     # --- the throughput tuning set, 2026-11-18 -----------------------------------
     #
     # This block is the measured best, not a guess. Same 24.7 MB video, same phone,
@@ -1016,6 +1107,8 @@ load_stack() {
         HT_PARAM=0
     fi
     # shellcheck disable=SC2086  # word splitting is the point: one insmod argument per word
+    prepare_wlan_fw_fallback
+    local _qca_rc=0
     insmod_safe "$BASE/qca_cld3_peach_v2.ko" \
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
         passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-2} \
@@ -1031,7 +1124,9 @@ load_stack() {
         passthru_coex_modem_mode=${COEX_MODEM_MODE:-2} \
         passthru_pas_discovery_actions=1 \
         $TUNE_INSMOD \
-        || return 12
+        || _qca_rc=12
+    restore_wlan_fw_fallback
+    [ "$_qca_rc" = 0 ] || return "$_qca_rc"
     # 149 窄频 (20/40 MHz) STA 超集 80 MHz SCC：在 HAL 重启与 wlan0 重连前开启，
     # 让 5745 MHz 窄频 AP 建链即走 80 MHz 超集容器，与 80 MHz AWDL 真同频共存不断网；
     # 通过 sysfs 写入保持对不含该参数的旧版/其他平台模块兼容。
@@ -2632,10 +2727,7 @@ cmd_boot() {
                 ip link set "$AWDL_IF" down 2>/dev/null || true
                 iw dev "$AWDL_IF" del 2>/dev/null || true
             fi
-            if [ -e "$PCI/opairsharerx0" ]; then
-                ip link set opairsharerx0 down 2>/dev/null || true
-                iw dev opairsharerx0 del 2>/dev/null || true
-            fi
+            safe_del_aux_rx
             echo 0 > "$STATE/wifi-before"
             restore_drivers || true
             rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
@@ -2677,10 +2769,7 @@ cmd_boot() {
                         ip link set "$AWDL_IF" down 2>/dev/null || true
                         iw dev "$AWDL_IF" del 2>/dev/null || true
                     fi
-                    if [ -e "$PCI/opairsharerx0" ]; then
-                        ip link set opairsharerx0 down 2>/dev/null || true
-                        iw dev opairsharerx0 del 2>/dev/null || true
-                    fi
+                    safe_del_aux_rx
                     echo 0 > "$STATE/wifi-before"
                     restore_drivers || true
                     rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
@@ -2727,10 +2816,7 @@ cmd_boot() {
             ip link set "$AWDL_IF" down 2>/dev/null || true
             iw dev "$AWDL_IF" del 2>/dev/null || true
         fi
-        if [ -e "$PCI/opairsharerx0" ]; then
-            ip link set opairsharerx0 down 2>/dev/null || true
-            iw dev opairsharerx0 del 2>/dev/null || true
-        fi
+        safe_del_aux_rx
         echo 0 > "$STATE/wifi-before"
         restore_drivers || true
         rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
@@ -3147,10 +3233,7 @@ cmd_sleep() {
         ip link set "$AWDL_IF" down 2>/dev/null || true
         iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
     fi
-    if [ -e "$PCI/opairsharerx0" ]; then
-        ip link set opairsharerx0 down 2>/dev/null || true
-        iw dev opairsharerx0 del 2>/dev/null || ip link del opairsharerx0 2>/dev/null || true
-    fi
+    safe_del_aux_rx
     say 'STACK_SLEEPING wakelocks released'
 }
 
@@ -3169,10 +3252,7 @@ cmd_sleep_iface() {
         ip link set "$AWDL_IF" down 2>/dev/null || true
         iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
     fi
-    if [ -e "$PCI/opairsharerx0" ]; then
-        ip link set opairsharerx0 down 2>/dev/null || true
-        iw dev opairsharerx0 del 2>/dev/null || ip link del opairsharerx0 2>/dev/null || true
-    fi
+    safe_del_aux_rx
     say 'STACK_SLEEPING_IFACE wakelocks released'
 }
 

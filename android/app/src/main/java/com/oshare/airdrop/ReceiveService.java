@@ -1,6 +1,7 @@
 package com.oshare.airdrop;
 
 import com.oshare.airdrop.net.AwdlPower;
+import com.oshare.airdrop.net.CoexArbiter;
 import com.oshare.airdrop.net.DriverSetup;
 import com.oshare.airdrop.net.HotspotState;
 import com.oshare.airdrop.hook.HansGuard;
@@ -173,6 +174,7 @@ public final class ReceiveService extends Service {
     public static void setManual(Context context, boolean on) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .edit().putBoolean(MANUAL, on).putLong(UNTIL, 0).apply();
+        CoexArbiter.syncAirdropStateToSystemUi(context, false);
     }
 
     /**
@@ -197,6 +199,7 @@ public final class ReceiveService extends Service {
         armGuard(context);
         apply(context);
         AwdlPower.onReceiveEnabled(context);
+        CoexArbiter.syncAirdropStateToSystemUi(context, false);
     }
 
     /**
@@ -501,6 +504,7 @@ public final class ReceiveService extends Service {
      */
     private void up() {
         running = true;
+        CoexArbiter.syncAirdropStateToSystemUi(this, false);
         AirdropTile.refresh(this);
         Listener.of(this).start();
         // STA 共存的会话因子：监听开（放在 up() 里保证 poke()/bindService 拉起时也通知）。
@@ -556,6 +560,7 @@ public final class ReceiveService extends Service {
             }
         }
         running = false;
+        CoexArbiter.syncAirdropStateToSystemUi(this, false);
         RadioSession.setListening(this, false);
         AwdlPower.evaluate(this);
         CLOSER.removeCallbacksAndMessages(null);

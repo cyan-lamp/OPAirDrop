@@ -460,12 +460,67 @@ static void opairshare_aux_route_stop(void)
 /* Generic teardown removes routing before either adapter can disappear. */
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter)
 {
+	bool matched = false;
+
 	mutex_lock(&opairshare_aux_route_lock);
-	if (adapter == opairshare_aux_adapter || adapter->dev == opairshare_aux_target)
+	if (adapter == opairshare_aux_adapter || adapter->dev == opairshare_aux_target) {
 		opairshare_aux_route_stop_locked();
-	if (adapter == opairshare_aux_adapter)
+		matched = true;
+	}
+	if (adapter == opairshare_aux_adapter) {
 		opairshare_aux_adapter = NULL;
+		matched = true;
+	}
 	mutex_unlock(&opairshare_aux_route_lock);
+	if (matched)
+		cancel_delayed_work_sync(&opairshare_aux_dbs_work);
+}
+
+/*
+ * Guard against external netdev unregistration (e.g. `iw dev opairsharerx0 del`
+ * after a quarantined wondertap stop): detach opairshare_aux_tap from
+ * dev->ptype_all under RTNL before netdev_run_todo() asserts
+ * BUG_ON(!list_empty(&dev->ptype_all)).
+ */
+static int opairshare_aux_netdev_event(struct notifier_block *nb,
+				       unsigned long event, void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+
+	(void)nb;
+	if (event != NETDEV_UNREGISTER || !dev)
+		return NOTIFY_DONE;
+
+	mutex_lock(&opairshare_aux_route_lock);
+	if ((opairshare_aux_tap_registered && opairshare_aux_tap.dev == dev) ||
+	    (opairshare_aux_adapter && opairshare_aux_adapter->dev == dev) ||
+	    opairshare_aux_target == dev) {
+		opairshare_aux_route_stop_locked();
+		if (opairshare_aux_adapter && opairshare_aux_adapter->dev == dev)
+			opairshare_aux_adapter = NULL;
+	}
+	mutex_unlock(&opairshare_aux_route_lock);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block opairshare_aux_netdev_nb = {
+	.notifier_call = opairshare_aux_netdev_event,
+};
+static bool opairshare_aux_netdev_nb_registered;
+
+static void opairshare_aux_register_notifier(void)
+{
+	if (!opairshare_aux_netdev_nb_registered &&
+	    register_netdevice_notifier(&opairshare_aux_netdev_nb) == 0)
+		opairshare_aux_netdev_nb_registered = true;
+}
+
+static void opairshare_aux_unregister_notifier(void)
+{
+	if (opairshare_aux_netdev_nb_registered) {
+		unregister_netdevice_notifier(&opairshare_aux_netdev_nb);
+		opairshare_aux_netdev_nb_registered = false;
+	}
 }
 
 static void opairshare_aux_abandon_state(void)
@@ -690,6 +745,8 @@ bool opairshare_aux_monitor_coexist_owned(void) { return false; }
 bool opairshare_aux_native_ring_active(void) { return false; }
 void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq) { (void)sta_freq; }
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter) { }
+static void opairshare_aux_register_notifier(void) { }
+static void opairshare_aux_unregister_notifier(void) { }
 static void opairshare_aux_abandon_state(void) { }
 static int opairshare_aux_start(struct hdd_context *hdd_ctx, struct hdd_adapter *parent, uint32_t freq) { return 0; }
 static int opairshare_aux_stop(struct hdd_context *hdd_ctx) { return 0; }
