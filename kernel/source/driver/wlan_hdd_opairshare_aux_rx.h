@@ -57,7 +57,7 @@ bool opairshare_aux_monitor_coexist_owned(void)
 
 
 static bool passthru_sta_regular_rx;
-module_param(passthru_sta_regular_rx, bool, 0444);
+module_param(passthru_sta_regular_rx, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_regular_rx,
 	"Opt-in native STA HOST_BUF selection with auxiliary monitor status/delivery");
 
@@ -68,7 +68,7 @@ bool opairshare_aux_monitor_regular_rx(void)
 
 
 static bool passthru_sta_action_rx;
-module_param(passthru_sta_action_rx, bool, 0444);
+module_param(passthru_sta_action_rx, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_action_rx,
 	"Opt-in Action/Action-no-ACK FP reception with native STA HOST_BUF");
 
@@ -78,7 +78,7 @@ bool opairshare_aux_monitor_action_rx(void)
 }
 
 static bool passthru_pas_discovery_actions;
-module_param(passthru_pas_discovery_actions, bool, 0444);
+module_param(passthru_pas_discovery_actions, bool, 0644);
 MODULE_PARM_DESC(passthru_pas_discovery_actions, "Opt-in MO Action discovery alongside native FP RAW data");
 bool opairshare_pas_discovery_actions(void)
 {
@@ -86,7 +86,7 @@ bool opairshare_pas_discovery_actions(void)
 }
 
 static bool passthru_sta_rx_probe;
-module_param(passthru_sta_rx_probe, bool, 0444);
+module_param(passthru_sta_rx_probe, bool, 0644);
 MODULE_PARM_DESC(passthru_sta_rx_probe,
 	"Diagnostic only: phase pauses and regular RX selection with live monitor");
 extern int opairshare_coexist_rx_probe(void *handle, unsigned int action);
@@ -170,6 +170,7 @@ static DEFINE_MUTEX(opairshare_aux_route_lock);
 static struct net_device *opairshare_aux_target;
 static bool opairshare_aux_tap_registered;
 static bool opairshare_aux_forward_enabled;
+static uint32_t opairshare_aux_freq = 5745;
 static atomic64_t opairshare_aux_seen = ATOMIC64_INIT(0);
 static atomic64_t opairshare_aux_forwarded = ATOMIC64_INIT(0);
 static atomic64_t opairshare_aux_dropped = ATOMIC64_INIT(0);
@@ -180,6 +181,13 @@ static struct packet_type opairshare_aux_tap;
 static void opairshare_aux_dbs_resync_fn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(opairshare_aux_dbs_work, opairshare_aux_dbs_resync_fn);
 static atomic_t opairshare_aux_last_sta_freq = ATOMIC_INIT(0);
+static atomic_t opairshare_aux_last_pas_mac = ATOMIC_INIT(-1);
+static unsigned int passthru_aux_dbs_defer_ms = 500;
+module_param(passthru_aux_dbs_defer_ms, uint, 0644);
+MODULE_PARM_DESC(passthru_aux_dbs_defer_ms,
+	"Defer same-MAC mon_vdev retune during active transfer (ms, 0=disable defer)");
+extern bool opairshare_coex_transfer_active(void);
+extern bool opairshare_passthru_bulk_active(void);
 
 void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq)
 {
@@ -189,12 +197,11 @@ void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq)
 	    !READ_ONCE(opairshare_aux_forward_enabled))
 		return;
 	prev_freq = atomic_xchg(&opairshare_aux_last_sta_freq, (int)sta_freq);
-	/* Skip redundant same-channel notifications on home 5745 MHz SCC or
-	 * disconnected 0 MHz; always resync on any channel change (including
-	 * 2.4G DBS <-> 5G and 5G SCC 5745 <-> 5G MCC 5220/5785 roam) or an
-	 * off-channel STA reconnect.
+	/* Skip redundant same-channel notifications (including repeated MCC
+	 * updates on the same STA channel) so active transfers are not
+	 * disrupted by unnecessary monitor vdev stop/start retunes.
 	 */
-	if (prev_freq == (int)sta_freq && (sta_freq == 0 || sta_freq == 5745))
+	if (prev_freq == (int)sta_freq)
 		return;
 	mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
 			 msecs_to_jiffies(300));
@@ -206,12 +213,35 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 	struct hdd_monitor_ctx *ctx;
 	struct osif_vdev_sync *sync;
 	void *soc;
+	uint32_t target_freq;
+	uint8_t cur_pas_mac = 0xff;
+	int last_pas_mac;
+	unsigned int defer_ms;
 	int ret;
 
 	(void)work;
 	if (!READ_ONCE(opairshare_aux_flags_owned) ||
 	    !READ_ONCE(opairshare_aux_forward_enabled))
 		return;
+	mon = READ_ONCE(opairshare_aux_adapter);
+	if (mon && mon->hdd_ctx)
+		cur_pas_mac = policy_mgr_opairshare_pas_mac(mon->hdd_ctx->psoc);
+	last_pas_mac = atomic_read(&opairshare_aux_last_pas_mac);
+	defer_ms = READ_ONCE(passthru_aux_dbs_defer_ms);
+	/* Only defer same-MAC jitter (e.g. SCC reassoc) during active transfer.
+	 * If pas_mac actually migrated across MACs (mac0 <-> mac1 on DBS/SBS),
+	 * retune immediately so opairsharerx0 is never stranded on the old MAC.
+	 */
+	if (defer_ms &&
+	    (cur_pas_mac >= 2 || last_pas_mac < 0 || (int)cur_pas_mac == last_pas_mac) &&
+	    (opairshare_coex_transfer_active() ||
+	     opairshare_passthru_bulk_active())) {
+		pr_info_ratelimited("OPAIRSHAREAUXDBS: deferring same-MAC mon_vdev retune during active transfer (sta_freq=%d pas_mac=%u)\n",
+				    atomic_read(&opairshare_aux_last_sta_freq), cur_pas_mac);
+		mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
+				 msecs_to_jiffies(defer_ms));
+		return;
+	}
 	if (!rtnl_trylock()) {
 		if (READ_ONCE(opairshare_aux_forward_enabled))
 			mod_delayed_work(system_wq, &opairshare_aux_dbs_work,
@@ -224,22 +254,27 @@ static void opairshare_aux_dbs_resync_fn(struct work_struct *work)
 		rtnl_unlock();
 		return;
 	}
+	target_freq = READ_ONCE(opairshare_aux_freq);
+	if (!target_freq)
+		target_freq = 5745;
 	ret = osif_vdev_sync_trans_start(mon->dev, &sync);
 	if (!ret) {
 		ctx = WLAN_HDD_GET_MONITOR_CTX_PTR(mon->deflink);
 		ctx->freq = 0;
 		wlan_hdd_set_mon_chan(mon);
-		ctx->freq = 5745;
+		ctx->freq = target_freq;
 		ret = wlan_hdd_set_mon_chan(mon);
 		osif_vdev_sync_trans_stop(sync);
-		pr_info("OPAIRSHAREAUXDBS: retune mon_vdev=%u freq=5745 rc=%d sta_freq=%d\n",
-			mon->deflink->vdev_id, ret,
+		pr_info("OPAIRSHAREAUXDBS: retune mon_vdev=%u freq=%u rc=%d sta_freq=%d\n",
+			mon->deflink->vdev_id, target_freq, ret,
 			atomic_read(&opairshare_aux_last_sta_freq));
 		soc = cds_get_context(QDF_MODULE_ID_SOC);
 		if (!ret && soc) {
 			uint8_t pas_mac = mon->hdd_ctx
 				? policy_mgr_opairshare_pas_mac(mon->hdd_ctx->psoc)
 				: 0xff;
+			if (pas_mac < 2)
+				atomic_set(&opairshare_aux_last_pas_mac, pas_mac);
 			opairshare_coexist_sync_lmac(
 				soc, pas_mac < 2 ? pas_mac : 0xff, false);
 			if (opairshare_aux_native_ring_active())
@@ -290,6 +325,7 @@ module_param_cb(opairshare_aux_dropped, &opairshare_aux_count_ops, &opairshare_a
 #include "wlan_hdd_opairshare_rx_order.h"
 
 bool opairshare_pas_ba_rx(struct sk_buff *skb, u16 rtlen);
+extern void opairshare_awdl_sniff_peer_he(const uint8_t *frame, uint32_t len);
 
 static int opairshare_aux_receive(struct sk_buff *skb, struct net_device *dev,
 			    struct packet_type *pt, struct net_device *original)
@@ -307,6 +343,9 @@ static int opairshare_aux_receive(struct sk_buff *skb, struct net_device *dev,
 	len = rt[2] | (rt[3] << 8);
 	if (rt[0] || len < 8 || len + 2 > skb->len)
 		goto drop;
+	if (!skb_is_nonlinear(skb) && skb->len >= len + 43 &&
+	    (skb->data[len] & 0xfc) == 0xd0)
+		opairshare_awdl_sniff_peer_he(skb->data + len, skb->len - len);
 	opairshare_pas_ba_rx(skb, len);
 	if (opairshare_awdl_rx_duplicate(skb, target, len))
 		goto out;
@@ -421,12 +460,77 @@ static void opairshare_aux_route_stop(void)
 /* Generic teardown removes routing before either adapter can disappear. */
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter)
 {
+	bool matched = false;
+
 	mutex_lock(&opairshare_aux_route_lock);
-	if (adapter == opairshare_aux_adapter || adapter->dev == opairshare_aux_target)
+	if (adapter == opairshare_aux_adapter || adapter->dev == opairshare_aux_target) {
 		opairshare_aux_route_stop_locked();
-	if (adapter == opairshare_aux_adapter)
+		matched = true;
+	}
+	if (adapter == opairshare_aux_adapter) {
 		opairshare_aux_adapter = NULL;
+		matched = true;
+	}
 	mutex_unlock(&opairshare_aux_route_lock);
+	if (matched)
+		cancel_delayed_work_sync(&opairshare_aux_dbs_work);
+}
+
+/*
+ * Guard against external netdev unregistration (e.g. `iw dev opairsharerx0 del`
+ * after a quarantined wondertap stop): detach opairshare_aux_tap from
+ * dev->ptype_all under RTNL before netdev_run_todo() asserts
+ * BUG_ON(!list_empty(&dev->ptype_all)).
+ */
+static int opairshare_aux_netdev_event(struct notifier_block *nb,
+				       unsigned long event, void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+
+	(void)nb;
+	if (event != NETDEV_UNREGISTER || !dev)
+		return NOTIFY_DONE;
+
+	mutex_lock(&opairshare_aux_route_lock);
+	if ((opairshare_aux_tap_registered && opairshare_aux_tap.dev == dev) ||
+	    (opairshare_aux_adapter && opairshare_aux_adapter->dev == dev) ||
+	    opairshare_aux_target == dev) {
+		opairshare_aux_route_stop_locked();
+		if (opairshare_aux_adapter && opairshare_aux_adapter->dev == dev)
+			opairshare_aux_adapter = NULL;
+	}
+	mutex_unlock(&opairshare_aux_route_lock);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block opairshare_aux_netdev_nb = {
+	.notifier_call = opairshare_aux_netdev_event,
+};
+static bool opairshare_aux_netdev_nb_registered;
+
+static void opairshare_aux_register_notifier(void)
+{
+	if (!opairshare_aux_netdev_nb_registered &&
+	    register_netdevice_notifier(&opairshare_aux_netdev_nb) == 0)
+		opairshare_aux_netdev_nb_registered = true;
+}
+
+static void opairshare_aux_unregister_notifier(void)
+{
+	if (opairshare_aux_netdev_nb_registered) {
+		unregister_netdevice_notifier(&opairshare_aux_netdev_nb);
+		opairshare_aux_netdev_nb_registered = false;
+	}
+}
+
+static void opairshare_aux_abandon_state(void)
+{
+	opairshare_aux_route_stop();
+	cancel_delayed_work_sync(&opairshare_aux_dbs_work);
+	WRITE_ONCE(opairshare_aux_flags_owned, false);
+	opairshare_aux_saved_flags = 0;
+	opairshare_aux_adapter = NULL;
+	opairshare_coexist_reset_rxdma(NULL);
 }
 
 static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
@@ -444,15 +548,19 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 	if (opairshare_aux_flags_owned) {
 		void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 
-		if (!soc)
-			return -EIO;
+		if (!soc) {
+			ret = -EIO;
+			goto drain_dbs;
+		}
 		/* Keep OTHER_BSS and mvdev live while native reset restores
 		 * regular RXDMA filters. Reset after vdev destruction skips
 		 * this restoration because mvdev has already disappeared.
 		 */
 		status = cdp_reset_monitor_mode(soc, OL_TXRX_PDEV_ID, false);
-		if (QDF_IS_STATUS_ERROR(status))
-			return qdf_status_to_os_return(status);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			ret = qdf_status_to_os_return(status);
+			goto drain_dbs;
+		}
 		pr_info("OPAIRSHARECOEXMON: regular_rx_reset=%u\n", status);
 	}
 	dev_close(mon->dev);
@@ -463,13 +571,14 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 		 */
 		opairshare_aux_adapter = mon;
 		pr_err("OPAIRSHAREAUXSTOPFAIL: phase=sync status=%d\n", ret);
-		return ret;
+		goto drain_dbs;
 	}
 	status = hdd_stop_adapter(hdd_ctx, mon);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		opairshare_aux_adapter = mon;
 		osif_vdev_sync_trans_stop(sync);
-		return qdf_status_to_os_return(status);
+		ret = qdf_status_to_os_return(status);
+		goto drain_dbs;
 	}
 	opairshare_aux_adapter = NULL;
 	osif_vdev_sync_unregister(mon->dev);
@@ -553,6 +662,7 @@ static int opairshare_aux_start(struct hdd_context *hdd_ctx,
 		goto fail;
 	ctx = WLAN_HDD_GET_MONITOR_CTX_PTR(mon->deflink);
 	ctx->freq = freq;
+	WRITE_ONCE(opairshare_aux_freq, freq);
 	if (READ_ONCE(passthru_aux_wide) && opairshare_passthru_want_wide()) {
 		ctx->bandwidth = CH_WIDTH_80MHZ;
 		ctx->phy_mode = hdd_cfg_xlate_to_csr_phy_mode(eHDD_DOT11_MODE_11be);
@@ -605,19 +715,26 @@ static int opairshare_aux_set_freq(struct hdd_adapter *parent, uint32_t freq)
 {
 	struct hdd_monitor_ctx *ctx;
 	struct osif_vdev_sync *sync;
+	uint32_t prev_freq;
 	int ret;
 	if (!opairshare_aux_adapter || opairshare_aux_target != parent->dev)
 		return 0;
 	WRITE_ONCE(opairshare_aux_forward_enabled, false);
 	ret = osif_vdev_sync_trans_start(opairshare_aux_adapter->dev, &sync);
-	if (ret)
+	if (ret) {
+		WRITE_ONCE(opairshare_aux_forward_enabled, true);
 		return ret;
+	}
 	ctx = WLAN_HDD_GET_MONITOR_CTX_PTR(opairshare_aux_adapter->deflink);
+	prev_freq = ctx->freq;
 	ctx->freq = freq;
 	ret = wlan_hdd_set_mon_chan(opairshare_aux_adapter);
+	if (ret)
+		ctx->freq = prev_freq;
+	else
+		WRITE_ONCE(opairshare_aux_freq, freq);
 	osif_vdev_sync_trans_stop(sync);
-	if (!ret)
-		WRITE_ONCE(opairshare_aux_forward_enabled, true);
+	WRITE_ONCE(opairshare_aux_forward_enabled, true);
 	return ret;
 }
 #else
@@ -628,6 +745,9 @@ bool opairshare_aux_monitor_coexist_owned(void) { return false; }
 bool opairshare_aux_native_ring_active(void) { return false; }
 void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq) { (void)sta_freq; }
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter) { }
+static void opairshare_aux_register_notifier(void) { }
+static void opairshare_aux_unregister_notifier(void) { }
+static void opairshare_aux_abandon_state(void) { }
 static int opairshare_aux_start(struct hdd_context *hdd_ctx, struct hdd_adapter *parent, uint32_t freq) { return 0; }
 static int opairshare_aux_stop(struct hdd_context *hdd_ctx) { return 0; }
 static int opairshare_aux_set_freq(struct hdd_adapter *parent, uint32_t freq) { return 0; }

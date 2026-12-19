@@ -147,10 +147,33 @@ public final class DriverSetup {
         }
         try (FileInputStream in = new FileInputStream(fpFile)) {
             String loaded = read(in).trim();
-            return !target.equals(loaded);
+            if (target.equals(loaded)) {
+                return false;
+            }
+            // 若本机在安装期对 qca_cld3_peach_v2.ko 做了白名单 CRC 同步，stack-ko-sha 记录的是同步后 SHA，
+            // 只要它对应的基线仍是当前 APK 随包原版，则不视为“有新驱动”。
+            int colon = target.indexOf(':');
+            if (colon > 0) {
+                String baseQca = target.substring(0, colon);
+                String wonderSha = target.substring(colon + 1);
+                String syncedQca = KoCrcSync.cachedPatchedShaForBase(dir(app), baseQca);
+                if (!syncedQca.isEmpty() && (syncedQca + ":" + wonderSha).equals(loaded)) {
+                    return false;
+                }
+            }
+            return true;
         } catch (IOException ignored) {
             return true;
         }
+    }
+
+    static String bundledQcaSha(Context context) {
+        String fp = bundledKoFingerprint(context);
+        if (fp == null || fp.isEmpty()) {
+            return "";
+        }
+        int colon = fp.indexOf(':');
+        return colon > 0 ? fp.substring(0, colon) : "";
     }
 
     private static String bundledKoFingerprint(Context context) {
@@ -268,6 +291,7 @@ public final class DriverSetup {
                 return new Result(-1, new ArrayList<>(), StackState.read(context.getFilesDir()),
                         L10n.fmt("解包失败：%s", "解壓失敗：%s", "Unpack failed: %s", "展開に失敗しました：%s", "압축 해제 실패: %s", detail));
             }
+            KoCrcSync.syncIfNeeded(context, local, bundledQcaSha(context));
             Result result = run("boot " + quote(name), context);
             answered = result.code() != STILL_RUNNING;
             if (result.code() == 0) {
@@ -741,6 +765,13 @@ public final class DriverSetup {
             File target = new File(local, name);
             if (target.isFile() && hash.equals(sha256(target))) {
                 continue;
+            }
+            if (KoCrcSync.QCA_KO_NAME.equals(name)
+                    && KoCrcSync.isCachedValidForBase(local, target, hash)) {
+                continue;
+            }
+            if (KoCrcSync.QCA_KO_NAME.equals(name)) {
+                KoCrcSync.clearMeta(local);
             }
             // 父目录归属本应用，先 unlink 可避免历史 root:root 属主文件导致 FileOutputStream EACCES。
             if (target.exists()) {

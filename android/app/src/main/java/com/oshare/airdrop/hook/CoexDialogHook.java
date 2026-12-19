@@ -67,6 +67,8 @@ public final class CoexDialogHook {
     public static final String ACTION_ACK = "com.oshare.airdrop.action.COEX_DIALOG_ACK";
     public static final String ACTION_RESULT = "com.oshare.airdrop.action.COEX_DIALOG_RESULT";
     public static final String ACTION_START_HOTSPOT = "com.oshare.airdrop.action.START_HOTSPOT_FROM_SYSTEMUI";
+    public static final String ACTION_SYNC_AIRDROP_STATE = "com.oshare.airdrop.action.SYNC_AIRDROP_STATE";
+    public static final String ACTION_HOTSPOT_BAND_SYNC = "com.oshare.airdrop.action.HOTSPOT_BAND_SYNC";
 
     public static final String EXTRA_REQ_ID = "req_id";
     public static final String EXTRA_TITLE = "title";
@@ -76,6 +78,19 @@ public final class CoexDialogHook {
     public static final String EXTRA_CONFLICT = "conflict_type";
     public static final String EXTRA_ACCEPTED = "accepted";
     public static final String EXTRA_CALLER_TOKEN = "caller_token";
+    public static final String EXTRA_AIRDROP_ACTIVE = "airdrop_active";
+    public static final String EXTRA_AIRDROP_BUSY = "airdrop_busy";
+    public static final String EXTRA_AIRDROP_FREQ = "airdrop_freq";
+    public static final String EXTRA_SOFTAP_BAND = "softap_band";
+    public static final String EXTRA_AP_STATE = "ap_state";
+
+    public static final String CONFLICT_AIRDROP_PRE = "airdrop_pre";
+
+    private static final String ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED";
+    private static final String EXTRA_WIFI_AP_STATE = "wifi_state";
+    private static final int SOFTAP_BAND_2GHZ = 1;
+    private static final int SOFTAP_BAND_5GHZ = 2;
+    private static final int SOFTAP_BAND_6GHZ = 4;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -91,11 +106,18 @@ public final class CoexDialogHook {
     private static final float CAPSULE_CORNER_WEIGHT = 1.0f;
 
     private static volatile boolean receiverRegistered;
+    private static volatile Context sSysCtx;
     private static volatile Dialog activeDialog;
+    private static volatile boolean sAirdropActive;
+    private static volatile boolean sAirdropBusy;
+    private static volatile int sAirdropFreq = 5745;
+    private static volatile long sBypassHotspotInterceptUntil;
+    private static volatile long sLastPreDialogAt;
 
     private CoexDialogHook() {}
 
     public static void install(XposedModule module, ClassLoader loader) {
+        installHotspotInterceptHooks(module, loader);
         try {
             Context app = currentApplication();
             if (app != null) {
@@ -115,6 +137,219 @@ public final class CoexDialogHook {
             module.log(Log.INFO, TAG, "系统级冲突弹窗钩子已挂到 Application.onCreate");
         } catch (Throwable t) {
             module.log(Log.ERROR, TAG, "系统级冲突弹窗钩子安装失败：" + t, t);
+        }
+    }
+
+    /**
+     * 在 SystemUI 进程内前置拦截个人热点开启请求（零延迟，热点尚未启动即弹出仲裁窗）。
+     * 优先钩住 {@code HotspotControllerImpl.setHotspotEnabled(boolean)}，并辅以
+     * {@code TetheringManager.startTethering(...)} 兜底，防止控制中心连点/快点时热点抢先启动。
+     */
+    private static void installHotspotInterceptHooks(XposedModule module, ClassLoader loader) {
+        try {
+            Class<?> ctrlCls = Class.forName(
+                    "com.android.systemui.statusbar.policy.HotspotControllerImpl", false, loader);
+            Method setEnabled = ctrlCls.getDeclaredMethod("setHotspotEnabled", boolean.class);
+            module.hook(setEnabled).intercept(chain -> {
+                Object arg0 = chain.getArg(0);
+                if (Boolean.TRUE.equals(arg0) && !isBypassingHotspotIntercept()) {
+                    Context ctx = resolveSysCtx();
+                    if (ctx != null && maybeInterceptHotspotEnable(ctx, "HotspotControllerImpl")) {
+                        return null;
+                    }
+                }
+                return chain.proceed();
+            });
+            module.log(Log.INFO, TAG, "coex-dialog| 已挂载 HotspotControllerImpl.setHotspotEnabled 前置拦截");
+        } catch (Throwable t) {
+            module.log(Log.WARN, TAG, "coex-dialog| HotspotControllerImpl 前置拦截未挂载：" + t);
+        }
+
+        try {
+            Class<?> tmCls = Class.forName("android.net.TetheringManager", false, loader);
+            int hooked = 0;
+            for (Method m : tmCls.getDeclaredMethods()) {
+                if (!"startTethering".equals(m.getName())) {
+                    continue;
+                }
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length < 2) {
+                    continue;
+                }
+                module.hook(m).intercept(chain -> {
+                    if (!isBypassingHotspotIntercept() && isWifiTetherStartCall(chain.getArg(0))) {
+                        Context ctx = resolveSysCtx();
+                        if (ctx != null && maybeInterceptHotspotEnable(ctx, "TetheringManager")) {
+                            return null;
+                        }
+                    }
+                    return chain.proceed();
+                });
+                hooked++;
+            }
+            if (hooked > 0) {
+                module.log(Log.INFO, TAG, "coex-dialog| 已挂载 TetheringManager.startTethering 前置拦截 (" + hooked + ")");
+            }
+        } catch (Throwable t) {
+            module.log(Log.WARN, TAG, "coex-dialog| TetheringManager 前置拦截未挂载：" + t);
+        }
+    }
+
+    private static boolean isWifiTetherStartCall(Object firstArg) {
+        if (firstArg instanceof Integer) {
+            return (Integer) firstArg == 0; // TETHERING_WIFI = 0
+        }
+        if (firstArg != null) {
+            try {
+                Method m = firstArg.getClass().getMethod("getTetheringType");
+                Object type = m.invoke(firstArg);
+                return type instanceof Integer && (Integer) type == 0;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBypassingHotspotIntercept() {
+        return android.os.SystemClock.uptimeMillis() < sBypassHotspotInterceptUntil;
+    }
+
+    private static Context resolveSysCtx() {
+        Context ctx = sSysCtx;
+        if (ctx != null) {
+            return ctx;
+        }
+        ctx = currentApplication();
+        if (ctx != null) {
+            sSysCtx = ctx;
+        }
+        return ctx;
+    }
+
+    private static boolean isDialogShowing() {
+        try {
+            Dialog d = activeDialog;
+            return d != null && d.isShowing();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean maybeInterceptHotspotEnable(Context sysCtx, String source) {
+        if (!sAirdropActive) {
+            return false;
+        }
+        int bandMask = readSoftApBandMask(sysCtx);
+        int staFreq = readStaFrequency(sysCtx);
+        int awdlFreq = sAirdropFreq > 0 ? sAirdropFreq : 5745;
+        boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
+        boolean conflict;
+        if (bandMask == SOFTAP_BAND_2GHZ) {
+            // 纯 2.4 GHz 热点与当前 5G AWDL 走 DBS 共存，仅当 STA 已占异频 5G/6G 才冲突
+            conflict = staConflict;
+        } else {
+            // 含 5 GHz / 6 GHz 或读取失败时保守拦截并弹窗裁决
+            conflict = true;
+        }
+        if (!conflict) {
+            return false;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (isDialogShowing() || (now - sLastPreDialogAt) < 400L) {
+            Log.i(TAG, "coex-dialog| 前置拦截重复点击，保持当前仲裁窗 source=" + source);
+            return true;
+        }
+        sLastPreDialogAt = now;
+        final String reqId = "pre-" + java.util.UUID.randomUUID();
+        final java.util.Locale loc = sysCtx.getResources().getConfiguration().getLocales().get(0);
+        final String title = L10n.tr(loc,
+                "关闭隔空投送以开启热点？",
+                "關閉 AirDrop 以開啟熱點？",
+                "Turn off AirDrop to enable Hotspot?",
+                "AirDrop をオフにしてテザリングをオンにしますか？",
+                "AirDrop을 끄고 핫스팟을 켤까요?");
+        final String message = sAirdropBusy
+                ? L10n.tr(loc,
+                        "当前正在传输文件，点击开启将中断隔空投送并开启个人热点。",
+                        "目前正在傳輸檔案，點擊開啟將中斷 AirDrop 並開啟個人熱點。",
+                        "A transfer is in progress. Turning on Hotspot will interrupt AirDrop.",
+                        "現在ファイル転送中です。オンにすると AirDrop が中断されテザリングがオンになります。",
+                        "현재 파일을 전송 중입니다. 켜기를 누르면 AirDrop이 중단되고 개인용 핫스팟이 켜집니다.")
+                : L10n.tr(loc,
+                        "5 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并开启热点。",
+                        "5 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉 AirDrop 並開啟熱點。",
+                        "5 GHz Hotspot conflicts with AirDrop. Turning on Hotspot will turn off AirDrop.",
+                        "5 GHz テザリングは AirDrop と競合します。オンにすると AirDrop がオフになりテザリングがオンになります。",
+                        "5 GHz 핫스팟이 AirDrop과 충돌합니다. 켜기를 누르면 AirDrop이 꺼지고 핫스팟이 켜집니다.");
+        final String positive = L10n.tr(loc, "开启", "開啟", "Turn On", "オンにする", "켜기");
+        final String negative = L10n.tr(loc, "取消", "取消", "Cancel", "キャンセル", "취소");
+        Log.i(TAG, "coex-dialog| 实时前置拦截热点开启 source=" + source + " band=" + bandMask
+                + " staFreq=" + staFreq + " busy=" + sAirdropBusy + " req=" + reqId);
+        MAIN.post(() -> showGlassSystemDialog(
+                sysCtx, reqId, title, message, positive, negative, CONFLICT_AIRDROP_PRE));
+        return true;
+    }
+
+    private static int readSoftApBandMask(Context sysCtx) {
+        try {
+            Object wm = sysCtx.getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) {
+                return 0;
+            }
+            Method getCfg = wm.getClass().getMethod("getSoftApConfiguration");
+            Object cfg = getCfg.invoke(wm);
+            if (cfg == null) {
+                return 0;
+            }
+            try {
+                Method getBands = cfg.getClass().getMethod("getBands");
+                Object bandsObj = getBands.invoke(cfg);
+                if (bandsObj instanceof int[]) {
+                    int[] bands = (int[]) bandsObj;
+                    int mask = 0;
+                    for (int b : bands) {
+                        mask |= b;
+                    }
+                    if (mask != 0) {
+                        return mask;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            Method getBand = cfg.getClass().getMethod("getBand");
+            Object band = getBand.invoke(cfg);
+            if (band instanceof Integer) {
+                return (Integer) band;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static int readStaFrequency(Context sysCtx) {
+        try {
+            android.net.wifi.WifiManager wm = sysCtx.getSystemService(android.net.wifi.WifiManager.class);
+            if (wm == null || !wm.isWifiEnabled()) {
+                return 0;
+            }
+            android.net.wifi.WifiInfo info = wm.getConnectionInfo();
+            return info != null ? info.getFrequency() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static void sendHotspotBandSync(Context sysCtx, int apState) {
+        int bandMask = readSoftApBandMask(sysCtx);
+        Intent sync = new Intent(ACTION_HOTSPOT_BAND_SYNC);
+        sync.setPackage(SELF_PKG);
+        sync.putExtra(EXTRA_SOFTAP_BAND, bandMask);
+        if (apState >= 0) {
+            sync.putExtra(EXTRA_AP_STATE, apState);
+        }
+        try {
+            sysCtx.sendBroadcast(sync);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -154,6 +389,7 @@ public final class CoexDialogHook {
                 app = context;
             }
             final Context sysCtx = app;
+            sSysCtx = sysCtx;
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context ctx, Intent intent) {
@@ -161,11 +397,28 @@ public final class CoexDialogHook {
                         return;
                     }
                     String action = intent.getAction();
-                    if (!ACTION_START_HOTSPOT.equals(action) && !ACTION_SHOW.equals(action)) {
+                    if (ACTION_WIFI_AP_STATE_CHANGED.equals(action)) {
+                        int apState = intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1);
+                        sendHotspotBandSync(sysCtx, apState);
+                        return;
+                    }
+                    if (!ACTION_START_HOTSPOT.equals(action)
+                            && !ACTION_SHOW.equals(action)
+                            && !ACTION_SYNC_AIRDROP_STATE.equals(action)) {
                         return;
                     }
                     if (!verifyCallerToken(intent)) {
                         Log.w(TAG, "coex-dialog| 拒绝未认证的广播 action=" + action);
+                        return;
+                    }
+                    if (ACTION_SYNC_AIRDROP_STATE.equals(action)) {
+                        sAirdropActive = intent.getBooleanExtra(EXTRA_AIRDROP_ACTIVE, false);
+                        sAirdropBusy = intent.getBooleanExtra(EXTRA_AIRDROP_BUSY, false);
+                        int freq = intent.getIntExtra(EXTRA_AIRDROP_FREQ, 5745);
+                        if (freq > 0) {
+                            sAirdropFreq = freq;
+                        }
+                        sendHotspotBandSync(sysCtx, -1);
                         return;
                     }
                     if (ACTION_START_HOTSPOT.equals(action)) {
@@ -195,6 +448,8 @@ public final class CoexDialogHook {
             IntentFilter filter = new IntentFilter();
             filter.addAction(ACTION_SHOW);
             filter.addAction(ACTION_START_HOTSPOT);
+            filter.addAction(ACTION_SYNC_AIRDROP_STATE);
+            filter.addAction(ACTION_WIFI_AP_STATE_CHANGED);
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
                     sysCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
@@ -219,7 +474,9 @@ public final class CoexDialogHook {
         try {
             Dialog prev = activeDialog;
             if (prev != null && prev.isShowing()) {
-                prev.dismiss();
+                Log.i(TAG, "coex-dialog| 仲裁弹窗已在展示，忽略重复弹出 req=" + reqId
+                        + " conflict=" + conflictType);
+                return;
             }
         } catch (Throwable ignored) {
         }
@@ -390,6 +647,11 @@ public final class CoexDialogHook {
         }
 
         activeDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeDialog == dialog) {
+                activeDialog = null;
+            }
+        });
         // 挂载与 ColorOS 17 系统弹窗完全一致的实时模糊材质（必须在 show/attach 之后取 ViewRootImpl）
         card.post(() -> attachGlass(card, content, density, radiusPx, light));
         Log.i(TAG, "coex-dialog| 系统级毛玻璃居中弹窗已展示 req=" + reqId + " conflict=" + conflictType);
@@ -1196,6 +1458,8 @@ public final class CoexDialogHook {
     }
 
     private static void startWifiHotspot(Context sysCtx) {
+        // 放行本次用户确认后的个人热点启动，避免被前置拦截钩子二次拦下
+        sBypassHotspotInterceptUntil = android.os.SystemClock.uptimeMillis() + 4_000L;
         // 优先走 SystemUI 特权 TetheringManager.startTethering(TETHERING_WIFI)，与控制中心热点磁贴完全一致
         try {
             Object tm = sysCtx.getSystemService("tethering");

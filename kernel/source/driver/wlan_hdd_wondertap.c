@@ -117,7 +117,7 @@ bool opairshare_passthru_want_wide(void)
 int opairshare_pas_mgmt_xmit(struct sk_buff *skb, struct wlan_objmgr_vdev *vdev, struct net_device *dev);
 int opairshare_pas_mgmt_start(struct wlan_objmgr_vdev *vdev, uint16_t freq);
 int opairshare_pas_mgmt_pause(uint8_t id);
-int opairshare_pas_channel_begin(uint8_t id, u64 *cookie);
+int opairshare_pas_channel_begin(uint8_t id, uint16_t freq, u64 *cookie);
 int opairshare_pas_channel_end(uint8_t id, u64 cookie, uint16_t freq, int error);
 void opairshare_pas_mgmt_resume(uint8_t id, uint16_t freq);
 int opairshare_pas_mgmt_stop(uint8_t id);
@@ -132,6 +132,9 @@ int opairshare_pas_rx_session_retire(u8 id);
 #include "wlan_hdd_opairshare_aux_rx.h"
 
 static struct hdd_wondertap_context *g_wt_ctx;
+static bool opairshare_wt_hot_suspended;
+static qdf_wondertap_init_params_t opairshare_wt_saved_params;
+static bool opairshare_wt_saved_params_valid;
 static DEFINE_SPINLOCK(wt_event_lock);
 static struct hdd_wondertap_context *wt_event_ctx;
 
@@ -215,19 +218,20 @@ static int opairshare_prepare_sta_dbs(struct hdd_context *hdd_ctx,
 	opairshare_trace_sta_hw(hdd_ctx, "before");
 	if (!passthru_sta_force_dbs)
 		return 0;
-	if (freq != 5745 ||
+	if ((freq != 5745 && freq != 5220) ||
 	    !policy_mgr_opairshare_sta_pcl_override(hdd_ctx->psoc, PM_PASSTHRU_MODE) ||
 	    !policy_mgr_opairshare_sta_freq_allowed(hdd_ctx->psoc, PM_PASSTHRU_MODE, freq))
 		return 0;
 	if (policy_mgr_get_mode_specific_conn_info(hdd_ctx->psoc,
 		sta_freq, NULL, PM_STA_MODE) != 1)
 		return 0;
-	/* Phase 2: if STA is already on a low-5G or 6 GHz SBS channel alongside
-	 * fixed149 PASSTHRU, proactively request PM_SBS when supported.
+	/* Phase 2: if STA is already on an SBS-capable channel alongside
+	 * PASSTHRU (ch 149 / 5745 MHz or ch 44 / 5220 MHz), proactively
+	 * request PM_SBS when supported.
 	 */
 	if (policy_mgr_opairshare_is_full_coexist() &&
 	    policy_mgr_is_hw_sbs_capable(hdd_ctx->psoc) &&
-	    policy_mgr_are_sbs_chan(hdd_ctx->psoc, sta_freq[0], 5745)) {
+	    policy_mgr_are_sbs_chan(hdd_ctx->psoc, sta_freq[0], freq)) {
 		if (policy_mgr_is_current_hwmode_sbs(hdd_ctx->psoc))
 			return 0;
 		status = policy_mgr_reset_connection_update(hdd_ctx->psoc);
@@ -301,14 +305,16 @@ __wlan_hdd_set_wondertap_channel(struct hdd_context *hdd_ctx,
 						 0, ch_width);
 	if (ret)
 		return QDF_STATUS_E_INVAL;
-	/* Read back by the vdev-start hook, which has no width of its own. */
-	WRITE_ONCE(opairshare_wt_req_bw, (unsigned int)params->bandwidth);
 	ret = opairshare_pas_rx_fixed_channel(adapter->deflink->vdev_id,
 			params->freq, params->bandwidth);
 	if (ret < 0)
 		return qdf_status_from_os_return(ret);
 	if (ret == 1)
 		return QDF_STATUS_SUCCESS; /* Exact no-op, existing radio/filter retained. */
+	/* Read back by the vdev-start hook, which has no width of its own.
+	 * Only publish after channel/width validation succeeds.
+	 */
+	WRITE_ONCE(opairshare_wt_req_bw, (unsigned int)params->bandwidth);
 
 	req.vdev_id = adapter->deflink->vdev_id;
 	req.target_chan_freq = params->freq;
@@ -361,7 +367,7 @@ __wlan_hdd_set_wondertap_channel(struct hdd_context *hdd_ctx,
 	if (QDF_IS_STATUS_ERROR(status))
 		return status;
 
-	ret = opairshare_pas_channel_begin(req.vdev_id, &cookie);
+	ret = opairshare_pas_channel_begin(req.vdev_id, params->freq, &cookie);
 	if (ret)
 		return qdf_status_from_os_return(ret);
 	/* A failed hardware-mode request may already have changed radio state.
@@ -497,6 +503,14 @@ __wlan_hdd_wondertap_set_fixed_tx_rate(struct hdd_adapter *adapter,
 	if (ret)
 		hdd_err("Set rate bw for wondertap failed:%d", ret);
 
+	{
+		extern void opairshare_awdl_update_peers_rate(uint8_t vdev_id,
+							    uint32_t bw,
+							    uint32_t nss);
+		opairshare_awdl_update_peers_rate(adapter->deflink->vdev_id,
+						  params->bw, params->nss);
+	}
+
 	pr_info("OPAIRSHARERATE: vdev=%u auto=%u fixed_rate=0x%x bw=%u nss=%u gi=%u\n",
 		adapter->deflink->vdev_id, READ_ONCE(passthru_awdl_auto_rate),
 		rate_code, params->bw, params->nss, gi);
@@ -548,22 +562,34 @@ __wlan_hdd_create_wondertap_intf(struct hdd_context *hdd_ctx,
 	return adapter;
 }
 
+static atomic_t opairshare_passthru_active_flag = ATOMIC_INIT(0);
+
+bool opairshare_passthru_is_active(void)
+{
+	return atomic_read(&opairshare_passthru_active_flag) != 0;
+}
+
 static
 int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
-				   struct hdd_adapter *adapter)
+				   struct hdd_adapter *adapter,
+				   bool keep_netdev_up)
 {
 	QDF_STATUS status;
 
+	atomic_set(&opairshare_passthru_active_flag, 0);
 	wlan_hdd_netif_queue_control(adapter,
 				     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
 				     WLAN_CONTROL_PATH);
+	netif_tx_disable(adapter->dev);
 
 	ASSERT_RTNL();
 
 	{
 		int ret = opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
-		if (ret)
+		if (ret) {
+			opairshare_aux_route_stop();
 			return ret;
+		}
 	}
 
 	{
@@ -573,7 +599,11 @@ int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 	}
 
 	wt_reset_diagnostic_monitor_rx();
-	dev_close(adapter->dev);
+	/* Keep wondertap0 IFF_UP during hot-suspend so wonder.ko's NETDEV_DOWN
+	 * SSR notifier does not tear down wonder0 and wondertap0.
+	 */
+	if (!keep_netdev_up)
+		dev_close(adapter->dev);
 
 	status = qdf_event_reset(&g_wt_ctx->wondertap_vdev_event);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -599,6 +629,8 @@ int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 		goto done;
 	hdd_deinit_adapter(hdd_ctx, adapter, true);
 	clear_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
+	atomic_set(&opairshare_passthru_active_flag, 0);
+	ucfg_dp_bus_bw_compute_timer_try_stop(hdd_ctx->psoc);
 
 	ucfg_fwol_configure_global_params(hdd_ctx->psoc, hdd_ctx->pdev);
 
@@ -764,6 +796,7 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 	 * as part of close adapter so no need to explicitly invoke
 	 * ucfg_dp_bus_bw_compute_timer_try_stop API in cleanup.
 	 */
+	atomic_set(&opairshare_passthru_active_flag, 1);
 	ucfg_dp_bus_bw_compute_timer_start(hdd_ctx->psoc);
 
 	ret = opairshare_pas_mgmt_start(vdev, params->channel.freq);
@@ -788,17 +821,19 @@ int __wlan_hdd_start_wondertap_intf(struct hdd_context *hdd_ctx,
 				     WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
 				     WLAN_CONTROL_PATH);
 
-	dev_open(adapter->dev, NULL);
+	if (!(adapter->dev->flags & IFF_UP))
+		dev_open(adapter->dev, NULL);
 
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_DP_ID);
 
 	return 0;
 
 delete_pe_session:
-	if (aux_started)
-		opairshare_aux_stop(hdd_ctx);
+	/* Stop bridge before aux monitor so native_rx_worker drains cleanly. */
 	if (mgmt_started)
 		opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
+	if (aux_started)
+		opairshare_aux_stop(hdd_ctx);
 	if (session_added)
 		policy_mgr_decr_session_set_pcl(hdd_ctx->psoc,
 						QDF_PASSTHRU_MODE,
@@ -810,6 +845,16 @@ delete_pe_session:
 	sme_delete_pe_session(hdd_ctx->mac_handle,
 			      adapter->deflink->vdev_id,
 			      QDF_PASSTHRU_MODE);
+	atomic_set(&opairshare_passthru_active_flag, 0);
+	ucfg_dp_bus_bw_compute_timer_try_stop(hdd_ctx->psoc);
+	ucfg_fwol_configure_global_params(hdd_ctx->psoc, hdd_ctx->pdev);
+	wma_enable_disable_imps(hdd_ctx->pdev->pdev_objmgr.wlan_pdev_id, 1);
+	sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+	if (sta_adapter) {
+		hdd_adapter_for_each_active_link_info(sta_adapter,
+						      sta_link_info)
+			wlan_hdd_set_powersave(sta_link_info, true, 0);
+	}
 
 stop_adapter:
 	wt_reset_diagnostic_monitor_rx();
@@ -956,6 +1001,9 @@ int wlan_hdd_wondertap_init(void **handle,
 	wt_ctx->hdd_ctx = hdd_ctx;
 	wt_ctx->wt_adapter = adapter;
 	wt_ctx->magic = get_random_u32();
+	opairshare_wt_saved_params = *params;
+	opairshare_wt_saved_params_valid = true;
+	WRITE_ONCE(opairshare_wt_hot_suspended, false);
 
 	*handle = (void *)wt_ctx->magic;
 
@@ -1044,8 +1092,32 @@ void wlan_hdd_wondertap_deinit(void *handle,
 		return;
 
 	errno = wlan_hdd_validate_context(hdd_ctx);
-	if (errno)
-		goto destroy_sync;
+	if (errno) {
+		osif_vdev_sync_trans_stop(vdev_sync);
+		return;
+	}
+
+	if (READ_ONCE(opairshare_wt_hot_suspended)) {
+		WRITE_ONCE(opairshare_wt_hot_suspended, false);
+		opairshare_wt_saved_params_valid = false;
+		if (wt_adapter->dev->flags & IFF_UP)
+			dev_close(wt_adapter->dev);
+		osif_vdev_sync_unregister(wt_adapter->dev);
+		osif_vdev_sync_wait_for_ops(vdev_sync);
+		__wlan_hdd_destroy_wondertap_intf(hdd_ctx, wt_adapter);
+		errno = hdd_reg_set_country(hdd_ctx, (char *)params->country_code);
+		if (errno)
+			hdd_info("set country code failed:%d", errno);
+		qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
+		qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
+		qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
+		qdf_mem_free(g_wt_ctx);
+		g_wt_ctx = NULL;
+		osif_vdev_sync_trans_stop(vdev_sync);
+		osif_vdev_sync_destroy(vdev_sync);
+		hdd_exit();
+		return;
+	}
 
 	if (g_wt_ctx->is_frame_filter_set) {
 		filter_req.filter_action = HDD_RCV_FILTER_CLEAR;
@@ -1059,7 +1131,7 @@ void wlan_hdd_wondertap_deinit(void *handle,
 	wlan_hdd_set_roaming_state(wt_adapter->deflink, RSO_PASSTHRU_SET_CHANNEL,
 				   true);
 
-	errno = __wlan_hdd_stop_wondertap_intf(hdd_ctx, wt_adapter);
+	errno = __wlan_hdd_stop_wondertap_intf(hdd_ctx, wt_adapter, false);
 	if (errno) {
 		hdd_err("WonderTap stop failed %d; retaining adapter and sync", errno);
 		sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
@@ -1098,8 +1170,9 @@ void wlan_hdd_wondertap_deinit(void *handle,
 
 	qdf_mem_free(g_wt_ctx);
 	g_wt_ctx = NULL;
+	opairshare_wt_saved_params_valid = false;
+	WRITE_ONCE(opairshare_wt_hot_suspended, false);
 
-destroy_sync:
 	osif_vdev_sync_trans_stop(vdev_sync);
 	osif_vdev_sync_destroy(vdev_sync);
 	if (rx_retire)
@@ -1148,6 +1221,13 @@ int wlan_hdd_wondertap_set_freq(void *handle,
 	if (errno)
 		goto stop_trans;
 
+	if (READ_ONCE(opairshare_wt_hot_suspended)) {
+		opairshare_wt_saved_params.channel = *params;
+		WRITE_ONCE(opairshare_wt_req_bw, params->bandwidth);
+		errno = 0;
+		goto stop_trans;
+	}
+
 	/* The concurrency gate was written for a 20 MHz tap sharing a radio with
 	 * a STA.  In the wide-channel profile the radio is exclusive and the
 	 * whole point is a wider chandef, so the request goes through and SME is
@@ -1168,6 +1248,8 @@ int wlan_hdd_wondertap_set_freq(void *handle,
 	status = __wlan_hdd_set_wondertap_channel(hdd_ctx, wt_adapter, params,
 						  true);
 	errno = qdf_status_to_os_return(status);
+	if (!errno && opairshare_wt_saved_params_valid)
+		opairshare_wt_saved_params.channel = *params;
 
 stop_trans:
 	osif_vdev_sync_trans_stop(vdev_sync);
@@ -1205,6 +1287,9 @@ int wlan_hdd_wondertap_set_filter(void *handle,
 		return -EINVAL;
 	}
 
+	if (READ_ONCE(opairshare_wt_hot_suspended))
+		return -EBUSY;
+
 	if (filter_type != QDF_WONDERTAP_FILTER_TYPE_FRAME) {
 		hdd_debug("Invalid filter type:%d", filter_type);
 		return -EINVAL;
@@ -1236,6 +1321,8 @@ int wlan_hdd_wondertap_set_filter(void *handle,
 		hdd_debug("clear frame type/subtype based filter status:%d",
 			  status);
 		if (!filter_params->enabled || status) {
+			if (!status)
+				g_wt_ctx->is_frame_filter_set = false;
 			errno = qdf_status_to_os_return(status);
 			goto stop_op;
 		}
@@ -1317,7 +1404,15 @@ wlan_hdd_wondertap_set_fixed_tx_rate(void *handle,
 	if (errno)
 		goto stop_trans;
 
+	if (READ_ONCE(opairshare_wt_hot_suspended)) {
+		opairshare_wt_saved_params.tx_rate = *params;
+		errno = 0;
+		goto stop_trans;
+	}
+
 	errno = __wlan_hdd_wondertap_set_fixed_tx_rate(wt_adapter, params);
+	if (!errno && opairshare_wt_saved_params_valid)
+		opairshare_wt_saved_params.tx_rate = *params;
 
 stop_trans:
 	osif_vdev_sync_trans_stop(vdev_sync);
@@ -1431,7 +1526,11 @@ EXPORT_SYMBOL_GPL(opairshare_wondertap_test_priv);
 
 int wlan_hdd_wondertap_register_ops(struct device *dev)
 {
-	return pld_set_vendor_wonder_priv_data(dev, &wlan_drv_wondertap_priv);
+	int ret = pld_set_vendor_wonder_priv_data(dev, &wlan_drv_wondertap_priv);
+
+	if (!ret)
+		opairshare_aux_register_notifier();
+	return ret;
 }
 
 void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
@@ -1449,56 +1548,68 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 	hdd_hold_rtnl_lock();
 
 	if (force_cleanup && g_wt_ctx) {
+		bool was_hot_suspended = READ_ONCE(opairshare_wt_hot_suspended);
+
+		WRITE_ONCE(opairshare_wt_hot_suspended, false);
+		opairshare_wt_saved_params_valid = false;
+		atomic_set(&opairshare_passthru_active_flag, 0);
 		hdd_ctx = g_wt_ctx->hdd_ctx;
 		adapter = g_wt_ctx->wt_adapter;
 
-		/* Drop the aux route first: it holds a dev_hold() on this netdev
-		 * and would otherwise keep unregister_netdevice() waiting for a
-		 * reference that nothing else can release.  This path never runs
-		 * __wlan_hdd_stop_wondertap_intf(), so it has to do it here.
-		 */
-		opairshare_pas_aux_pre_stop(adapter);
+		if (!was_hot_suspended) {
+			/* Drop the aux route first: it holds a dev_hold() on this netdev
+			 * and would otherwise keep unregister_netdevice() waiting for a
+			 * reference that nothing else can release.  This path never runs
+			 * __wlan_hdd_stop_wondertap_intf(), so it has to do it here.
+			 */
+			opairshare_pas_aux_pre_stop(adapter);
+			opairshare_aux_abandon_state();
 
-		/* Same reason, different owner.  The flow-control bind takes a
-		 * dev_hold() that only opairshare_flow_forget_locked() returns,
-		 * and that function refuses while the bridge still looks
-		 * accepting or while frames are pending -- both of which are
-		 * permanent once the MAC has crashed.  Refusing there leaves
-		 * Usage count = 2 and unregister_netdevice() below never
-		 * returns, with RTNL held.  Nothing in that path can be
-		 * retried, so use the abandoning variant.
-		 */
-		opairshare_pas_mgmt_abandon(adapter->deflink->vdev_id);
+			/* Same reason, different owner.  The flow-control bind takes a
+			 * dev_hold() that only opairshare_flow_forget_locked() returns,
+			 * and that function refuses while the bridge still looks
+			 * accepting or while frames are pending -- both of which are
+			 * permanent once the MAC has crashed.  Refusing there leaves
+			 * Usage count = 2 and unregister_netdevice() below never
+			 * returns, with RTNL held.  Nothing in that path can be
+			 * retried, so use the abandoning variant.
+			 */
+			opairshare_pas_mgmt_abandon(adapter->deflink->vdev_id);
 
-		wlan_hdd_netif_queue_control(adapter,
-				     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
-				     WLAN_CONTROL_PATH);
+			wlan_hdd_netif_queue_control(adapter,
+					     WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER,
+					     WLAN_CONTROL_PATH);
 
-		dev_close(adapter->dev);
+			dev_close(adapter->dev);
 
-		qdf_event_reset(&g_wt_ctx->wondertap_vdev_event);
-		sme_delete_pe_session(hdd_ctx->mac_handle, adapter->deflink->vdev_id,
-				      QDF_PASSTHRU_MODE);
+			qdf_event_reset(&g_wt_ctx->wondertap_vdev_event);
+			sme_delete_pe_session(hdd_ctx->mac_handle, adapter->deflink->vdev_id,
+					      QDF_PASSTHRU_MODE);
 
-		status = qdf_wait_for_event_completion(&g_wt_ctx->wondertap_vdev_event,
-						       WLAN_WONDERTAP_VDEV_OP_TIMEOUT_MS);
-		if (QDF_IS_STATUS_ERROR(status))
-			hdd_err("wondertap vdev teardown failed:%d", status);
+			status = qdf_wait_for_event_completion(&g_wt_ctx->wondertap_vdev_event,
+							       WLAN_WONDERTAP_VDEV_OP_TIMEOUT_MS);
+			if (QDF_IS_STATUS_ERROR(status))
+				hdd_err("wondertap vdev teardown failed:%d", status);
 
-		policy_mgr_decr_session_set_pcl(hdd_ctx->psoc, QDF_PASSTHRU_MODE,
-						adapter->deflink->vdev_id);
+			policy_mgr_decr_session_set_pcl(hdd_ctx->psoc, QDF_PASSTHRU_MODE,
+							adapter->deflink->vdev_id);
 
-		hdd_stop_adapter(hdd_ctx, adapter);
-		hdd_deinit_adapter(hdd_ctx, adapter, true);
+			hdd_stop_adapter(hdd_ctx, adapter);
+			hdd_deinit_adapter(hdd_ctx, adapter, true);
+		}
 
+		if (was_hot_suspended && (adapter->dev->flags & IFF_UP))
+			dev_close(adapter->dev);
 		vdev_sync = osif_vdev_sync_unregister(adapter->dev);
 		osif_vdev_sync_destroy(vdev_sync);
 
 		__wlan_hdd_destroy_wondertap_intf(hdd_ctx, adapter);
 
-		qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
-		qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
-				      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
+		if (!was_hot_suspended) {
+			qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
+			qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
+					      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
+		}
 		qdf_wake_lock_destroy(&g_wt_ctx->wondertap_wakelock);
 		qdf_runtime_lock_deinit(&g_wt_ctx->wondertap_rtpm_lock);
 		qdf_event_destroy(&g_wt_ctx->wondertap_vdev_event);
@@ -1507,5 +1618,180 @@ void wlan_hdd_wondertap_unregister_ops(struct device *dev, bool force_cleanup)
 	}
 
 	hdd_release_rtnl_lock();
+	opairshare_aux_unregister_notifier();
 	hdd_exit();
 }
+
+/*
+ * Fast kernel-level hot-suspend / hot-resume for AWDL passthrough mode.
+ */
+static int opairshare_hot_suspend_set(const char *value,
+				      const struct kernel_param *kp)
+{
+	struct hdd_context *hdd_ctx;
+	struct hdd_adapter *wt_adapter;
+	struct hdd_adapter *sta_adapter;
+	struct wlan_hdd_link_info *sta_link_info;
+	struct pkt_filter_cfg filter_req = {0};
+	struct osif_vdev_sync *vdev_sync;
+	bool want;
+	u8 retired_id;
+	int errno;
+
+	errno = kstrtobool(value, &want);
+	if (errno)
+		return errno;
+
+	hdd_hold_rtnl_lock();
+
+	if (!g_wt_ctx || !g_wt_ctx->wt_adapter) {
+		hdd_release_rtnl_lock();
+		return -ENODEV;
+	}
+
+	hdd_ctx = g_wt_ctx->hdd_ctx;
+	wt_adapter = g_wt_ctx->wt_adapter;
+
+	if (want) {
+		if (READ_ONCE(opairshare_wt_hot_suspended)) {
+			hdd_release_rtnl_lock();
+			return 0;
+		}
+		retired_id = wt_adapter->deflink->vdev_id;
+
+		errno = osif_vdev_sync_trans_start_wait(wt_adapter->dev,
+							&vdev_sync);
+		if (errno) {
+			hdd_release_rtnl_lock();
+			return errno;
+		}
+
+		errno = wlan_hdd_validate_context(hdd_ctx);
+		if (errno) {
+			osif_vdev_sync_trans_stop(vdev_sync);
+			hdd_release_rtnl_lock();
+			return errno;
+		}
+
+		if (g_wt_ctx->is_frame_filter_set) {
+			filter_req.filter_action = HDD_RCV_FILTER_CLEAR;
+			wlan_hdd_set_filter(hdd_ctx, &filter_req,
+					    wt_adapter->deflink->vdev_id);
+			g_wt_ctx->is_frame_filter_set = false;
+		}
+
+		wlan_hdd_set_roaming_state(wt_adapter->deflink,
+					   RSO_PASSTHRU_SET_CHANNEL, true);
+
+		errno = __wlan_hdd_stop_wondertap_intf(hdd_ctx, wt_adapter, true);
+		if (errno) {
+			hdd_err("OPAIRSHAREHOTSUSPEND: stop failed %d", errno);
+			osif_vdev_sync_trans_stop(vdev_sync);
+			hdd_release_rtnl_lock();
+			return errno;
+		}
+
+		sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+		if (sta_adapter) {
+			hdd_adapter_for_each_active_link_info(sta_adapter,
+							      sta_link_info)
+				wlan_hdd_set_powersave(sta_link_info, true, 0);
+		}
+
+		qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
+		qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
+				      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
+
+		WRITE_ONCE(opairshare_wt_hot_suspended, true);
+		osif_vdev_sync_trans_stop(vdev_sync);
+		opairshare_pas_rx_session_retire(retired_id);
+
+		pr_info("OPAIRSHAREHOTSUSPEND: suspended vdev=%u (wakelocks released)\n",
+			retired_id);
+		hdd_release_rtnl_lock();
+		return 0;
+	}
+
+	/* Resume path (want == false) */
+	if (!READ_ONCE(opairshare_wt_hot_suspended)) {
+		hdd_release_rtnl_lock();
+		return 0;
+	}
+	if (!opairshare_wt_saved_params_valid) {
+		hdd_release_rtnl_lock();
+		return -EINVAL;
+	}
+
+	errno = osif_vdev_sync_trans_start_wait(wt_adapter->dev, &vdev_sync);
+	if (errno) {
+		hdd_release_rtnl_lock();
+		return errno;
+	}
+
+	errno = wlan_hdd_validate_context(hdd_ctx);
+	if (errno) {
+		osif_vdev_sync_trans_stop(vdev_sync);
+		hdd_release_rtnl_lock();
+		return errno;
+	}
+
+	if (hdd_is_connection_in_progress(NULL, NULL)) {
+		osif_vdev_sync_trans_stop(vdev_sync);
+		hdd_release_rtnl_lock();
+		return -EBUSY;
+	}
+
+	errno = hdd_trigger_psoc_idle_restart(hdd_ctx);
+	if (errno) {
+		hdd_err("OPAIRSHAREHOTSUSPEND: idle restart failed %d", errno);
+		osif_vdev_sync_trans_stop(vdev_sync);
+		hdd_release_rtnl_lock();
+		return errno;
+	}
+
+	qdf_wake_lock_acquire(&g_wt_ctx->wondertap_wakelock,
+			      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
+	qdf_runtime_pm_prevent_suspend_sync(&g_wt_ctx->wondertap_rtpm_lock);
+
+	errno = __wlan_hdd_start_wondertap_intf(hdd_ctx, wt_adapter,
+						&opairshare_wt_saved_params);
+	if (errno) {
+		int cleanup = opairshare_pas_rx_setup_abort(
+			wt_adapter->deflink->vdev_id);
+
+		if (!cleanup)
+			cleanup = opairshare_aux_stop(hdd_ctx);
+		qdf_runtime_pm_allow_suspend(&g_wt_ctx->wondertap_rtpm_lock);
+		qdf_wake_lock_release(&g_wt_ctx->wondertap_wakelock,
+				      WIFI_POWER_EVENT_WAKELOCK_PASSTHRU);
+		hdd_err("OPAIRSHAREHOTSUSPEND: resume failed %d cleanup=%d",
+			errno, cleanup);
+		osif_vdev_sync_trans_stop(vdev_sync);
+		hdd_release_rtnl_lock();
+		return errno;
+	}
+
+	WRITE_ONCE(opairshare_wt_hot_suspended, false);
+	osif_vdev_sync_trans_stop(vdev_sync);
+
+	pr_info("OPAIRSHAREHOTSUSPEND: resumed vdev=%u freq=%u bw=%u\n",
+		wt_adapter->deflink->vdev_id,
+		opairshare_wt_saved_params.channel.freq,
+		opairshare_wt_saved_params.channel.bandwidth);
+	hdd_release_rtnl_lock();
+	return 0;
+}
+
+static int opairshare_hot_suspend_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, 8, "%u\n",
+			 READ_ONCE(opairshare_wt_hot_suspended) ? 1 : 0);
+}
+
+static const struct kernel_param_ops opairshare_hot_suspend_ops = {
+	.set = opairshare_hot_suspend_set,
+	.get = opairshare_hot_suspend_get,
+};
+module_param_cb(passthru_hot_suspend, &opairshare_hot_suspend_ops, NULL, 0644);
+MODULE_PARM_DESC(passthru_hot_suspend,
+		 "Fast AWDL hot-suspend: 1=release wakelocks & stop PAS/aux vdevs keeping netdev, 0=resume");

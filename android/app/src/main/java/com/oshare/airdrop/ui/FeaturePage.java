@@ -578,22 +578,10 @@ public final class FeaturePage {
         LinearLayout chRow = chrome.featureRow(
                 IconView.NO_ICON,
                 L10n.tr("AWDL 5G 信道", "AWDL 5G 頻道", "AWDL 5G channel", "AWDL 5G チャネル", "AWDL 5G 채널"),
-                AwdlPower.CH44_SUPPORTED
-                        ? L10n.tr("切换 AWDL 社交信道", "切換 AWDL 社交頻道", "Switch AWDL social channel", "AWDL ソーシャルチャネルを切替", "AWDL 소셜 채널 전환")
-                        : L10n.tr("SM8850 驱动暂仅支持 149 信道", "SM8850 驅動暫僅支援 149 頻道", "The SM8850 driver supports channel 149 only for now", "SM8850 ドライバは現在チャネル 149 のみ対応", "SM8850 드라이버는 현재 채널 149만 지원"),
+                L10n.tr("切换 AWDL 社交信道", "切換 AWDL 社交頻道", "Switch AWDL social channel", "AWDL ソーシャルチャネルを切替", "AWDL 소셜 채널 전환"),
                 chTrailing);
         chrome.addRow(card, chRow, chrome.rowHeight());
         chrome.setRowAction(chRow, true, Scheme.CORNERS_TOP, () -> {
-            if (!AwdlPower.CH44_SUPPORTED) {
-                // SM8850 驱动还是 Fixed149（见 AwdlPower.CH44_SUPPORTED），切到 44 只会让链路起不来。
-                chrome.say(L10n.tr(
-                        "44 信道需要驱动适配，SM8850 版暂不支持",
-                        "44 頻道需要驅動適配，SM8850 版暫不支援",
-                        "Channel 44 needs driver support that the SM8850 build does not have yet",
-                        "チャネル 44 にはドライバ対応が必要で、SM8850 版は未対応です",
-                        "채널 44는 드라이버 지원이 필요하며 SM8850 버전은 아직 지원하지 않습니다"));
-                return;
-            }
             if (socialFreqSwitching || driverBusy || uninstallBusy
                     || DriverSetup.running() || BootModuleManager.isAdopting()) {
                 chrome.say(L10n.tr(
@@ -1403,9 +1391,6 @@ public final class FeaturePage {
     }
 
     private boolean isCh44Enabled() {
-        if (!AwdlPower.CH44_SUPPORTED) {
-            return false;
-        }
         File f = socialFreqFile();
         if (!f.isFile()) {
             return false;

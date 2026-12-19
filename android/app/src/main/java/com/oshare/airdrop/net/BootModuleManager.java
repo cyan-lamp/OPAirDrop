@@ -660,6 +660,7 @@ public final class BootModuleManager {
         File local = DriverSetup.dir(app);
         try {
             DriverSetup.unpack(app, local);
+            KoCrcSync.syncIfNeeded(app, local, DriverSetup.bundledQcaSha(app));
             // DriverSetup.unpack 已同步落盘 SHA256SUMS，这里兜底确保清单文件存在。
             File manifestFile = new File(local, "SHA256SUMS");
             if (!manifestFile.isFile()) {
@@ -694,7 +695,7 @@ public final class BootModuleManager {
                 + "chmod 0644 \"$MOD/module.prop\"\n"
                 + "chmod 0755 \"$MOD/service.sh\"\n"
                 + "NEED_COPY=1\n"
-                + "if [ -f \"$SRC/SHA256SUMS\" ] && [ -f \"$PAY/SHA256SUMS\" ] && cmp -s \"$SRC/SHA256SUMS\" \"$PAY/SHA256SUMS\"; then\n"
+                + "if [ -f \"$SRC/SHA256SUMS\" ] && [ -f \"$PAY/SHA256SUMS\" ] && cmp -s \"$SRC/SHA256SUMS\" \"$PAY/SHA256SUMS\" && cmp -s \"$SRC/qca_cld3_peach_v2.ko\" \"$PAY/qca_cld3_peach_v2.ko\"; then\n"
                 + "  ALL_PRESENT=1\n"
                 + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n"
                 + "    [ -f \"$PAY/$f\" ] || { ALL_PRESENT=0; break; }\n"

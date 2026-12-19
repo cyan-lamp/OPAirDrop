@@ -1,5 +1,25 @@
 # OPAirDrop 更新日志（`sm8850` 分支）
 
+## 1.0.8（2026-12-19，SM8850 专属正式版）
+
+### 三层修复 `netdev_run_todo` 内核崩溃、动态白名单 CRC 同步与诊断增强
+- **根因定位与三层修复 `netdev_run_todo()`（`BUG_ON(!list_empty(&dev->ptype_all))`）内核 Panic**：
+  - **根因**：`wondertap0` 停止超时（`-110`）进入隔离态时跳过 `opairshare_aux_stop()`，导致 `opairshare_aux_tap` 仍挂在 `opairsharerx0->ptype_all` 上；后续脚本执行 `iw dev opairsharerx0 del` 触发 `netdev_run_todo()` 内核 BUG 重启。
+  - **内核第一层（`wlan_hdd_opairshare_aux_rx.h`）**：注册 `NETDEV_UNREGISTER` `netdevice_notifier`，在 `opairsharerx0` 注销前强制 `dev_remove_pack(&opairshare_aux_tap)` + `dev_put()` 兜底摘除；同步引入 `main` 的 `passthru_aux_dbs_defer_ms`（传输期延后同 MAC 辅助监控口 DBS 重调，降低发送速率波动）。
+  - **内核第二层（`wlan_hdd_wondertap.c`）**：`opairshare_pas_mgmt_stop()` 失败返回前强制调用 `opairshare_aux_route_stop()` 摘除 `ptype_all` 挂钩；并在 `register_ops`/`unregister_ops` 成对注册/注销 notifier（重编 `qca_cld3_peach_v2.ko` 裸 `21,593,720 B` / `.ko.gz` `5,666,830 B`，KMI `modversions` `+0/-0`，双段 CRC `0xa8c56d7b -> 0xbc699095` 2 处命中 0 残留）。
+  - **脚本第三层（`tools/awdl-stack.sh`）**：新增 `safe_del_aux_rx()`，当 `wondertap0` 仍存活时仅 `ip link set opairsharerx0 down`、不再盲删 `opairsharerx0`。
+- **安装期白名单双段 CRC 动态同步（`KoCrcSync.java`、`DriverSetup.java`、`BootModuleManager.java`）**：
+  - 兼容官方 OGKI / OTA 基线与本地编译基线之间的 12 个已验证 0 ABI 变化 QMI/IPA/CNSS 符号 CRC 差异（双段 `__versions` + `__version_ext_crcs` 同步），任何非白名单符号差异或异源 `vermagic` 严格拒绝修改。
+- **`WCNSS_qcom_cfg.ini` 固件路径兜底（`tools/awdl-stack.sh`）**：
+  - 新增 `prepare_wlan_fw_fallback()` / `restore_wlan_fw_fallback()`：若标准 `firmware_class` 目录缺少 `WCNSS_qcom_cfg.ini`（第三方模块/ROM 导致 `probe err=-1`），自动在 ROM 分区检索并临时挂载回退路径，加载完成后原样恢复。
+- **控制中心隔空投送 / 5 GHz 个人热点实时前置仲裁（`CoexDialogHook.java`、`CoexArbiter.java`、`HotspotState.java`、`AirdropTile.java`、`ReceiveModeReceiver.java`、`ReceiveService.java`）**：
+  - **SystemUI 0 ms 前置拦截**：`CoexDialogHook` 挂载 `HotspotControllerImpl.setHotspotEnabled(boolean)` 与 `TetheringManager.startTethering(...)` 前置拦截钩子；隔空投送开启时点按 5 GHz/6 GHz 个人热点直接拦截启动并即时弹出毛玻璃裁决窗（2.4 GHz 可共存热点直接放行）。
+  - **双向零滞后与连点防抖**：SystemUI 实时同步 SoftAP 配置频段，`HotspotState.activeOrEnabling()` 覆盖热点 `ENABLING (12)` 瞬态，新增 `isDialogOrTransitionActive()` 防重入锁与弹窗已展示防重建保护，禁止在隔空投送活跃时静默关停，消除控制中心快点/连点导致的竞态。
+- **诊断包采集增强（`DiagBundle.java`）与代码清理**：
+  - `dmesg.log` 新增抓取 `ueventd: firmware:`、`wlan:.*(:E:|:F:|probe|hdd|pld)`、`peach_v2:.*(:E:|:F:)`；
+  - `pstore.log` 自动识别 Oplus `SYSTEM_LAST_KMSG*.dat.gz` 实为 `.tar.gz` 压缩包，并从内嵌 `minidump.bin` 自动提取 `Kernel panic`/`BUG:`/`Call trace:` 摘要；
+  - 移除 `AwdlPower.java` / `FeaturePage.java` 中已废弃的 `CH44_SUPPORTED` 死代码；`versionCode` 升至 `10025`。
+
 ## 1.0.7（2026-12-18，SM8850 专属正式版）
 
 ### 2026-12-19 SM8850 RX 吞吐修复、重复安装幂等与 Minidump 自动采集
