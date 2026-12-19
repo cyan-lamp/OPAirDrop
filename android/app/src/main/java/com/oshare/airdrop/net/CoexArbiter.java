@@ -61,7 +61,7 @@ public final class CoexArbiter {
     private static final String PERMISSION_STATUS_BAR_SERVICE =
             "android.permission.STATUS_BAR_SERVICE";
     private static final long PROBE_CACHE_MS = 1500L;
-    private static final long YIELD_COOLDOWN_MS = 3500L;
+    private static final long YIELD_COOLDOWN_MS = 600L;
     private static final long PENDING_EXPIRY_MS = 60_000L;
     private static final Pattern FREQ_PATTERN = Pattern.compile("\\((\\d{4})\\s*MHz\\)");
 
@@ -164,6 +164,24 @@ public final class CoexArbiter {
         lastProbeAt = 0L;
         lastProbeOk = false;
         cachedApFreq = 0;
+    }
+
+    /**
+     * 判断当前系统已配置的个人热点频段是否与隔空投送构成冲突（用于热点启动失败/关闭时过滤 2.4 GHz 可共存热点）。
+     * 仅当明确读到纯 2.4 GHz 且 STA 未占用异频 5G/6G 时返回 {@code false}；其余保守返回 {@code true}。
+     */
+    public static boolean isConfiguredHotspotConflict(Context context) {
+        if (context == null) {
+            return true;
+        }
+        int band = cachedSoftApBand != 0 ? cachedSoftApBand : readSoftApBand(context);
+        if (band == SOFTAP_BAND_2GHZ) {
+            int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
+            int awdlFreq = AwdlPower.activeSocialFreq(context);
+            boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
+            return staConflict;
+        }
+        return true;
     }
 
     /** 返回最近一次 iw dev 探测到的实时 AP 频率（0 表示当前无活跃 AP 接口）。 */
@@ -498,6 +516,9 @@ public final class CoexArbiter {
         cachedApFreq = apFreq;
         cachedStaFreq = staFreq;
         lastProbeAt = SystemClock.uptimeMillis();
+        if (apFreq > 0) {
+            HotspotState.markReachedEnabled();
+        }
         Log.i(TAG, "coex-arbiter| iw dev probe ok=" + ok + " apFreq=" + apFreq + " staFreq=" + staFreq);
     }
 
@@ -563,6 +584,8 @@ public final class CoexArbiter {
                                 disableHotspotAndRun(app, p.onResolved);
                             }
                         } else {
+                            // 用户主动点「取消」后清零反向冷却，避免在系统设置中紧接着再次打开热点被 3.5s 冷却吞掉
+                            lastYieldDialogAt = 0L;
                             if ("airdrop_active_ap".equals(p.conflictType)) {
                                 // 用户取消切换到 5G 热点 -> 关掉刚才刚开启的冲突热点，保留隔空投送
                                 disableHotspotAndRun(app, null);

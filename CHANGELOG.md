@@ -15,7 +15,7 @@
   - 修复 2.4 GHz Wi-Fi 共存下 `hot-resume` 偶发 `-95` 回退 `wake-iface` 时 `link_up()` 仅凭 `wonder0` `carrier=1` 误判跳过重建、导致 `wondertap0 NO-CARRIER` / `opairsharerx0` 缺失且与 iPhone 互不可见的问题：`link_up()` 与 `cmd_wake_iface()` 联合校验 `passthru_hot_suspend=0` 与 `wondertap0` `carrier=1`，异常时主动拆建并清零挂起标志。
 - **控制中心隔空投送 / 5 GHz 个人热点实时前置仲裁（`CoexDialogHook.java`、`CoexArbiter.java`、`HotspotState.java`、`AirdropTile.java`、`ReceiveModeReceiver.java`、`ReceiveService.java`）**：
   - **SystemUI 0 ms 前置拦截**：`CoexDialogHook` 挂载 `HotspotControllerImpl.setHotspotEnabled(boolean)` 与 `TetheringManager.startTethering(...)` 前置拦截钩子；隔空投送开启时点按 5 GHz/6 GHz 个人热点不再先启热点再延迟补弹，而是直接拦截启动并即时弹出毛玻璃裁决窗（用户点「开启」才关闭隔空投送并放行拉起热点；2.4 GHz 可共存热点直接放行）。
-  - **双向零滞后与连点防抖**：SystemUI 实时同步 SoftAP 配置频段至应用侧，`HotspotState.activeOrEnabling()` 覆盖热点 `ENABLING (12)` 瞬态，修复 `invalidateCache()` 沿用旧 `lastProbeOk` 导致快点绕过弹窗的问题；新增 `isDialogOrTransitionActive()` 防重入锁与弹窗已展示防重建保护，`HotspotState.update()` 禁止在隔空投送活跃时静默关停，彻底消除控制中心快点/连点导致「弹窗出来但另一方已被关」的竞态。
+  - **双向零滞后与连点防抖**：SystemUI 实时同步 SoftAP 配置频段至应用侧，`HotspotState.activeOrEnabling()` 覆盖热点 `ENABLING (12)` 瞬态，修复 `invalidateCache()` 沿用旧 `lastProbeOk` 导致快点绕过弹窗的问题；新增 `isDialogOrTransitionActive()` 防重入锁、拦截/取消即时重刷 `HotspotControllerImpl` 回调复原控制中心磁贴状态、用户点「取消」立即清零反向冷却避免设置页连续重开被吞、`WIFI_AP_STATE_DISABLING` + 2.4 GHz 频段校验杜绝关闭 2.4G 热点误弹窗。
 - **诊断包采集增强（`DiagBundle.java`）与实机验证**：
   - `dmesg.log` 新增抓取 `ueventd: firmware:`、`wlan:.*(:E:|:F:|probe|hdd|pld)`、`peach_v2:.*(:E:|:F:)`；
   - `pstore.log` 自动识别 Oplus `SYSTEM_LAST_KMSG*.dat.gz` 实为 `.tar.gz` 压缩包，并从内嵌 `minidump.bin` 自动提取 `Kernel panic`/`BUG:`/`Call trace:` 摘要；

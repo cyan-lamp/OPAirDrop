@@ -85,6 +85,12 @@ public final class HotspotState {
         return wifiApState == WIFI_AP_STATE_ENABLED;
     }
 
+    /** 探测到真实活跃 AP 信道时补记已进入启用态，避免关闭 2.4 GHz 热点时被误判为启动失败。 */
+    static void markReachedEnabled() {
+        reachedEnabledSinceEnabling = true;
+        lastEnablingAt = 0L;
+    }
+
     /**
      * 判断接口名是否属于 Wi-Fi 个人热点（SoftAP）专用接口。
      *
@@ -185,22 +191,25 @@ public final class HotspotState {
                                     Log.i(TAG, "hotspot| 忽略瞬态 state=13（iw dev 无活跃 AP 信道，等待结果）");
                                 }
                             });
+                        } else if (state == WIFI_AP_STATE_DISABLING) {
+                            // 热点进入 DISABLING (10) 表示正在正常关闭已开启的热点，绝非启动失败，立即清除启动计时。
+                            reachedEnabledSinceEnabling = true;
+                            lastEnablingAt = 0L;
+                            broadcastActive = Boolean.FALSE;
+                            update(app, false, "broadcast state=" + state);
                         } else if (state == WIFI_AP_STATE_DISABLED
-                                || state == WIFI_AP_STATE_FAILED
-                                || state == WIFI_AP_STATE_DISABLING) {
+                                || state == WIFI_AP_STATE_FAILED) {
                             long enablingAt = lastEnablingAt;
                             boolean failedStart = (state == WIFI_AP_STATE_FAILED)
                                     || (state == WIFI_AP_STATE_DISABLED
                                     && !reachedEnabledSinceEnabling
                                     && enablingAt != 0L
                                     && (SystemClock.uptimeMillis() - enablingAt) <= 6000L);
-                            if (state != WIFI_AP_STATE_DISABLING) {
-                                lastEnablingAt = 0L;
-                            }
+                            lastEnablingAt = 0L;
                             broadcastActive = Boolean.FALSE;
                             update(app, false, "broadcast state=" + state);
                             if (failedStart && !CoexArbiter.isSuppressingYieldDialog()) {
-                                if (isAirdropActive(app)) {
+                                if (isAirdropActive(app) && CoexArbiter.isConfiguredHotspotConflict(app)) {
                                     Log.i(TAG, "hotspot| 检测到热点开启失败(state=" + state
                                             + ")且隔空投送活跃 -> 触发反向系统弹窗");
                                     CoexArbiter.requestYieldForHotspot(app);

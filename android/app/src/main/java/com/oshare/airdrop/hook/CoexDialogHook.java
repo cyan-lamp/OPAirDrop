@@ -113,6 +113,7 @@ public final class CoexDialogHook {
     private static volatile int sAirdropFreq = 5745;
     private static volatile long sBypassHotspotInterceptUntil;
     private static volatile long sLastPreDialogAt;
+    private static volatile java.lang.ref.WeakReference<Object> sHotspotCtrlRef;
 
     private CoexDialogHook() {}
 
@@ -151,10 +152,15 @@ public final class CoexDialogHook {
                     "com.android.systemui.statusbar.policy.HotspotControllerImpl", false, loader);
             Method setEnabled = ctrlCls.getDeclaredMethod("setHotspotEnabled", boolean.class);
             module.hook(setEnabled).intercept(chain -> {
+                Object ctrl = chain.getThisObject();
+                if (ctrl != null) {
+                    sHotspotCtrlRef = new java.lang.ref.WeakReference<>(ctrl);
+                }
                 Object arg0 = chain.getArg(0);
                 if (Boolean.TRUE.equals(arg0) && !isBypassingHotspotIntercept()) {
                     Context ctx = resolveSysCtx();
                     if (ctx != null && maybeInterceptHotspotEnable(ctx, "HotspotControllerImpl")) {
+                        scheduleHotspotTileReset(ctrl);
                         return null;
                     }
                 }
@@ -180,6 +186,8 @@ public final class CoexDialogHook {
                     if (!isBypassingHotspotIntercept() && isWifiTetherStartCall(chain.getArg(0))) {
                         Context ctx = resolveSysCtx();
                         if (ctx != null && maybeInterceptHotspotEnable(ctx, "TetheringManager")) {
+                            notifyStartTetheringFailed(chain.getArgs());
+                            scheduleHotspotTileReset(null);
                             return null;
                         }
                     }
@@ -208,6 +216,128 @@ public final class CoexDialogHook {
             }
         }
         return false;
+    }
+
+    /**
+     * 前置拦截热点启动后，主动通知 SystemUI {@code HotspotControllerImpl} 重刷回调，
+     * 避免控制中心个人热点磁贴停留在点击瞬间的「开启中/已开启」高亮态。
+     */
+    private static void scheduleHotspotTileReset(Object ctrl) {
+        MAIN.post(() -> notifyHotspotTileStateOff(ctrl));
+        MAIN.postDelayed(() -> notifyHotspotTileStateOff(ctrl), 120L);
+        MAIN.postDelayed(() -> notifyHotspotTileStateOff(ctrl), 350L);
+    }
+
+    private static void notifyHotspotTileStateOff(Object ctrl) {
+        Object target = ctrl;
+        if (target == null) {
+            java.lang.ref.WeakReference<Object> ref = sHotspotCtrlRef;
+            target = ref != null ? ref.get() : null;
+        }
+        if (target == null) {
+            return;
+        }
+        try {
+            // 清除 HotspotControllerImpl.mWaitingForTerminalState（若存在），确保磁贴不再滞留过渡态
+            for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    java.lang.reflect.Field f = c.getDeclaredField("mWaitingForTerminalState");
+                    f.setAccessible(true);
+                    if (f.getType() == boolean.class) {
+                        f.setBoolean(target, false);
+                    }
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    Method fire = c.getDeclaredMethod("fireHotspotChangedCallback");
+                    fire.setAccessible(true);
+                    fire.invoke(target);
+                    Log.i(TAG, "coex-dialog| 已重刷热点磁贴状态 -> OFF (fireHotspotChangedCallback)");
+                    return;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "coex-dialog| fireHotspotChangedCallback 失败：" + t);
+        }
+        try {
+            for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    java.lang.reflect.Field f = c.getDeclaredField("mCallbacks");
+                    f.setAccessible(true);
+                    Object list = f.get(target);
+                    if (list instanceof Iterable) {
+                        int count = 0;
+                        for (Object cb : (Iterable<?>) list) {
+                            if (cb == null) {
+                                continue;
+                            }
+                            try {
+                                Method onChg = cb.getClass().getMethod(
+                                        "onHotspotChanged", boolean.class, int.class);
+                                onChg.invoke(cb, false, 0);
+                                count++;
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        Log.i(TAG, "coex-dialog| 已重刷热点磁贴状态 -> OFF (mCallbacks=" + count + ")");
+                    }
+                    return;
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 拦截 {@code TetheringManager.startTethering} 时主动触发失败回调，让调用方即时复原开关状态。 */
+    private static void notifyStartTetheringFailed(java.util.List<Object> args) {
+        if (args == null) {
+            return;
+        }
+        java.util.concurrent.Executor exec = null;
+        Object callback = null;
+        for (Object arg : args) {
+            if (arg == null) {
+                continue;
+            }
+            if (arg instanceof java.util.concurrent.Executor) {
+                exec = (java.util.concurrent.Executor) arg;
+            } else if (arg.getClass().getName().contains("StartTetheringCallback")) {
+                callback = arg;
+            }
+        }
+        if (callback == null) {
+            return;
+        }
+        final Object cb = callback;
+        Runnable notify = () -> {
+            try {
+                Method m = cb.getClass().getMethod("onTetheringFailed", int.class);
+                m.invoke(cb, 1); // TETHER_ERROR_UNKNOWN_IFACE
+                return;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method m = cb.getClass().getMethod("onTetheringFailed");
+                m.invoke(cb);
+            } catch (Throwable ignored) {
+            }
+        };
+        if (exec != null) {
+            try {
+                exec.execute(notify);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        MAIN.post(notify);
     }
 
     private static boolean isBypassingHotspotIntercept() {
@@ -576,9 +706,15 @@ public final class CoexDialogHook {
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, btnH, 1f);
         leftLp.rightMargin = dp(density, 4);
         cancelBtn.setOnClickListener(v -> {
+            sLastPreDialogAt = 0L;
             if (!responded[0]) {
                 responded[0] = true;
                 sendResult(sysCtx, reqId, conflictType, false);
+            }
+            if (CONFLICT_AIRDROP_PRE.equals(conflictType)
+                    || "airdrop".equals(conflictType)
+                    || "airdrop_active_ap".equals(conflictType)) {
+                scheduleHotspotTileReset(null);
             }
             dialog.dismiss();
         });
