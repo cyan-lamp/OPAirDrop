@@ -17,6 +17,7 @@
   - **SystemUI 0 ms 前置拦截**：`CoexDialogHook` 挂载 `HotspotControllerImpl.setHotspotEnabled(boolean)` 与 `TetheringManager.startTethering(...)` 前置拦截钩子；隔空投送开启时点按 5 GHz/6 GHz 个人热点不再先启热点再延迟补弹，而是直接拦截启动并即时弹出毛玻璃裁决窗（用户点「开启」才关闭隔空投送并放行拉起热点；2.4 GHz 可共存热点直接放行）。
   - **双向零滞后与连点防抖**：SystemUI 实时同步 SoftAP 配置频段至应用侧，`HotspotState.activeOrEnabling()` 覆盖热点 `ENABLING (12)` 瞬态，修复 `invalidateCache()` 沿用旧 `lastProbeOk` 导致快点绕过弹窗的问题；新增 `isDialogOrTransitionActive()` 防重入锁、拦截/取消即时重刷 `HotspotControllerImpl` 回调复原控制中心磁贴状态、用户点「取消」立即清零反向冷却避免设置页连续重开被吞、`WIFI_AP_STATE_DISABLING` + 2.4 GHz 频段校验杜绝关闭 2.4G 热点误弹窗。
 - **修正 Wi-Fi 芯片型号标识为 `WCN7861`（FastConnect 7900 / `peach_v2`）**：将应用首页/功能页/开机校验/预检诊断与全部代码文档中对 PCI `17cb:110e`（`qca_cld3_peach_v2`）的误标 `WCN7851` 统一更正为 `WCN7861`，同时将 `17cb:1107`（`kiwi_v2` / FastConnect 7800）的不兼容提示更正为 `WCN7850/7851`。
+- **修复可点击行按住超过 100 ms 点击无响应（PR #4，感谢 `@jason5545`）**：`Chrome.pressableRow()` 的 `OnTouchListener` 在 `ACTION_UP` 时仅对不可点击行手动清 `pressed`，可点击行交回 `View.onTouchEvent()` 在 `performClick()` 后撤销，避免滚动容器内按住 ≥ `TAP_TIMEOUT`（100 ms）时提前清除 `PFLAG_PRESSED` 导致正常手指点击被吞。
 - **诊断包采集增强（`DiagBundle.java`）与实机验证**：
   - `dmesg.log` 新增抓取 `ueventd: firmware:`、`wlan:.*(:E:|:F:|probe|hdd|pld)`、`peach_v2:.*(:E:|:F:)`；
   - `pstore.log` 自动识别 Oplus `SYSTEM_LAST_KMSG*.dat.gz` 实为 `.tar.gz` 压缩包，并从内嵌 `minidump.bin` 自动提取 `Kernel panic`/`BUG:`/`Call trace:` 摘要；
