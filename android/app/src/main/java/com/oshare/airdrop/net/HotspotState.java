@@ -30,7 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p># 为什么只认 {@link #WIFI_AP_STATE_ENABLED}（13）
  *
- * <p>高通 WCN7850 驱动只允许 2 路并发（无双 5 GHz SBS），且 {@code wonder0}（PASSTHRU）与
+ * <p>高通 WCN7861 驱动只允许 2 路并发（无双 5 GHz SBS），且 {@code wonder0}（PASSTHRU）与
  * 个人热点（SAP）互斥：
  * <ul>
  *   <li><b>情况 1（热点已开启）</b>：系统个人热点处于已启用态（{@code WIFI_AP_STATE_ENABLED == 13}），

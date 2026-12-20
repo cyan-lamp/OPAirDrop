@@ -16,6 +16,7 @@
 - **控制中心隔空投送 / 5 GHz 个人热点实时前置仲裁（`CoexDialogHook.java`、`CoexArbiter.java`、`HotspotState.java`、`AirdropTile.java`、`ReceiveModeReceiver.java`、`ReceiveService.java`）**：
   - **SystemUI 0 ms 前置拦截**：`CoexDialogHook` 挂载 `HotspotControllerImpl.setHotspotEnabled(boolean)` 与 `TetheringManager.startTethering(...)` 前置拦截钩子；隔空投送开启时点按 5 GHz/6 GHz 个人热点不再先启热点再延迟补弹，而是直接拦截启动并即时弹出毛玻璃裁决窗（用户点「开启」才关闭隔空投送并放行拉起热点；2.4 GHz 可共存热点直接放行）。
   - **双向零滞后与连点防抖**：SystemUI 实时同步 SoftAP 配置频段至应用侧，`HotspotState.activeOrEnabling()` 覆盖热点 `ENABLING (12)` 瞬态，修复 `invalidateCache()` 沿用旧 `lastProbeOk` 导致快点绕过弹窗的问题；新增 `isDialogOrTransitionActive()` 防重入锁、拦截/取消即时重刷 `HotspotControllerImpl` 回调复原控制中心磁贴状态、用户点「取消」立即清零反向冷却避免设置页连续重开被吞、`WIFI_AP_STATE_DISABLING` + 2.4 GHz 频段校验杜绝关闭 2.4G 热点误弹窗。
+- **修正 Wi-Fi 芯片型号标识为 `WCN7861`（FastConnect 7900 / `peach_v2`）**：将应用首页/功能页/开机校验/预检诊断与全部代码文档中对 PCI `17cb:110e`（`qca_cld3_peach_v2`）的误标 `WCN7851` 统一更正为 `WCN7861`，同时将 `17cb:1107`（`kiwi_v2` / FastConnect 7800）的不兼容提示更正为 `WCN7850/7851`。
 - **诊断包采集增强（`DiagBundle.java`）与实机验证**：
   - `dmesg.log` 新增抓取 `ueventd: firmware:`、`wlan:.*(:E:|:F:|probe|hdd|pld)`、`peach_v2:.*(:E:|:F:)`；
   - `pstore.log` 自动识别 Oplus `SYSTEM_LAST_KMSG*.dat.gz` 实为 `.tar.gz` 压缩包，并从内嵌 `minidump.bin` 自动提取 `Kernel panic`/`BUG:`/`Call trace:` 摘要；
@@ -123,7 +124,7 @@
 - **后台接收多核与 cgroup 保护**：`awdld` 升级 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期自动将接收进程提权至 `top-app` 与根 `blkio` 并在唤醒后重设 `rps_cpus=fe`，切后台接收稳定保持 **65–67.5 MB/s**。
 
 ### 开机自动加载驱动与后台保活
-- **零挂载点开机自动加载模块 + 三重硬件/内核安全校验**：新增 `BootModuleManager`，开启前强制校验处理器（`SM8750`/`sun`）+ 内核（`6.6.x-android15`）+ Wi-Fi 芯片（`WCN7851`）。检测到持久化 Root 管理器（Magisk / KernelSU / APatch）时自动部署零挂载点标准模块 `/data/adb/modules/opairdrop_boot/`（无任何分区挂载点，不干扰手动装卸，支持 OTA 换内核自动自禁、卸载 App 自动自清、覆盖升级自动增量同步载荷）；无管理器或临时 Root 自动降级为 `BootDriverJob` 广播兜底；修复休眠态误醒问题。
+- **零挂载点开机自动加载模块 + 三重硬件/内核安全校验**：新增 `BootModuleManager`，开启前强制校验处理器（`SM8750`/`sun`）+ 内核（`6.6.x-android15`）+ Wi-Fi 芯片（`WCN7861`）。检测到持久化 Root 管理器（Magisk / KernelSU / APatch）时自动部署零挂载点标准模块 `/data/adb/modules/opairdrop_boot/`（无任何分区挂载点，不干扰手动装卸，支持 OTA 换内核自动自禁、卸载 App 自动自清、覆盖升级自动增量同步载荷）；无管理器或临时 Root 自动降级为 `BootDriverJob` 广播兜底；修复休眠态误醒问题。
 - **划掉任务卡片收发不断传**：`KeepAlive` 新增 `OplusAthenaAmManager.notifyAppKillReason`、`Process.killProcess` 与 `Process.killProcessGroup` 钩子，拦截 ColorOS 17 划卡触发的 `o-kill(40)` 软杀，传输途中划掉后台任务卡片不再中断传输。
 - **发送面板秒级发现、取消即时销卡与流体云计数修复**：发送结束新增 15 秒暖窗并去重并发 recall（冷唤醒实测 **1.4 秒**显示对端）；`AwdlPower` 休眠态自动对账链路防空转；点击「取消接收」先降级前台再移除通知实现即时销卡零残留；修复传输中途关闭发送页导致流体云卡显示「0 个文件」的问题；`DriverSetup.unpack()` 报错补全文件名、异常类型与剩余空间。
 
@@ -170,7 +171,7 @@
 - **驱动板块全面加固（临时 Root / 软重启 / 安装前预检 / 失败干净回滚，`awdl-stack.sh`、`DriverSetup`、`BootDriverJob`、`StackState`）**：
   - 临时 Root 兼容：`DriverSetup` 在装驱动前重置 `su` 缓存并在非零退出且无脚本输出时显式提示「Root 授权未通过或已失效」；`awdl-stack.sh` 新增 `insmod_safe()` 在 SELinux 拒绝私有目录加载时自动暂存 `/data/local/tmp/opairdrop-ko/` 重试并清理；
   - 软重启适配：`BootDriverJob` 校验 `awdltun0` 存活状态（`boot_id` 不变但隧道已死时自动走短路径重建），`cmd_boot` 短路径补齐 `ensure_tun_route`，`waitForWlan0()` 兼容收紧 `/sys` 权限的 ROM；
-  - 预检与干净后撤：动 Wi-Fi / `rmmod` 前校验 `.ko` 完整性（`rc=20`）、GKI KMI `vermagic` 兼容性（`rc=21`）以及硬件平台 `sun` + WCN7851 PCI ID `17cb:110e`（`rc=22`），并动态定位原厂模块路径；`restore_drivers()` 改为 best-effort 回滚确保必定恢复 HAL 与 Wi-Fi；`wifi_wait`/`load_stack` 失败补齐 Wi-Fi 恢复与 `guard`/锁清理，`cmd_guard` 自动清理死 PID 残留的 `boot-running` 并在检测到 App 卸载时主动停 `awdld` 退出；脚本 5 个 root 入口固定输出 `STACK_SCRIPT_BEGIN` 供 `DriverSetup` 精准判定 Root 失败。
+  - 预检与干净后撤：动 Wi-Fi / `rmmod` 前校验 `.ko` 完整性（`rc=20`）、GKI KMI `vermagic` 兼容性（`rc=21`）以及硬件平台 `sun` + WCN7861 PCI ID `17cb:110e`（`rc=22`），并动态定位原厂模块路径；`restore_drivers()` 改为 best-effort 回滚确保必定恢复 HAL 与 Wi-Fi；`wifi_wait`/`load_stack` 失败补齐 Wi-Fi 恢复与 `guard`/锁清理，`cmd_guard` 自动清理死 PID 残留的 `boot-running` 并在检测到 App 卸载时主动停 `awdld` 退出；脚本 5 个 root 入口固定输出 `STACK_SCRIPT_BEGIN` 供 `DriverSetup` 精准判定 Root 失败。
 - **实时诊断日志与电源状态机重构（`DriverSetup`、`FeaturePage`、`Diagnostics`、`Log`、`AwdlPower`）**：
   - `DriverSetup` 逐行实时落盘驱动脚本输出（保留每步真实时间戳），`dump_radio_snapshot()` 补充 `DIAG_STA`（STA 频段/速率/标准/MLO），导出诊断快照自动附带过滤后的最近 20 行驱动 `dmesg`；日志默认保持 `debug` 且不做单日体积封顶（保留最近 7 天自动清理）。
   - `AwdlPower` 收敛为单锁 `State` 枚举状态机（`AWAKE / SLEEPING_OUT / SLEEPING / WAKING`）并剥离 `needAwake()` 的 `BleWakeScanner.sync()` 副作用，消除多线程竞态；冷启动 `install()` 按 `awdltun0` 与驱动就绪态自动对齐 `SLEEPING`/`AWAKE` 并异步裁决，修复进程重启后内存态停留在 `AWAKE` 导致开个人热点误弹仲裁窗的问题；`HotspotState` 反向仲裁判据收敛为真实业务活跃态（接收运行/开关、活跃收发、发送面板打开），不再把休眠防抖尾巴误判为活跃。
@@ -225,12 +226,12 @@
 ## 1.0.2（2026-12-10）
 
 ### 吞吐突破（双向 45–65 MB/s 硬件 A-MPDU）
-- **零固件修改打通 WCN7851 原厂 `amss20.bin` 硬件 TX A-MPDU（发送提速 2.5×–3×，从 ~17 MB/s 跃升至 47–51 MB/s）**：
-  - **架构突破**：由 `AP RAW` 切换至 `STA (2) + TDLS (2) + NATIVE_WIFI (1)` 路径（TDLS 空口天然 `ToDS=0, FromDS=0` 且 `BSSID=00:25:00:ff:94:73`，与 Apple AWDL 帧头逐比特一致），在不修改任何固件字节的前提下激活 WCN7851 TQM 硬件 A-MPDU（实测单 PPDU 最大聚合 `139` 帧，硬件 ACK 率 **99.0%**）。
+- **零固件修改打通 WCN7861 原厂 `amss20.bin` 硬件 TX A-MPDU（发送提速 2.5×–3×，从 ~17 MB/s 跃升至 47–51 MB/s）**：
+  - **架构突破**：由 `AP RAW` 切换至 `STA (2) + TDLS (2) + NATIVE_WIFI (1)` 路径（TDLS 空口天然 `ToDS=0, FromDS=0` 且 `BSSID=00:25:00:ff:94:73`，与 Apple AWDL 帧头逐比特一致），在不修改任何固件字节的前提下激活 WCN7861 TQM 硬件 A-MPDU（实测单 PPDU 最大聚合 `139` 帧，硬件 ACK 率 **99.0%**）。
   - **两项核心驱动修复**：① 置 `passthru_sta_action_rx=0` 释放被主机监控环抢走的 `ADDBA_RESP`，让固件自主完成 TX Block Ack 协商；② 在 `wma_mgmt.c` 与 `wlan_hdd_opairshare_aux_rx.h` 中新增 `opairshare_aux_inject_mgmt()`，将 `WMI_MGMT_RX` 上送的 AWDL Vendor Action（`Category=127, OUI 00:17:f2`）补 16 B radiotap 头转发至 `wondertap0`，实现 BA 协商与 AWDL 发现双通。
   - **修复 `dp_tx=1` 绕过 `ackfilter` 导致的 RX 掉速**：`tools/awdl-stack.sh` 默认固化 `passthru_awdl_dp_tx=2`、`passthru_awdl_collect_us=0`、`passthru_awdl_ackfilter=1`，保留冗余 TCP ACK 过滤（避免 `awdld --burst 4` 4 倍 ACK 灌爆队列）同时跳过软件 A-MSDU 零延迟直交硬件 A-MPDU。
   - **实机验证（OnePlus 13 ↔ iPhone）**：2.4G DBS 发送 991.1 MB（20 文件）耗时 **20.8 s**（均速 **47.6 MB/s**、5s 持续 **49.5 MB/s**），关 Wi-Fi 发送 991.6 MB 耗时 **21.4 s**（均速 **46.4 MB/s**、5s 持续 **50.9 MB/s**）；接收 671.7 MiB 峰值 **64.8 MB/s**（2.4G DBS）/ **50.0 MB/s**（关 Wi-Fi）。
-  - 完整逆向过程、证伪路线与参数归档至 [`docs/WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](docs/WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)。
+  - 完整逆向过程、证伪路线与参数归档至 [`docs/WCN7861-HW-AMPDU-REVERSE-ENGINEERING.md`](docs/WCN7861-HW-AMPDU-REVERSE-ENGINEERING.md)。
 - **接收端稳定性与落盘修复**：
   - `RadioSession.isTransferring()` 联动 `Peers`，接收大文件期间同样暂停后台 8770 探活与单播催问，消除 RX 过程中偶发的短暂掉速。
   - `Publish.numbered()` 在 MediaStore 默认 32 次同名编号耗尽后追加短时间戳兜底候选名，避免重复接收同一文件时触发 `Failed to build unique file` 落盘失败。
@@ -314,7 +315,7 @@
 
 ### 传输与无线
 - **2.4 GHz / 5 GHz 全频段 STA 共存**：支持 2.4 GHz 真双频 DBS、5 GHz 同频 SCC 与非 DFS 固件 MCC，Wi-Fi 频段切换不断网、不掉发现。
-- **硬件原生自适应速率（Smart RC）**：驱动新增 `passthru_awdl_auto_rate`（`WMI_FIXED_RATE_NONE=0xff`），解锁 WCN7851 固件按帧毫秒级速率自适应；空闲保持 20 MHz 保障秒发现，传输自动切 80 MHz 2SS，消除晚高峰同频干扰卡死。
+- **硬件原生自适应速率（Smart RC）**：驱动新增 `passthru_awdl_auto_rate`（`WMI_FIXED_RATE_NONE=0xff`），解锁 WCN7861 固件按帧毫秒级速率自适应；空闲保持 20 MHz 保障秒发现，传输自动切 80 MHz 2SS，消除晚高峰同频干扰卡死。
 - **高吞吐收发**：2.4 GHz DBS 下接收峰值 **50+ MB/s**（稳态 39–44 MB/s），发送稳态 **15–21.5 MB/s**（8 子帧 A-MSDU 硬件 DP TX + 跨信道 slot 8 护栏 + 禁用 `tcp_mtu_probing` 防 MSS 跌落）。
 - **多设备并发锚点对齐**：房间内多台 Apple 设备同时在线时，`awdld` 自动将时隙锚点切换至当前活跃传输对端，避免跨设备调度丢包。
 

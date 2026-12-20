@@ -26,7 +26,7 @@ MODULE_PARM_DESC(passthru_awdl_allow_concurrent,
 bool passthru_awdl_auto_rate = true;
 module_param(passthru_awdl_auto_rate, bool, 0644);
 MODULE_PARM_DESC(passthru_awdl_auto_rate,
-	"Unlock WCN7851 hardware Smart RC (WMI_FIXED_RATE_NONE=0xff) instead of locking fixed TX rate");
+	"Unlock WCN7861 hardware Smart RC (WMI_FIXED_RATE_NONE=0xff) instead of locking fixed TX rate");
 #include <wlan_hdd_object_manager.h>
 #include <wlan_hdd_packet_filter_api.h>
 #include <wlan_dp_ucfg_api.h>

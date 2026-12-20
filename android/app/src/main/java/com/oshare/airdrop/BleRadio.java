@@ -320,7 +320,7 @@ public final class BleRadio {
 
     /**
      * 传输开始时将活跃 BLE 广播立即降至最低频/最低功率档（LOW_POWER + ULTRA_LOW），
-     * 避免 WCN7851 共用芯片上的高功率 BLE 广播与 AWDL 高吞吐数据面抢占射频。
+     * 避免 WCN7861 共用芯片上的高功率 BLE 广播与 AWDL 高吞吐数据面抢占射频。
      */
     public static void enterTransferPowerSave() {
         Handler handler = dispatcher();

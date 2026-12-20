@@ -169,11 +169,11 @@ public final class BootModuleManager {
             if (!wifiChipOk) {
                 String actual = wifiChipDetail.isEmpty() ? "unknown" : wifiChipDetail;
                 reasons.add(L10n.fmt(
-                        "• Wi-Fi 芯片不匹配：需要 WCN7851 (peach_v2)，当前为 %s",
-                        "• Wi-Fi 晶片不符：需要 WCN7851 (peach_v2)，目前為 %s",
-                        "• Unsupported Wi-Fi chip: requires WCN7851 (peach_v2), got %s",
-                        "• 非対応 Wi-Fi チップ：WCN7851 (peach_v2) が必要です（現在：%s）",
-                        "• 지원되지 않는 Wi-Fi 칩: WCN7851 (peach_v2) 필요(현재: %s)",
+                        "• Wi-Fi 芯片不匹配：需要 WCN7861 (peach_v2)，当前为 %s",
+                        "• Wi-Fi 晶片不符：需要 WCN7861 (peach_v2)，目前為 %s",
+                        "• Unsupported Wi-Fi chip: requires WCN7861 (peach_v2), got %s",
+                        "• 非対応 Wi-Fi チップ：WCN7861 (peach_v2) が必要です（現在：%s）",
+                        "• 지원되지 않는 Wi-Fi 칩: WCN7861 (peach_v2) 필요(현재: %s)",
                         actual));
             }
             StringBuilder sb = new StringBuilder();
@@ -223,11 +223,11 @@ public final class BootModuleManager {
     }
 
     /**
-     * 校验 Wi-Fi 芯片是否为 WCN7851（Qualcomm PCI 0x17cb:0x110e，或 cnss-peach 平台设备 +
+     * 校验 Wi-Fi 芯片是否为 WCN7861（Qualcomm PCI 0x17cb:0x110e，或 cnss-peach 平台设备 +
      * 原厂 qca_cld3_peach_v2.ko 存在）。
      */
-    static boolean isSupportedWifiChip(boolean pciWcn7851, boolean cnssPeachNode, boolean stockPeachV2Ko) {
-        if (pciWcn7851) {
+    static boolean isSupportedWifiChip(boolean pciWcn7861, boolean cnssPeachNode, boolean stockPeachV2Ko) {
+        if (pciWcn7861) {
             return true;
         }
         return cnssPeachNode && stockPeachV2Ko;
@@ -254,10 +254,10 @@ public final class BootModuleManager {
                 + "  v=$(cat \"$p/vendor\" 2>/dev/null)\n"
                 + "  d=$(cat \"$p/device\" 2>/dev/null)\n"
                 + "  if [ \"$v\" = \"0x17cb\" ] && [ \"$d\" = \"0x110e\" ]; then\n"
-                + "    PCI_HIT=1; PCI_DESC=\"WCN7851 ($v:$d)\"; break\n"
+                + "    PCI_HIT=1; PCI_DESC=\"WCN7861 ($v:$d)\"; break\n"
                 + "  fi\n"
                 + "done\n"
-                + "echo PCI_WCN7851=$PCI_HIT\n"
+                + "echo PCI_WCN7861=$PCI_HIT\n"
                 + "PEACH_NODE=0\n"
                 + "ls -d /sys/bus/platform/devices/*cnss-peach* >/dev/null 2>&1 && PEACH_NODE=1\n"
                 + "echo CNSS_PEACH=$PEACH_NODE\n"
@@ -284,7 +284,7 @@ public final class BootModuleManager {
         String socName = "";
         String socModel = "";
         String uname = "";
-        boolean pciWcn7851 = false;
+        boolean pciWcn7861 = false;
         boolean cnssPeach = false;
         boolean stockPeachV2 = false;
         String wifiDesc = "";
@@ -313,8 +313,8 @@ public final class BootModuleManager {
                 case "UNAME":
                     uname = v;
                     break;
-                case "PCI_WCN7851":
-                    pciWcn7851 = "1".equals(v);
+                case "PCI_WCN7861":
+                    pciWcn7861 = "1".equals(v);
                     break;
                 case "CNSS_PEACH":
                     cnssPeach = "1".equals(v);
@@ -337,7 +337,7 @@ public final class BootModuleManager {
         }
         boolean platformOk = isSupportedPlatform(platform, socName, socModel);
         boolean kernelOk = isSupportedKernel(uname);
-        boolean wifiOk = isSupportedWifiChip(pciWcn7851, cnssPeach, stockPeachV2);
+        boolean wifiOk = isSupportedWifiChip(pciWcn7861, cnssPeach, stockPeachV2);
         Mode mode = rootMgr.isEmpty() ? Mode.JOB_FALLBACK : Mode.MODULE;
         return new CheckResult(true, mode, rootMgr, platform, socModel, uname, wifiDesc, platformOk, kernelOk, wifiOk);
     }
@@ -727,7 +727,7 @@ public final class BootModuleManager {
                 + "version=v" + BuildConfig.VERSION_NAME + "\n"
                 + "versionCode=" + BuildConfig.VERSION_CODE + "\n"
                 + "author=いいの\n"
-                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750 + 6.6-android15 + WCN7851 guard; auto-disables on mismatch or app uninstall).";
+                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750 + 6.6-android15 + WCN7861 guard; auto-disables on mismatch or app uninstall).";
     }
 
     static String buildServiceScript(String packageName) {
