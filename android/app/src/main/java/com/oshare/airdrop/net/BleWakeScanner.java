@@ -22,7 +22,7 @@ import java.util.List;
 /**
  * BLE 硬件敲门扫描器（方案 C：亮屏接收待机按需唤醒 AWDL）。
  *
- * <p>利用 WCN7851 蓝牙控制器硬件过滤（{@code ScanFilter} 匹配 Apple {@code 0x004c} + AirDrop
+ * <p>利用 WCN7861 蓝牙控制器硬件过滤（{@code ScanFilter} 匹配 Apple {@code 0x004c} + AirDrop
  * TLV {@code 0x05}），在用户亮屏开启接收但周围无人发送时让 5 GHz AWDL 射频与两把内核唤醒锁保持
  * 休眠；一旦附近 iPhone/Mac 打开分享面板发出 AirDrop BLE 敲门帧，硬件过滤器即时回调并唤醒 AWDL。
  *

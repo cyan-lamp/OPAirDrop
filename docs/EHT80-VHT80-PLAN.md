@@ -1,6 +1,6 @@
 # EHT80 / VHT80 吞吐演进、共存实测与硬件 A-MPDU TX 攻关计划
 
-更新日期：2026-12-18（历史攻关基于 OnePlus 13 SM8750 / WCN7851，现已完整移植至 **SM8850 / `canoe` / Linux 6.12** 并于 `v1.0.7` 正式版发布，含 5 GHz ch 44 `5220 MHz` 海外信道适配与零窗口 ACK 驻留；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)）。
+更新日期：2026-12-18（历史攻关基于 OnePlus 13 SM8750 / WCN7861，现已完整移植至 **SM8850 / `canoe` / Linux 6.12** 并于 `v1.0.7` 正式版发布，含 5 GHz ch 44 `5220 MHz` 海外信道适配与零窗口 ACK 驻留；硬件 TX A-MPDU 与 HE80 突破详见 [`WCN7861-HW-AMPDU-REVERSE-ENGINEERING.md`](WCN7861-HW-AMPDU-REVERSE-ENGINEERING.md)）。
 
 ## 一、实测基线演进（2026-12-01 → 2026-12-08）
 
@@ -27,7 +27,7 @@
 
 ## 三、速率档位策略（硬件原生 Smart RC 自适应）
 
-- **已解锁 WCN7851 硬件原生自适应速率（`passthru_awdl_auto_rate=Y` / `WMI_FIXED_RATE_NONE=0xff`）**：此前通过 `wonder-ven rate` 锁死固定 MCS9 会关闭固件速率控制，在同频干扰环境下撞满 20 次重传导致收发双卡；驱动放开 `0xff` 后，固件基于 `WMI_PEER_ASSOC` 能力表按帧毫秒级在 VHT80 2SS MCS5–MCS9 间自主调节，同时禁用 ColorOS 17 默认 `tcp_mtu_probing=1`（防止 RTO 触发 PLPMTUD 将 MSS 压至 48 B）。
+- **已解锁 WCN7861 硬件原生自适应速率（`passthru_awdl_auto_rate=Y` / `WMI_FIXED_RATE_NONE=0xff`）**：此前通过 `wonder-ven rate` 锁死固定 MCS9 会关闭固件速率控制，在同频干扰环境下撞满 20 次重传导致收发双卡；驱动放开 `0xff` 后，固件基于 `WMI_PEER_ASSOC` 能力表按帧毫秒级在 VHT80 2SS MCS5–MCS9 间自主调节，同时禁用 ColorOS 17 默认 `tcp_mtu_probing=1`（防止 RTO 触发 PLPMTUD 将 MSS 压至 48 B）。
 - **两阶段带宽切换**：空闲发现期保持 20 MHz + `auto_rate`（叠加 `awdld` 二层 DMS 组播转单播确保 `ff02::fb` mDNS 帧获硬件 ACK 稳定送达 iPhone 发现槽），传输开始后由 `awdld` 内置 RateController（原 `ratewatch` 脚本循环）切至 80 MHz 2SS + `auto_rate`。
 - **多设备并发锚点对齐**：`awdld` 在检测到与某一对端持续收发单播数据时，自动将时隙调度锚点切换至该对端，避免多台 Apple 设备同时在线时锚点错位引发高重传。
 - **HE80 TX 升级已落地（2026-12-12）**：驱动 `opairshare_awdl_sniff_peer_he()` 按 AWDL TLV 12 `flags` 位图动态偏移嗅探对端 `ext_flags` bit 8 并按 MAC 缓存，`passthru_awdl_tx_he=3` 默认为 Wi-Fi 6+ 机型启用满血 HE80（实测 54.1–56.9 MB/s、峰值 67.8–81 MB/s），对 11ac 老机型自动回退 VHT80（实测配合 `TID 0` 达 36.3–45 MB/s）。
@@ -37,9 +37,9 @@
 ### 1. 为什么无硬件 A-MPDU 停在 ~21.5 MB/s
 在仅用 8-subframe A-MSDU（~11.4 KB / MPDU）的情况下，每个 MPDU 仍需单独支付 PHY 前导码 + SIFS/ACK + DIFS/退避与软件提交开销。在 VHT80 2SS MCS9（866.7 Mbps PHY）下，**21–25 MB/s 已接近单 MPDU A-MSDU 的物理天花板**。要达到与接收同级的 **40+ MB/s**，必须开启 **硬件 A-MPDU TX（最多 64 MPDU / Block Ack 突发）**。
 
-### 2. 高通 WCN7851 / `peach/amss20.bin` 固件瓶颈现状
+### 2. 高通 WCN7861 / `peach/amss20.bin` 固件瓶颈现状
 - **驱动控制面已通**：实机验证 `WMI_PEER_ASSOC` + `OPAIRSHARETXAGGR(ampdu_size=64)` + `WMI_PEER_TID_ADDBA_CMDID(tid=0, init=1, win=64)` 均返回 `status=0`，无崩溃或挂死。
-- **固件开关限制**：高通 WCN7851 商用 `peach/amss20.bin` 对 PASSTHRU/RAW TX 路径的硬件 TQM A-MPDU 聚合存在固件侧开关限制；已排查同款骁龙 8 Elite 平台的公开 `amss20.bin`，暂未找到开启该开关的版本，直接绕过 `amss20.bin` 的尝试目前也尚无突破。
+- **固件开关限制**：高通 WCN7861 商用 `peach/amss20.bin` 对 PASSTHRU/RAW TX 路径的硬件 TQM A-MPDU 聚合存在固件侧开关限制；已排查同款骁龙 8 Elite 平台的公开 `amss20.bin`，暂未找到开启该开关的版本，直接绕过 `amss20.bin` 的尝试目前也尚无突破。
 - **协议时序踩坑记录**：实测开启无条件 `awdld --tx-addba` + `passthru_awdl_tid=0` 时，`awdld` 抢在第一个 TCP SYN（8770 端口）前发 ADDBA Request，导致主机序号（`passthru_awdl_host_seq=Y`）与对端 BA 记分板错位、TCP 建连 15 秒超时。
 
 ### 3. 实机硬件计数器验证结论（2026-12-05 已钉死）
@@ -56,7 +56,7 @@
 ### 1. 2026-12-08 实机定论（已全部闭环）
 1. **2.4 GHz DBS 双向不可见根治（`6d58f80`）**：此前进入 2.4G DBS 时 `wlan0` 占 `mac=0`、`wondertap0` 占 `mac=1`，但 `wlan_policy_mgr_core.c` 与 `wlan_hdd_opairshare_aux_rx.h` 传给 `opairshare_coexist_sync_lmac()` 的 `target_lmac = 0xff` 回退到了 monitor 自身的 `old_lmac=0`，导致 `opairsharerx0` 错绑在 2.4 GHz 环上收不到 5745 MHz 帧（`rx=0p / other=0`）。新增 `policy_mgr_opairshare_pas_mac()` 后，实机确认 `OPAIRSHARECOEXLMAC` 将 `opairsharerx0` 准确迁至 `lmac=1`，2.4G DBS 双向发现与高速传输恢复正常。
 2. **5 GHz ch 44（`5220 MHz`）实验证伪**：放开驱动 4 处 `5745` 限制后，`wonder0` 在 `5220 MHz 80 MHz (center1: 5210)` 下可正常拉起且正常发包（`OPAIRSHAREBRIDGECOMP: status=0`），但实机抓包确认两点：①高通固件对 `PM_PASSTHRU_MODE` + 5G STA 不会自动拆成双 5G SBS（`wlan0=5745` 与 `pas=5220` 仍共落 `mac=0`）；②国内/常规环境 iPhone 的 16 个 AWDL 槽位全程为 `15×149 + 1×6`，不含 `44`，停留在 ch 44 期间收不到对端帧、互不可见。
-3. **2.4 GHz ch 6（`2437 MHz`）实验证伪**：以 `WIDE=0`（HT20）+ `2437 MHz` 拉起 `wonder0` 后，WCN7851 商用 `amss20.bin` 固件在 2.4 GHz PASSTHRU/RAW + 辅助 monitor 路径下直接触发固件崩溃与整机重启，确认 2.4 GHz 不可用于 `wondertap0`。
+3. **2.4 GHz ch 6（`2437 MHz`）实验证伪**：以 `WIDE=0`（HT20）+ `2437 MHz` 拉起 `wonder0` 后，WCN7861 商用 `amss20.bin` 固件在 2.4 GHz PASSTHRU/RAW + 辅助 monitor 路径下直接触发固件崩溃与整机重启，确认 2.4 GHz 不可用于 `wondertap0`。
 4. **最终共存策略**：2.4 GHz AP 走真 DBS（满速），6 GHz AP 驱动走 SBS 放行，5 GHz ch 149（不限带宽）走 SCC 同频不断网；仅 5 GHz 异频（非 149）/ DFS 信道采用**应用层传输期按需独占方案**（发现期保持 Wi-Fi 不断开；功能页「无线共存 → 异频 5G Wi-Fi 传输期独占」开启后，在 ≥50 MB 大文件收发期间临时断开异频 5G Wi-Fi 独占射频，传完自动重连）。
 
 ### 2. 后续路线图
@@ -95,7 +95,7 @@
 - **RX（iPhone → 一加 13，671.7 MiB / 15 视频）**：2.4G Wi-Fi DBS 峰值 **64.8 MB/s**（5s 持续 **57.4 MB/s**），关 Wi-Fi 峰值 **50.0 MB/s**（5s 持续 **45.8 MB/s**）。
 - **TX（一加 13 → iPhone，20 文件 / 线上 991 MB）**：2.4G Wi-Fi DBS **20.8 s 均速 47.6 MB/s**（5s 持续 **49.5 MB/s**）；关 Wi-Fi **21.4 s 均速 46.4 MB/s**（5s 持续 **50.9 MB/s**）。
 - **底层硬件计数**：5 轮传输增量 `+1,443,310` 帧、**99.0% 硬件 ACK 率**、`max_mpdu=139`、`opairshare_wmi_action_fwd=85,340`。
-- 完整逆向与架构存档见 [WCN7851 原厂固件硬件 A-MPDU 逆向全记录](WCN7851-HW-AMPDU-REVERSE-ENGINEERING.md)。
+- 完整逆向与架构存档见 [WCN7861 原厂固件硬件 A-MPDU 逆向全记录](WCN7861-HW-AMPDU-REVERSE-ENGINEERING.md)。
 
 ## 八、2026-12-13 HE80 256 帧 BA 冲刺与窄频 5G Wi-Fi 接收降速根治
 
@@ -107,7 +107,7 @@
 
 ## 九、2026-12-15 纯驱动蜂窝共存（`passthru_coex_modem_mode=2`）双向满速实测
 
-- **测试条件**：OnePlus 13（WCN7851 / `qca_cld3_peach_v2.ko` / `v1.0.6`）↔ Apple Wi-Fi 6 设备，移动数据开启，`passthru_coex_modem_mode=2`（`tools/awdl-stack.sh` 默认值已由 `1` 修正为 `${COEX_MODEM_MODE:-2}`），对端时隙表 `15×149 + 1×6`，单次载荷为 50 个 MP4 视频共 **`2,347,666,200 B`（`2.35 GB` / `2.19 GiB`）**。
+- **测试条件**：OnePlus 13（WCN7861 / `qca_cld3_peach_v2.ko` / `v1.0.6`）↔ Apple Wi-Fi 6 设备，移动数据开启，`passthru_coex_modem_mode=2`（`tools/awdl-stack.sh` 默认值已由 `1` 修正为 `${COEX_MODEM_MODE:-2}`），对端时隙表 `15×149 + 1×6`，单次载荷为 50 个 MP4 视频共 **`2,347,666,200 B`（`2.35 GB` / `2.19 GiB`）**。
 - **双向吞吐与稳定性**：
 
 | 方向 | 载荷与耗时 | 5s L3 稳态区间（20s） | 5s L3 均速 / 峰值 | 应用层端到端均速 | 硬件/隧道错误 |
@@ -123,6 +123,6 @@
   1. 修复 PASSTHRU peer 关联中 `peer_max_tx_nss=0` 与 `peer AMPDU=1` 上限，同步 peer `bw/nss/phymode/ampdu` 能力，禁用 PASSTHRU `STA kickout` 与 RX page-pool 异常回收，并完成 `vermagic`（`6.12.69-android16-6-o-ge45e65e309c0-4k`）与双段 CRC（`__versions` + `__version_ext_crcs`）对齐；
   2. 补齐 `dp_rx_sg_create()` 空指针崩溃防护、`dp_rx_oor_handle()`/`dp_2k_jump_handle()` 有效 RAW 帧投递与跳过误发 `DELBA`、`dp_be_rx` 零长首包 RAW A-MSDU scatter-len 窥视，并将 `awdld` `AF_PACKET` `RX_SLOT_CAP` 提至 `12288` 消除多子帧截断；
   3. 同步移植 `passthru_sta_149_wide=1`、`passthru_coex_modem_mode=0..4`（默认 `2`）、`passthru_coex_mws_query` 与 `passthru_mcc_quota`；`beta16` 进一步修复 `dp_rx_deliver_raw_passthru()` 在分散 A-MSDU 尾分片读取 `HAL_RX_MSDU_END` 恢复 `DP_RX统计` 调制字段，并补齐 `OPAIRSHAREOORNOP`（`no_peer`/`disabled`）静默丢包诊断。
-- **真机验收（`beta15`，OPPO `PMA120` / Android 17 / `6.12.69-android16-6` / WCN7851，单文件 `1,896.77 MB`）**：
+- **真机验收（`beta15`，OPPO `PMA120` / Android 17 / `6.12.69-android16-6` / WCN7861，单文件 `1,896.77 MB`）**：
   - **发送（TX）**：应用层端到端 **90.15 MB/s**，L3 5s 稳态 **95.1–100.1 MB/s**（平均 **107.9 MPDU/PPDU**，`max_mpdu=256`，HE80 MCS11）；
   - **接收（RX）**：应用层端到端 **70.93 MB/s**，应用层峰值 **96.36 MB/s**（L3 峰值 **98.21 MB/s**，单文件零拷贝落盘 **101 ms**）。

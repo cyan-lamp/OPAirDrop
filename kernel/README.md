@@ -2,7 +2,7 @@
 
 ## 本目录的职责
 
-OPAirDrop `sm8850` 分支专用于第五代骁龙 8 至尊版（`SM8850` / `canoe`）+ 高通 WCN7851（`qca_cld3_peach_v2`）+ Android 16 GKI 6.12 设备运行 Apple AWDL 链路。标准 Android Wi‑Fi 驱动不提供 passthru / monitor 混杂收帧、NDI vdev 身份与 AWDL 目标过滤能力。本目录提供打过补丁的 SM8850 专属 WLAN 驱动，由 APK 在设备上用 `insmod` 顶掉原厂同门模块，从而得到可控的 AWDL 数据面。
+OPAirDrop `sm8850` 分支专用于第五代骁龙 8 至尊版（`SM8850` / `canoe`）+ 高通 WCN7861（`qca_cld3_peach_v2`）+ Android 16 GKI 6.12 设备运行 Apple AWDL 链路。标准 Android Wi‑Fi 驱动不提供 passthru / monitor 混杂收帧、NDI vdev 身份与 AWDL 目标过滤能力。本目录提供打过补丁的 SM8850 专属 WLAN 驱动，由 APK 在设备上用 `insmod` 顶掉原厂同门模块，从而得到可控的 AWDL 数据面。
 
 - **载荷（与 `main` 分支完全一致的扁平结构）**：下表 5 个文件（4 个 `.ko.gz` + `wonder-ven`）直接位于 `kernel/` 根目录，Gradle 的 `stageKernelAssets` 任务从本目录读取并 gunzip 进 APK 的 `assets/kernel/`。
 - **源码参考**：SM8850（Linux 6.12 / `canoe_perf_qca_cld_peach-v2`）在独立 `sm8850` 内核树上同步移植全部 passthru / HE80 / 共存 / 稳定性补丁并构建产物入库；`source/` 目录保留 `SM8750`（Linux 6.6）覆盖层与补丁用于跨版本 diff 对照，详见 [`source/README.md`](source/README.md)。

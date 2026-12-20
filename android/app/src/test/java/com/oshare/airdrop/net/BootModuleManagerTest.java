@@ -5,7 +5,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-/** 纯 JVM 单元测试：验证开机自动加载的 SM8850/6.12-android16 + WCN7851 严格校验规则。 */
+/** 纯 JVM 单元测试：验证开机自动加载的 SM8850/6.12-android16 + WCN7861 严格校验规则。 */
 public class BootModuleManagerTest {
 
     @Test

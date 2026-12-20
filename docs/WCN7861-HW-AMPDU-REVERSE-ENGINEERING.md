@@ -1,10 +1,10 @@
-# WCN7851 原厂固件零修改实现 AWDL 双向 45–65 MB/s 硬件 A-MPDU 逆向与攻关全记录
+# WCN7861 原厂固件零修改实现 AWDL 双向 45–65 MB/s 硬件 A-MPDU 逆向与攻关全记录
 
-> **适用平台**：Qualcomm WCN7851（Peach v2，PCI `17cb:110e`）+ 100% 原厂商用固件 `amss20.bin` + `qcacld-3.0` / `qca-wifi-host-cmn`（逆向记录原起于 SM8750 / GKI 6.6，已完整移植至本分支 **SM8850 / `canoe` / Android 16 GKI 6.12**）  
+> **适用平台**：Qualcomm WCN7861（Peach v2，PCI `17cb:110e`）+ 100% 原厂商用固件 `amss20.bin` + `qcacld-3.0` / `qca-wifi-host-cmn`（逆向记录原起于 SM8750 / GKI 6.6，已完整移植至本分支 **SM8850 / `canoe` / Android 16 GKI 6.12**）  
 > **实机验证环境**：OnePlus 13（SM8750）及 OPPO `PMA120`（SM8850 / `6.12.69-android16-6`）↔ iPhone（AirDrop over AWDL ch149 / 80 MHz）  
 > **最终成果（2026-12-09）**：在不修改固件、不改 `/vendor` 分区的前提下，实现 **硬件 RX A-MPDU（峰值 64.8 MB/s）与硬件 TX A-MPDU（持续 47.6–50.9 MB/s，单 PPDU 最大聚合 139 帧，硬件 ACK 率 99.0%）双通**，且完整保留 2.4 GHz Wi-Fi 真双频 DBS 共存。
 
-本文档将我们在 2026-11 至 2026-12 期间对高通 WCN7851 数据面与控制面的逆向过程、排除的死路、关键突破点与最终参数完整归档，供后续开发者研究 Qualcomm `qcacld-3.0` / AWDL / TDLS / 硬件聚合参考。
+本文档将我们在 2026-11 至 2026-12 期间对高通 WCN7861 数据面与控制面的逆向过程、排除的死路、关键突破点与最终参数完整归档，供后续开发者研究 Qualcomm `qcacld-3.0` / AWDL / TDLS / 硬件聚合参考。
 
 ---
 
@@ -19,13 +19,13 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 1. **阶段 1（WMI 管理帧桥接，~3 MB/s）**：通过 `WMI_MGMT_TX` 逐帧下发原始 802.11 帧，每帧都要走宿主↔固件 WMI 命令往返，且完全没有数据面聚合。
 2. **阶段 2（AP RAW 模式 + DP TX + 8 子帧软件 A-MSDU，15–21.5 MB/s）**：
    - 将 passthru vdev 设为 `WMI_VDEV_TYPE_AP (1)` + `TX_ENCAP_TYPE=RAW (0)`，绕过 WMI 改走 TCL 数据面（`dp_tx`），并在主机侧将最多 8 个 TCP 段拼成 1 个 11,454 B 的软件 A-MSDU。
-   - **天花板原因**：经 `opairshare_dp_tx_stats` 硬件完成环计数器实测证实，WCN7851 商用 `amss20.bin` 在 `RAW (0)` 封装模式下**硬禁了 TQM 硬件 A-MPDU 聚合**——即使向固件下发 `WMI_PEER_TID_ADDBA_CMDID` 返回 `status=0` 且 iPhone 回复 `ADDBA_RESP(status=0, win=64)`，5,590 个发出的帧仍严格对应 5,590 个单 MPDU PPDU（`aggr_ppdus=0`）。每个 11.4 KB MPDU 仍需单独支付 PHY 前导码 + SIFS/ACK + 退避开销，物理上限被锁死在 ~21 MB/s。
+   - **天花板原因**：经 `opairshare_dp_tx_stats` 硬件完成环计数器实测证实，WCN7861 商用 `amss20.bin` 在 `RAW (0)` 封装模式下**硬禁了 TQM 硬件 A-MPDU 聚合**——即使向固件下发 `WMI_PEER_TID_ADDBA_CMDID` 返回 `status=0` 且 iPhone 回复 `ADDBA_RESP(status=0, win=64)`，5,590 个发出的帧仍严格对应 5,590 个单 MPDU PPDU（`aggr_ppdus=0`）。每个 11.4 KB MPDU 仍需单独支付 PHY 前导码 + SIFS/ACK + 退避开销，物理上限被锁死在 ~21 MB/s。
 
 ---
 
 ## 二、逐一排查并证伪的 4 条路线
 
-为了在 WCN7851 上打开硬件 TQM A-MPDU 聚合，我们借助 PC 端 Intel AX201（`nekodrop-radio.exe` DMA 环抓空口原始 802.11 帧）和手机侧 `opairshare_dp_tx_stats` 硬件计数器，逐条测试了固件支持的全部 vdev 类型与封装组合：
+为了在 WCN7861 上打开硬件 TQM A-MPDU 聚合，我们借助 PC 端 Intel AX201（`nekodrop-radio.exe` DMA 环抓空口原始 802.11 帧）和手机侧 `opairshare_dp_tx_stats` 硬件计数器，逐条测试了固件支持的全部 vdev 类型与封装组合：
 
 | 路线 | vdev 类型 & 封装 | 实测现象 | 证伪/排除结论 |
 | :--- | :--- | :--- | :--- |
@@ -46,7 +46,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 - **`Addr2` = 本机 MAC**
 - **`Addr3` = STA vdev 的 BSSID**（将虚拟 STA vdev 的 BSSID 设为 `00:25:00:ff:94:73` 后，空口帧头与苹果 AWDL **逐比特完全一致**！）
 
-更重要的是：在高通 WCN7851 原厂固件中，**STA vdev 下的 TDLS Peer 是完整支持硬件 TQM A-MPDU + 固件自主 Block Ack 协商（ADDBA/BA）+ Smart RC 速率控制的一等公民**，完全不需要修改任何一行固件代码。
+更重要的是：在高通 WCN7861 原厂固件中，**STA vdev 下的 TDLS Peer 是完整支持硬件 TQM A-MPDU + 固件自主 Block Ack 协商（ADDBA/BA）+ Smart RC 速率控制的一等公民**，完全不需要修改任何一行固件代码。
 
 ### 2. 落地过程中攻克的 3 个核心卡点
 
@@ -80,7 +80,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 | :--- | :--- | :--- |
 | `passthru_fwtype` | `2` | `WMI_VDEV_TYPE_STA`，配合虚拟 BSSID `00:25:00:ff:94:73` 与 TDLS Peer |
 | `passthru_sta_action_rx` | `0` | 关闭主机 `fp_mgmt` 劫持，把 `ADDBA_RESP` 还给固件完成硬件 BA 协商 |
-| `passthru_tx_encap` | `1` | `NATIVE_WIFI` 封装，激活 WCN7851 硬件 TQM A-MPDU 聚合 |
+| `passthru_tx_encap` | `1` | `NATIVE_WIFI` 封装，激活 WCN7861 硬件 TQM A-MPDU 聚合 |
 | `passthru_awdl_dp_tx` | `2` | 经 `ackfilter` 去重后跳过 SW A-MSDU，直交 `dp_tx_send_passthru()` |
 | `passthru_awdl_collect_us` | `0` | 零攒包延迟，立即提交给硬件 TQM 队列聚合 |
 | `passthru_awdl_ackfilter` | `1` | 过滤 `awdld --burst 4` 产生的冗余 TCP ACK，消除 RX 回程拥塞 |
@@ -89,7 +89,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 | `passthru_awdl_tx_he` | `3` | 默认启用满血 `11AX_HE80`（16 µs PE + `1x LTF 0.8µs GI` + `32BITBA=1` + `fake_bss` 对齐）；11ac 老机型由驱动按 TLV 12 自动回退 VHT80 |
 | `passthru_awdl_tid` | `0` | 统一使用 `TID 0`（BE）发送并触发 ADDBA，解决 11ac 老机型（如 iPhone XS Max）忽略 `TID 5` TX BA 的问题 |
 | `passthru_awdl_ba_auto_reneg` | `Y` | 仅对 `>= 1024 B` 数据载荷帧统计连续未聚合 PPDU，连续 ≥64 帧无聚合时自动执行 `DELBA + ADDBA` 自愈（10 s 冷却） |
-| `passthru_awdl_auto_rate` | `Y` | 启用 WCN7851 硬件原生 Smart RC 速率自适应 |
+| `passthru_awdl_auto_rate` | `Y` | 启用 WCN7861 硬件原生 Smart RC 速率自适应 |
 | `passthru_sta_coexist` | `5`（原基准为 `3`） | 全频段自动 STA 共存：2.4 GHz 真双频 DBS、5 GHz 160 MHz 已实测可共存；6 GHz 与 Wi-Fi 7 MLO 驱动路径已合入，**未实测** |
 
 ### 2. 实机 5 轮连续验证成绩（OnePlus 13 ↔ iPhone）
@@ -136,7 +136,7 @@ AWDL（Apple Wireless Direct Link）的数据帧使用 **IBSS/无基础设施风
 2. **按对端 MAC 动态偏移嗅探 TLV 12**：`opairshare_awdl_sniff_peer_he()` 按 Apple 47 B TLV 12 `flags` 位图动态推进偏移读取 `ext_flags` bit 8（真机 `OPAIRSHAREHECAP`：`11ax` `0x117d` → `he=1`，`11ac` iPhone XS Max `0x107d` → `he=0`），Wi-Fi 6+ 机型启用 HE80 + 256 帧 BA，11ac 老机型严格回退 VHT80 + 64 帧 BA。
 3. **TX 默认切至 `TID 0`（BE）**：实测 iPhone XS Max 忽略 `TID 5` 上的 TX BA（21.8 万帧 `aggr_ppdus=0`、仅 ~1 MB/s），切至 `TID 0` 后 3 秒内即聚出 **38.6 MPDU/PPDU**（峰值 57，≈ 45 MB/s）。`tools/awdl-stack.sh` 与 `awdld` 均已统一至 `TID 0`。
 4. **RX 满载帧、BA 自愈与窄频 5G `opairshare_aux_resync`**：`dp_rx.c` 改为读取真实 `l3_pad` 根治 1541 B 满载帧 `OPAIRSHARERAWDROP: why=lin_len` 误丢；`dp_tx.c` 的 `opairshare_dp_u_unaggr_streak` 仅对 `tx_len >= 1024` 载荷帧累加，避免接收期回传 ~100 B 稀疏 TCP ACK 每 10 秒误触发 `OPAIRSHAREBARENEG`；`wlan_hdd_opairshare_aux_rx.h` 新增 `opairshare_aux_resync` 供窄频 5G Wi-Fi（20 MHz ch 149）在 `/Ask` 阶段断开后强制重同步 AUX 信道，实测 8.7 GiB 接收稳态 **68.1–71.6 MB/s**（关 Wi-Fi **74.7–78.0 MB/s**，`TCPOFOQueue delta=0`、`OPAIRSHARERAWDROP=0`）。
-5. **RX 锯齿与 `rc=16` BA 竞态根治（2026-12-13–12-14）**：`SendActivity` 2 秒 `bleRefresh` 与 `onPortRefused()` 接入 `!RadioSession.isTransferring()` 闸门，`BleRadio` 随活跃传输自动降档至 `LOW_POWER + ULTRA_LOW`（`radio| transfer-quiet`），消除 WCN7851 BT/Wi-Fi 共存每 2 秒触发的空口突发丢包；`wma_mgmt.c` + `wma_opairshare_awdl_ba.h` + `wlan_hdd_opairshare_aux_rx.h` 拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧防原生 `mgmt_txrx_rx_handler`（`scheduler_thread`）重复消费，配合 500 ms 同 `(peer, tid, token)` 去重与重建前 `cdp_delba_process()` 清旧 REO 状态，彻底消除 `OPAIRSHAREBA: setup_failed rc=16`、`dp=16` 与 `mlo_sta_get_vdev_list: Invalid input`。
+5. **RX 锯齿与 `rc=16` BA 竞态根治（2026-12-13–12-14）**：`SendActivity` 2 秒 `bleRefresh` 与 `onPortRefused()` 接入 `!RadioSession.isTransferring()` 闸门，`BleRadio` 随活跃传输自动降档至 `LOW_POWER + ULTRA_LOW`（`radio| transfer-quiet`），消除 WCN7861 BT/Wi-Fi 共存每 2 秒触发的空口突发丢包；`wma_mgmt.c` + `wma_opairshare_awdl_ba.h` + `wlan_hdd_opairshare_aux_rx.h` 拦截 PASSTHRU AWDL RX ADDBA/DELBA 帧防原生 `mgmt_txrx_rx_handler`（`scheduler_thread`）重复消费，配合 500 ms 同 `(peer, tid, token)` 去重与重建前 `cdp_delba_process()` 清旧 REO 状态，彻底消除 `OPAIRSHAREBA: setup_failed rc=16`、`dp=16` 与 `mlo_sta_get_vdev_list: Invalid input`。
 6. **移除逐包 `qcom_rx_wakelock` 异常唤醒与后台多核提速（2026-12-14）**：
    - `wlan_dp_txrx.c` 的 `dp_rx_packet_cbk_passthru()` 原先对每个 RX 包调用 `cds_host_diag_log_work()` + `qdf_wake_lock_timeout_acquire(qcom_rx_wakelock)`，实测高负载接收产生 **1,315,108 次 / 114.6 s** PM 唤醒锁争用。由于 `wlan_passthrough` 已在 `wonder0` 存活期全程持锁，移除热路径逐包持锁后，实机接收 >4.6 GiB / >155 万包期间 `qcom_rx_wakelock` 降至 **`cnt=0, tot=0, act=0`**。
    - 同步在 `crates/awdl/src/bin/awdld.rs` 新增 `RX_DRAIN=48`、立即排空 `awdltun0` ACK、传输期 `RateCtl::boost_app_cgroups()`（将接收进程提权至 `top-app` CPU 0–7 与根 `blkio`）以及 `bring_up_tun()` 唤醒后重设 `rps_cpus=fe`，`tools/awdl-stack.sh` 将 `awdld` `taskset` / `rps_cpus` 扩至 CPU 1–7；实机切后台接收仍能迅速稳住 **65.0–67.5 MB/s**。

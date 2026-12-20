@@ -758,7 +758,7 @@ preflight_check() {
         done
         if [ "$_pci_wifi_seen" = 1 ]; then
             PREFLIGHT_RC=22
-            PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7851 17cb:110e; pci=${_pci_list:-none}; loaded=${_loaded_qca:-none}; stock=${_stock_qca:-none})"
+            PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7861 17cb:110e; pci=${_pci_list:-none}; loaded=${_loaded_qca:-none}; stock=${_stock_qca:-none})"
             say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
             return 22
         elif [ -n "$_loaded_qca" ] && [ "$_loaded_qca" != qca_cld3_peach_v2 ]; then

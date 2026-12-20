@@ -255,7 +255,7 @@ static bool opairshare_full_topology_allowed(struct wlan_objmgr_psoc *psoc,
 			return false;
 	}
 
-	/* <= 2 unique channels always fit cleanly on dual-MAC WCN7851 (SCC/DBS/SBS/2-ch MCC). */
+	/* <= 2 unique channels always fit cleanly on dual-MAC WCN7861 (SCC/DBS/SBS/2-ch MCC). */
 	if (n_unique <= 2)
 		return true;
 
