@@ -509,6 +509,11 @@ public final class Chrome {
      * <p>不可点的行必须吃掉事件（返回 true），可点的行必须放行（返回 false）：放行才能走到
      * {@code performClick}，吃掉才能保证 UP 一定回到这一行，而不是被外层的滚动容器抢走、把
      * 高亮永远留在按下状态。
+     *
+     * <p>可点的行松手（UP）时不能自己清 pressed：listener 先于 {@code View.onTouchEvent}
+     * 执行，而按住超过 TAP_TIMEOUT（100ms）后，系统判定点击只看 PFLAG_PRESSED——这里先清掉，
+     * 那一下就不算点击，表现为「快点才有反应、正常按一下没反应」（2026-12-20 实测：按住
+     * ≥100ms 必失败）。UP 交给 View 自己在 performClick 之后撤销；CANCEL 照旧在这里清。
      */
     public void pressableRow(View row, float[] cornerDp) {
         GradientDrawable mask = new GradientDrawable();
@@ -536,6 +541,10 @@ public final class Chrome {
                     view.setPressed(true);
                     break;
                 case MotionEvent.ACTION_UP:
+                    if (!view.isClickable()) {
+                        view.setPressed(false);
+                    }
+                    break;
                 case MotionEvent.ACTION_CANCEL:
                     view.setPressed(false);
                     break;
