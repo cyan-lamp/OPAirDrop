@@ -72,6 +72,7 @@ public final class CoexArbiter {
         return t;
     });
     private static final AtomicBoolean PROBE_IN_FLIGHT = new AtomicBoolean(false);
+    private static final AtomicBoolean RESOLVE_VERIFYING = new AtomicBoolean(false);
 
     private static volatile long lastProbeAt;
     private static volatile boolean lastProbeOk;
@@ -175,7 +176,7 @@ public final class CoexArbiter {
             return true;
         }
         int band = cachedSoftApBand != 0 ? cachedSoftApBand : readSoftApBand(context);
-        if (band == SOFTAP_BAND_2GHZ) {
+        if ((band & SOFTAP_BAND_5GHZ) == 0 && (band & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
             int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
             int awdlFreq = AwdlPower.activeSocialFreq(context);
             boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
@@ -253,17 +254,21 @@ public final class CoexArbiter {
             // 2.4 GHz SAP + 当前 5 GHz AWDL 社交信道走 DBS；仅当 STA 同时占用异频 5G / 6G（3 信道超限）才冲突。
             return staConflict;
         }
+        if (apFreq >= 5955) {
+            // 6 GHz SAP 放行给内核走 SBS 双高频 MAC 实测；仅当 STA 同时占用异频 5G / 6G 才冲突。
+            return staConflict;
+        }
         if (apFreq > 0) {
-            // 任何 5 GHz（含 ch149 / 5745 MHz）或 6 GHz SAP 均与 AWDL 互斥 -> 硬冲突。
+            // 任何 5 GHz（含 ch149 / 5745 MHz）SAP 均与 AWDL 互斥 -> 硬冲突。
             return true;
         }
         // 其次依据 SystemUI 实时同步的 SoftAP 配置频段（0 ms 内存读，避免刚开热点时等 iw dev 滞后）
         int syncedBand = cachedSoftApBand;
         if (syncedBand != 0) {
-            if ((syncedBand & (SOFTAP_BAND_5GHZ | SOFTAP_BAND_6GHZ)) != 0) {
+            if ((syncedBand & SOFTAP_BAND_5GHZ) != 0) {
                 return true;
             }
-            if (syncedBand == SOFTAP_BAND_2GHZ) {
+            if ((syncedBand & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
                 return staConflict;
             }
         }
@@ -275,7 +280,7 @@ public final class CoexArbiter {
 
         // 兜底：仅当 root iw dev 与 SystemUI 同步都不可用时才尝试 WifiManager 反射
         int sapBand = readSoftApBand(context);
-        if (sapBand == SOFTAP_BAND_2GHZ) {
+        if ((sapBand & SOFTAP_BAND_5GHZ) == 0 && (sapBand & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
             return staConflict;
         }
         return true;
@@ -325,6 +330,57 @@ public final class CoexArbiter {
      * 点「取消」时执行 {@code onCancelled}。
      */
     public static void requestResolve(Context context, Runnable onResolved, Runnable onCancelled) {
+        if (context == null) {
+            return;
+        }
+        if (isDialogOrTransitionActive()) {
+            Log.i(TAG, "coex-arbiter| 已有仲裁弹窗或切换执行中，忽略重复请求 (hotspot)");
+            return;
+        }
+        Context app = context.getApplicationContext();
+        if (!lastProbeOk || isProbeStale()) {
+            if (!RESOLVE_VERIFYING.compareAndSet(false, true)) {
+                Log.i(TAG, "coex-arbiter| 正在复核热点频段，忽略重复请求 (hotspot)");
+                return;
+            }
+            WeakReference<Context> ctxRef = new WeakReference<>(context);
+            IO.execute(() -> {
+                boolean stillConflict;
+                try {
+                    refreshRadioFreqsIfStale(app);
+                    HotspotState.onRadioFreqsRefreshed(app);
+                    stillConflict = HotspotState.rawActive(app) && evaluateHotspotHardConflict(app);
+                } finally {
+                    RESOLVE_VERIFYING.set(false);
+                }
+                if (!stillConflict) {
+                    Log.i(TAG, "coex-arbiter| 复核热点频段可共存(apFreq=" + cachedApFreq
+                            + " staFreq=" + cachedStaFreq + ")，跳过弹窗直接放行");
+                    if (onResolved != null) {
+                        MAIN.post(onResolved);
+                    }
+                    return;
+                }
+                MAIN.post(() -> {
+                    Context target = ctxRef.get();
+                    showResolveDialogNow(target != null ? target : app, onResolved, onCancelled);
+                });
+            });
+            return;
+        }
+        if (!evaluateHotspotHardConflict(app)) {
+            Log.i(TAG, "coex-arbiter| 缓存热点频段可共存(apFreq=" + cachedApFreq
+                    + " staFreq=" + cachedStaFreq + ")，跳过弹窗直接放行");
+            HotspotState.onRadioFreqsRefreshed(app);
+            if (onResolved != null) {
+                MAIN.post(onResolved);
+            }
+            return;
+        }
+        showResolveDialogNow(context, onResolved, onCancelled);
+    }
+
+    private static void showResolveDialogNow(Context context, Runnable onResolved, Runnable onCancelled) {
         if (context == null) {
             return;
         }
