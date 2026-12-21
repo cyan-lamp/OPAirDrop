@@ -13509,14 +13509,19 @@ uint8_t policy_mgr_get_roam_enabled_sta_session_id(
 	return WLAN_UMAC_VDEV_ID_MAX;
 }
 
+#ifdef DRIVER_PASSTHRU_MODE
+extern bool opairshare_aux_adapter_present(void);
+#endif
+
 bool policy_mgr_is_sta_mon_concurrency(struct wlan_objmgr_psoc *psoc)
 {
 	uint32_t conc_mode;
 
 #ifdef DRIVER_PASSTHRU_MODE
 	if (policy_mgr_opairshare_sta_coexist_enabled() &&
-	    policy_mgr_mode_specific_connection_count(psoc, PM_PASSTHRU_MODE,
-						      NULL))
+	    (policy_mgr_mode_specific_connection_count(psoc, PM_PASSTHRU_MODE,
+						       NULL) ||
+	     opairshare_aux_adapter_present()))
 		return false;
 #endif
 

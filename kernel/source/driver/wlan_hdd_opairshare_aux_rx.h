@@ -166,6 +166,12 @@ static int opairshare_aux_restore_flags(struct hdd_context *hdd_ctx)
 }
 
 static struct hdd_adapter *opairshare_aux_adapter;
+
+bool opairshare_aux_adapter_present(void)
+{
+	return READ_ONCE(opairshare_aux_adapter) != NULL;
+}
+
 static DEFINE_MUTEX(opairshare_aux_route_lock);
 static struct net_device *opairshare_aux_target;
 static bool opairshare_aux_tap_registered;
@@ -549,19 +555,19 @@ static int opairshare_aux_stop(struct hdd_context *hdd_ctx)
 		void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 
 		if (!soc) {
-			ret = -EIO;
-			goto drain_dbs;
+			pr_warn("OPAIRSHARECOEXMON: soc null during aux stop, continuing monitor teardown\n");
+		} else {
+			/* Keep OTHER_BSS and mvdev live while native reset restores
+			 * regular RXDMA filters. Reset after vdev destruction skips
+			 * this restoration because mvdev has already disappeared.
+			 */
+			status = cdp_reset_monitor_mode(soc, OL_TXRX_PDEV_ID, false);
+			if (QDF_IS_STATUS_ERROR(status))
+				pr_warn("OPAIRSHARECOEXMON: regular_rx_reset failed=%u, continuing monitor teardown\n",
+					status);
+			else
+				pr_info("OPAIRSHARECOEXMON: regular_rx_reset=%u\n", status);
 		}
-		/* Keep OTHER_BSS and mvdev live while native reset restores
-		 * regular RXDMA filters. Reset after vdev destruction skips
-		 * this restoration because mvdev has already disappeared.
-		 */
-		status = cdp_reset_monitor_mode(soc, OL_TXRX_PDEV_ID, false);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			ret = qdf_status_to_os_return(status);
-			goto drain_dbs;
-		}
-		pr_info("OPAIRSHARECOEXMON: regular_rx_reset=%u\n", status);
 	}
 	dev_close(mon->dev);
 	ret = osif_vdev_sync_trans_start_wait(mon->dev, &sync);
@@ -742,6 +748,7 @@ bool opairshare_aux_monitor_regular_rx(void) { return false; }
 bool opairshare_aux_monitor_action_rx(void) { return false; }
 bool opairshare_pas_discovery_actions(void) { return false; }
 bool opairshare_aux_monitor_coexist_owned(void) { return false; }
+bool opairshare_aux_adapter_present(void) { return false; }
 bool opairshare_aux_native_ring_active(void) { return false; }
 void opairshare_aux_schedule_dbs_resync(uint32_t sta_freq) { (void)sta_freq; }
 void opairshare_pas_aux_pre_stop(struct hdd_adapter *adapter) { }
