@@ -374,16 +374,11 @@ public final class CoexDialogHook {
         int awdlFreq = sAirdropFreq > 0 ? sAirdropFreq : 5745;
         boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
         boolean conflict;
-        if ((bandMask & SOFTAP_BAND_5GHZ) == 0
-                && (bandMask & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
-            // 纯 2.4 GHz 或 6 GHz（不含 5 GHz）热点放行给内核走 DBS/SBS 共存，仅当 STA 已占异频 5G/6G 才冲突
-            if ((bandMask & SOFTAP_BAND_6GHZ) != 0) {
-                Log.i(TAG, "coex-dialog| 放行 6 GHz 热点实测 source=" + source + " band=" + bandMask
-                        + " staFreq=" + staFreq + " awdlFreq=" + awdlFreq);
-            }
+        if (bandMask == SOFTAP_BAND_2GHZ) {
+            // 纯 2.4 GHz 热点与当前 5G AWDL 走 DBS 共存，仅当 STA 已占异频 5G/6G 才冲突
             conflict = staConflict;
         } else {
-            // 含 5 GHz 或读取失败时保守拦截并弹窗裁决
+            // 含 5 GHz / 6 GHz 或读取失败时保守拦截并弹窗裁决
             conflict = true;
         }
         if (!conflict) {
@@ -403,6 +398,7 @@ public final class CoexDialogHook {
                 "Turn off AirDrop to enable Hotspot?",
                 "AirDrop をオフにしてテザリングをオンにしますか？",
                 "AirDrop을 끄고 핫스팟을 켤까요?");
+        final boolean is6Ghz = (bandMask & SOFTAP_BAND_6GHZ) != 0 && (bandMask & SOFTAP_BAND_5GHZ) == 0;
         final String message = sAirdropBusy
                 ? L10n.tr(loc,
                         "当前正在传输文件，点击开启将中断隔空投送并开启个人热点。",
@@ -410,6 +406,13 @@ public final class CoexDialogHook {
                         "A transfer is in progress. Turning on Hotspot will interrupt AirDrop.",
                         "現在ファイル転送中です。オンにすると AirDrop が中断されテザリングがオンになります。",
                         "현재 파일을 전송 중입니다. 켜기를 누르면 AirDrop이 중단되고 개인용 핫스팟이 켜집니다.")
+                : is6Ghz
+                ? L10n.tr(loc,
+                        "6 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并开启热点。",
+                        "6 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉 AirDrop 並開啟熱點。",
+                        "6 GHz Hotspot conflicts with AirDrop. Turning on Hotspot will turn off AirDrop.",
+                        "6 GHz テザリングは AirDrop と競合します。オンにすると AirDrop がオフになりテザリングがオンになります。",
+                        "6 GHz 핫스팟이 AirDrop과 충돌합니다. 켜기를 누르면 AirDrop이 꺼지고 핫스팟이 켜집니다.")
                 : L10n.tr(loc,
                         "5 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并开启热点。",
                         "5 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉 AirDrop 並開啟熱點。",

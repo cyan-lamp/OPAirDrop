@@ -176,7 +176,7 @@ public final class CoexArbiter {
             return true;
         }
         int band = cachedSoftApBand != 0 ? cachedSoftApBand : readSoftApBand(context);
-        if ((band & SOFTAP_BAND_5GHZ) == 0 && (band & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
+        if (band == SOFTAP_BAND_2GHZ) {
             int staFreq = cachedStaFreq > 0 ? cachedStaFreq : readStaFrequency(context);
             int awdlFreq = AwdlPower.activeSocialFreq(context);
             boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
@@ -254,21 +254,17 @@ public final class CoexArbiter {
             // 2.4 GHz SAP + 当前 5 GHz AWDL 社交信道走 DBS；仅当 STA 同时占用异频 5G / 6G（3 信道超限）才冲突。
             return staConflict;
         }
-        if (apFreq >= 5955) {
-            // 6 GHz SAP 放行给内核走 SBS 双高频 MAC 实测；仅当 STA 同时占用异频 5G / 6G 才冲突。
-            return staConflict;
-        }
         if (apFreq > 0) {
-            // 任何 5 GHz（含 ch149 / 5745 MHz）SAP 均与 AWDL 互斥 -> 硬冲突。
+            // 任何 5 GHz（含 ch149 / 5745 MHz）或 6 GHz SAP 均与 AWDL 互斥 -> 硬冲突。
             return true;
         }
         // 其次依据 SystemUI 实时同步的 SoftAP 配置频段（0 ms 内存读，避免刚开热点时等 iw dev 滞后）
         int syncedBand = cachedSoftApBand;
         if (syncedBand != 0) {
-            if ((syncedBand & SOFTAP_BAND_5GHZ) != 0) {
+            if ((syncedBand & (SOFTAP_BAND_5GHZ | SOFTAP_BAND_6GHZ)) != 0) {
                 return true;
             }
-            if ((syncedBand & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
+            if (syncedBand == SOFTAP_BAND_2GHZ) {
                 return staConflict;
             }
         }
@@ -280,7 +276,7 @@ public final class CoexArbiter {
 
         // 兜底：仅当 root iw dev 与 SystemUI 同步都不可用时才尝试 WifiManager 反射
         int sapBand = readSoftApBand(context);
-        if ((sapBand & SOFTAP_BAND_5GHZ) == 0 && (sapBand & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
+        if (sapBand == SOFTAP_BAND_2GHZ) {
             return staConflict;
         }
         return true;
@@ -305,7 +301,9 @@ public final class CoexArbiter {
                     "現在の Wi-Fi とテザリングが両チャネルを占有しています。オンにするとテザリングがオフになります。",
                     "현재 Wi-Fi와 개인용 핫스팟이 듀얼 채널을 모두 사용 중입니다. 켜기를 누르면 개인용 핫스팟이 꺼집니다.");
         }
-        if (apFreq >= 5955) {
+        if (apFreq >= 5955
+                || ((cachedSoftApBand & SOFTAP_BAND_6GHZ) != 0
+                && (cachedSoftApBand & SOFTAP_BAND_5GHZ) == 0)) {
             return L10n.tr(
                     "6 GHz 热点与隔空投送冲突，点击开启将关闭个人热点。",
                     "6 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉個人熱點。",
@@ -489,6 +487,9 @@ public final class CoexArbiter {
         String reqId = UUID.randomUUID().toString();
         String title = L10n.tr("关闭隔空投送以开启热点？", "關閉 AirDrop 以開啟熱點？", "Turn off AirDrop to enable Hotspot?", "AirDrop をオフにしてテザリングをオンにしますか？", "AirDrop을 끄고 핫스팟을 켤까요?");
         boolean busy = Listener.busy() || SendSession.busy();
+        boolean is6Ghz = cachedApFreq >= 5955
+                || ((cachedSoftApBand & SOFTAP_BAND_6GHZ) != 0
+                && (cachedSoftApBand & SOFTAP_BAND_5GHZ) == 0);
         String message = busy
                 ? L10n.tr(
                         "当前正在传输文件，点击开启将中断隔空投送并保留个人热点。",
@@ -496,6 +497,13 @@ public final class CoexArbiter {
                         "A transfer is in progress. Turning on Hotspot will interrupt AirDrop.",
                         "現在ファイル転送中です。オンにすると AirDrop が中断されテザリングが維持されます。",
                         "현재 파일을 전송 중입니다. 켜기를 누르면 AirDrop이 중단되고 개인용 핫스팟이 유지됩니다.")
+                : is6Ghz
+                ? L10n.tr(
+                        "6 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并保留热点。",
+                        "6 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉 AirDrop 並保留熱點。",
+                        "6 GHz Hotspot conflicts with AirDrop. Turning on Hotspot will turn off AirDrop.",
+                        "6 GHz テザリングは AirDrop と競合します。オンにすると AirDrop がオフになりテザリングが維持されます。",
+                        "6 GHz 핫스팟이 AirDrop과 충돌합니다. 켜기를 누르면 AirDrop이 꺼지고 핫스팟이 유지됩니다.")
                 : L10n.tr(
                         "5 GHz 热点与隔空投送冲突，点击开启将关闭隔空投送并保留热点。",
                         "5 GHz 熱點與 AirDrop 衝突，點擊開啟將關閉 AirDrop 並保留熱點。",

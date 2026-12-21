@@ -62,7 +62,7 @@
 | 场景 ID | 场景描述 | 物理/固件并发模式 | 当前状态 | 目标共存方案 | 预期速率与体验 |
 | --- | --- | --- | --- | --- | --- |
 | **C1** | 蜂窝数据 + **2.4 GHz SAP** + AWDL | **真 DBS**（`mac0`=2.4G SAP，`mac1`=5G ch149 AWDL）+ 蜂窝 MWS Coex | 已实机验证（2.4G 热点不弹让位窗，可发现并传输） | **Phase 3 + Phase 1**：驱动放开 `1×SAP(2.4G) + 1×PASSTHRU(5745)` 的 DBS 并发，同步 `opairsharerx0` LMAC；叠加 Phase 1 蜂窝 MWS 抑制；应用层解除 2.4G 热点互斥 | **热点不关 + AWDL 满速共存** |
-| **C2** | 蜂窝数据 + **5 GHz ch 149 SAP** + AWDL | **SCC 同频**（SAP 与 AWDL 共用 5745 MHz） | 已统一走双向系统级让位弹窗（防止 5G SAP/STA 切换与软AP冲突） | **Phase 3**：默认对所有 5 GHz / 6 GHz SAP 与 AWDL 走系统级居中毛玻璃弹窗双向让位（正向开启隔空投送 / 发送面板，反向重开 5G 热点） | 双向可控、零卡死 |
+| **C2** | 蜂窝数据 + **5 GHz / 6 GHz SAP** + AWDL | 实测 6 GHz 与 5 GHz 热点均无法与 AWDL 稳定共存（高带宽/高频 MAC 竞争） | 已统一走双向系统级让位弹窗（5 GHz / 6 GHz 均按频段精准提示） | **Phase 3**：对所有 5 GHz / 6 GHz SAP 与 AWDL 统一走系统级居中毛玻璃弹窗双向让位（正向开启隔空投送 / 发送面板，反向重开 5G/6G 热点；仅纯 2.4 GHz 热点免弹窗共存） | 双向可控、零卡死 |
 | **C3** | 蜂窝数据 + **5 GHz 非 149 SAP** + AWDL | 需 SBS（低 5G SAP + ch149）或 5G MCC（SAP 必须定时发 Beacon，MCC 抖动大） | 已实机验证（`CoexDialogHook` 双向系统级弹窗通过） | **Phase 3**：<br>1. 通过 `CoexArbiter` + `CoexDialogHook`（SystemUI `TYPE_SYSTEM_ERROR` iOS 风格实时高斯模糊弹窗）在磁贴、首页开关、发送面板与热点失败回调四处统一双向仲裁；<br>2. 用户确认后自动切换并拉起对应服务，点取消保持原状态不动 | 安全让位，操作顺畅 |
 | **C4** | **Wi-Fi AP（STA）+ SAP（热点中继）** + AWDL | **3-port 并发**（STA + SAP + PASSTHRU） | 2.4G SAP + 5G STA 已验证共存；5G SAP 走系统弹窗让位 | **Phase 3**：按双 MAC 拓扑分流：<br>- **可 3-port 共存**：`2.4G SAP + 5G STA + 5745 AWDL` 实机满速共存；<br>- **5 GHz / 6 GHz SAP**：统一走系统级高斯模糊弹窗安全让位 | 合法拓扑三方共存；超限零崩溃让位 |
 
