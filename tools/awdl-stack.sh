@@ -984,11 +984,28 @@ restore_wlan_fw_fallback() {
 safe_del_aux_rx() {
     [ -e "$PCI/opairsharerx0" ] || return 0
     ip link set opairsharerx0 down 2>/dev/null || true
+    # Wait briefly for wondertap0 teardown to finish before deciding whether to defer.
+    local _w=0
+    while [ -e "$PCI/wondertap0" ] && [ "$_w" -lt 15 ]; do
+        sleep 0.1
+        _w=$((_w + 1))
+    done
     if [ -e "$PCI/wondertap0" ]; then
-        say 'AUX_RX_DEL_DEFERRED wondertap0 still present; keeping opairsharerx0 down only'
+        say 'AUX_RX_DEL_DEFERRED wondertap0 still present after 1.5s; keeping opairsharerx0 down only'
         return 0
     fi
-    iw dev opairsharerx0 del 2>/dev/null || ip link del opairsharerx0 2>/dev/null || true
+    local _try=0 _err=""
+    while [ -e "$PCI/opairsharerx0" ] && [ "$_try" -lt 5 ]; do
+        _err=$(iw dev opairsharerx0 del 2>&1) || _err=$(ip link del opairsharerx0 2>&1) || true
+        [ ! -e "$PCI/opairsharerx0" ] && break
+        sleep 0.15
+        _try=$((_try + 1))
+    done
+    if [ -e "$PCI/opairsharerx0" ]; then
+        say "AUX_RX_DEL_FAILED opairsharerx0 still present after ${_try} retries: ${_err:-unknown}"
+    else
+        say "AUX_RX_DELETED retries=${_try}"
+    fi
 }
 
 # The qca passthru arguments. Copied verbatim from control.sh (the values were

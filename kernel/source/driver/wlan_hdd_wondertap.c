@@ -583,6 +583,8 @@ int __wlan_hdd_stop_wondertap_intf(struct hdd_context *hdd_ctx,
 		int ret = opairshare_pas_mgmt_stop(adapter->deflink->vdev_id);
 		if (ret) {
 			opairshare_aux_route_stop();
+			if (opairshare_aux_stop(hdd_ctx))
+				hdd_warn("opairshare_aux_stop failed during mgmt_stop error %d", ret);
 			return ret;
 		}
 	}
