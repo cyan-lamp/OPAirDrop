@@ -374,11 +374,16 @@ public final class CoexDialogHook {
         int awdlFreq = sAirdropFreq > 0 ? sAirdropFreq : 5745;
         boolean staConflict = staFreq >= 5180 && staFreq != awdlFreq;
         boolean conflict;
-        if (bandMask == SOFTAP_BAND_2GHZ) {
-            // 纯 2.4 GHz 热点与当前 5G AWDL 走 DBS 共存，仅当 STA 已占异频 5G/6G 才冲突
+        if ((bandMask & SOFTAP_BAND_5GHZ) == 0
+                && (bandMask & (SOFTAP_BAND_2GHZ | SOFTAP_BAND_6GHZ)) != 0) {
+            // 纯 2.4 GHz 或 6 GHz（不含 5 GHz）热点放行给内核走 DBS/SBS 共存，仅当 STA 已占异频 5G/6G 才冲突
+            if ((bandMask & SOFTAP_BAND_6GHZ) != 0) {
+                Log.i(TAG, "coex-dialog| 放行 6 GHz 热点实测 source=" + source + " band=" + bandMask
+                        + " staFreq=" + staFreq + " awdlFreq=" + awdlFreq);
+            }
             conflict = staConflict;
         } else {
-            // 含 5 GHz / 6 GHz 或读取失败时保守拦截并弹窗裁决
+            // 含 5 GHz 或读取失败时保守拦截并弹窗裁决
             conflict = true;
         }
         if (!conflict) {
