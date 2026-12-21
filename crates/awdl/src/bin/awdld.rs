@@ -978,7 +978,7 @@ mod device {
                 }
             }
             // RX-blackout watchdog: when wlan0 switches 5G -> 2.4G DBS mid-transfer,
-            // WCN7851's 5 GHz MAC can go completely deaf (~5s post-connect) until
+            // WCN7861's 5 GHz MAC can go completely deaf (~5s post-connect) until
             // re-tuned. Detect 3s of total L2 RX silence while a peer was recently
             // active and kick the driver's DBS/monitor resync before TCP times out.
             {

@@ -302,24 +302,24 @@ public final class StackCheck {
     private static void preflightFailuresGiveHumanNotices() {
         StackState.State gt8 = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e;"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e;"
                         + " pci=17cb:011c(060400),17cb:1107(028000);"
                         + " loaded=qca_cld3_kiwi_v2; stock=qca_cld3_kiwi_v2.ko,qca_cld3_peach_v2.ko)",
                 "a1b2c3d4");
-        check("GT8 WCN7850 notice names the chip",
-                "暂不支持高通 WCN7850 Wi-Fi 芯片".equals(gt8.notice()), gt8.notice());
+        check("GT8 WCN7850/7851 notice names the chip",
+                "暂不支持高通 WCN7850/7851 Wi-Fi 芯片".equals(gt8.notice()), gt8.notice());
         check("GT8 subtitle does not duplicate rc=22",
-                gt8.subtitle().contains("暂不支持高通 WCN7850 Wi-Fi 芯片")
+                gt8.subtitle().contains("暂不支持高通 WCN7850/7851 Wi-Fi 芯片")
                         && gt8.subtitle().indexOf("rc=22") == gt8.subtitle().lastIndexOf("rc=22"),
                 gt8.subtitle());
 
         StackState.State gt8PciOnly = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e;"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e;"
                         + " pci=17cb:011c(060400),17cb:1107(028000); loaded=none; stock=none)",
                 "a1b2c3d4");
-        check("GT8 PCI-only path skips bridge and maps 17cb:1107 to WCN7850",
-                "暂不支持高通 WCN7850 Wi-Fi 芯片".equals(gt8PciOnly.notice()),
+        check("GT8 PCI-only path skips bridge and maps 17cb:1107 to WCN7850/7851",
+                "暂不支持高通 WCN7850/7851 Wi-Fi 芯片".equals(gt8PciOnly.notice()),
                 gt8PciOnly.notice());
 
         StackState.State loadedOnly = StackState.parse(
@@ -327,13 +327,13 @@ public final class StackCheck {
                         + " detail=unsupported Wi-Fi driver loaded (expected qca_cld3_peach_v2;"
                         + " pci=17cb:011c(060400); loaded=qca_cld3_peach; stock=qca_cld3_peach.ko)",
                 "a1b2c3d4");
-        check("loaded-only peach driver maps to WCN7851 (v1)",
-                "暂不支持高通 WCN7851 (v1) Wi-Fi 芯片".equals(loadedOnly.notice()),
+        check("loaded-only peach driver maps to WCN7861 (v1)",
+                "暂不支持高通 WCN7861 (v1) Wi-Fi 芯片".equals(loadedOnly.notice()),
                 loadedOnly.notice());
 
         StackState.State unknownPci = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e;"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e;"
                         + " pci=17cb:011c(060400),17cb:1199(028000); loaded=none; stock=none)",
                 "a1b2c3d4");
         check("unknown PCI Wi-Fi ID is preserved in notice",
@@ -342,7 +342,7 @@ public final class StackCheck {
 
         StackState.State legacyChip = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7851 17cb:110e)",
+                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e)",
                 "a1b2c3d4");
         check("legacy Wi-Fi receipt falls back cleanly",
                 "暂不支持当前 Wi-Fi 芯片".equals(legacyChip.notice()), legacyChip.notice());
@@ -410,17 +410,17 @@ public final class StackCheck {
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight detail=unsupported wi-fi chip: pci=17cb:1107(0x028000)",
                 "a1b2c3d4");
         L10n.setOverride(L10n.Lang.EN);
-        check("EN preflight notice names Qualcomm WCN7850",
-                kiwi.notice().contains("Qualcomm WCN7850"), kiwi.notice());
+        check("EN preflight notice names Qualcomm WCN7850/7851",
+                kiwi.notice().contains("Qualcomm WCN7850/7851"), kiwi.notice());
         L10n.setOverride(L10n.Lang.ZH_HANT);
         check("ZH_HANT preflight notice uses Traditional Chinese",
-                kiwi.notice().contains("晶片") && kiwi.notice().contains("WCN7850"), kiwi.notice());
+                kiwi.notice().contains("晶片") && kiwi.notice().contains("WCN7850/7851"), kiwi.notice());
         L10n.setOverride(L10n.Lang.JA);
         check("JA preflight notice uses Japanese",
-                kiwi.notice().contains("未対応") && kiwi.notice().contains("WCN7850"), kiwi.notice());
+                kiwi.notice().contains("未対応") && kiwi.notice().contains("WCN7850/7851"), kiwi.notice());
         L10n.setOverride(L10n.Lang.KO);
         check("KO preflight notice uses Korean",
-                kiwi.notice().contains("지원되지 않습니다") && kiwi.notice().contains("WCN7850"), kiwi.notice());
+                kiwi.notice().contains("지원되지 않습니다") && kiwi.notice().contains("WCN7850/7851"), kiwi.notice());
         L10n.setOverride(L10n.Lang.ZH_CN);
     }
 

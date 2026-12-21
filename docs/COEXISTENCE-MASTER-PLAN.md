@@ -1,14 +1,14 @@
-# OPAirDrop 全场景无线共存架构与实施计划（OnePlus 13 / WCN7851）
+# OPAirDrop 全场景无线共存架构与实施计划（OnePlus 13 / WCN7861）
 
 更新日期：2026-12-18  
-目标平台：OnePlus 13（`PJZ110`，SM8750 / `sun`，高通 WCN7851 / `peach_v2`，Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）  
+目标平台：OnePlus 13（`PJZ110`，SM8750 / `sun`，高通 WCN7861 / `peach_v2`，Android 17 / ColorOS 17，内核驱动 `qca_cld3_peach_v2.ko`）  
 定位：面向 **Wi-Fi 6 / Wi-Fi 7（MLO）、STA+SAP、蜂窝+SAP、双通道网络加速（WLAN+蜂窝）、双 WLAN 加速、5G 自动/NSA/SA 蜂窝数据** 等全量日常网络形态的驱动层 + 协议栈 + 应用层综合共存方案。
 
 ---
 
 ## 一、硬件射频拓扑与现役内核源码瓶颈总览
 
-### 1.1 WCN7851（Peach v2）物理能力边界
+### 1.1 WCN7861（Peach v2）物理能力边界
 - **双物理 MAC（`mac0` / `mac1`）**：
   - **SMM（Single MAC Mode）**：单 MAC 聚合资源，支持 5 GHz 160 MHz / 6 GHz 320 MHz 单链吞吐。
   - **DBS（Dual Band Simultaneous）**：`2.4 GHz` + `5 GHz / 6 GHz` 独立双 MAC 真并发（已实测 2.4G AP + 5745 MHz AWDL 满速零干扰）。
@@ -27,7 +27,7 @@
 | **B3** | `wlan_policy_mgr_get_set_utils.c:10633-10651` + `wlan_policy_mgr_core.c:4360` (`policy_mgr_allow_new_home_channel`) + `tools/awdl-stack.sh:2440-2455` (`cmd_sleep`) | 1. 5G **ch 36 @ 160 MHz** 绑定 ch 36–64（跨 UNII-2A DFS 信道 52–64），`wlan_reg_get_5g_bonded_channel_state_for_pwrmode()` 判定 `is_dfs_ch = true`；<br>2. `cmd_sleep()` 只删了 `wonder0`，未拆除 `opairsharerx0`（`QDF_MONITOR_MODE`）及清除 `opairshare_aux_flags_owned` | **解释了为何“AWDL 休眠仍连不上 5G ch 36 160 MHz”**：160 MHz 触发 DFS 并发/带宽审查，而休眠态残留的 `opairsharerx0` monitor 会话或未恢复的 SMM/160 MHz 硬件模式阻塞了 160 MHz 建链；活跃态则直接被 DFS+MCC 策略拒绝。 |
 | **B4** | `kernel/source/driver/wlan_policy_mgr_action.c:1140-1146` + `wlan_hdd_wondertap.c:209-251` | 仅对 `PM_PASSTHRU_5 + 2.4G` 显式下发 `PM_DBS` | 未对 **低 5G + ch149** 或 **6G + ch149** 显式请求 `PM_SBS` / `PM_DBS`，导致固件默认把 5G 非 149 STA 与 AWDL 挤在同一个 `mac0` 上跑 MCC 掉速。 |
 | **B5** | `kernel/source/driver/wlan_hdd_scan.c:518-541` | `PM_PASSTHRU_MODE` 在线时仅允许 `QDF_STA_MODE` 扫描且过滤掉非白名单信道 | 6 GHz 与 DFS 信道在扫描阶段即被裁掉，系统根本搜不到 6G/DFS 路由器；SAP/第二 STA 扫描直接返回 `-EINVAL`。 |
-| **B6** | 5G NR / LTE 蜂窝 MWS Coex（`qca-wifi-host-cmn/umac/regulatory/core/src/reg_lte.c:189` + WCN7851 FW WCI-2 UART） | 本机双卡电信/联通驻留 **5G NR SA Band n78（3.41–3.51 GHz）**；关 Wi-Fi 时 `rmnet_data3` 成为默认路由，后台心跳每数快速唤醒基带，经硬件 WCI-2 向 WCN7851 发 MWS Coex 事件 | Host 侧虽已跳过不安全信道切换（`skipping LTE Coex unsafe channel change`），但 WCN7851 FW 执行 **MWS TDM / DPWB SINR 测量间隙**，每 5–6 秒短暂打断 1 个 TCP 分片，触发对端 CUBIC 减窗形成 6–18 MB/s 锯齿（实测关闭移动数据或开飞行模式立即稳跑 **80–85.7 MB/s, OFO=+0**）。 |
+| **B6** | 5G NR / LTE 蜂窝 MWS Coex（`qca-wifi-host-cmn/umac/regulatory/core/src/reg_lte.c:189` + WCN7861 FW WCI-2 UART） | 本机双卡电信/联通驻留 **5G NR SA Band n78（3.41–3.51 GHz）**；关 Wi-Fi 时 `rmnet_data3` 成为默认路由，后台心跳每数快速唤醒基带，经硬件 WCI-2 向 WCN7861 发 MWS Coex 事件 | Host 侧虽已跳过不安全信道切换（`skipping LTE Coex unsafe channel change`），但 WCN7861 FW 执行 **MWS TDM / DPWB SINR 测量间隙**，每 5–6 秒短暂打断 1 个 TCP 分片，触发对端 CUBIC 减窗形成 6–18 MB/s 锯齿（实测关闭移动数据或开飞行模式立即稳跑 **80–85.7 MB/s, OFO=+0**）。 |
 
 ---
 
@@ -54,7 +54,7 @@
 | **B3** | 连接 5 GHz 非 149 非 DFS（ch 36–48 / 153–165，20/40/80 MHz）+ AWDL | 低 5G（ch 36–48）优先尝试 **SBS 双 MAC**；高 5G（ch 153–165）走 **5G MCC** | 已验证 5220 MHz 20MHz 可共存 | **Phase 2**：<br>1. `wlan_policy_mgr_action.c` 对 ch 36–48 + ch149 尝试触发 `PM_SBS`（若 FW 广告支持 `PASSTHRU` SBS 则直接零损耗双 MAC）；<br>2. 若 FW 仍落同 MAC MCC，发现期正常共存，高速传输期提供可选“按需独占/MCC 稳态”策略 | 发现正常；SBS 若通则满速，MCC 则中高速共存 |
 | **B4** | 连接 5 GHz **ch 36–48 160 MHz**（跨 UNII-2A DFS ch 52–64）+ AWDL | 160 MHz 覆盖 5170–5330 MHz，被内核判 `is_dfs_ch = true`，且需 160 MHz 硬件模式 | 休眠态已修复通过；活跃态已有用户实测可共存 | **Phase 0 + Phase 2**：<br>1. **Phase 0（休眠零干扰）**：修复 `cmd_sleep()`，休眠时拆除 `opairsharerx0` 并释放 `PM_PASSTHRU_MODE`/`QDF_MONITOR_MODE` 全部状态，确保休眠态 160 MHz 100% 原生正常连接；<br>2. **Phase 2（活跃共存）**：允许主信道为非 DFS 的 160 MHz AP 在 AWDL 活跃时通过 SBS 或动态降宽至 80 MHz（UNII-1 非 DFS）建链，不直接拒绝连接 | 休眠态原生 160 MHz 全速；活跃态不断网/可建链 |
 | **B5** | 连接 5 GHz 纯 DFS 信道（ch 52–144，20/40/80/160 MHz）+ AWDL | 含雷达检测限制，高通策略禁止单 MAC DFS MCC | 驱动已放开（待 DFS AP 实测） | **Phase 0 + Phase 2**：休眠态 100% 原生放行；活跃态若位于低 DFS（ch 52–64）且硬件支持 SBS 则走 SBS，否则在扫描/连接阶段放行并在高速传输期采用按需独占或提示 | 休眠态无影响；活跃态可连 Wi-Fi |
-| **B6** | 连接 **6 GHz Wi-Fi（Wi-Fi 6E / Wi-Fi 7，80/160/320 MHz）**+ AWDL | 6 GHz（5955–7115 MHz）与 5 GHz ch149（5745 MHz）在 WCN7851 上可走 **SBS / 异频双 MAC**（320 MHz 需检查是否占满双 MAC） | 驱动已放开 6G 扫描与白名单（待 6G AP 实测） | **Phase 2**：<br>1. `policy_mgr_opairshare_sta_freq_allowed()` 与 `wlan_policy_mgr_pcl.c` 放开 `WLAN_REG_IS_6GHZ_CHAN_FREQ(sta)`；<br>2. `wlan_hdd_scan.c` 放开 6G 信道扫描；<br>3. `wlan_policy_mgr_action.c` 引导 6G STA 与 ch149 PAS 分落不同 MAC（若 6G 320 MHz 需独占双 MAC，则休眠态320 MHz，活跃期降 160/80 MHz SBS 并发） | 6G 80/160 MHz 真双 MAC 满速并发 |
+| **B6** | 连接 **6 GHz Wi-Fi（Wi-Fi 6E / Wi-Fi 7，80/160/320 MHz）**+ AWDL | 6 GHz（5955–7115 MHz）与 5 GHz ch149（5745 MHz）在 WCN7861 上可走 **SBS / 异频双 MAC**（320 MHz 需检查是否占满双 MAC） | 驱动已放开 6G 扫描与白名单（待 6G AP 实测） | **Phase 2**：<br>1. `policy_mgr_opairshare_sta_freq_allowed()` 与 `wlan_policy_mgr_pcl.c` 放开 `WLAN_REG_IS_6GHZ_CHAN_FREQ(sta)`；<br>2. `wlan_hdd_scan.c` 放开 6G 信道扫描；<br>3. `wlan_policy_mgr_action.c` 引导 6G STA 与 ch149 PAS 分落不同 MAC（若 6G 320 MHz 需独占双 MAC，则休眠态320 MHz，活跃期降 160/80 MHz SBS 并发） | 6G 80/160 MHz 真双 MAC 满速并发 |
 | **B7** | 连接 **Wi-Fi 7 MLO（2.4G+5G / 5G+6G / 2.4G+6G 多链路）**+ AWDL | 1 个逻辑 STA 对应 **2 条 `PM_STA_MODE` 链路 vdev**，触发现役 `own > 1` 拒绝 | 驱动已合入 MLO 链路归并（待 MLO AP 实测） | **Phase 2**：<br>1. `opairshare_sta_counterpart()` 识别 `wlan_vdev_mlme_is_mlo_link_vdev(vdev)`，允许同一 MLO STA 的多条链路进入白名单判定；<br>2. 优先保留与 ch149 无冲突的链路（如 2.4G 或 6G 链路走 DBS/SBS，或 5G ch149 走 SCC）；若另一条链路为 5G 非 149/DFS，利用驱动已有 `policy_mgr_mlo_sta_set_link()` 在 AWDL 传输期临时停用冲突链路（单链路保活不断网），传完调用 `policy_mgr_clear_ml_links_settings_in_fw()` 恢复 MLO 双链路 | **Wi-Fi 7 MLO 不断网 + AWDL 满速**（较稳妥） |
 
 ### C 类：个人热点（SAP）并发 + AWDL
@@ -102,7 +102,7 @@
    - 新增可写模块参数 `/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode`（`0` = 原生行为；`1` = 传输期抑制 WCI-2；`2`（现役默认）= 抑制 WCI-2 + 限 5G NR 功率 + 修复 `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` 极性并在活跃期置 `0` 禁 4G Quick FTDM，实现纯驱动层蜂窝共存，无需应用层断移动数据即可满速接收；`3`/`4` = 叠加 `WMI_COEX_SET_TRAFFIC_SHAPING_MODE` / `WMI_CHAN_AVOID_RPT_ALLOW` / `MWSCOEX_PCC/SCC_CHAVD_DELAY` 深度压制），配合 `passthru_coex_mws_query` 实时采集五态 MWS 固件状态。
    - 同步新增 `passthru_sta_149_wide`（`awdl-stack.sh` 默认置 `1`，将 `5745 MHz` 窄频 20/40 MHz STA vdev 启动容器升格为 `80 MHz / center1=5775` 超集而保持 AP 侧协商频宽不变，149 窄频 Wi-Fi 不断网满速真 SCC）与 `passthru_mcc_quota`（`20..80`）/ `passthru_mcc_rtscts` 异频 5G MCC 动态配额控制。
    - 核心调用路径（均基于 `qcacld-3.0` 现有 WMI 封装，无需逆向私有结构）：
-     - **控制 1（WCI-2 开关）**：调用 `wma_unified_modem_power_state(wma->wmi_handle, WMI_MODEM_STATE_OFF)`（定义于 `qcacld-3.0/core/wma/src/wma_power.c:65`）指示 WCN7851 FW 在 AWDL 高速传输期间临时关闭 WCI-2 UART 协商，停止 FW 侧主动插入 DPWB SINR 测量与 TDM 空白期；传输结束或空闲 3 秒后立即发送 `WMI_MODEM_STATE_ON` 恢复原厂共存。
+     - **控制 1（WCI-2 开关）**：调用 `wma_unified_modem_power_state(wma->wmi_handle, WMI_MODEM_STATE_OFF)`（定义于 `qcacld-3.0/core/wma/src/wma_power.c:65`）指示 WCN7861 FW 在 AWDL 高速传输期间临时关闭 WCI-2 UART 协商，停止 FW 侧主动插入 DPWB SINR 测量与 TDM 空白期；传输结束或空闲 3 秒后立即发送 `WMI_MODEM_STATE_ON` 恢复原厂共存。
      - **控制 2（4G/5G 参数微调）**：通过 `wmi_unified_pdev_set_param` 下发：
        - `WMI_PDEV_PARAM_MWSCOEX_4G_ALLOW_QUICK_FTDM` (`0xA4`) = `0`（禁止 4G 快速 FTDM 抢占）
        - `WMI_PDEV_PARAM_MWSCOEX_SET_5GNR_PWR_LIMIT` (`0xA5`)（按需在 3–21 dBm 间微调，测试对 5G n78 邻频阻塞的缓解效果，传输结束写 `0` 恢复默认）。
@@ -138,7 +138,7 @@
 **目标**：从“全局互斥”进化为“拓扑感知并发 + 超限安全让位”。
 
 1. **驱动层通用多接口并发判定（升级 `opairshare_sta_counterpart` 为 `opairshare_conc_topology_check`）**：
-   - 统计当前活跃连接（STA / MLO-STA / SAP / PASSTHRU）实际占用的**独立频段与独立信道数**，依据 WCN7851 双 MAC 硬件拓扑裁决：
+   - 统计当前活跃连接（STA / MLO-STA / SAP / PASSTHRU）实际占用的**独立频段与独立信道数**，依据 WCN7861 双 MAC 硬件拓扑裁决：
      - **Rule 1（2-port 蜂窝 + SAP + AWDL）**：
        - 2.4G SAP + 5745 AWDL → 走 **DBS**（放行，更新 `opairshare_coexist_sync_lmac`）；
        - 5G ch149 SAP + 5745 AWDL → 走 **SCC**（放行）；
@@ -194,7 +194,7 @@
 1. **排除“5G/LTE MWS 天线共享导致 1SS 降流”猜测**：
    - 在 `wifi=0, airplane=0, mobile=1`（5G Band n78 `RSRP=-109 dBm`）活跃接收期间触发 `passthru_coex_mws_query=1`，固件 MWS 状态回报：
      `STATE active_conf=0 pot_conf=4 chavd=0x0/0xff/0x0/0x0`、`DPWB state=0 tdm_run=0`、`TDM policy=0x0`、`ANT flags=0x21 cfg=0x12 rx_nss=2 mrc=0 grant=0`。
-   - **同 5G 在线同轮测试**：iPhone 13 → 一加 13 稳定在 `72.6–74.2 MiB/s`（`76–78 MB/s`、`rx/tx_ack = 22.5:1`），仅 iPhone 15 Pro → 一加 13（同批文件）在 `16–53 MiB/s` 波动并降到 `nss=1`。`nss=1` 是对端在 BA/乱序异常后主动回退至 1SS，不是 WCN7851 被 5G 抢占天线。
+   - **同 5G 在线同轮测试**：iPhone 13 → 一加 13 稳定在 `72.6–74.2 MiB/s`（`76–78 MB/s`、`rx/tx_ack = 22.5:1`），仅 iPhone 15 Pro → 一加 13（同批文件）在 `16–53 MiB/s` 波动并降到 `nss=1`。`nss=1` 是对端在 BA/乱序异常后主动回退至 1SS，不是 WCN7861 被 5G 抢占天线。
    - 同时确认 `6961s` 轮次的 `oor_drop +40` 来自断 Wi-Fi 前的 `vdev=2` STA（`OPAIRSHAREOORNOP: why=disabled peer=15 vdev=2`），不是 `wonder0` 丢包。
 2. **定位出 iPhone 15 Pro → 一加 13 抖动/降速的两处根因**：
    - **根因 A（`ba_amsdu=1` 下 3-buffer SG A-MSDU `3863 B` 触发 REO OOR `last_reo=10`）**：
