@@ -707,6 +707,31 @@ check_conflicting_modules() {
     return 0
 }
 
+# A custom kernel may expose a build name in osrelease while a root module
+# randomizes the numeric KMI in uname. Only trust the stock driver's KMI for
+# this specific discrepancy, never over a numeric KMI reported by osrelease.
+masked_uname_matches_stock() {
+    local _release _osrel _stock _stock_vm
+    printf '%s\n' "$1" | grep -Eq '^6\.6\.[0-9]+-android15-[1-9]-g[0-9a-f]+-ab[0-9]+$' || return 1
+    _release=${1%%-*}
+    case "$2" in
+        "$_release-android15-8-"*-4k) ;;
+        *) return 1 ;;
+    esac
+    _osrel=$(cat /proc/sys/kernel/osrelease 2>/dev/null) || return 1
+    [ "${_osrel%%-*}" = "$_release" ] || return 1
+    printf '%s\n' "$_osrel" | grep -Eq '^[^-]+-android15-[a-zA-Z][a-zA-Z0-9_]*-4k$' || return 1
+    [ "$(getconf PAGESIZE 2>/dev/null)" = 4096 ] || return 1
+    _stock=$(find_stock_ko qca_cld3_peach_v2.ko) || return 1
+    _stock_vm=$(grep -ao 'vermagic=[^ ]*' "$_stock" 2>/dev/null | head -n 1)
+    case "$_stock_vm" in
+        "vermagic=$_release-android15-8-"*-4k) ;;
+        *) return 1 ;;
+    esac
+    say "PREFLIGHT_WARN uname=$1 osrelease=$_osrel using stock $_stock_vm"
+    return 0
+}
+
 # Pre-flight validation before touching Wi-Fi or unloading stock modules:
 #   rc=20  missing or empty .ko payload
 #   rc=21  kernel vermagic mismatch (e.g. after system OTA)
@@ -792,10 +817,10 @@ preflight_check() {
         _mismatch=0
         if [ "$_k_mm" != "$_m_mm" ]; then
             _mismatch=1
-        elif [ -n "$_k_kmi" ] && [ -n "$_m_kmi" ] && [ "$_k_kmi" != "$_m_kmi" ]; then
-            _mismatch=1
         elif [ -n "$_k_pg" ] && [ -n "$_m_pg" ] && [ "$_k_pg" != "$_m_pg" ]; then
             _mismatch=1
+        elif [ -n "$_k_kmi" ] && [ -n "$_m_kmi" ] && [ "$_k_kmi" != "$_m_kmi" ]; then
+            masked_uname_matches_stock "$_kver" "$_vm" || _mismatch=1
         fi
         if [ "$_mismatch" = 1 ]; then
             PREFLIGHT_RC=21
