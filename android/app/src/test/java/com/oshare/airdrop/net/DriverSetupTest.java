@@ -31,7 +31,7 @@ public class DriverSetupTest {
         String raw = "# generated manifest\n"
                 + "\n"
                 + "aaaa1111  wonder.ko\n"
-                + "bbbb2222 qca_cld3_peach_v2.ko\n"
+                + "bbbb2222 qca_cld3_kiwi_v2.ko\n"
                 + "cccc3333 ../evil.sh\n"
                 + "dddd4444 sub/dir.ko\n"
                 + "malformed_line_without_space\n"
@@ -39,7 +39,7 @@ public class DriverSetupTest {
         Map<String, String> parsed = DriverSetup.parseManifest(raw);
         assertEquals(3, parsed.size());
         assertEquals("aaaa1111", parsed.get("wonder.ko"));
-        assertEquals("bbbb2222", parsed.get("qca_cld3_peach_v2.ko"));
+        assertEquals("bbbb2222", parsed.get("qca_cld3_kiwi_v2.ko"));
         assertEquals("eeee5555", parsed.get("awdld"));
     }
 

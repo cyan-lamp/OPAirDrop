@@ -29,14 +29,14 @@ import java.util.regex.Pattern;
  * 安装期白名单双段（{@code __versions} + {@code __version_ext_crcs}）CRC 动态同步器。
  *
  * <p>部分 ColorOS 15–17 / Android 15 SM8750 设备搭载官方 OGKI / OTA 编译基线
- * （{@code 6.6.118-android15-8-...-abogki...-4k}），其原厂 {@code qca_cld3_peach_v2.ko}
+ * （{@code 6.6.118-android15-8-...-abogki...-4k}），其原厂 {@code qca_cld3_kiwi_v2.ko}
  * 与标准本地构建基线（{@code 6.6.118-android15-8-o-4k}）存在 12 个 QMI / IPA / CNSS
  * 导出符号的 modversions CRC 差异，但经全量 AArch64 反汇编确认，对应 8 个调用点共 684 条指令的
  * 结构体偏移、参数布局与调用约定完全一致（0 处 ABI 变化）。
  *
  * <p>本类严格遵循「宁可拒绝也不越界」原则：
  * <ol>
- *   <li>仅当本机原厂 {@code qca_cld3_peach_v2.ko} 与随包模块均为 ELF64 AArch64 且满足同源
+ *   <li>仅当本机原厂 {@code qca_cld3_kiwi_v2.ko} 与随包模块均为 ELF64 AArch64 且满足同源
  *       {@code 6.6.x-android15-8-...-4k} KMI {@code vermagic} 时才允许同步；</li>
  *   <li>若存在任何不在 12 符号白名单内的 CRC 差异（包括 {@code module_layout} 或任意非白名单内核符号），
  *       立即拒绝修改一个字节并记录拒绝原因；</li>
@@ -47,7 +47,7 @@ import java.util.regex.Pattern;
  */
 public final class KoCrcSync {
     private static final String TAG = "OPAirDrop";
-    static final String QCA_KO_NAME = "qca_cld3_peach_v2.ko";
+    static final String QCA_KO_NAME = "qca_cld3_kiwi_v2.ko";
     static final String META_FILE_NAME = "qca-crc-sync.meta";
     private static final String TMP_STOCK_NAME = ".stock_qca.tmp";
 
@@ -147,7 +147,7 @@ public final class KoCrcSync {
     }
 
     /**
-     * 检查磁盘上的 {@code qca_cld3_peach_v2.ko} 是否已基于当前 APK 的 {@code bundledBaseSha}
+     * 检查磁盘上的 {@code qca_cld3_kiwi_v2.ko} 是否已基于当前 APK 的 {@code bundledBaseSha}
      * 完成了合法的 CRC 同步（用于 {@link DriverSetup#unpack} 避免重复解包 21 MB 文件）。
      */
     public static boolean isCachedValidForBase(File kernelDir, File qcaFile, String bundledBaseSha) {
@@ -163,7 +163,7 @@ public final class KoCrcSync {
     }
 
     /**
-     * 返回基于当前 APK {@code bundledBaseSha} 完成 CRC 同步后的 {@code qca_cld3_peach_v2.ko} SHA-256，
+     * 返回基于当前 APK {@code bundledBaseSha} 完成 CRC 同步后的 {@code qca_cld3_kiwi_v2.ko} SHA-256，
      * 供 {@link DriverSetup#driverUpdateAvailable} 识别“已同步的同版本驱动”，避免误报有新驱动。
      */
     public static String cachedPatchedShaForBase(File kernelDir, String bundledBaseSha) {
@@ -177,7 +177,7 @@ public final class KoCrcSync {
         return meta.patchedSha;
     }
 
-    /** 删除缓存元数据（在重新解包原始 {@code qca_cld3_peach_v2.ko} 时调用）。 */
+    /** 删除缓存元数据（在重新解包原始 {@code qca_cld3_kiwi_v2.ko} 时调用）。 */
     public static void clearMeta(File kernelDir) {
         if (kernelDir == null) {
             return;
@@ -189,7 +189,7 @@ public final class KoCrcSync {
     }
 
     /**
-     * 通过 Root 探测本机原厂 {@code qca_cld3_peach_v2.ko}，并在必要时同步白名单符号 CRC。
+     * 通过 Root 探测本机原厂 {@code qca_cld3_kiwi_v2.ko}，并在必要时同步白名单符号 CRC。
      * 必须在后台线程调用；失败或拒绝时不抛出异常，由后续 {@code insmod} 按正常链路处理并输出日志。
      */
     public static SyncResult syncIfNeeded(Context context, File kernelDir, String bundledBaseSha) {
@@ -202,7 +202,7 @@ public final class KoCrcSync {
         }
 
         String probeCmd =
-                "for p in /vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko /vendor/lib/modules/qca_cld3_peach_v2.ko; do\n"
+                "for p in /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko /vendor/lib/modules/qca_cld3_kiwi_v2.ko; do\n"
                 + "  if [ -f \"$p\" ]; then\n"
                 + "    ST=$(stat -c '%s:%Y' \"$p\" 2>/dev/null)\n"
                 + "    echo \"STOCK=$p|$ST|$(uname -r)\"\n"
@@ -224,7 +224,7 @@ public final class KoCrcSync {
             }
         }
         if (stockLine.isEmpty() || "NONE".equals(stockLine)) {
-            Log.i(TAG, "crc-sync| skip: stock qca_cld3_peach_v2.ko not found");
+            Log.i(TAG, "crc-sync| skip: stock qca_cld3_kiwi_v2.ko not found");
             return new SyncResult(Status.SKIPPED_NO_STOCK, 0, null, "stock ko not found");
         }
         int bar = stockLine.indexOf('|');

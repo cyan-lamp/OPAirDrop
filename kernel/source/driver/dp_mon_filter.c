@@ -455,7 +455,8 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 		opairshare_lmac = READ_ONCE(vdev->lmac_id);
 		if (srng_type == DP_MON_FILTER_SRNG_TYPE_RXDMA_BUF &&
 		    !soc->wlan_cfg_ctx->rxdma1_enable) {
-			if (target_type != TARGET_TYPE_PEACH)
+			if (target_type != TARGET_TYPE_PEACH &&
+			    target_type != TARGET_TYPE_KIWI)
 				return QDF_STATUS_E_FAILURE;
 			opairshare_tlv = *tlv_filter;
 			if (opairshare_aux_monitor_regular_rx())
@@ -509,7 +510,9 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 				ring_buf_size = RX_DATA_BUFFER_SIZE;
 			}
 #ifdef DRIVER_PASSTHRU_MODE
-			if (opairshare_lmac >= 0 && target_type == TARGET_TYPE_PEACH &&
+			if (opairshare_lmac >= 0 &&
+			    (target_type == TARGET_TYPE_PEACH ||
+			     target_type == TARGET_TYPE_KIWI) &&
 			    !soc->wlan_cfg_ctx->rxdma1_enable &&
 			    opairshare_aux_monitor_regular_rx()) {
 				hal_ring_hdl = dp_get_rxdma_ring(pdev, lmac_id)->hal_srng;

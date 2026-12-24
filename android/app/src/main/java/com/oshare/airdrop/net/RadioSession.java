@@ -265,7 +265,7 @@ public final class RadioSession {
     }
 
     private static boolean isSta149WideEnabled() {
-        File f = new File("/sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide");
+        File f = new File("/sys/module/qca_cld3_kiwi_v2/parameters/passthru_sta_149_wide");
         if (f.canRead()) {
             try (java.io.BufferedReader br = new java.io.BufferedReader(
                     new java.io.InputStreamReader(
@@ -279,7 +279,7 @@ public final class RadioSession {
             }
         }
         return parseBoolParam(Su.shStdout(
-                "cat /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null",
+                "cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_sta_149_wide 2>/dev/null",
                 1_500).firstLine());
     }
 
@@ -805,7 +805,7 @@ public final class RadioSession {
         if (setLink(false)) {
             action("热点已断开（Wi-Fi 保持开启，wlan0 DOWN）");
             // 等 vdev 2 彻底销毁后触发驱动重同步 RX 环 / DBS lmac。
-            Su.sh("sleep 0.25; printf '1' > /sys/module/qca_cld3_peach_v2/parameters/opairshare_aux_resync 2>/dev/null || true",
+            Su.sh("sleep 0.25; printf '1' > /sys/module/qca_cld3_kiwi_v2/parameters/opairshare_aux_resync 2>/dev/null || true",
                     3_000);
         } else {
             action("断开热点未生效（wlan0 仍 UP）");

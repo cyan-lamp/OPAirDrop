@@ -8,3 +8,13 @@ index 6da3180d..18564dfd 100755
  CONFIG_DP_TX_TRACKING=y
 +CONFIG_DRIVER_PASSTHRU_MODE=y
 +CONFIG_WONDER_SUPPORT=y
+diff --git a/vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig b/vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig
+--- a/vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig
++++ b/vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig
+@@ -406,4 +406,6 @@ CONFIG_WLAN_DP_FLOW_BALANCE_SUPPORT=y
+ CONFIG_WLAN_CHIPSET_LOG_MAX_SIZE=y
+ CONFIG_WLAN_FEATURE_LATENCY_SENSITIVE_REO=y
+ CONFIG_IPA_OPT_WIFI_DP_CTRL=y
+ CONFIG_DP_FTM_MODE_SKIP_WBM_RING_INIT=y
++CONFIG_DRIVER_PASSTHRU_MODE=y
++CONFIG_WONDER_SUPPORT=y

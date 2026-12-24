@@ -983,9 +983,6 @@ public final class HomePage {
                     mod = s;
                 }
             }
-            if (pci.contains("17cb") && pci.contains("110e")) {
-                return mod.isEmpty() ? "Qualcomm WCN7861" : "Qualcomm WCN7861 (" + mod.replace("qca_cld3_", "") + ")";
-            }
             if (pci.contains("17cb") && pci.contains("1107")) {
                 return mod.isEmpty() ? "Qualcomm WCN7850/7851" : "Qualcomm WCN7850/7851 (" + mod.replace("qca_cld3_", "") + ")";
             }
@@ -1006,8 +1003,6 @@ public final class HomePage {
     private static String mapWifiModule(String mod) {
         if (mod == null || mod.isEmpty()) return "";
         switch (mod) {
-            case "qca_cld3_peach_v2": return "Qualcomm WCN7861 (peach_v2)";
-            case "qca_cld3_peach":    return "Qualcomm WCN7861 (peach)";
             case "qca_cld3_kiwi_v2":  return "Qualcomm WCN7850/7851 (kiwi_v2)";
             case "qca_cld3_kiwi":     return "Qualcomm WCN7850/7851 (kiwi)";
             case "qca_cld3_qca6750":  return "Qualcomm WCN6750 (qca6750)";

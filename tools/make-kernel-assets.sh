@@ -22,7 +22,7 @@ fi
 payload=$source_root/build/package/module/payload/kernel
 helper=$source_root/module/bin/wonder-ven
 
-for file in mac80211 qca_cld3_peach_v2 opairshare_wonder_provider wonder; do
+for file in mac80211 qca_cld3_kiwi_v2 opairshare_wonder_provider wonder; do
     if [ ! -f "$payload/$file.ko" ]; then
         echo "missing $payload/$file.ko" >&2
         exit 1
@@ -34,7 +34,7 @@ if [ ! -f "$helper" ]; then
 fi
 
 mkdir -p "$out"
-for file in mac80211 qca_cld3_peach_v2 opairshare_wonder_provider wonder; do
+for file in mac80211 qca_cld3_kiwi_v2 opairshare_wonder_provider wonder; do
     gzip -9 -n -c "$payload/$file.ko" >"$out/$file.ko.gz"
     printf '%s\t%s\t%s\n' "$file" \
         "$(wc -c <"$payload/$file.ko" | tr -d ' ')" \

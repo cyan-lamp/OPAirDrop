@@ -329,7 +329,7 @@ const PEER_SILENCE_US: u64 = 2_000_000;
 
 /// How long a peer heard on the channel stays eligible for Layer-2 Directed Multicast
 /// Service (IEEE 802.11v DMS: wrapping IPv6 `ff02::` multicast inside unicast 802.11 QoS
-/// Data frames so AP-mode `passthru_fwtype=1` bypasses WCN7861 CABQ discard and delivers
+/// Data frames so AP-mode `passthru_fwtype=1` bypasses WCN7850/7851 CABQ discard and delivers
 /// mDNS announcements, `TTL=0` goodbyes, and NDP Neighbor Solicitations over `dp_tx` with
 /// hardware 802.11 ACK).
 const DMS_PEER_TTL_US: u64 = 6_000_000;
@@ -389,7 +389,7 @@ const WINDOW_LAST_TU: u8 = 56;
 
 /// Wider guards used *only* on actual off-channel boundaries (e.g. slot 7 -> ch6 slot 8 -> slot 9):
 /// live logs on OnePlus 13 + iPhone show `err` (clock offset) swinging up to ±10 TU, while
-/// WCN7861 hardware DP TX TQM backlog (`enq - comp`) reaches 770–1,400 MSDUs (17–24 ms of air)
+/// WCN7850/7851 hardware DP TX TQM backlog (`enq - comp`) reaches 770–1,400 MSDUs (17–24 ms of air)
 /// at 65–80 MB/s. Stopping at TU 40 (24 TU = 24.6 ms before ch6) and resuming at TU 6 lets
 /// hardware TQM drain completely before ch6 without firing 128-MSDU PPDUs into an off-channel slot.
 const OFF_CHAN_START_TU: u8 = 6;
@@ -965,7 +965,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     }
 
     /// Enable or disable Layer-2 Directed Multicast (wrapping `ff02::` packets in unicast
-    /// 802.11 QoS Data frames to live AWDL peers so WCN7861 AP mode does not drop them in CABQ).
+    /// 802.11 QoS Data frames to live AWDL peers so WCN7850/7851 AP mode does not drop them in CABQ).
     pub fn set_dms(&mut self, on: bool) {
         self.dms = on;
     }
@@ -997,7 +997,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
     /// discard port 9 -> 9, RST flag) to prime the kernel's `opairshare_target_learn()`
     /// before the first DMS UDP/mDNS packet to a newly heard AWDL peer.
     ///
-    /// Older `qca_cld3_peach_v2.ko` builds only promote a peer into `dp_tx` when they see an
+    /// Older `qca_cld3_kiwi_v2.ko` builds only promote a peer into `dp_tx` when they see an
     /// IPv6/TCP frame (`next_header == 6`). Without priming, DMS-unicast mDNS queries to a
     /// new or MAC-rotated iPhone fall back to the AP-mode WMI management bridge, where
     /// firmware discards ~84% of frames with `status=1`. The peer silently drops an

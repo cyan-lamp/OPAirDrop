@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * <p># 为什么采用零挂载点标准模块（{@code service.sh}）而非覆盖 {@code /vendor_dlkm}
  *
  * <p>实测 SM8750 设备上 {@code vendor.modprobe} 在 {@code on early-init} 阶段即加载原厂
- * {@code mac80211.ko} 与 {@code qca_cld3_peach_v2.ko}，远早于 {@code /data} 解密及
+ * {@code mac80211.ko} 与 {@code qca_cld3_kiwi_v2.ko}，远早于 {@code /data} 解密及
  * {@code post-fs-data}（Magisk / KernelSU / APatch 及 Meta 模块挂载阶段）。因此覆盖
  * {@code /vendor_dlkm} 既无法抢在首次加载前生效，还会引入额外挂载点并干扰手动「卸载」恢复原厂驱动。
  *
@@ -169,11 +169,11 @@ public final class BootModuleManager {
             if (!wifiChipOk) {
                 String actual = wifiChipDetail.isEmpty() ? "unknown" : wifiChipDetail;
                 reasons.add(L10n.fmt(
-                        "• Wi-Fi 芯片不匹配：需要 WCN7861 (peach_v2)，当前为 %s",
-                        "• Wi-Fi 晶片不符：需要 WCN7861 (peach_v2)，目前為 %s",
-                        "• Unsupported Wi-Fi chip: requires WCN7861 (peach_v2), got %s",
-                        "• 非対応 Wi-Fi チップ：WCN7861 (peach_v2) が必要です（現在：%s）",
-                        "• 지원되지 않는 Wi-Fi 칩: WCN7861 (peach_v2) 필요(현재: %s)",
+                        "• Wi-Fi 芯片不匹配：需要 WCN7850/7851 (kiwi_v2)，当前为 %s",
+                        "• Wi-Fi 晶片不符：需要 WCN7850/7851 (kiwi_v2)，目前為 %s",
+                        "• Unsupported Wi-Fi chip: requires WCN7850/7851 (kiwi_v2), got %s",
+                        "• 非対応 Wi-Fi チップ：WCN7850/7851 (kiwi_v2) が必要です（現在：%s）",
+                        "• 지원되지 않는 Wi-Fi 칩: WCN7850/7851 (kiwi_v2) 필요(현재: %s)",
                         actual));
             }
             StringBuilder sb = new StringBuilder();
@@ -223,14 +223,14 @@ public final class BootModuleManager {
     }
 
     /**
-     * 校验 Wi-Fi 芯片是否为 WCN7861（Qualcomm PCI 0x17cb:0x110e，或 cnss-peach 平台设备 +
-     * 原厂 qca_cld3_peach_v2.ko 存在）。
+     * 校验 Wi-Fi 芯片是否为 WCN7850/7851（Qualcomm PCI 0x17cb:0x1107，或 cnss-kiwi 平台设备 +
+     * 原厂 qca_cld3_kiwi_v2.ko 存在）。
      */
-    static boolean isSupportedWifiChip(boolean pciWcn7861, boolean cnssPeachNode, boolean stockPeachV2Ko) {
-        if (pciWcn7861) {
+    static boolean isSupportedWifiChip(boolean pciWcn7850_7851, boolean cnssKiwiNode, boolean stockKiwiV2Ko) {
+        if (pciWcn7850_7851) {
             return true;
         }
-        return cnssPeachNode && stockPeachV2Ko;
+        return cnssKiwiNode && stockKiwiV2Ko;
     }
 
     private static String norm(String s) {
@@ -253,18 +253,18 @@ public final class BootModuleManager {
                 + "  [ -f \"$p/vendor\" ] && [ -f \"$p/device\" ] || continue\n"
                 + "  v=$(cat \"$p/vendor\" 2>/dev/null)\n"
                 + "  d=$(cat \"$p/device\" 2>/dev/null)\n"
-                + "  if [ \"$v\" = \"0x17cb\" ] && [ \"$d\" = \"0x110e\" ]; then\n"
-                + "    PCI_HIT=1; PCI_DESC=\"WCN7861 ($v:$d)\"; break\n"
+                + "  if [ \"$v\" = \"0x17cb\" ] && [ \"$d\" = \"0x1107\" ]; then\n"
+                + "    PCI_HIT=1; PCI_DESC=\"WCN7850/7851 ($v:$d)\"; break\n"
                 + "  fi\n"
                 + "done\n"
-                + "echo PCI_WCN7861=$PCI_HIT\n"
-                + "PEACH_NODE=0\n"
-                + "ls -d /sys/bus/platform/devices/*cnss-peach* >/dev/null 2>&1 && PEACH_NODE=1\n"
-                + "echo CNSS_PEACH=$PEACH_NODE\n"
+                + "echo PCI_WCN7850_7851=$PCI_HIT\n"
+                + "KIWI_NODE=0\n"
+                + "ls -d /sys/bus/platform/devices/*cnss-kiwi* >/dev/null 2>&1 && KIWI_NODE=1\n"
+                + "echo CNSS_KIWI=$KIWI_NODE\n"
                 + "STOCK_KO=0\n"
-                + "if [ -f /vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko ] || [ -f /vendor/lib/modules/qca_cld3_peach_v2.ko ]; then STOCK_KO=1; fi\n"
-                + "echo STOCK_PEACH_V2=$STOCK_KO\n"
-                + "echo WIFI_DESC=${PCI_DESC:-cnss_peach=$PEACH_NODE,stock_ko=$STOCK_KO}\n"
+                + "if [ -f /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko ] || [ -f /vendor/lib/modules/qca_cld3_kiwi_v2.ko ]; then STOCK_KO=1; fi\n"
+                + "echo STOCK_KIWI_V2=$STOCK_KO\n"
+                + "echo WIFI_DESC=${PCI_DESC:-cnss_kiwi=$KIWI_NODE,stock_ko=$STOCK_KO}\n"
                 + "MGR=\n"
                 + "if [ -d /data/adb/modules ]; then\n"
                 + "  if [ -x /data/adb/apd ] || [ -d /data/adb/ap ]; then MGR=APatch\n"
@@ -284,9 +284,9 @@ public final class BootModuleManager {
         String socName = "";
         String socModel = "";
         String uname = "";
-        boolean pciWcn7861 = false;
-        boolean cnssPeach = false;
-        boolean stockPeachV2 = false;
+        boolean pciWcn7850_7851 = false;
+        boolean cnssKiwi = false;
+        boolean stockKiwiV2 = false;
         String wifiDesc = "";
         String rootMgr = "";
         for (String raw : res.output.split("\n")) {
@@ -313,14 +313,14 @@ public final class BootModuleManager {
                 case "UNAME":
                     uname = v;
                     break;
-                case "PCI_WCN7861":
-                    pciWcn7861 = "1".equals(v);
+                case "PCI_WCN7850_7851":
+                    pciWcn7850_7851 = "1".equals(v);
                     break;
-                case "CNSS_PEACH":
-                    cnssPeach = "1".equals(v);
+                case "CNSS_KIWI":
+                    cnssKiwi = "1".equals(v);
                     break;
-                case "STOCK_PEACH_V2":
-                    stockPeachV2 = "1".equals(v);
+                case "STOCK_KIWI_V2":
+                    stockKiwiV2 = "1".equals(v);
                     break;
                 case "WIFI_DESC":
                     wifiDesc = v;
@@ -337,7 +337,7 @@ public final class BootModuleManager {
         }
         boolean platformOk = isSupportedPlatform(platform, socName, socModel);
         boolean kernelOk = isSupportedKernel(uname);
-        boolean wifiOk = isSupportedWifiChip(pciWcn7861, cnssPeach, stockPeachV2);
+        boolean wifiOk = isSupportedWifiChip(pciWcn7850_7851, cnssKiwi, stockKiwiV2);
         Mode mode = rootMgr.isEmpty() ? Mode.JOB_FALLBACK : Mode.MODULE;
         return new CheckResult(true, mode, rootMgr, platform, socModel, uname, wifiDesc, platformOk, kernelOk, wifiOk);
     }
@@ -635,7 +635,7 @@ public final class BootModuleManager {
         StringBuilder sb = new StringBuilder();
         sb.append("MOD=").append(quote(MODULE_DIR)).append("\n");
         sb.append("[ -d \"$MOD\" ] && [ -f \"$MOD/service.sh\" ] && [ -f \"$MOD/payload/SHA256SUMS\" ] || { echo NEED=1; exit 0; }\n");
-        sb.append("for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n");
+        sb.append("for f in awdl-stack.sh awdld wonder-ven qca_cld3_kiwi_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n");
         sb.append("  [ -f \"$MOD/payload/$f\" ] || { echo NEED=1; exit 0; }\n");
         sb.append("done\n");
         sb.append("VC=$(sed -n 's/^versionCode=//p' \"$MOD/module.prop\" 2>/dev/null | head -n 1)\n");
@@ -697,13 +697,13 @@ public final class BootModuleManager {
                 + "NEED_COPY=1\n"
                 + "if [ -f \"$SRC/SHA256SUMS\" ] && [ -f \"$PAY/SHA256SUMS\" ] && cmp -s \"$SRC/SHA256SUMS\" \"$PAY/SHA256SUMS\"; then\n"
                 + "  ALL_PRESENT=1\n"
-                + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n"
+                + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_kiwi_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko; do\n"
                 + "    [ -f \"$PAY/$f\" ] || { ALL_PRESENT=0; break; }\n"
                 + "  done\n"
                 + "  [ \"$ALL_PRESENT\" = 1 ] && NEED_COPY=0\n"
                 + "fi\n"
                 + "if [ \"$NEED_COPY\" = 1 ]; then\n"
-                + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_peach_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko SHA256SUMS; do\n"
+                + "  for f in awdl-stack.sh awdld wonder-ven qca_cld3_kiwi_v2.ko mac80211.ko opairshare_wonder_provider.ko wonder.ko SHA256SUMS; do\n"
                 + "    [ -f \"$SRC/$f\" ] && cp -f \"$SRC/$f\" \"$PAY/$f\"\n"
                 + "  done\n"
                 + "  chmod 0755 \"$PAY/awdl-stack.sh\" \"$PAY/awdld\" \"$PAY/wonder-ven\" 2>/dev/null || true\n"
@@ -727,7 +727,7 @@ public final class BootModuleManager {
                 + "version=v" + BuildConfig.VERSION_NAME + "\n"
                 + "versionCode=" + BuildConfig.VERSION_CODE + "\n"
                 + "author=いいの\n"
-                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750 + 6.6-android15 + WCN7861 guard; auto-disables on mismatch or app uninstall).";
+                + "description=Zero-mount early boot driver loader for OPAirDrop (strict SM8750 + 6.6-android15 + WCN7850/7851 guard; auto-disables on mismatch or app uninstall).";
     }
 
     static String buildServiceScript(String packageName) {
@@ -772,12 +772,12 @@ public final class BootModuleManager {
                 + "WIFI_OK=0\n"
                 + "for p in /sys/bus/pci/devices/*; do\n"
                 + "  [ -f \"$p/vendor\" ] && [ -f \"$p/device\" ] || continue\n"
-                + "  if [ \"$(cat \"$p/vendor\" 2>/dev/null)\" = \"0x17cb\" ] && [ \"$(cat \"$p/device\" 2>/dev/null)\" = \"0x110e\" ]; then\n"
+                + "  if [ \"$(cat \"$p/vendor\" 2>/dev/null)\" = \"0x17cb\" ] && [ \"$(cat \"$p/device\" 2>/dev/null)\" = \"0x1107\" ]; then\n"
                 + "    WIFI_OK=1; break\n"
                 + "  fi\n"
                 + "done\n"
-                + "if [ \"$WIFI_OK\" = 0 ] && ls -d /sys/bus/platform/devices/*cnss-peach* >/dev/null 2>&1; then\n"
-                + "  if [ -f /vendor_dlkm/lib/modules/qca_cld3_peach_v2.ko ] || [ -f /vendor/lib/modules/qca_cld3_peach_v2.ko ]; then\n"
+                + "if [ \"$WIFI_OK\" = 0 ] && ls -d /sys/bus/platform/devices/*cnss-kiwi* >/dev/null 2>&1; then\n"
+                + "  if [ -f /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko ] || [ -f /vendor/lib/modules/qca_cld3_kiwi_v2.ko ]; then\n"
                 + "    WIFI_OK=1\n"
                 + "  fi\n"
                 + "fi\n"

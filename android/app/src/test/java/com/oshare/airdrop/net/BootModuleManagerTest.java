@@ -5,7 +5,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-/** 纯 JVM 单元测试：验证开机自动加载的 SM8750/sun + 6.6.x-android15 + WCN7861 严格校验规则。 */
+/** 纯 JVM 单元测试：验证开机自动加载的 SM8750/sun + 6.6.x-android15 + WCN7850/7851 严格校验规则。 */
 public class BootModuleManagerTest {
 
     @Test
@@ -54,6 +54,6 @@ public class BootModuleManagerTest {
         assertTrue(cmd.contains("sha256sum \"$MOD/payload/SHA256SUMS\""));
         assertTrue(cmd.contains("'" + sha + "'"));
         assertTrue(cmd.contains("wonder.ko"));
-        assertTrue(cmd.contains("qca_cld3_peach_v2.ko"));
+        assertTrue(cmd.contains("qca_cld3_kiwi_v2.ko"));
     }
 }

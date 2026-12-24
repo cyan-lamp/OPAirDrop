@@ -125,7 +125,7 @@ public final class DriverSetup {
      * 当前是否已装过驱动但内核里运行的是旧版 `.ko`（例如从 1.0.1 覆盖升级到 1.0.2 后尚未换驱动）。
      *
      * <p>纯读文件比对，不调用 {@code su}：比对 APK 内 {@code assets/kernel/SHA256SUMS} 中
-     * {@code qca_cld3_peach_v2.ko} + {@code wonder.ko} 的 SHA-256 与本次开机装驱动时落盘的
+     * {@code qca_cld3_kiwi_v2.ko} + {@code wonder.ko} 的 SHA-256 与本次开机装驱动时落盘的
      * {@code files/stack-ko-sha}（1.0.1 未写该文件，因此覆盖升级后自动识别为有新驱动）。
      */
     public static boolean driverUpdateAvailable(Context context) {
@@ -150,7 +150,7 @@ public final class DriverSetup {
             if (target.equals(loaded)) {
                 return false;
             }
-            // 若本机在安装期对 qca_cld3_peach_v2.ko 做了白名单 CRC 同步，stack-ko-sha 记录的是同步后 SHA，
+            // 若本机在安装期对 qca_cld3_kiwi_v2.ko 做了白名单 CRC 同步，stack-ko-sha 记录的是同步后 SHA，
             // 只要它对应的基线仍是当前 APK 随包原版，则不视为“有新驱动”。
             int colon = target.indexOf(':');
             if (colon > 0) {
@@ -184,7 +184,7 @@ public final class DriverSetup {
         try {
             Map<String, String> entries = parseManifest(
                     read(context.getAssets().open(ASSETS + "/" + MANIFEST)));
-            String peach = entries.get("qca_cld3_peach_v2.ko");
+            String peach = entries.get("qca_cld3_kiwi_v2.ko");
             String wonder = entries.get("wonder.ko");
             if (peach != null && wonder != null) {
                 cached = peach + ":" + wonder;
@@ -732,7 +732,7 @@ public final class DriverSetup {
         sb.append("  fi\n");
         if (cleanupLegacyPayload) {
             sb.append("  rm -rf \"$L/state\" \"$L/awdl-stack.sh\" \"$L/awdld\" \"$L/wonder-ven\" ")
-                    .append("\"$L/SHA256SUMS\" \"$L/link-freq\" \"$L/qca_cld3_peach_v2.ko\" ")
+                    .append("\"$L/SHA256SUMS\" \"$L/link-freq\" \"$L/qca_cld3_kiwi_v2.ko\" ")
                     .append("\"$L/mac80211.ko\" \"$L/opairshare_wonder_provider.ko\" \"$L/wonder.ko\" 2>/dev/null || true\n");
             sb.append("  rmdir \"$L\" 2>/dev/null || true\n");
         }

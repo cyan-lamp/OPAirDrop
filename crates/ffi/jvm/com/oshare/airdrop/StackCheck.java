@@ -229,7 +229,7 @@ public final class StackCheck {
 
         StackState.State eperm = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=18 stage=driver-swap"
-                        + " detail=rmmod qca_cld3_peach_v2 denied (Operation not permitted)",
+                        + " detail=rmmod qca_cld3_kiwi_v2 denied (Operation not permitted)",
                 "a1b2c3d4");
         check("rc=18 notice flags rmmod permission denial",
                 eperm.notice().contains("权限受限"), eperm.notice());
@@ -302,9 +302,9 @@ public final class StackCheck {
     private static void preflightFailuresGiveHumanNotices() {
         StackState.State gt8 = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e;"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7850/7851 17cb:1107;"
                         + " pci=17cb:011c(060400),17cb:1107(028000);"
-                        + " loaded=qca_cld3_kiwi_v2; stock=qca_cld3_kiwi_v2.ko,qca_cld3_peach_v2.ko)",
+                        + " loaded=qca_cld3_kiwi_v2; stock=qca_cld3_kiwi_v2.ko,qca_cld3_kiwi_v2.ko)",
                 "a1b2c3d4");
         check("GT8 WCN7850/7851 notice names the chip",
                 "暂不支持高通 WCN7850/7851 Wi-Fi 芯片".equals(gt8.notice()), gt8.notice());
@@ -315,7 +315,7 @@ public final class StackCheck {
 
         StackState.State gt8PciOnly = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e;"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7850/7851 17cb:1107;"
                         + " pci=17cb:011c(060400),17cb:1107(028000); loaded=none; stock=none)",
                 "a1b2c3d4");
         check("GT8 PCI-only path skips bridge and maps 17cb:1107 to WCN7850/7851",
@@ -324,16 +324,16 @@ public final class StackCheck {
 
         StackState.State loadedOnly = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi driver loaded (expected qca_cld3_peach_v2;"
-                        + " pci=17cb:011c(060400); loaded=qca_cld3_peach; stock=qca_cld3_peach.ko)",
+                        + " detail=unsupported Wi-Fi driver loaded (expected qca_cld3_kiwi_v2;"
+                        + " pci=17cb:011c(060400); loaded=qca_cld3_kiwi; stock=qca_cld3_kiwi.ko)",
                 "a1b2c3d4");
-        check("loaded-only peach driver maps to WCN7861 (v1)",
-                "暂不支持高通 WCN7861 (v1) Wi-Fi 芯片".equals(loadedOnly.notice()),
+        check("loaded-only peach driver maps to WCN7850/7851 (v1)",
+                "暂不支持高通 WCN7850/7851 (v1) Wi-Fi 芯片".equals(loadedOnly.notice()),
                 loadedOnly.notice());
 
         StackState.State unknownPci = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e;"
+                        + " detail=unsupported Wi-Fi chip (expected WCN7850/7851 17cb:1107;"
                         + " pci=17cb:011c(060400),17cb:1199(028000); loaded=none; stock=none)",
                 "a1b2c3d4");
         check("unknown PCI Wi-Fi ID is preserved in notice",
@@ -342,7 +342,7 @@ public final class StackCheck {
 
         StackState.State legacyChip = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=22 stage=preflight"
-                        + " detail=unsupported Wi-Fi chip (expected WCN7861 17cb:110e)",
+                        + " detail=unsupported Wi-Fi chip (expected WCN7850/7851 17cb:1107)",
                 "a1b2c3d4");
         check("legacy Wi-Fi receipt falls back cleanly",
                 "暂不支持当前 Wi-Fi 芯片".equals(legacyChip.notice()), legacyChip.notice());
@@ -378,7 +378,7 @@ public final class StackCheck {
 
         StackState.State conflict = StackState.parse(
                 "stack failed boot=a1b2c3d4 rc=24 stage=preflight"
-                        + " detail=conflicting root module: owly (mounts qca_cld3_peach_v2.ko/wonder.ko)",
+                        + " detail=conflicting root module: owly (mounts qca_cld3_kiwi_v2.ko/wonder.ko)",
                 "a1b2c3d4");
         check("rc=24 notice names conflicting module",
                 "检测到冲突 Root 模块（owly），请先禁用并重启".equals(conflict.notice()),

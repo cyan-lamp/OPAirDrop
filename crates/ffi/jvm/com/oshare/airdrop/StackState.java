@@ -447,11 +447,11 @@ public final class StackState {
                             "현재 커널 버전은 지원되지 않습니다(KMI 불일치)");
                 case 22:
                     return L10n.fmt(
-                            "%s，目前仅支持骁龙 8 至尊版 + WCN7861",
-                            "%s，目前僅支援 Snapdragon 8 Elite + WCN7861",
-                            "%s; currently only Snapdragon 8 Elite + WCN7861 is supported",
-                            "%s（現在は Snapdragon 8 Elite + WCN7861 のみ対応）",
-                            "%s (현재 Snapdragon 8 Elite + WCN7861만 지원)",
+                            "%s，目前仅支持骁龙 8 至尊版 + WCN7850/7851",
+                            "%s，目前僅支援 Snapdragon 8 Elite + WCN7850/7851",
+                            "%s; currently only Snapdragon 8 Elite + WCN7850/7851 is supported",
+                            "%s（現在は Snapdragon 8 Elite + WCN7850/7851 のみ対応）",
+                            "%s (현재 Snapdragon 8 Elite + WCN7850/7851만 지원)",
                             preflightNotice());
                 case 24: {
                     String mods = extractConflictingModules(detail());
@@ -669,12 +669,12 @@ public final class StackState {
             }
             String qcom = L10n.tr("高通", "高通", "Qualcomm", "Qualcomm", "Qualcomm");
             String loaded = extractDetailField(detail, "loaded").toLowerCase(java.util.Locale.ROOT);
-            if (loaded.contains("qca_cld3_kiwi")) {
+            if (loaded.contains("qca_cld3_kiwi_v2")) {
                 return qcom + " WCN7850/7851";
             }
-            if (loaded.equals("qca_cld3_peach") || loaded.contains("qca_cld3_peach,")
-                    || loaded.endsWith(",qca_cld3_peach")) {
-                return qcom + " WCN7861 (v1)";
+            if (loaded.equals("qca_cld3_kiwi") || loaded.contains("qca_cld3_kiwi,")
+                    || loaded.endsWith(",qca_cld3_kiwi")) {
+                return qcom + " WCN7850/7851 (v1)";
             }
             if (loaded.contains("qca_cld3_qca6490") || loaded.contains("qca_cld3_hsp")) {
                 return qcom + " WCN6855";
@@ -695,7 +695,7 @@ public final class StackState {
                 case "17cb:1107":
                     return qcom + " WCN7850/7851";
                 case "17cb:110c":
-                    return qcom + " WCN7861 (v1)";
+                    return qcom + " WCN7850/7851 (v1)";
                 case "17cb:1103":
                     return qcom + " WCN6855";
                 case "17cb:1101":
@@ -901,11 +901,11 @@ public final class StackState {
                             "(rc=11: opairshare_wonder_provider.ko 로드 실패)");
                 case 12:
                     return L10n.tr(
-                            "（rc=12：装不上打过补丁的 qca_cld3_peach_v2.ko）",
-                            "（rc=12：無法載入修補版 qca_cld3_peach_v2.ko）",
-                            " (rc=12: failed to load patched qca_cld3_peach_v2.ko)",
-                            "（rc=12：パッチ済み qca_cld3_peach_v2.ko の読み込みに失敗）",
-                            "(rc=12: 패치된 qca_cld3_peach_v2.ko 로드 실패)");
+                            "（rc=12：装不上打过补丁的 qca_cld3_kiwi_v2.ko）",
+                            "（rc=12：無法載入修補版 qca_cld3_kiwi_v2.ko）",
+                            " (rc=12: failed to load patched qca_cld3_kiwi_v2.ko)",
+                            "（rc=12：パッチ済み qca_cld3_kiwi_v2.ko の読み込みに失敗）",
+                            "(rc=12: 패치된 qca_cld3_kiwi_v2.ko 로드 실패)");
                 case 13:
                     return L10n.tr(
                             "（rc=13：卸不掉原厂 mac80211）",
@@ -957,11 +957,11 @@ public final class StackState {
                             "(rc=21: 드라이버가 현재 커널 버전과 일치하지 않습니다)");
                 case 22:
                     return L10n.tr(
-                            "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8750 + WCN7861）",
-                            "（rc=22：目前裝置平台或 Wi-Fi 晶片不相容，僅支援 SM8750 + WCN7861）",
-                            " (rc=22: incompatible platform or Wi-Fi chip; only SM8750 + WCN7861 is supported)",
-                            "（rc=22：非対応のプラットフォームまたは Wi-Fi チップです。SM8750 + WCN7861 のみ対応）",
-                            "(rc=22: 호환되지 않는 플랫폼 또는 Wi-Fi 칩입니다. SM8750 + WCN7861만 지원)");
+                            "（rc=22：当前设备平台或 Wi-Fi 芯片不兼容，仅支持 SM8750 + WCN7850/7851）",
+                            "（rc=22：目前裝置平台或 Wi-Fi 晶片不相容，僅支援 SM8750 + WCN7850/7851）",
+                            " (rc=22: incompatible platform or Wi-Fi chip; only SM8750 + WCN7850/7851 is supported)",
+                            "（rc=22：非対応のプラットフォームまたは Wi-Fi チップです。SM8750 + WCN7850/7851 のみ対応）",
+                            "(rc=22: 호환되지 않는 플랫폼 또는 Wi-Fi 칩입니다. SM8750 + WCN7850/7851만 지원)");
                 case 24:
                     return L10n.tr(
                             "（rc=24：检测到冲突的 Root 模块挂载了同名 Wi-Fi/wonder 驱动，请先禁用或卸载并重启）",

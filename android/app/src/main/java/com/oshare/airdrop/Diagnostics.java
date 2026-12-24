@@ -421,13 +421,13 @@ public final class Diagnostics {
                 + "lsmod 2>/dev/null | awk 'NR>1 && $1 ~ /^(qca_cld3|mac80211|wonder|opairshare|cfg80211)/ {h=($4!=\"\"?\":\"$4:\"\"); printf \"%s(%s%s) \", $1, $3, h}'; echo ''; "
                 + "echo -n '驱动参数: '; "
                 + "for p in passthru_sta_coexist passthru_sta_149_wide passthru_coex_modem_mode passthru_fwtype passthru_awdl_dp_tx passthru_awdl_tx_he; do "
-                + "  v=$(cat /sys/module/qca_cld3_peach_v2/parameters/$p 2>/dev/null || echo -); "
+                + "  v=$(cat /sys/module/qca_cld3_kiwi_v2/parameters/$p 2>/dev/null || echo -); "
                 + "  echo -n \"$p=$v \"; "
                 + "done; echo ''; "
                 + "echo -n '原厂模块: '; "
                 + "ls /vendor/lib/modules/qca_cld3*.ko /vendor_dlkm/lib/modules/qca_cld3*.ko 2>/dev/null | tr '\\n' ' '; echo ''; "
                 + "echo \"上次重启原因: $(cat /proc/last_boot_reason 2>/dev/null | tr '\\n' ' ' || echo -)\"; "
-                + "DM=$(dmesg 2>/dev/null | grep -E 'OPAIRSHARE|wonder_probe|wonder:|qca_cld3_peach' | grep -vE 'OPAIRSHAREBRIDGE(SEND|COMP)' | tail -n 20); "
+                + "DM=$(dmesg 2>/dev/null | grep -E 'OPAIRSHARE|wonder_probe|wonder:|qca_cld3_kiwi' | grep -vE 'OPAIRSHAREBRIDGE(SEND|COMP)' | tail -n 20); "
                 + "if [ -n \"$DM\" ]; then echo '驱动内核日志(dmesg):'; echo \"$DM\"; fi";
         com.oshare.airdrop.net.Su.Result r = com.oshare.airdrop.net.Su.sh(cmd, 2_500);
         if (!r.ok()) {

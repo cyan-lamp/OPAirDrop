@@ -2,7 +2,7 @@
 # Build-only dependency probe. Restore the original feature-off defconfig.
 set -euo pipefail
 ROOT=${OPAIRSHARE_BUILD_ROOT:-/mnt/opairshare-build}
-CFG="$ROOT/opairshare/vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_peach-v2_defconfig"
+CFG="$ROOT/opairshare/vendor/qcom/opensource/wlan/qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig"
 BACKUP=$(mktemp "$ROOT/stage3-defconfig.XXXXXX")
 cp "$CFG" "$BACKUP"
 cleanup() { cp "$BACKUP" "$CFG"; rm -f "$BACKUP"; }
@@ -24,4 +24,4 @@ export KLEAF_MAKE_JOBS=2
   --//msm-kernel:skip_abi=true --//msm-kernel:skip_abl=true \
   --config=stamp --user_kmi_symbol_lists=//msm-kernel:android/abi_gki_aarch64_qcom \
   --incompatible_sandbox_hermetic_tmp=false --nozstd_dwarf_compression \
-  //vendor/qcom/opensource/wlan/qcacld-3.0:sun_perf_qca_cld_peach-v2 "$@"
+  //vendor/qcom/opensource/wlan/qcacld-3.0:sun_perf_qca_cld_kiwi-v2 "$@"

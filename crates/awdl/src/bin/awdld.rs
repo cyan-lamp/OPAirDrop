@@ -978,7 +978,7 @@ mod device {
                 }
             }
             // RX-blackout watchdog: when wlan0 switches 5G -> 2.4G DBS mid-transfer,
-            // WCN7861's 5 GHz MAC can go completely deaf (~5s post-connect) until
+            // WCN7850/7851's 5 GHz MAC can go completely deaf (~5s post-connect) until
             // re-tuned. Detect 3s of total L2 RX silence while a peer was recently
             // active and kick the driver's DBS/monitor resync before TCP times out.
             {
@@ -997,7 +997,7 @@ mod device {
                     {
                         rx_wd_last_kick_us = now;
                         let res = std::fs::write(
-                            "/sys/module/qca_cld3_peach_v2/parameters/opairshare_aux_resync",
+                            "/sys/module/qca_cld3_kiwi_v2/parameters/opairshare_aux_resync",
                             b"1\n",
                         );
                         println!(
@@ -1519,9 +1519,9 @@ mod device {
         const TICKS_PER_SEC: u32 = 5;
         const BOOST_EVERY_US: u64 = 5_000_000;
         const MODEM_ACTIVE_PARAM: &'static str =
-            "/sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active";
+            "/sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_modem_active";
         const IDLE_MCC_QUOTA_PARAM: &'static str =
-            "/sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota";
+            "/sys/module/qca_cld3_kiwi_v2/parameters/passthru_mcc_idle_quota";
         const TCP_RMEM_WANT: &'static str = "2097152 6291456 16777216";
         const TCP_WMEM_WANT: &'static str = "524288 2097152 16777216";
         const CORE_MEM_WANT: &'static str = "16777216";
@@ -1833,7 +1833,7 @@ mod device {
 
     impl PowerControl {
         const HOT_SUSPEND_PARAM: &'static str =
-            "/sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend";
+            "/sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend";
 
         fn open(ctl_dir: &str, script: &str, owner: Option<u32>) -> Option<Self> {
             let base = std::path::Path::new(ctl_dir);

@@ -69,7 +69,7 @@
 # `running` the whole time, the cycle below completed rc=0 at every step and the
 # phone associated afterwards:
 #
-#   rmmod qca_cld3_peach_v2   rc=0
+#   rmmod qca_cld3_kiwi_v2   rc=0
 #   insmod provider/qca/mac80211   rc=0 0 0
 #   svc wifi enable           station associated, channel 149 (5745)
 #
@@ -343,7 +343,7 @@ boot_id() { cat /proc/sys/kernel/random/boot_id; }
 boot_short() { boot_id 2>/dev/null | cut -d- -f1 | grep . || echo unknown; }
 loaded() { grep -q "^$1 " /proc/modules; }
 # Ours carries the passthru_* parameters; the factory qca has none.
-our_qca_loaded() { loaded qca_cld3_peach_v2 && [ -e /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype ]; }
+our_qca_loaded() { loaded qca_cld3_kiwi_v2 && [ -e /sys/module/qca_cld3_kiwi_v2/parameters/passthru_fwtype ]; }
 same_boot() { [ -r "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$(boot_id)" ]; }
 mark() { boot_id > "$STATE/$1"; }
 say() { echo "$*"; }
@@ -681,7 +681,7 @@ insmod_safe() {
 }
 
 # Detect enabled Root modules (other than our own opairdrop_boot) that ship or
-# mount competing qca_cld3_peach_v2.ko / wonder.ko drivers (e.g. owly). Swapping
+# mount competing qca_cld3_kiwi_v2.ko / wonder.ko drivers (e.g. owly). Swapping
 # on top of a third-party WLAN/wonder module risks ABI mismatch and kernel panic.
 check_conflicting_modules() {
     local _m _mn _hit _conflicts=""
@@ -692,14 +692,14 @@ check_conflicting_modules() {
         if [ -e "$_m/disable" ] || [ -e "$_m/remove" ]; then
             continue
         fi
-        _hit=$(find "$_m" -maxdepth 6 \( -name 'qca_cld3_peach_v2.ko' -o -name 'wonder.ko' \) 2>/dev/null | head -n 1)
+        _hit=$(find "$_m" -maxdepth 6 \( -name 'qca_cld3_kiwi_v2.ko' -o -name 'wonder.ko' \) 2>/dev/null | head -n 1)
         if [ -n "$_hit" ]; then
             _conflicts="${_conflicts:+$_conflicts,}$_mn"
         fi
     done
     if [ -n "$_conflicts" ]; then
         PREFLIGHT_RC=24
-        PREFLIGHT_DETAIL="conflicting root module: $_conflicts (mounts qca_cld3_peach_v2.ko/wonder.ko)"
+        PREFLIGHT_DETAIL="conflicting root module: $_conflicts (mounts qca_cld3_kiwi_v2.ko/wonder.ko)"
         say "CONFLICTING_MODULE_DETECTED modules=$_conflicts"
         say "PREFLIGHT_FAILED rc=24 $PREFLIGHT_DETAIL"
         return 24
@@ -722,7 +722,7 @@ masked_uname_matches_stock() {
     [ "${_osrel%%-*}" = "$_release" ] || return 1
     printf '%s\n' "$_osrel" | grep -Eq '^[^-]+-android15-[a-zA-Z][a-zA-Z0-9_]*-4k$' || return 1
     [ "$(getconf PAGESIZE 2>/dev/null)" = 4096 ] || return 1
-    _stock=$(find_stock_ko qca_cld3_peach_v2.ko) || return 1
+    _stock=$(find_stock_ko qca_cld3_kiwi_v2.ko) || return 1
     _stock_vm=$(grep -ao 'vermagic=[^ ]*' "$_stock" 2>/dev/null | head -n 1)
     case "$_stock_vm" in
         "vermagic=$_release-android15-8-"*-4k) ;;
@@ -759,7 +759,7 @@ preflight_check() {
         _pc=$(cat "$_pdev/class" 2>/dev/null || true)
         _pitem="${_pv#0x}:${_pd#0x}(${_pc#0x})"
         _pci_list="${_pci_list:+$_pci_list,}$_pitem"
-        if [ "$_pv" = 0x17cb ] && [ "$_pd" = 0x110e ]; then
+        if [ "$_pv" = 0x17cb ] && [ "$_pd" = 0x1107 ]; then
             _pci_wifi_seen=1
             _pci_match=1
             break
@@ -783,19 +783,19 @@ preflight_check() {
         done
         if [ "$_pci_wifi_seen" = 1 ]; then
             PREFLIGHT_RC=22
-            PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7861 17cb:110e; pci=${_pci_list:-none}; loaded=${_loaded_qca:-none}; stock=${_stock_qca:-none})"
+            PREFLIGHT_DETAIL="unsupported Wi-Fi chip (expected WCN7850/7851 17cb:1107; pci=${_pci_list:-none}; loaded=${_loaded_qca:-none}; stock=${_stock_qca:-none})"
             say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
             return 22
-        elif [ -n "$_loaded_qca" ] && [ "$_loaded_qca" != qca_cld3_peach_v2 ]; then
+        elif [ -n "$_loaded_qca" ] && [ "$_loaded_qca" != qca_cld3_kiwi_v2 ]; then
             PREFLIGHT_RC=22
-            PREFLIGHT_DETAIL="unsupported Wi-Fi driver loaded (expected qca_cld3_peach_v2; pci=${_pci_list:-none}; loaded=${_loaded_qca}; stock=${_stock_qca:-none})"
+            PREFLIGHT_DETAIL="unsupported Wi-Fi driver loaded (expected qca_cld3_kiwi_v2; pci=${_pci_list:-none}; loaded=${_loaded_qca}; stock=${_stock_qca:-none})"
             say "PREFLIGHT_FAILED rc=22 $PREFLIGHT_DETAIL"
             return 22
         elif [ -n "$_pci_list" ]; then
             say "PREFLIGHT_WARN no active Wi-Fi PCIe endpoint (pci=${_pci_list}; Wi-Fi may be off); proceeding"
         fi
     fi
-    for _ko in opairshare_wonder_provider.ko qca_cld3_peach_v2.ko mac80211.ko wonder.ko; do
+    for _ko in opairshare_wonder_provider.ko qca_cld3_kiwi_v2.ko mac80211.ko wonder.ko; do
         if [ ! -s "$BASE/$_ko" ]; then
             PREFLIGHT_RC=20
             PREFLIGHT_DETAIL="missing kernel module: $_ko"
@@ -829,12 +829,12 @@ preflight_check() {
             return 21
         fi
     fi
-    _sq=$(find_stock_ko qca_cld3_peach_v2.ko || true)
+    _sq=$(find_stock_ko qca_cld3_kiwi_v2.ko || true)
     _sm=$(find_stock_ko mac80211.ko || true)
     [ -n "$_sq" ] && printf '%s\n' "$_sq" > "$STATE/stock-qca-path" 2>/dev/null || true
     [ -n "$_sm" ] && printf '%s\n' "$_sm" > "$STATE/stock-mac-path" 2>/dev/null || true
     if [ -z "$_sq" ]; then
-        say 'PREFLIGHT_WARN stock qca_cld3_peach_v2.ko not found in standard module dirs'
+        say 'PREFLIGHT_WARN stock qca_cld3_kiwi_v2.ko not found in standard module dirs'
     fi
     if [ -z "$_sm" ]; then
         say 'PREFLIGHT_WARN stock mac80211.ko not found in standard module dirs'
@@ -853,21 +853,21 @@ restore_drivers() {
         rmmod wonder 2>/dev/null || { say 'restore: rmmod wonder failed'; _err=10; }
     fi
     if same_boot "$STATE/qca-swapped"; then
-        if loaded qca_cld3_peach_v2; then
+        if loaded qca_cld3_kiwi_v2; then
             # Same gate as `load_stack`, in the other direction: refused once
             # means something is holding it, and the HAL is the only plausible
             # something. `stop` used to stop the HAL unconditionally up front,
             # which made this the one branch that could never be reached here.
-            rmmod qca_cld3_peach_v2 || {
+            rmmod qca_cld3_kiwi_v2 || {
                 stop_hal || true
-                rmmod qca_cld3_peach_v2 || { say 'restore: rmmod qca_cld3_peach_v2 failed'; _err=11; }
+                rmmod qca_cld3_kiwi_v2 || { say 'restore: rmmod qca_cld3_kiwi_v2 failed'; _err=11; }
             }
         fi
         if loaded opairshare_wonder_provider; then
             rmmod opairshare_wonder_provider || { say 'restore: rmmod provider failed'; [ "$_err" = 0 ] && _err=12; }
         fi
-        if ! loaded qca_cld3_peach_v2; then
-            _stock_qca=$(find_stock_ko qca_cld3_peach_v2.ko "$STATE/stock-qca-path" || echo /vendor/lib/modules/qca_cld3_peach_v2.ko)
+        if ! loaded qca_cld3_kiwi_v2; then
+            _stock_qca=$(find_stock_ko qca_cld3_kiwi_v2.ko "$STATE/stock-qca-path" || echo /vendor/lib/modules/qca_cld3_kiwi_v2.ko)
             if insmod "$_stock_qca"; then
                 rm -f "$STATE/qca-swapped"
             else
@@ -911,8 +911,8 @@ restore_drivers() {
 }
 
 # Firmware path fallback for `WCNSS_qcom_cfg.ini`: on some ROMs / third-party
-# module setups, `ueventd` cannot find `wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini`
-# in standard firmware paths and `qca_cld3_peach_v2.ko` probe fails with err=-1.
+# module setups, `ueventd` cannot find `wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini`
+# in standard firmware paths and `qca_cld3_kiwi_v2.ko` probe fails with err=-1.
 # When missing from standard firmware dirs, stage a temporary fallback dir and
 # temporarily point `/sys/module/firmware_class/parameters/path` at it during insmod.
 FW_FALLBACK_ACTIVE=0
@@ -922,11 +922,11 @@ prepare_wlan_fw_fallback() {
     FW_FALLBACK_OLD_PATH=
     local _p _src _stage
     for _p in \
-        /vendor/firmware/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini \
-        /vendor/firmware_mnt/image/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini \
-        /odm/firmware/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini \
-        /vendor/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
-        /odm/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /vendor/firmware/wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini \
+        /vendor/firmware_mnt/image/wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini \
+        /odm/firmware/wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini \
+        /vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini \
+        /odm/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini \
         /vendor/firmware/wlan/WCNSS_qcom_cfg.ini \
         /vendor/firmware_mnt/image/wlan/WCNSS_qcom_cfg.ini \
         /odm/firmware/wlan/WCNSS_qcom_cfg.ini \
@@ -936,9 +936,9 @@ prepare_wlan_fw_fallback() {
     [ -w /sys/module/firmware_class/parameters/path ] || return 0
     _src=
     for _p in \
-        /my_product/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
-        /my_region/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
-        /my_engineering/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini \
+        /my_product/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini \
+        /my_region/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini \
+        /my_engineering/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini \
         /vendor/etc/wifi/WCNSS_qcom_cfg.ini \
         /my_product/etc/wifi/WCNSS_qcom_cfg.ini \
         /my_engineering/etc/wifi/WCNSS_qcom_cfg.ini \
@@ -951,7 +951,7 @@ prepare_wlan_fw_fallback() {
     done
     if [ -z "$_src" ]; then
         _src=$(find /vendor/etc /odm/etc /my_product/etc /vendor/firmware /vendor/firmware_mnt /odm/firmware \
-            -maxdepth 5 -name 'WCNSS_qcom_cfg.ini' 2>/dev/null | grep -m1 'peach_v2' || true)
+            -maxdepth 5 -name 'WCNSS_qcom_cfg.ini' 2>/dev/null | grep -m1 'kiwi_v2' || true)
     fi
     if [ -z "$_src" ]; then
         _src=$(find /vendor/etc /odm/etc /my_product/etc /vendor/firmware /vendor/firmware_mnt /odm/firmware \
@@ -959,11 +959,11 @@ prepare_wlan_fw_fallback() {
     fi
     [ -n "$_src" ] && [ -r "$_src" ] || return 0
     _stage="$STATE/fw-fallback"
-    mkdir -p "$_stage/wlan/qca_cld/peach_v2" 2>/dev/null || return 0
+    mkdir -p "$_stage/wlan/qca_cld/kiwi_v2" 2>/dev/null || return 0
     cp -f "$_src" "$_stage/WCNSS_qcom_cfg.ini" 2>/dev/null || true
     cp -f "$_src" "$_stage/wlan/WCNSS_qcom_cfg.ini" 2>/dev/null || true
     cp -f "$_src" "$_stage/wlan/qca_cld/WCNSS_qcom_cfg.ini" 2>/dev/null || true
-    cp -f "$_src" "$_stage/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini" 2>/dev/null || true
+    cp -f "$_src" "$_stage/wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini" 2>/dev/null || true
     FW_FALLBACK_OLD_PATH=$(cat /sys/module/firmware_class/parameters/path 2>/dev/null || true)
     if printf '%s\n' "$_stage" > /sys/module/firmware_class/parameters/path 2>/dev/null; then
         FW_FALLBACK_ACTIVE=1
@@ -1018,7 +1018,7 @@ load_stack() {
         say 'unloading preloaded stock wonder module before swap'
         rmmod wonder 2>/dev/null || true
     fi
-    _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
+    _rm_err=$(rmmod qca_cld3_kiwi_v2 2>&1)
     _rm_rc=$?
     if [ "$_rm_rc" != 0 ]; then
         case "$_rm_err" in
@@ -1034,7 +1034,7 @@ load_stack() {
         # plus one retry is the whole cure.
         say 'qca is still held; stopping the HAL and retrying once'
         stop_hal || true
-        _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
+        _rm_err=$(rmmod qca_cld3_kiwi_v2 2>&1)
         _rm_rc=$?
         if [ "$_rm_rc" != 0 ]; then
             case "$_rm_err" in
@@ -1151,7 +1151,7 @@ load_stack() {
     # shellcheck disable=SC2086  # word splitting is the point: one insmod argument per word
     prepare_wlan_fw_fallback
     local _qca_rc=0
-    insmod_safe "$BASE/qca_cld3_peach_v2.ko" \
+    insmod_safe "$BASE/qca_cld3_kiwi_v2.ko" \
         passthru_ht=$HT_PARAM passthru_chan_11ac=$WIDE_CHAN_PARAM \
         passthru_awdl_addba=1 passthru_awdl_native_rx=1 passthru_fwtype=${PASSTHRU_FWTYPE:-2} \
         passthru_mon_rings=0 passthru_dry_run=0 passthru_mon_chan_sync=1 passthru_ndi_peer=1 \
@@ -1172,10 +1172,10 @@ load_stack() {
     # 149 窄频 (20/40 MHz) STA 超集 80 MHz SCC：在 HAL 重启与 wlan0 重连前开启，
     # 让 5745 MHz 窄频 AP 建链即走 80 MHz 超集容器，与 80 MHz AWDL 真同频共存不断网；
     # 通过 sysfs 写入保持对不含该参数的旧版/其他平台模块兼容。
-    printf '%s' "${STA_149_WIDE:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_149_wide 2>/dev/null || true
+    printf '%s' "${STA_149_WIDE:-1}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_sta_149_wide 2>/dev/null || true
     # 5G NR_SA n78 传输期 MWS 参数（mode=2 默认不覆盖 5GNR 功率/chavd_delay，仅按需透传）。
-    printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
-    printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
+    printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
+    printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
     rmmod mac80211 || return 13
     mark mac-swapped
     insmod_safe "$BASE/mac80211.ko" || return 14
@@ -1345,7 +1345,7 @@ TUNE_RUNTIME="amsdu=2 amsdu_max=$AMSDU_MAX amsdu_bytes=$AMSDU_BYTES collect_us=$
     retry_budget_ms=500 ba_window=256 ack_policy=0 ackfilter=1 tid=0 host_seq=1
     dp_tx=${AWDL_DP_TX:-2} target_assoc=1 ba_amsdu=$BA_AMSDU rx_order_ms=0"
 
-passthru_dir() { echo /sys/module/qca_cld3_peach_v2/parameters; }
+passthru_dir() { echo /sys/module/qca_cld3_kiwi_v2/parameters; }
 
 apply_tuning() {
     P=$(passthru_dir)
@@ -1495,11 +1495,11 @@ tune_tcp() {
             # 对齐一加 13 原厂 2/6/16 MiB 接收窗口基线，避免冷连接初期通告窗口过小拖慢爬坡。
             printf '2097152 6291456 16777216' > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
             # 同步 5G NR_SA MWS 参数与 5G MCC 传输期配额，确保热唤醒/未重载驱动场景同样生效。
-            printf '%s' "${COEX_MODEM_MODE:-2}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
-            printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
-            printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
-            printf '%s' "${MCC_QUOTA:-80}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_quota 2>/dev/null || true
-            printf '%s' "${MCC_RTSCTS:-1}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_rtscts 2>/dev/null || true
+            printf '%s' "${COEX_MODEM_MODE:-2}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_modem_mode 2>/dev/null || true
+            printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
+            printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
+            printf '%s' "${MCC_QUOTA:-80}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_mcc_quota 2>/dev/null || true
+            printf '%s' "${MCC_RTSCTS:-1}" > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_mcc_rtscts 2>/dev/null || true
             ;;
         *)
             say "TCP_TUNING cc=$TUNE_CC unavailable (have:${avail:-none}), leaving $cc"
@@ -1694,7 +1694,7 @@ apply_awdl_mac() {
     # del/recreate -> -EPERM). If hot-suspend failed (-95) leaving wondertap0
     # NO-CARRIER or passthru_hot_suspend=1, we MUST fall through and rebuild.
     local _hs_cur
-    _hs_cur=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    _hs_cur=$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
     if [ "$_hs_cur" != "1" ] \
         && [ -e "$PCI/$AWDL_IF" ] && [ -e "$PCI/wondertap0" ] \
         && grep -q '^1$' "$PCI/$AWDL_IF/carrier" 2>/dev/null \
@@ -1916,10 +1916,10 @@ cmd_status() {
     # say the radio is on; it cannot say who turned it on, or whether the link
     # was meant to survive without it -- which is the whole question here.
     say "wifi=$(wifi_state || echo unknown) hal=$(hal_state) radio=$(radio_state_line)"
-    for m in opairshare_wonder_provider qca_cld3_peach_v2 mac80211 wonder; do
+    for m in opairshare_wonder_provider qca_cld3_kiwi_v2 mac80211 wonder; do
         if loaded "$m"; then say "module $m=loaded"; else say "module $m=absent"; fi
     done
-    if our_qca_loaded; then say "qca=ours"; elif loaded qca_cld3_peach_v2; then say "qca=factory"; fi
+    if our_qca_loaded; then say "qca=ours"; elif loaded qca_cld3_kiwi_v2; then say "qca=factory"; fi
     if [ -e "$PCI/$AWDL_IF" ]; then
         say "iface $AWDL_IF mac=$(cat "$PCI/$AWDL_IF/address") operstate=$(cat "$PCI/$AWDL_IF/operstate" 2>/dev/null) carrier=$(cat "$PCI/$AWDL_IF/carrier" 2>/dev/null)"
         iw dev "$AWDL_IF" info 2>/dev/null | grep -E 'ssid|type|channel'
@@ -1968,7 +1968,7 @@ dump_driver_diag() {
         _adb_mods="${_adb_mods:+$_adb_mods,}$_mn"
     done
     [ -n "$_adb_mods" ] && say "DIAG_ADB_MODS $_adb_mods"
-    ko_path="$BASE/qca_cld3_peach_v2.ko"
+    ko_path="$BASE/qca_cld3_kiwi_v2.ko"
     if [ -f "$ko_path" ]; then
         ko_sz="$(wc -c < "$ko_path" 2>/dev/null | tr -d ' ')"
         ko_sha="$(sha256sum "$ko_path" 2>/dev/null | cut -c1-16)"
@@ -2003,9 +2003,9 @@ dump_radio_snapshot() {
                 printf "%s(%s:ch%s/%sMHz/%sMHz) ", iface, type, ch, freq, width
             }
         }' | sed 's/[[:space:]]*$//')"
-    coex="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_coexist 2>/dev/null || echo -)"
-    modem="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_mode 2>/dev/null || echo -)"
-    fwtype="$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_fwtype 2>/dev/null || echo -)"
+    coex="$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_sta_coexist 2>/dev/null || echo -)"
+    modem="$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_modem_mode 2>/dev/null || echo -)"
+    fwtype="$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_fwtype 2>/dev/null || echo -)"
     say "DIAG_RADIO ifaces=[${summary:-none}] coex=$coex modem=$modem fwtype=$fwtype"
     # 只抠排查要用的值。WifiInfo 是一整行，按行 grep 会把 SSID、BSSID、MAC、IP 和 AP MLD
     # 地址一起带进日志（实测一行 2229 字符），所以逐个取值；信道带宽已经在上面的 DIAG_RADIO 里。
@@ -2696,7 +2696,7 @@ boot_receipt() {
 # third thing a caller without a shell needs: an answer on disk, at every exit,
 # including the ones that only produce a protocol number.
 ko_fingerprint() {
-    _p=$(sha256sum "$BASE/qca_cld3_peach_v2.ko" 2>/dev/null | awk '{print $1}')
+    _p=$(sha256sum "$BASE/qca_cld3_kiwi_v2.ko" 2>/dev/null | awk '{print $1}')
     _w=$(sha256sum "$BASE/wonder.ko" 2>/dev/null | awk '{print $1}')
     [ -n "$_p" ] && [ -n "$_w" ] && printf '%s:%s' "$_p" "$_w"
 }
@@ -2784,9 +2784,9 @@ cmd_boot() {
             # Already swapped in this boot with matching kernel modules. Try fast link recovery.
             say 'stack already swapped this boot'
             freezer_off || true
-            _hot_susp=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+            _hot_susp=$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
             if [ "$_hot_susp" = 1 ]; then
-                printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+                printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || true
             fi
             had_vif=0
             [ -e "$PCI/$AWDL_IF" ] && had_vif=1
@@ -2937,7 +2937,7 @@ cmd_boot() {
         freezer_restore || true
         stop_guard || true
         if [ "$rc" = 18 ]; then
-            boot_receipt 18 driver-swap "rmmod qca_cld3_peach_v2 denied (Operation not permitted)"
+            boot_receipt 18 driver-swap "rmmod qca_cld3_kiwi_v2 denied (Operation not permitted)"
         else
             boot_receipt "$rc" driver-swap "the driver swap failed at rc=$rc"
         fi
@@ -3264,7 +3264,7 @@ RATE_BUSY_BYTES=${RATE_BUSY_BYTES:-32768}
 # Tears down only awdld + guard + wonder0 + opairsharerx0 so the driver
 # releases both `wlan_passthrough` (+ PCIe runtime PM lock) and
 # `monitor_mode_wakelock`, allowing full SoC deep sleep while keeping the
-# patched qca_cld3_peach_v2.ko loaded and wlan0 untouched. `wake` brings the
+# patched qca_cld3_kiwi_v2.ko loaded and wlan0 untouched. `wake` brings the
 # link back in ~1 s.
 # ---------------------------------------------------------------------------
 cmd_sleep() {
@@ -3274,8 +3274,8 @@ cmd_sleep() {
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
     stop_daemon || true
-    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
-    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -3293,8 +3293,8 @@ cmd_sleep_iface() {
     mkdir -p "$STATE"
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
-    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
-    printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_coex_modem_active 2>/dev/null || true
+    printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_mcc_idle_quota 2>/dev/null || true
     if [ -e "$PCI/$AWDL_IF" ]; then
         iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
         ip link set "$AWDL_IF" down 2>/dev/null || true
@@ -3317,13 +3317,13 @@ cmd_wake_iface() {
     # or wondertap0 NO-CARRIER), tear down the suspended wonder0 first so link_up()
     # creates a fresh wondertap0 + opairsharerx0 with active PAS vdev.
     local _hs_cur
-    _hs_cur=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    _hs_cur=$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
     if [ "$_hs_cur" = "1" ] \
         || { [ -e "$PCI/wondertap0" ] && ! grep -q '^1$' "$PCI/wondertap0/carrier" 2>/dev/null; }; then
         say "wake-iface: tearing down suspended/no-carrier interface (hot_suspend=$_hs_cur)"
         [ -e "$PCI/$AWDL_IF" ] && { ip link set "$AWDL_IF" down 2>/dev/null || true; iw dev "$AWDL_IF" del 2>/dev/null || true; }
         safe_del_aux_rx
-        printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+        printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || true
     fi
     FAST_WAKE=1
     LINK_UP_MAX_TRIES=2
@@ -3390,7 +3390,7 @@ cmd_wake() {
         say 'WAKE_SKIPPED driver not loaded'
         return 2
     fi
-    _hot_susp=$(cat /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
+    _hot_susp=$(cat /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || echo 0)
     if [ ! -e "$STATE/stack-sleeping" ] && [ "$_hot_susp" != 1 ] && [ -e "$PCI/$AWDL_IF" ] && \
        ctl_daemon >/dev/null 2>&1 && tun_dev >/dev/null 2>&1; then
         ensure_tun_route
@@ -3402,7 +3402,7 @@ cmd_wake() {
     if [ -e "$STATE/stack-sleeping" ] || [ "$_hot_susp" = 1 ] || [ ! -e "$PCI/$AWDL_IF" ]; then
         stop_daemon || true
         if [ "$_hot_susp" = 1 ]; then
-            printf '0' > /sys/module/qca_cld3_peach_v2/parameters/passthru_hot_suspend 2>/dev/null || true
+            printf '0' > /sys/module/qca_cld3_kiwi_v2/parameters/passthru_hot_suspend 2>/dev/null || true
         fi
     fi
     rm -f "$STATE/stack-sleeping"
@@ -3443,14 +3443,14 @@ cmd_link() {
 }
 
 # Conservative 5G scan-blindness detector, forensic snapshot, and self-healing cold reload.
-# Runs only while the patched qca_cld3_peach_v2 driver is loaded, AWDL is sleeping
+# Runs only while the patched qca_cld3_kiwi_v2 driver is loaded, AWDL is sleeping
 # (wonder0/opairsharerx0 absent), Wi-Fi is enabled, and wlan0 is not already on 5G/6G.
 # Requires two consecutive scans (cached dump + fresh active scan) both showing
 # >=5 2.4G APs and 0 5G APs while 5G channels are enabled on the active wiphy,
 # and enforces a 2-hour cooldown to avoid repeated Wi-Fi resets in 2.4G-only environments.
 cmd_heal_5g() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
-    [ -e /sys/module/qca_cld3_peach_v2/parameters/passthru_sta_coexist ] || return 0
+    [ -e /sys/module/qca_cld3_kiwi_v2/parameters/passthru_sta_coexist ] || return 0
     [ ! -e "$PCI/$AWDL_IF" ] || return 0
     [ ! -e "$PCI/opairsharerx0" ] || return 0
     ip link show dev wlan0 2>/dev/null | grep -q 'UP' || return 0
@@ -3499,12 +3499,12 @@ cmd_heal_5g() {
         iw dev 2>/dev/null || true
         echo "--- iw dev wlan0 link ---"
         iw dev wlan0 link 2>/dev/null || true
-        echo "--- qca_cld3_peach_v2 parameters ---"
-        for _p in /sys/module/qca_cld3_peach_v2/parameters/*passthru* /sys/module/qca_cld3_peach_v2/parameters/*opairshare*; do
+        echo "--- qca_cld3_kiwi_v2 parameters ---"
+        for _p in /sys/module/qca_cld3_kiwi_v2/parameters/*passthru* /sys/module/qca_cld3_kiwi_v2/parameters/*opairshare*; do
             [ -e "$_p" ] && printf "%s = %s\n" "$(basename "$_p")" "$(cat "$_p" 2>/dev/null | tr '\n' ' ')"
         done
         echo "--- dmesg (filtered tail 300) ---"
-        dmesg 2>/dev/null | grep -iE 'peach_v2|OPAIRSHARE|cnss|wlan|WMI|HTT|REGULATORY|p2p|roam|imps|wow|suspend|ch_avoid' | tail -n 300 || true
+        dmesg 2>/dev/null | grep -iE 'kiwi_v2|OPAIRSHARE|cnss|wlan|WMI|HTT|REGULATORY|p2p|roam|imps|wow|suspend|ch_avoid' | tail -n 300 || true
     } > "$_log" 2>&1 || true
 
     echo "$_now" > "$_ts_file" 2>/dev/null || true
