@@ -852,6 +852,7 @@ restore_drivers() {
     if loaded wonder; then
         rmmod wonder 2>/dev/null || { say 'restore: rmmod wonder failed'; _err=10; }
     fi
+    safe_del_aux_rx
     if same_boot "$STATE/qca-swapped"; then
         if loaded qca_cld3_peach_v2; then
             # Same gate as `load_stack`, in the other direction: refused once
@@ -906,6 +907,52 @@ restore_drivers() {
         say 'STOCK_DRIVERS_RESTORED'
     else
         say "STOCK_DRIVERS_RESTORE_PARTIAL err=$_err"
+    fi
+    return "$_err"
+}
+
+# Cleanly tear down a live patched/legacy driver stack before immediately
+# re-loading the new patched modules in `cmd_boot`. Unlike `restore_drivers`,
+# this disables Wi-Fi first, deletes opairsharerx0 AFTER `rmmod wonder` (so
+# wondertap0 is gone), and skips re-insmodding stock qca/mac80211 or calling
+# `resume_hal` to avoid a redundant double rmmod+insmod cycle on cnss2/PCIe.
+unload_for_rebind() {
+    local _err=0
+    stop_daemon || true
+    pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
+    if [ -e "$PCI/$AWDL_IF" ]; then
+        iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
+        ip link set "$AWDL_IF" down 2>/dev/null || true
+        iw dev "$AWDL_IF" del 2>/dev/null || ip link del "$AWDL_IF" 2>/dev/null || true
+    fi
+    svc wifi disable 2>/dev/null || true
+    wifi_wait 0 || true
+    if loaded wonder; then
+        rmmod wonder 2>/dev/null || { say 'rebind: rmmod wonder failed'; _err=10; }
+    fi
+    safe_del_aux_rx
+    if loaded qca_cld3_peach_v2; then
+        rmmod qca_cld3_peach_v2 2>/dev/null || {
+            stop_hal || true
+            rmmod qca_cld3_peach_v2 || { say 'rebind: rmmod qca_cld3_peach_v2 failed'; _err=11; }
+        }
+    fi
+    if ! loaded qca_cld3_peach_v2; then
+        mark qca-swapped
+    fi
+    if loaded opairshare_wonder_provider; then
+        rmmod opairshare_wonder_provider || { say 'rebind: rmmod provider failed'; [ "$_err" = 0 ] && _err=12; }
+    fi
+    rm -f "$STATE/provider-added"
+    if same_boot "$STATE/mac-swapped" && loaded mac80211; then
+        rmmod mac80211 2>/dev/null || { say 'rebind: rmmod mac80211 failed'; [ "$_err" = 0 ] && _err=14; }
+    fi
+    rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
+    clear_ko_fp
+    if [ "$_err" = 0 ]; then
+        say 'REBIND_UNLOAD_DONE'
+    else
+        say "REBIND_UNLOAD_PARTIAL err=$_err"
     fi
     return "$_err"
 }
@@ -1018,22 +1065,7 @@ load_stack() {
         say 'unloading preloaded stock wonder module before swap'
         rmmod wonder 2>/dev/null || true
     fi
-    _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
-    _rm_rc=$?
-    if [ "$_rm_rc" != 0 ]; then
-        case "$_rm_err" in
-            *'Operation not permitted'*|*'Permission denied'*)
-                say "DRIVER_RMMOD_EPERM $_rm_err"
-                say 'cannot unload the factory qca driver: kernel/root denied rmmod (EPERM)'
-                return 18
-                ;;
-        esac
-        # The gate. Everything the swap needs is "the factory module is gone", and
-        # that is asked directly instead of being arranged for ahead of time --
-        # the header has the measurement: a refusal here is the HAL, and a stop
-        # plus one retry is the whole cure.
-        say 'qca is still held; stopping the HAL and retrying once'
-        stop_hal || true
+    if loaded qca_cld3_peach_v2; then
         _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
         _rm_rc=$?
         if [ "$_rm_rc" != 0 ]; then
@@ -1044,8 +1076,25 @@ load_stack() {
                     return 18
                     ;;
             esac
-            say "cannot unload the factory qca driver${_rm_err:+: $_rm_err}"
-            return 10
+            # The gate. Everything the swap needs is "the factory module is gone", and
+            # that is asked directly instead of being arranged for ahead of time --
+            # the header has the measurement: a refusal here is the HAL, and a stop
+            # plus one retry is the whole cure.
+            say 'qca is still held; stopping the HAL and retrying once'
+            stop_hal || true
+            _rm_err=$(rmmod qca_cld3_peach_v2 2>&1)
+            _rm_rc=$?
+            if [ "$_rm_rc" != 0 ]; then
+                case "$_rm_err" in
+                    *'Operation not permitted'*|*'Permission denied'*)
+                        say "DRIVER_RMMOD_EPERM $_rm_err"
+                        say 'cannot unload the factory qca driver: kernel/root denied rmmod (EPERM)'
+                        return 18
+                        ;;
+                esac
+                say "cannot unload the factory qca driver${_rm_err:+: $_rm_err}"
+                return 10
+            fi
         fi
     fi
     mark qca-swapped
@@ -1178,7 +1227,7 @@ load_stack() {
     # 5G NR_SA n78 传输期 MWS 参数（mode=2 默认不覆盖 5GNR 功率/chavd_delay，仅按需透传）。
     printf '%s' "${COEX_5GNR_PWR_LIMIT:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_5gnr_pwr_limit 2>/dev/null || true
     printf '%s' "${COEX_CHAVD_DELAY:-0}" > /sys/module/qca_cld3_peach_v2/parameters/passthru_coex_chavd_delay 2>/dev/null || true
-    if rmmod mac80211; then
+    if ! loaded mac80211 || rmmod mac80211; then
         mark mac-swapped
         insmod_safe "$BASE/mac80211.ko" || return 14
     else
@@ -2786,17 +2835,7 @@ cmd_boot() {
         if [ -n "$_new_fp" ] && [ "$_cur_fp" != "$_new_fp" ]; then
             RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
             say "DRIVER_UPDATE_DETECTED loaded=${_cur_fp:-legacy} target=$_new_fp; swapping to new kernel modules (wifi=$RECOVER_WIFI)"
-            stop_daemon || true
-            if [ -e "$PCI/$AWDL_IF" ]; then
-                iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
-                ip link set "$AWDL_IF" down 2>/dev/null || true
-                iw dev "$AWDL_IF" del 2>/dev/null || true
-            fi
-            safe_del_aux_rx
-            echo 0 > "$STATE/wifi-before"
-            restore_drivers || true
-            rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
-            clear_ko_fp
+            unload_for_rebind || true
         else
             # Already swapped in this boot with matching kernel modules. Try fast link recovery.
             say 'stack already swapped this boot'
@@ -2828,17 +2867,7 @@ cmd_boot() {
                 *'Operation not supported'*|*'Invalid argument'*|*'No such device'*|*'wonder'*|*'interface add failed'*|*'freq 80 refused'*|'')
                     RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
                     say "link_up failed (${LINK_UP_ERR:-unknown}); rebinding full driver stack (wifi=$RECOVER_WIFI)"
-                    stop_daemon || true
-                    if [ -e "$PCI/$AWDL_IF" ]; then
-                        iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
-                        ip link set "$AWDL_IF" down 2>/dev/null || true
-                        iw dev "$AWDL_IF" del 2>/dev/null || true
-                    fi
-                    safe_del_aux_rx
-                    echo 0 > "$STATE/wifi-before"
-                    restore_drivers || true
-                    rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
-                    clear_ko_fp
+                    unload_for_rebind || true
                     ;;
                 *)
                     if [ "$had_vif" = 0 ]; then
@@ -2874,18 +2903,7 @@ cmd_boot() {
     if loaded wonder || loaded opairshare_wonder_provider; then
         [ -n "$RECOVER_WIFI" ] || RECOVER_WIFI=$(wifi_state 2>/dev/null || echo 1)
         say "LEGACY_STACK_DETECTED live modules without current-dir marker; unloading before swap (wifi=$RECOVER_WIFI)"
-        stop_daemon || true
-        pkill -f "[a]wdl-stack.sh ratewatch" 2>/dev/null || true
-        if [ -e "$PCI/$AWDL_IF" ]; then
-            iw dev "$AWDL_IF" ibss leave 2>/dev/null || true
-            ip link set "$AWDL_IF" down 2>/dev/null || true
-            iw dev "$AWDL_IF" del 2>/dev/null || true
-        fi
-        safe_del_aux_rx
-        echo 0 > "$STATE/wifi-before"
-        restore_drivers || true
-        rm -f "$STATE/stack-boot" "$STATE/stack-sleeping"
-        clear_ko_fp
+        unload_for_rebind || true
     fi
     for m in wonder opairshare_wonder_provider; do
         if loaded "$m"; then
@@ -2896,6 +2914,10 @@ cmd_boot() {
     done
 
     if ! preflight_check; then
+        if ! loaded qca_cld3_peach_v2 && same_boot "$STATE/qca-swapped"; then
+            [ -n "$RECOVER_WIFI" ] && echo "$RECOVER_WIFI" > "$STATE/wifi-before"
+            restore_drivers || true
+        fi
         stop_guard || true
         rm -f "$STATE/boot-running"
         boot_receipt "$PREFLIGHT_RC" preflight "$PREFLIGHT_DETAIL"
