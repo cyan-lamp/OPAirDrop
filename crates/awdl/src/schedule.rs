@@ -243,11 +243,14 @@ impl Schedule {
             return MapVerdict::Learning(self.peer.streak);
         }
         // When a peer expands its schedule from a sparse discovery map to an active transfer
-        // map (>= 8 slots on our channel with strictly new slots added), adopt immediately
-        // instead of holding for 1.05 s (SEQ_HOLD_US), which otherwise starves slow-start ACKs.
+        // map (>= 7 slots on our channel with strictly more owned slots and new slots added,
+        // covering both 15/16 SCC peers and 7/16 cross-channel MacBook peers on ch 36/44),
+        // adopt immediately instead of holding for 1.05 s (SEQ_HOLD_US), which otherwise
+        // starves slow-start ACKs.
         let fast_expand = self.peer.believed.is_some()
             && (mask & !self.peer.believed_mask) != 0
-            && mask.count_ones() >= 8;
+            && mask.count_ones() > self.peer.believed_mask.count_ones()
+            && mask.count_ones() >= 7;
         if !fast_expand {
             if let Some(applied) = self.peer.applied_us {
                 if now_us.saturating_sub(applied) < SEQ_HOLD_US {
@@ -799,6 +802,24 @@ mod tests {
         assert!(s.owns_now(0));
         assert!(!s.owns_now(SLOT_US));
         assert!(s.owns_now(8 * SLOT_US));
+    }
+
+    #[test]
+    fn mac_seven_slot_expansion_bypasses_hold() {
+        // MacBook Air on a 5 GHz ch 36 AP transitions from a 5-slot discovery map to a
+        // 7-slot active transfer map. Expanding from 5 -> 7 owned slots must adopt
+        // immediately rather than waiting SEQ_HOLD_US (1.1 s).
+        let mut s = Schedule::anchored(0, 149);
+        let disc: [u8; SLOTS] = [149, 149, 149, 0, 0, 0, 0, 0, 6, 149, 149, 0, 0, 0, 0, 0];
+        let active = [
+            149, 149, 149, 149, 36, 36, 36, 36, 6, 149, 149, 149, 36, 36, 36, 36,
+        ];
+        assert_eq!(believe(&mut s, disc), MapVerdict::Adopted);
+        assert_eq!(s.peer_owned_slots(), 5);
+        assert_eq!(s.offer_map(active, 100_000), MapVerdict::Learning(1));
+        assert_eq!(s.offer_map(active, 200_000), MapVerdict::Learning(2));
+        assert_eq!(s.offer_map(active, 300_000), MapVerdict::Adopted);
+        assert_eq!(s.peer_owned_slots(), 7);
     }
 
     /// Believe `map` on the spot: three agreeing announcements, which is what the air
