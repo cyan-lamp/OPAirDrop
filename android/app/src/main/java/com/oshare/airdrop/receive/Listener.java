@@ -43,7 +43,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantLock;
 
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLServerSocket;
@@ -84,14 +83,8 @@ import javax.net.ssl.SSLSocket;
  * {@code accepted} at 35.755), and on the other side of the link it looks exactly like a
  * receiver that is slow to show a card, or one that has gone away.
  *
- * <p>What is still one at a time is the card. The invitation, the progress drawn on it, and the
- * move of finished files into the public directory all happen under {@link #card} — and that
- * lock is taken in the one place a person is asked, never before the handshake. There is one
- * fluid-cloud card on this device (one notification id), so two invitations at once would
- * overwrite each other's buttons; and two publishes at once would race for the same file name,
- * which is the rule this class has always kept. Handshakes, request headers and {@code
- * /Discover} probes were never part of that rule — holding the gate across them is precisely
- * what made a parked invitation look like a dead receiver.
+ * <p>Each invitation has its own notification and staging directory. Only
+ * {@link Publish#run} serializes the move into shared storage.
  *
  * <p># Why the settings are read per connection and not at start
  *
@@ -314,36 +307,6 @@ public final class Listener {
      * 没有它，日志里的时刻只是一串互不相干的 {@code accepted}。
      */
     private final AtomicInteger accepted = new AtomicInteger();
-
-    /**
-     * 那一次「问人」的独占权：一张卡，一次只问一个人。
-     *
-     * <p># 为什么要有
-     *
-     * <p>这台设备只有一张流体云卡——{@link LiveCard} 用的是同一个通知 id（{@code 0x0B00}）。
-     * 两条邀请同时在场时，后一条会把前一条的【接收】【拒绝】盖掉，而按钮里带着各自的
-     * session，于是人按下去取消/接收的是另一次传输。一旦接受了，进度也画在同一张卡上：两条
-     * 传输各画各的百分比，人看到的只会是两个都不对的数。最后还有一步只该一个人做——把暂存
-     * 目录里的文件搬进公共目录、在那里决定重名谁赢（见 {@link Publish#run}）。
-     *
-     * <p># 为什么在这里，而不是在 accept 之后
-     *
-     * <p>它必须**恰好**套在「问人」这一步上，早一点都不行。套在握手前（或套在整个
-     * {@code serve()} 外面）就是改之前的样子：一次邀请停满六十秒，这期间下一条连接的 TLS
-     * 握手根本还没开始，`/Discover` 也答不了——对面看到的是「这台设备有时很久才显示，有时
-     * 一直不显示」。
-     *
-     * <p># 谁拿、谁放
-     *
-     * <p>拿在 {@link #serve} 的 {@code decide} 回调里（库第一次要问人时），放在同一条线程的
-     * finally 里。用 {@link ReentrantLock#isHeldByCurrentThread()} 判断「我拿过没有」，而不是
-     * 另设一个标志位：这件事锁自己就知道，多一个变量就多一个会和它不一致的地方。
-     *
-     * <p>代价写在这里，因为它是一个真实的取舍：两条邀请同时到达时，第二条会等到第一条被回答
-     * 或者过期为止。这是「一台设备只有一张卡」的直接后果，不是排队排错了地方——而在此之前，
-     * 那段时间连门都是关着的。
-     */
-    private final ReentrantLock card = new ReentrantLock();
 
     /**
      * 这一次启动用的身份，留着是为了能把广播重新开一次。
@@ -760,7 +723,7 @@ public final class Listener {
     private void handOver(SSLSocket peer) {
         // 评审 P1-13：手边的线程用完时，第九条连接显式挂断，不再回到这条线程上同步
         // 接待。旧行为（51c09b3）是「不丢连接」，但一次接待可以在 accept 线程上停 12 秒
-        // 握手 + 30 秒等人（card 锁在那一段里也握着），后面的合法传输全部排队等超时：
+        // 握手 + 30 秒等人，后面的合法传输全部排队等超时：
         // 一条慢连接把所有人都拖死。真实上限是四台设备同时发（每台两条连接），第八条
         // 之外的连接只属于「第五台设备」——它重试的代价远小于让前四台全部超时。
         // per-connection 线程模型本身没动，动的只是溢出路径。
@@ -975,8 +938,6 @@ public final class Listener {
         final java.util.concurrent.atomic.AtomicLong declared =
                 new java.util.concurrent.atomic.AtomicLong(-1);
         ReceiveHost.Attempt attempt = ReceiveHost.open(context, peer);
-        // 谁在看进度。每条连接一个：进度只画在那条连接自己的邀请上，而同一时刻只有一条连接
-        // 拿着卡（见 {@link #card}），所以卡上那个数永远只属于一个人。
         Meter meter = new Meter(attempt);
         // 库里按路径写文件，而公共目录（Pictures、Movies…）在 targetSdk 37 下只能走媒体库，
         // 所以先落到应用自己的暂存目录，收完再由 Publish 搬进公共目录并挂到媒体库上。
@@ -1040,35 +1001,7 @@ public final class Listener {
                         Log.i(TAG, "offer from " + summary.replace('\t', ' ') + " at "
                                 + System.currentTimeMillis() + ", " + Explains.millis(openedAt)
                                 + " ms after accept");
-                        // 门在这里才关上，而且只关到这一步为止（见 {@link #card}）：一台设备
-                        // 只有一张流体云卡，两条邀请同时在场会互相盖掉对方的按钮；接受之后的
-                        // 进度、以及最后把文件搬进公共目录那一步，也都在这把锁里。而握手、读
-                        // 请求头、/Discover 全在锁外——把它们排在这扇门后面，正是「弹窗迟迟
-                        // 不出来」和「有时候一直不显示这台设备」的成因（见类注释）。
-                        //
-                        // 2026-11-27：先量一次「等这把锁等了多久」。一张卡一次只问一个人，
-                        // 前一张邀请没人答时默认挂 25 秒，第二条邀请就得在这扇门后等着——
-                        // 「有时弹窗几十秒才出来」到底是不是它，这一行能给出答案（行为不变）。
-                        // 非阻塞尝试拿卡锁：邀请卡每条有独立 id，不再白等 300 ms 拖慢弹窗。
-                        // 已知的 iOS 端现象（不在本侧强行干预）：同一台 iPhone 先后发起两条待决邀请时，
-                        // 若先接受旧邀请并收完，iOS sharingd 会重置对端会话导致新邀请不再发 /Upload
-                        //（iPhone 端会立即提示失败，本侧进度卡已有【取消接收】出口，保持现状即可）。
-                        card.tryLock();
-                        // 问在有卡片的时候是卡片，没卡片的时候是通知——两条路都落回同一个闩，
-                        // 所以这里不需要知道这一刻是哪一种。
-                        // 2026-11-27 方案 A：**问人并行、传输串行**。
-                        // 邀请卡每条一个通知 id，两条能同时弹窗、各点各的；但同一时刻只允许一条
-                        // /Upload 落盘——并发落盘与媒体库插入不是为并发写的（真机实测会「接收失败」）。
-                        // 所以在这句「人说了收」之后、native 开始读 body 之前拿那把锁：前一条传完
-                        // 才轮到这一条。拿着锁的那条由 finally 里的 isHeldByCurrentThread 解锁。
-                        // 2026-11-27 方案 A′：**问人并行、传输串行，但排队有上限且不会泄漏**。
-                        // 邀请卡每条一个 id，两条能同时弹窗、各点各的；传输阶段只允许一条，
-                        // 因为 Publish/媒体库那些共享状态不是为并发写的（真机实测两条并发必失败）。
-                        //
-                        // 这里与上一版的区别就是那个 tryLock 超时：上一版用无上限的 lock()，
-                        // 前一条传输异常结束时这一条会永远等下去——真机现象是「界面停在正在接收、
-                        // 但 ss 里 conn 为空、rx 一个字节不涨」。超时后如实回 503 让对端失败，
-                        // 界面也就不会挂着一张永远不会动的卡。
+                        // Pending invitations can coexist. ReceiveHost tracks accepted sessions.
                         long bytes = offerBytes(summary);
                         if (bytes >= RadioSession.TRANSFER_EXCLUSIVE_MIN_BYTES) {
                             // 收到 ≥50 MiB 大文件邀请即预断冲突 5G Wi-Fi（异频或窄频宽 <80 MHz），
@@ -1203,13 +1136,6 @@ public final class Listener {
             if (radioTransferEntered[0]) {
                 radioTransferEntered[0] = false;
                 RadioSession.leaveTransfer(context);
-            }
-            // 这一次接待结束了，把卡交出去，下一条邀请才能问出口。用 isHeldByCurrentThread
-            // 而不是另设一个标志位：这把锁有没有被这条线程拿过，它自己知道；多一个变量就是
-            // 多一个会和它不一致的地方。握手失败、设置读不出来的那些连接从来没拿到过，
-            // 这里也就什么都不做。
-            if (card.isHeldByCurrentThread()) {
-                card.unlock();
             }
             if (rotateAfterAbort) {
                 com.oshare.airdrop.net.AwdlPower.rotateIdentityAfterAbort(context);
