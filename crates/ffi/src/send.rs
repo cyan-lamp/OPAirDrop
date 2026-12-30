@@ -40,7 +40,7 @@ use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
-use std::os::unix::io::BorrowedFd;
+use std::os::unix::io::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -765,15 +765,17 @@ fn describe(paths: &[PathBuf]) -> Result<Plan, Failure> {
             if let Some((raw_fd, fd_name)) = parse_fd_spec(path) {
                 #[cfg(unix)]
                 {
-                    // SAFETY: Java passed a live, dup'd ParcelFileDescriptor fd for the duration
-                    // of this call; we immediately clone it into an owned FD with CLOEXEC so
-                    // Rust owns its own kernel fd reference independent of Java's lifecycle.
-                    let owned = unsafe { BorrowedFd::borrow_raw(raw_fd) }
-                        .try_clone_to_owned()
-                        .map_err(|error| {
-                            Failure::new(status::IO, format!("fd:{raw_fd}:{fd_name}: {error}"))
-                        })?;
-                    let mut file = File::from(owned);
+                    // SAFETY: fcntl validates the integer from the path before we assume a live fd.
+                    let dup = unsafe { libc::fcntl(raw_fd, libc::F_DUPFD_CLOEXEC, 3) };
+                    if dup < 0 {
+                        let error = io::Error::last_os_error();
+                        return Err(Failure::new(
+                            status::IO,
+                            format!("fd:{raw_fd}:{fd_name}: {error}"),
+                        ));
+                    }
+                    // SAFETY: the successful duplicate is a new descriptor owned by this call.
+                    let mut file = unsafe { File::from_raw_fd(dup) };
                     let metadata = file.metadata().map_err(|error| {
                         Failure::new(status::IO, format!("fd:{raw_fd}:{fd_name}: {error}"))
                     })?;
@@ -1414,6 +1416,13 @@ fn path_list(text: &str) -> Result<Vec<PathBuf>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_descriptor_is_an_io_error() {
+        let path = PathBuf::from(format!("fd:{}:sample.jpg", i32::MAX));
+        assert!(matches!(describe(&[path]), Err(e) if e.status == status::IO));
+    }
 
     #[test]
     fn a_uuid_with_dashes_is_the_same_id_as_without() {

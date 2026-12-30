@@ -21,6 +21,15 @@ import java.util.Collections;
 public class HotspotStateTest {
 
     @Test
+    public void confirmedConflictOnlyWaitsForActualArbitration() {
+        assertFalse(HotspotState.deferConflict(false, true, () -> false));
+        assertTrue(HotspotState.deferConflict(false, true, () -> true));
+        java.util.function.BooleanSupplier unexpected = () -> { throw new AssertionError(); };
+        assertTrue(HotspotState.deferConflict(true, true, unexpected));
+        assertFalse(HotspotState.deferConflict(false, false, unexpected));
+    }
+
+    @Test
     public void only_enabled_state_13_is_active() {
         assertFalse(HotspotState.isEnabledApState(HotspotState.WIFI_AP_STATE_DISABLING));
         assertFalse(HotspotState.isEnabledApState(HotspotState.WIFI_AP_STATE_DISABLED));

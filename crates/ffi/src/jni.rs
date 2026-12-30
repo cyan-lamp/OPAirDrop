@@ -2798,6 +2798,17 @@ unsafe fn read_paths(env: *mut JNIEnv, array: jobjectArray) -> Option<String> {
         // SAFETY: `element` is a local reference made above.
         unsafe { (entry!(table, DeleteLocalRef))(env, element) };
         let text = text?;
+        if text.contains('\0') {
+            // SAFETY: read_string succeeded and the local element was released above.
+            unsafe {
+                throw(
+                    env,
+                    "java/lang/IllegalArgumentException",
+                    "a send path contains NUL",
+                )
+            };
+            return None;
+        }
         if !joined.is_empty() {
             joined.push('\0');
         }

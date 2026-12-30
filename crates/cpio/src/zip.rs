@@ -217,6 +217,11 @@ fn extract_with_limit<R: Read>(
                     ),
                 )));
             }
+        } else if uncomp_size != actual_uncomp {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("zip size mismatch for {raw_name}: header {uncomp_size} != actual {actual_uncomp}"),
+            )));
         } else if crc32_hdr != 0 && crc32_hdr != crc.sum() {
             return Err(Error::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -712,6 +717,18 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "bigfile.zip");
         assert_eq!(entries[0].data, payload);
+    }
+
+    #[test]
+    fn stored_member_with_inconsistent_sizes_is_not_published() {
+        let mut wire = vec![0u8; 30];
+        wire[..4].copy_from_slice(&SIG_LOCAL);
+        wire[18..22].copy_from_slice(&1u32.to_le_bytes());
+        wire[22..26].copy_from_slice(&2u32.to_le_bytes());
+        wire[26..28].copy_from_slice(&1u16.to_le_bytes());
+        wire.extend_from_slice(b"ab");
+        let mut sink = MemorySink::default();
+        assert!(matches!(extract(&wire[..], &mut sink), Err(Error::Io(_))));
     }
 
     #[test]

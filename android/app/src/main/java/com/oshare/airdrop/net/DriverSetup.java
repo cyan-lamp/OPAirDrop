@@ -9,6 +9,7 @@ import android.content.Context;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -71,6 +72,7 @@ public final class DriverSetup {
     static final int STACK_BUSY_RC = 23;
     /** awdld 已接手 power-req 却超过 {@link #POWER_DONE_MS} 没给结果；与 coreutils timeout 同值。 */
     static final int CTL_TIMEOUT_RC = 124;
+    static final int SLEEP_DEFERRED_RC = -3;
     private static volatile String bundledKoFingerprint;
     /**
      * How long {@code boot} is given before the app stops waiting for an answer.
@@ -102,17 +104,6 @@ public final class DriverSetup {
      * both land here rather than on the script.
      */
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
-
-    /**
-     * The run that outlived its deadline, if any.
-     *
-     * <p>Only {@link #running()} reads it, and only to answer the question the flag alone cannot:
-     * a timeout keeps {@link #RUNNING} up so that the next tap cannot stack a second {@code boot}
-     * on a half-finished driver swap — but if that swap then finishes on its own, nothing is left
-     * to lower the flag, and the page would say "还在装驱动" until the app restarted. This is the
-     * handle that lets it notice.
-     */
-    private static volatile Process overran;
 
     private DriverSetup() {}
 
@@ -275,7 +266,7 @@ public final class DriverSetup {
             return new Result(-1, new ArrayList<>(), StackState.read(context.getFilesDir()),
                     L10n.tr("正在装驱动，这一次要先跑完", "正在安裝驅動，請等待目前作業完成", "Driver installation is already running; please wait", "ドライバをインストール中です。完了までお待ちください", "드라이버 설치가 진행 중입니다. 완료될 때까지 기다려 주세요"));
         }
-        boolean answered = false;
+        boolean answered = true;
         try {
             // 临时 root 可能在冷启动后手动重新注入，每次装驱动前清除旧的 su 路径缓存重新探测。
             Su.resetSuCache();
@@ -283,7 +274,6 @@ public final class DriverSetup {
             try {
                 unpack(context, local);
             } catch (IOException e) {
-                answered = true;
                 String detail = e.getMessage();
                 if (detail == null || detail.trim().isEmpty()) {
                     detail = e.getClass().getSimpleName();
@@ -292,7 +282,8 @@ public final class DriverSetup {
                         L10n.fmt("解包失败：%s", "解壓失敗：%s", "Unpack failed: %s", "展開に失敗しました：%s", "압축 해제 실패: %s", detail));
             }
             KoCrcSync.syncIfNeeded(context, local, bundledQcaSha(context));
-            Result result = run("boot " + quote(name), context);
+            Result result = exec(command(local.getAbsolutePath(), "boot " + quote(name)),
+                    context, "driver", true, false);
             answered = result.code() != STILL_RUNNING;
             if (result.code() == 0) {
                 AwdlPower.onBooted();
@@ -312,18 +303,7 @@ public final class DriverSetup {
 
     /** Whether a bring-up is in flight. The page uses it to draw the run it did not start. */
     public static boolean running() {
-        if (!RUNNING.get()) {
-            return false;
-        }
-        Process late = overran;
-        if (late != null && !late.isAlive()) {
-            // 超时的那一轮其实已经结束了。放开闸门，让下一次 boot 走幂等那条路：
-            // 它读的是脚本自己写的回执，比这里的任何猜测都准。
-            overran = null;
-            RUNNING.set(false);
-            return false;
-        }
-        return true;
+        return RUNNING.get();
     }
 
     /**
@@ -333,7 +313,7 @@ public final class DriverSetup {
     public static Result run(String arguments, Context context) {
         String runtimeDir = dir(context).getAbsolutePath();
         String logPrefix = arguments.startsWith("stop") ? "uninstall" : "driver";
-        return exec(command(runtimeDir, runtimeDir, arguments), context, logPrefix);
+        return exec(command(runtimeDir, runtimeDir, arguments), context, logPrefix, false, false);
     }
 
     /** Alias for {@link #running()} used by {@link AwdlPower} to avoid overlapping boot. */
@@ -363,12 +343,23 @@ public final class DriverSetup {
 
     /** Lightweight suspend: prefers zero-su `awdld` ctl channel (kernel hot-suspend + persistent awdltun0); falls back to `su` script. */
     public static Result sleep(Context context) {
+        if (AwdlPower.otherProcessActive(context)) {
+            return deferredSleep(context.getFilesDir());
+        }
         Result fast = tryCtlPower(context, "sleep");
         if (fast != null) {
             return fast;
         }
         // su 回退不常走，但走到时往往正是出问题的时候，逐行记下来。
+        if (AwdlPower.otherProcessActive(context)) {
+            return deferredSleep(context.getFilesDir());
+        }
         return runRuntime("sleep", context, "sleep-su");
+    }
+
+    private static Result deferredSleep(File filesDir) {
+        return new Result(SLEEP_DEFERRED_RC, Collections.emptyList(), StackState.read(filesDir),
+                "radio in use");
     }
 
     /** Full interface teardown suspend (tears down wonder0 & awdltun0; used for 149 <-> 44 channel switch). */
@@ -380,7 +371,7 @@ public final class DriverSetup {
         return runRuntime("sleep", context, "sleep-su");
     }
 
-    /** Whether resident {@code awdld} last published {@code sleeping <seq>} (true during hot-suspend even while {@code awdltun0} stays persistent). */
+    /** A matching in-flight sleep also needs a wake, even while awdltun0 is still live. */
     public static boolean isDaemonSleeping(Context context) {
         if (context == null) {
             return false;
@@ -389,7 +380,14 @@ public final class DriverSetup {
         if (!stateFile.isFile()) {
             return false;
         }
-        String line = readPowerState(stateFile);
+        return daemonSleeping(readPowerState(stateFile), new File(context.getFilesDir(), POWER_REQ_FILE));
+    }
+
+    static boolean daemonSleeping(String line, File requestFile) {
+        if (line != null && line.startsWith("working ")) {
+            String request = readPowerState(requestFile);
+            return ("sleep " + parsePowerSeq(line)).equals(request);
+        }
         return line != null && line.startsWith("sleeping ");
     }
 
@@ -443,52 +441,68 @@ public final class DriverSetup {
             return null;
         }
         File reqFile = new File(filesDir, POWER_REQ_FILE);
-        File tmpFile = new File(filesDir, POWER_REQ_FILE + ".tmp");
-        // awdld 只收比它见过的都大的序号：它启动时从 power-req 取起点，之后每收一个就记一个，
-        // 而收下的序号会出现在 power-state 里。两处取大再加一，墙钟往回调也不会被当成旧请求。
-        long floor = Math.max(lastPowerSeq(reqFile), lastPowerSeq(stateFile));
-        POWER_SEQ.accumulateAndGet(floor, Math::max);
-        long seq = POWER_SEQ.incrementAndGet();
-        String seqStr = Long.toString(seq);
+        String seqStr;
         try {
+            seqStr = publishPowerRequest(filesDir, reqFile, stateFile, verb);
+        } catch (IOException e) {
+            Log.w("OPAirDrop", "power-ctl| write failed: " + e.getMessage());
+            return "sleep".equals(verb) ? deferredSleep(filesDir) : null;
+        }
+        return awaitPowerResult(filesDir, stateFile, reqFile, verb, seqStr);
+    }
+
+    // Serialize the sequence allocation and rename across PIDs, never the acknowledgement wait.
+    private static synchronized String publishPowerRequest(File filesDir, File reqFile,
+            File stateFile, String verb) throws IOException {
+        File tmpFile = new File(filesDir, POWER_REQ_FILE + ".tmp");
+        try (FileOutputStream lock = new FileOutputStream(new File(filesDir, "power.lock"), true);
+                java.nio.channels.FileLock ignored = lock.getChannel().lock()) {
+            // Stay above the daemon's high-water mark even after a wall-clock rollback.
+            long floor = Math.max(lastPowerSeq(reqFile), lastPowerSeq(stateFile));
+            POWER_SEQ.accumulateAndGet(floor, Math::max);
+            String seqStr = Long.toString(POWER_SEQ.incrementAndGet());
             try (FileOutputStream out = new FileOutputStream(tmpFile)) {
                 out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
             }
             if (!tmpFile.renameTo(reqFile)) {
-                try (FileOutputStream out = new FileOutputStream(reqFile)) {
-                    out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
-                    out.flush();
-                }
+                throw new IOException("cannot publish " + reqFile);
             }
-        } catch (IOException e) {
-            Log.w("OPAirDrop", "power-ctl| write failed, fallback su: " + e.getMessage());
-            return null;
+            return seqStr;
         }
+    }
 
+    private static Result awaitPowerResult(File filesDir, File stateFile, File reqFile,
+            String verb, String seqStr) {
         String wantDone = ("sleep".equals(verb) || "sleep-full".equals(verb))
                 ? ("sleeping " + seqStr) : ("awake " + seqStr);
-        String workingPrefix = "working " + seqStr;
+        String working = "working " + seqStr;
         String failedPrefix = "failed " + seqStr;
 
-        long startMs = System.currentTimeMillis();
+        long startMs = android.os.SystemClock.elapsedRealtime();
         boolean acked = false;
         while (true) {
-            long elapsed = System.currentTimeMillis() - startMs;
+            long elapsed = android.os.SystemClock.elapsedRealtime() - startMs;
             String line = readPowerState(stateFile);
             if (line != null) {
+                if ("sleep".equals(verb) && line.equals("awake " + seqStr)) {
+                    return deferredSleep(filesDir);
+                }
                 if (line.equals(wantDone)) {
                     Log.i("OPAirDrop", "power-ctl| " + verb + " ok (" + elapsed + "ms, zero-su)");
                     return new Result(0, Collections.singletonList("CTL_POWER " + line),
                             StackState.read(filesDir), "");
                 }
-                if (line.startsWith(failedPrefix)) {
+                if (line.equals(failedPrefix) || line.startsWith(failedPrefix + " ")) {
                     Log.w("OPAirDrop", "power-ctl| " + verb + " daemon failed (" + line + "), fallback su");
                     return null;
                 }
-                if (line.startsWith(workingPrefix)) {
+                if (line.equals(working)) {
                     acked = true;
                 }
+            }
+            if ("sleep".equals(verb) && lastPowerSeq(reqFile) > Long.parseLong(seqStr)) {
+                return deferredSleep(filesDir);
             }
             if (!acked && elapsed >= POWER_ACK_MS) {
                 Log.i("OPAirDrop", "power-ctl| " + verb + " no ack in " + elapsed + "ms, fallback su");
@@ -566,7 +580,8 @@ public final class DriverSetup {
                 + legacyMigrateSnippet(false)
                 + "chmod 755 \"$D/awdl-stack.sh\" \"$D/awdld\" 2>/dev/null || true\n"
                 + "BASE=\"$D\" exec sh \"$D/awdl-stack.sh\" " + action + "\n";
-        return exec(cmd, context, logPrefix);
+        // wake can delegate to boot, and heal-5g can swap drivers. Never kill either mid-swap.
+        return exec(cmd, context, logPrefix, false, "sleep".equals(action) || "watch".equals(action));
     }
 
     /**
@@ -575,7 +590,8 @@ public final class DriverSetup {
      * <p>When {@code logPrefix} is non-null, each output line is logged immediately as it arrives
      * so long bring-up/teardown runs preserve real per-step timestamps in diagnostic logs.
      */
-    private static Result exec(String command, Context context, String logPrefix) {
+    private static Result exec(String command, Context context, String logPrefix,
+            boolean ownsBoot, boolean canKill) {
         List<String> lines = new ArrayList<>();
         Process process;
         try {
@@ -614,20 +630,16 @@ public final class DriverSetup {
             finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            process.destroy();
-            return new Result(-1, snapshotLines(lines), StackState.read(context.getFilesDir()),
+            reap(process, ownsBoot, canKill);
+            return new Result(canKill ? -1 : STILL_RUNNING, snapshotLines(lines),
+                    StackState.read(context.getFilesDir()),
                     L10n.tr("调用 su 被中断", "呼叫 su 被中斷", "su call was interrupted", "su の呼び出しが中断されました", "su 호출이 중단되었습니다"));
         }
         if (!finished) {
-            if (RUNNING.get()) {
-                overran = process;
-            }
-            return new Result(STILL_RUNNING, snapshotLines(lines),
+            reap(process, ownsBoot, canKill);
+            return new Result(canKill ? CTL_TIMEOUT_RC : STILL_RUNNING, snapshotLines(lines),
                     StackState.read(context.getFilesDir()),
-                    L10n.fmt("脚本 %d 秒仍在运行", "腳本已執行 %d 秒仍未結束", "Script still running after %ds", "スクリプトが %d 秒経過しても実行中です", "스크립트가 %d초 후에도 계속 실행 중입니다", TIMEOUT_SECONDS));
-        }
-        if (overran == process) {
-            overran = null;
+                    L10n.fmt("脚本等待超时（%d 秒）", "腳本等待逾時（%d 秒）", "Script wait timed out after %ds", "スクリプトの待機が %d 秒でタイムアウトしました", "스크립트 대기 시간 초과(%d초)", TIMEOUT_SECONDS));
         }
         try {
             reader.join(500L);
@@ -643,6 +655,43 @@ public final class DriverSetup {
         }
         return new Result(code, collected, StackState.read(context.getFilesDir()),
                 detectStackBusy(code, collected));
+    }
+
+    // A runtime command may overlap boot. Only the boot caller can hand off its gate.
+    static Thread reap(Process process, boolean ownsBoot, boolean canKill) {
+        if (canKill) {
+            process.destroyForcibly();
+        }
+        Thread waiter = new Thread(() -> {
+            closePipe(process.getOutputStream());
+            try {
+                while (true) {
+                    try {
+                        process.waitFor();
+                        break;
+                    } catch (InterruptedException ignored) {
+                        // This thread owns cleanup until the child exits.
+                    }
+                }
+            } finally {
+                if (ownsBoot) {
+                    RUNNING.set(false);
+                }
+                closePipe(process.getInputStream());
+                closePipe(process.getErrorStream());
+            }
+        }, "stack-reaper");
+        waiter.setDaemon(true);
+        waiter.start();
+        return waiter;
+    }
+
+    private static void closePipe(Closeable pipe) {
+        try {
+            pipe.close();
+        } catch (IOException ignored) {
+            // destroyForcibly or the output reader may have closed it already.
+        }
     }
 
     private static List<String> snapshotLines(List<String> lines) {

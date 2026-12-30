@@ -96,6 +96,7 @@ public final class CoexArbiter {
         final String message;
         final String positive;
         final String conflictType;
+        boolean warnedBusy;
         volatile boolean acked;
         volatile boolean settled;
 
@@ -165,6 +166,7 @@ public final class CoexArbiter {
         lastProbeAt = 0L;
         lastProbeOk = false;
         cachedApFreq = 0;
+        cachedStaFreq = 0;
     }
 
     /**
@@ -208,11 +210,19 @@ public final class CoexArbiter {
 
     /** 非阻塞读取热点硬冲突判定（仅使用缓存频率），若缓存过期则合并调度异步刷新并回调。 */
     public static boolean isHotspotHardConflictCached(Context context, Runnable onRefreshed) {
+        return isHotspotHardConflictCached(context, onRefreshed, null);
+    }
+
+    static boolean isHotspotHardConflictCached(Context context, Runnable onRefreshed,
+            Boolean lastConfirmed) {
         if (context == null) {
             return true;
         }
         if (isProbeStale()) {
             refreshRadioFreqsAsync(context, onRefreshed);
+            if (lastConfirmed != null) {
+                return lastConfirmed;
+            }
         }
         return evaluateHotspotHardConflict(context);
     }
@@ -285,7 +295,7 @@ public final class CoexArbiter {
     /** 简短清晰的正文说明。 */
     public static String describeConflict(Context context) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            refreshRadioFreqsAsync(context, null);
+            refreshRadioFreqsAsync(context, () -> HotspotState.onRadioFreqsRefreshed(context));
         } else {
             refreshRadioFreqsIfStale(context);
         }
@@ -466,23 +476,29 @@ public final class CoexArbiter {
      * 反向仲裁（关 Wi-Fi 等双端口场景）：隔空投送活跃时，用户切换/开启了已放行的 5 GHz / 6 GHz 热点（state=13），
      * 弹出系统级弹窗询问是否关闭隔空投送以使用热点；点「取消」则关闭刚开启的热点、保留隔空投送。
      */
-    public static void requestYieldForActiveHotspot(Context context) {
-        requestYieldInternal(context, "airdrop_active_ap");
+    public static boolean requestYieldForActiveHotspot(Context context) {
+        return requestYieldInternal(context, "airdrop_active_ap");
     }
 
-    private static void requestYieldInternal(Context context, String conflictType) {
+    // A confirmed AP can defer priority only while a dialog or transition owns the decision.
+    private static synchronized boolean requestYieldInternal(Context context, String conflictType) {
         if (context == null) {
-            return;
+            return false;
+        }
+        if (isDialogOrTransitionActive()) {
+            return true;
         }
         long now = SystemClock.uptimeMillis();
-        if (now < suppressYieldUntil || isDialogOrTransitionActive()
+        if (!Lsp.scoped() || now < suppressYieldUntil
                 || (now - lastYieldDialogAt) < YIELD_COOLDOWN_MS) {
-            return;
+            return false;
         }
-        lastYieldDialogAt = now;
 
         Context app = context.getApplicationContext();
         ensureReceiver(app);
+        if (!receiverInstalled) {
+            return false;
+        }
 
         String reqId = UUID.randomUUID().toString();
         String title = L10n.tr("关闭隔空投送以开启热点？", "關閉 AirDrop 以開啟熱點？", "Turn off AirDrop to enable Hotspot?", "AirDrop をオフにしてテザリングをオンにしますか？", "AirDrop을 끄고 핫스팟을 켤까요?");
@@ -513,10 +529,10 @@ public final class CoexArbiter {
         String positive = L10n.tr("开启", "開啟", "Turn On", "オンにする", "켜기");
 
         Pending pending = new Pending(app, null, null, title, message, positive, conflictType);
+        pending.warnedBusy = busy;
         PENDING.put(reqId, pending);
-        schedulePendingExpiry(reqId, pending);
 
-        if (Lsp.scoped()) {
+        try {
             Intent intent = new Intent(CoexDialogHook.ACTION_SHOW);
             intent.setPackage(Lsp.SCOPE_SYSTEMUI);
             attachCallerToken(app, intent);
@@ -526,16 +542,17 @@ public final class CoexArbiter {
             intent.putExtra(CoexDialogHook.EXTRA_POSITIVE, positive);
             intent.putExtra(CoexDialogHook.EXTRA_NEGATIVE, L10n.tr("取消", "取消", "Cancel", "キャンセル", "취소"));
             intent.putExtra(CoexDialogHook.EXTRA_CONFLICT, conflictType);
-            try {
-                app.sendBroadcast(intent);
-                Log.i(TAG, "coex-arbiter| 已向 SystemUI 请求反向热点冲突弹窗 req=" + reqId
-                        + " type=" + conflictType + " busy=" + busy);
-                return;
-            } catch (Throwable t) {
-                Log.i(TAG, "coex-arbiter| 反向热点弹窗广播发送失败：" + t);
-            }
+            app.sendBroadcast(intent);
+        } catch (RuntimeException failed) {
+            PENDING.remove(reqId, pending);
+            Log.i(TAG, "coex-arbiter| 反向热点弹窗广播发送失败：" + failed);
+            return false;
         }
-        PENDING.remove(reqId);
+        lastYieldDialogAt = now;
+        schedulePendingExpiry(reqId, pending);
+        Log.i(TAG, "coex-arbiter| 已向 SystemUI 请求反向热点冲突弹窗 req=" + reqId
+                + " type=" + conflictType + " busy=" + busy);
+        return true;
     }
 
     /** 在后台共存线程异步执行探测，避免主线程广播回调同步跑 su 造成卡顿。 */
@@ -567,7 +584,8 @@ public final class CoexArbiter {
                     Matcher m = FREQ_PATTERN.matcher(trimmed);
                     if (m.find()) {
                         int freq = Integer.parseInt(m.group(1));
-                        if ("AP".equals(currentType) && apFreq == 0) {
+                        // A bridged hotspot can list its 2.4 GHz AP before its 5/6 GHz AP.
+                        if ("AP".equals(currentType) && freq > apFreq) {
                             apFreq = freq;
                         } else if ("managed".equals(currentType) && staFreq == 0) {
                             staFreq = freq;
@@ -619,7 +637,8 @@ public final class CoexArbiter {
                             Log.i(TAG, "coex-arbiter| 收到 SystemUI 前置拦截弹窗结果 req=" + reqId
                                     + " accepted=" + accepted);
                             if (accepted) {
-                                disableAirdropAndStartHotspot(app, true);
+                                disableAirdropAndStartHotspot(app, true, intent.getBooleanExtra(
+                                        CoexDialogHook.EXTRA_INTERRUPT_CONFIRMED, false));
                             }
                             return;
                         }
@@ -641,9 +660,9 @@ public final class CoexArbiter {
                                 + " conflict=" + p.conflictType + " accepted=" + accepted);
                         if (accepted) {
                             if ("airdrop".equals(p.conflictType)) {
-                                disableAirdropAndStartHotspot(app, true);
+                                disableAirdropAndStartHotspot(app, true, p.warnedBusy);
                             } else if ("airdrop_active_ap".equals(p.conflictType)) {
-                                disableAirdropAndStartHotspot(app, false);
+                                disableAirdropAndStartHotspot(app, false, p.warnedBusy);
                             } else {
                                 disableHotspotAndRun(app, p.onResolved);
                             }
@@ -652,7 +671,7 @@ public final class CoexArbiter {
                             lastYieldDialogAt = 0L;
                             if ("airdrop_active_ap".equals(p.conflictType)) {
                                 // 用户取消切换到 5G 热点 -> 关掉刚才刚开启的冲突热点，保留隔空投送
-                                disableHotspotAndRun(app, null);
+                                disableHotspotAndRun(app, () -> AwdlPower.onHotspotCleared(app));
                             } else if (p.onCancelled != null) {
                                 MAIN.post(p.onCancelled);
                             }
@@ -690,6 +709,9 @@ public final class CoexArbiter {
                 pending.settled = true;
                 Log.i(TAG, "coex-arbiter| 仲裁请求超时自动清理 req=" + reqId
                         + " conflict=" + pending.conflictType);
+                if (!pending.acked && "airdrop_active_ap".equals(pending.conflictType)) {
+                    IO.execute(() -> HotspotState.onYieldUnavailable(pending.appContext));
+                }
             }
         }, PENDING_EXPIRY_MS);
     }
@@ -735,12 +757,22 @@ public final class CoexArbiter {
         });
     }
 
-    private static void disableAirdropAndStartHotspot(Context app, boolean startHotspot) {
+    private static boolean canYield(Context app, boolean warnedBusy) {
+        return AwdlPower.Policy.canYieldToHotspot(warnedBusy, Listener.busy() || SendSession.busy(),
+                AwdlPower.otherProcessActive(app), DriverSetup.busy());
+    }
+
+    private static void disableAirdropAndStartHotspot(Context app, boolean startHotspot,
+            boolean warnedBusy) {
         long now = SystemClock.uptimeMillis();
         suppressYieldUntil = now + 8000L;
         transitioningUntil = now + 8000L;
         IO.execute(() -> {
             try {
+                if (!canYield(app, warnedBusy)) {
+                    Log.i(TAG, "coex-arbiter| radio busy, skipping hotspot switch");
+                    return;
+                }
                 Log.i(TAG, "coex-arbiter| 用户确认关闭隔空投送 startHotspot=" + startHotspot);
                 MAIN.post(() -> {
                     ReceiveService.setManual(app, false);
@@ -762,23 +794,25 @@ public final class CoexArbiter {
                     Thread.sleep(1000L);
                 } catch (InterruptedException ignored) {
                 }
-                String stackPath = app.getFilesDir().getAbsolutePath() + "/kernel/awdl-stack.sh";
-                Su.Result sleepRes = Su.sh("sh '" + stackPath + "' sleep >/dev/null 2>&1 || true", 4_000);
-                if (!sleepRes.started || sleepRes.timedOut) {
-                    Log.i(TAG, "coex-arbiter| 休眠 AWDL 异常：started=" + sleepRes.started
-                            + " timedOut=" + sleepRes.timedOut);
+                // Hotspot needs full interface removal. Hot suspend can retain wonder0.
+                DriverSetup.syncRuntimeScripts(app);
+                if (!canYield(app, warnedBusy)) {
+                    Log.i(TAG, "coex-arbiter| radio acquired during goodbye, skipping teardown");
+                    return;
                 }
-                MAIN.post(() -> {
-                    AwdlPower.evaluate(app);
-                    syncAirdropStateToSystemUi(app, true);
-                });
+                String stackPath = DriverSetup.dir(app).getAbsolutePath() + "/awdl-stack.sh";
+                Su.Result sleepRes = Su.sh("sh " + DriverSetup.quote(stackPath)
+                        + " sleep " + android.os.Process.myPid(), 4_000);
+                if (!sleepRes.ok()) {
+                    Log.i(TAG, "coex-arbiter| hotspot sleep failed rc=" + sleepRes.exit
+                            + " timedOut=" + sleepRes.timedOut);
+                    return;
+                }
                 try {
                     Thread.sleep(300L);
                 } catch (InterruptedException ignored) {
                 }
-                invalidateCache();
-                if (!startHotspot) {
-                    HotspotState.active(app);
+                if (!startHotspot || !canYield(app, warnedBusy)) {
                     return;
                 }
                 Intent start = new Intent(CoexDialogHook.ACTION_START_HOTSPOT);
@@ -792,6 +826,12 @@ public final class CoexArbiter {
                 }
             } finally {
                 transitioningUntil = 0L;
+                invalidateCache();
+                HotspotState.onRadioFreqsRefreshed(app);
+                MAIN.post(() -> {
+                    AwdlPower.evaluate(app);
+                    syncAirdropStateToSystemUi(app, true);
+                });
             }
         });
     }

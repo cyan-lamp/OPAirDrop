@@ -65,9 +65,8 @@ public final class ReceiveHost {
 
     private static final String TAG = "OPAirDrop";
 
-    /** 有没有一条传输正在跑：iPhone 一次只推一个流，第二条要如实拒绝（见 decide）。 */
-    private static final java.util.concurrent.atomic.AtomicBoolean BUSY =
-            new java.util.concurrent.atomic.AtomicBoolean();
+    // Multiple invitations can be pending before either is accepted. Each clears only its own ID.
+    private static final java.util.Set<String> BUSY = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
      * 卡片上【取消接收】那颗按钮的广播。带 {@link Confirmation#EXTRA_ID}，值是 session。
@@ -290,9 +289,18 @@ public final class ReceiveHost {
      * 让卡片自己摊开。它跟互传进程无关，作用域是 {@code com.android.systemui}。
      */
 
-    private static void forget(String session) {
+    static boolean transferring() {
+        return !BUSY.isEmpty();
+    }
+
+    static void transferStarted(String session) {
+        BUSY.add(session);
+    }
+
+    static void forget(String session) {
         synchronized (LOCK) {
             LIVE.remove(session);
+            BUSY.remove(session);
         }
     }
 
@@ -487,7 +495,7 @@ public final class ReceiveHost {
             // 2026-11-27：前一条传输还在跑时**根本不弹卡**。iPhone 一次只推一个流，第二条
             // 并行连接会空等 20 秒再把正在传的那条一起掐断；而先弹卡再拒绝，用户会看到一张
             // 按钮全失效、也撤不掉的死卡（用户指出的问题）。所以在这里就如实拒绝，卡不出现。
-            if (BUSY.get()) {
+            if (transferring()) {
                 Log.w(TAG, "invitation " + session
                         + " refused before the card: another transfer is still running");
                 return false;
@@ -570,7 +578,7 @@ public final class ReceiveHost {
                 LiveCard.dropInvite(context, inviteId());
                 LiveCard.releaseInvite();
                 if (cloud && !wanted) {
-                    LiveCard.drop(context);
+                    // The global progress card may already belong to another transfer.
                     cloud = false;
                 }
             }
@@ -594,6 +602,12 @@ public final class ReceiveHost {
                 // 答过之后，邀请那张卡不能再挂着两个按钮：人已经按了，按钮还亮着就会有人再按
                 // 一次。这一帧把它改写成「正在接收」。说的是实话——人说了收，接下来就是收；
                 // 字节还没到，所以没有百分比。
+                synchronized (LOCK) {
+                    if (!LIVE.containsKey(session)) {
+                        return false;
+                    }
+                    transferStarted(session);
+                }
                 progress(0, 0);
             }
             return wanted;
@@ -712,9 +726,7 @@ public final class ReceiveHost {
                             ? (int) Math.min(LiveCard.PROGRESS_MAX, Math.max(1, Math.round(done * 1000.0 / total)))
                             : (decision.answered() ? 0 : -1))
                     : (done > 0 ? -1 : (decision.answered() ? 0 : -1));
-            BUSY.set(true);
             if (cloud) {
-                LiveCard.useCard(inviteId());
                 long now = SystemClock.uptimeMillis();
                 if (transferStartedAt == 0 && percent >= 0) {
                     transferStartedAt = now;
@@ -829,16 +841,13 @@ public final class ReceiveHost {
          * 要单独说出来（同一句里的「另有 N 个没存下」）。
          */
         public void delivered(Publish.Result published) {
-            // 成功的收尾走这里、不走 end()：不清这一位的话，「前一条传输中」会永远为真，
-            // 之后每一张邀请都被拒绝（2026-11-27 真机：第一条成功后，第二条点了没反应）。
-            BUSY.set(false);
             if (!announced || settled) {
                 return;
             }
             settled = true;
+            ReceiveHost.forget(session);
             if (cloud) {
                 // 收完不是结束：人还要去打开那份东西。所以这张卡不自己消失，留到人按「完成」。
-                LiveCard.useCard(inviteId());
                 // 2026-11-28：**先把 100% 那一帧画出来，再换终态卡**。
                 //
                 // 之前这里直接换，于是接收侧永远看不见满格：`progress()` 按 1 秒节流，
@@ -902,7 +911,6 @@ public final class ReceiveHost {
                 // 回去。所以这里不补救，宁可让人点一下胶囊；要它自己开，去启用那个可选的模块。
                 cloud = false;
             }
-            ReceiveHost.forget(session);
         }
 
         /**
@@ -927,18 +935,20 @@ public final class ReceiveHost {
                 return false;
             }
             settled = true;
-            BUSY.set(false);
+            ReceiveHost.forget(session);
             if (cloud) {
                 // 和文件那一份同样的形状、同样的理由：收完不自己消失，留到人按【完成】——
                 // 人拿到链接之后的下一步是打开它，而这张卡是唯一告诉他「东西在哪」的东西。
-                LiveCard.useCard(inviteId());
-                LiveCard.finishWithLink(context,
-                        L10n.tr("接收完成", "接收完成", "Received", "受信完了", "수신 완료"),
-                        linkLine(offer),
-                        openLink(context, offer.urls));
+                String line = linkLine(offer);
+                PendingIntent open = openLink(context, offer.urls);
+                main.post(() -> {
+                    LiveCard.useCard(inviteId());
+                    LiveCard.finishWithLink(context,
+                            L10n.tr("接收完成", "接收完成", "Received", "受信完了", "수신 완료"),
+                            line, open);
+                });
                 cloud = false;
             }
-            ReceiveHost.forget(session);
             return true;
         }
 
@@ -971,9 +981,6 @@ public final class ReceiveHost {
          * 人看到的是通知无故消失——一次**失败**被画成了一次**没有发生**。
          */
         public void failed(String message) {
-            // 失败的收尾也不走 end()：不清这一位，之后每张邀请都会被当成「前一条还在跑」
-            // 而拒绝——真机现象是「传输已经结束了，再来一张还是被拒」（2026-11-27）。
-            BUSY.set(false);
             if (cloud) {
                 // 2026-11-29 用户规格：非「对方断开传输层」的中断，卡片是
                 // 「隔空投送失败」+ 一句原因，没有按钮，5 秒后自己销卡。
@@ -981,7 +988,10 @@ public final class ReceiveHost {
                 // 它替掉了原来那张带【完成】、停在半路百分比上的卡。两条理由：
                 // · 重来的入口在对面那台手机上，这张卡上没有任何他能做的动作；
                 // · 一张不会自己走的失败卡会一直占着胶囊，而它已经说完了要说的话。
-                LiveCard.failedBrief(context, session, message);
+                main.post(() -> {
+                    LiveCard.useCard(inviteId());
+                    LiveCard.failedBrief(context, session, message);
+                });
                 cloud = false;
             }
             settle();
@@ -1152,9 +1162,10 @@ public final class ReceiveHost {
                 // 去掉「已发字节大于 0」这一条。
                 Log.i(TAG, "receive cancelled by the peer after " + percent
                         + "% — 取消提示卡");
-                BUSY.set(false);
-                LiveCard.useCard(inviteId());
-                LiveCard.announceCancelled(context, session);
+                main.post(() -> {
+                    LiveCard.useCard(inviteId());
+                    LiveCard.announceCancelled(context, session);
+                });
                 settle();
             } else {
                 // 人按了取消、或者一直没人应答——在这边是同一个收尾：撤卡，不留话。过去这两者
@@ -1223,7 +1234,6 @@ public final class ReceiveHost {
         }
 
         private void end() {
-            BUSY.set(false);
             if (cloud) {
                 // 没有收成就没有可留的东西：一张停在中间态、也没人能再点的常驻卡，比没有更糟。
                 // 失败是唯一的例外，它走 {@link #failed}——那一句解释值得留在屏幕上几秒。

@@ -80,6 +80,7 @@ public final class CoexDialogHook {
     public static final String EXTRA_CALLER_TOKEN = "caller_token";
     public static final String EXTRA_AIRDROP_ACTIVE = "airdrop_active";
     public static final String EXTRA_AIRDROP_BUSY = "airdrop_busy";
+    public static final String EXTRA_INTERRUPT_CONFIRMED = "interrupt_confirmed";
     public static final String EXTRA_AIRDROP_FREQ = "airdrop_freq";
     public static final String EXTRA_SOFTAP_BAND = "softap_band";
     public static final String EXTRA_AP_STATE = "ap_state";
@@ -399,7 +400,8 @@ public final class CoexDialogHook {
                 "AirDrop をオフにしてテザリングをオンにしますか？",
                 "AirDrop을 끄고 핫스팟을 켤까요?");
         final boolean is6Ghz = (bandMask & SOFTAP_BAND_6GHZ) != 0 && (bandMask & SOFTAP_BAND_5GHZ) == 0;
-        final String message = sAirdropBusy
+        final boolean busy = sAirdropBusy;
+        final String message = busy
                 ? L10n.tr(loc,
                         "当前正在传输文件，点击开启将中断隔空投送并开启个人热点。",
                         "目前正在傳輸檔案，點擊開啟將中斷 AirDrop 並開啟個人熱點。",
@@ -424,7 +426,7 @@ public final class CoexDialogHook {
         Log.i(TAG, "coex-dialog| 实时前置拦截热点开启 source=" + source + " band=" + bandMask
                 + " staFreq=" + staFreq + " busy=" + sAirdropBusy + " req=" + reqId);
         MAIN.post(() -> showGlassSystemDialog(
-                sysCtx, reqId, title, message, positive, negative, CONFLICT_AIRDROP_PRE));
+                sysCtx, reqId, title, message, positive, negative, CONFLICT_AIRDROP_PRE, busy));
         return true;
     }
 
@@ -580,7 +582,7 @@ public final class CoexDialogHook {
                             showGlassSystemDialog(sysCtx, reqId, title, message,
                                     positive != null ? positive : defaultPositive,
                                     negative != null ? negative : defaultNegative,
-                                    conflict != null ? conflict : "hotspot"));
+                                    conflict != null ? conflict : "hotspot", false));
                 }
             };
             IntentFilter filter = new IntentFilter();
@@ -608,7 +610,7 @@ public final class CoexDialogHook {
                                               String message,
                                               String positiveText,
                                               String negativeText,
-                                              String conflictType) {
+                                              String conflictType, boolean warnedBusy) {
         try {
             Dialog prev = activeDialog;
             if (prev != null && prev.isShowing()) {
@@ -736,7 +738,7 @@ public final class CoexDialogHook {
         okBtn.setOnClickListener(v -> {
             if (!responded[0]) {
                 responded[0] = true;
-                sendResult(sysCtx, reqId, conflictType, true);
+                sendResult(sysCtx, reqId, conflictType, true, warnedBusy);
             }
             dialog.dismiss();
         });
@@ -1665,7 +1667,13 @@ public final class CoexDialogHook {
     }
 
     private static void sendResult(Context ctx, String reqId, String conflictType, boolean accepted) {
+        sendResult(ctx, reqId, conflictType, accepted, false);
+    }
+
+    private static void sendResult(Context ctx, String reqId, String conflictType, boolean accepted,
+            boolean warnedBusy) {
         Intent res = new Intent(ACTION_RESULT);
+        res.putExtra(EXTRA_INTERRUPT_CONFIRMED, accepted && warnedBusy);
         res.setPackage(SELF_PKG);
         res.putExtra(EXTRA_REQ_ID, reqId);
         res.putExtra(EXTRA_CONFLICT, conflictType);

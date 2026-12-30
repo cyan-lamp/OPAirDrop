@@ -290,6 +290,17 @@ mod cli {
         }
     }
 
+    pub fn defer_sleep(cmd: PowerCmd, now: u64, wake_or_prep: u64, tx: u64) -> bool {
+        cmd == PowerCmd::Sleep
+            && (now.saturating_sub(wake_or_prep) < 2_000_000
+                || (tx != 0 && now.saturating_sub(tx) < 1_000_000))
+    }
+
+    pub fn recovery_map(slots: usize) -> bool {
+        // Same active-map floor as Schedule::offer_map, including cross-channel Macs.
+        slots >= 7
+    }
+
     /// Parse the `link-freq` note (MHz) into an AWDL channel number.
     pub fn channel_from_note(text: &str) -> Option<u8> {
         let mhz: u16 = text.trim().parse().ok()?;
@@ -413,6 +424,32 @@ mod cli {
             assert_eq!(PowerReq::parse("sleep 1 extra"), None);
             assert_eq!(PowerReq::parse("reboot 5"), None);
             assert_eq!(PowerReq::parse(""), None);
+        }
+
+        #[test]
+        fn idle_sleep_waits_for_wake_prep_and_unicast_but_full_sleep_is_explicit() {
+            let now = 10_000_000;
+            assert!(defer_sleep(PowerCmd::Sleep, now, now - 29_000, 0));
+            assert!(defer_sleep(PowerCmd::Sleep, now, 0, now - 999_999));
+            assert!(!defer_sleep(PowerCmd::Sleep, now, now - 2_000_000, 0));
+            assert!(!defer_sleep(PowerCmd::SleepFull, now, now, now));
+        }
+
+        #[test]
+        fn recovery_counts_only_the_local_channel() {
+            use opairdrop_awdl::schedule::{Schedule, SEQ_CONFIRM};
+
+            for channel in [44, 149] {
+                for count in [6, 7, 10] {
+                    let mut schedule = Schedule::anchored(0, channel);
+                    let mut map = [36; 16];
+                    map[..count].fill(channel);
+                    for _ in 0..SEQ_CONFIRM {
+                        schedule.offer_map(map, 0);
+                    }
+                    assert_eq!(recovery_map(schedule.peer_owned_slots()), count >= 7);
+                }
+            }
         }
 
         #[test]
@@ -669,6 +706,7 @@ mod device {
         const SPARSE_IDLE_US: u64 = 15_000_000;
         const PEER_ACTIVITY_PUB_US: u64 = 4_000_000;
         let mut last_traffic_us = start;
+        let mut last_wake_or_prep_us = start;
         let mut last_peer_act_pub_us = 0u64;
         let mut last_peer_data_us = 0u64;
         // 只打一次：这台 iPhone 的 presence 帧长什么样，看一行就够。
@@ -907,6 +945,7 @@ mod device {
                 radio.tick(now_us());
             }
 
+            let mut poll_prep = ctl_event;
             if let Some(path) = service_state_path.as_ref() {
                 let poll_now = now_us();
                 let poll_gap = if ctl_fd >= 0 { 2_000_000 } else { 200_000 };
@@ -915,6 +954,7 @@ mod device {
                     || poll_now.saturating_sub(last_service_poll) >= poll_gap
                 {
                     last_service_poll = poll_now;
+                    poll_prep = true;
                     if let Ok(raw) = std::fs::read_to_string(path) {
                         let trimmed = raw.trim();
                         if !trimmed.is_empty() && trimmed != last_service_raw {
@@ -933,12 +973,13 @@ mod device {
             }
 
             if let Some(path) = transfer_prep_path.as_ref() {
-                if ctl_event {
+                if poll_prep {
                     if let Ok(raw) = std::fs::read_to_string(path) {
                         let trimmed = raw.trim();
                         if !trimmed.is_empty() && trimmed != last_transfer_prep_raw {
                             last_transfer_prep_raw = trimmed.to_string();
                             let prep_now = now_us();
+                            last_wake_or_prep_us = prep_now;
                             last_traffic_us = prep_now;
                             let exited_sparse = active_link.set_sparse_discovery(false, prep_now);
                             let _ = std::fs::write(RateController::IDLE_MCC_QUOTA_PARAM, "0");
@@ -956,11 +997,7 @@ mod device {
             }
 
             if let Some(rc) = rate_ctl.as_mut() {
-                let tick_now = now_us();
-                let win_open = active_link.peer_window_open(tick_now);
-                rc.tick(tick_now, win_open, || {
-                    active_link.schedule().describe_peer()
-                });
+                rc.tick(now_us(), active_link.schedule());
             }
 
             let now = now_us();
@@ -1092,6 +1129,7 @@ mod device {
                     cli::PowerCmd::Wake => {
                         pc.publish(&format!("working {}", req.seq));
                         let _ = pc.run_script("post-wake");
+                        last_wake_or_prep_us = now_us();
                         pc.publish(&format!("awake {}", req.seq));
                         println!("POWER_WAKE_ALIVE seq={}", req.seq);
                         let _ = io::stdout().flush();
@@ -1100,6 +1138,20 @@ mod device {
                         let force_full = req.cmd == cli::PowerCmd::SleepFull;
                         let sleep_t0 = now_us();
                         pc.publish(&format!("working {}", req.seq));
+                        // Acknowledge a veto explicitly so the caller never times out into su.
+                        if !force_full
+                            && (cli::defer_sleep(
+                                req.cmd,
+                                sleep_t0,
+                                last_wake_or_prep_us,
+                                active_link.last_unicast_tx_us(),
+                            ) || active_link.has_buffered_tx()
+                                || pc.has_awake_lease())
+                        {
+                            pc.publish(&format!("awake {}", req.seq));
+                            println!("POWER_SLEEP_DEFERRED seq={}", req.seq);
+                            continue;
+                        }
                         if let Some(rc) = rate_ctl.as_mut() {
                             rc.reset();
                         }
@@ -1334,6 +1386,7 @@ mod device {
                                                 if !woke_hot {
                                                     let _ = pc.run_script("post-wake");
                                                 }
+                                                last_wake_or_prep_us = now_us();
                                                 pc.publish(&format!("awake {}", dreq.seq));
                                                 let dt_ms =
                                                     now_woke.saturating_sub(wake_t0) / 1_000;
@@ -1705,12 +1758,12 @@ mod device {
             }
         }
 
-        fn tick<F: FnOnce() -> String>(&mut self, now_us: u64, _window_open: bool, peer_map: F) {
+        fn tick(&mut self, now_us: u64, schedule: &opairdrop_awdl::schedule::Schedule) {
             if now_us.saturating_sub(self.last_tick_us) < Self::TICK_US {
                 return;
             }
             self.last_tick_us = now_us;
-            let peer_map = peer_map();
+            let peer_map = schedule.describe_peer();
             let (rx_delta, tx_delta) = match self.read_counters() {
                 Some((rx, tx)) => {
                     let drx = self
@@ -1729,7 +1782,7 @@ mod device {
             };
             let moved = rx_delta.saturating_add(tx_delta);
             let tick_busy = (self.busy_bytes / u64::from(Self::TICKS_PER_SEC)).max(4096);
-            let slots_149 = peer_map.split(',').filter(|s| *s == "149").count();
+            let slots = schedule.peer_owned_slots();
 
             if !self.wide && moved >= tick_busy {
                 let ok = self.apply_rate(&self.wide_args) || self.apply_rate(&self.wide_args);
@@ -1744,7 +1797,7 @@ mod device {
                     Self::ensure_tcp_buffers();
                     self.boost_app_cgroups_async(now_us);
                 }
-                println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}");
+                println!("RATECTL_WIDE ok={ok} moved={moved} slots={slots} pm={peer_map}");
                 let _ = io::stdout().flush();
             } else if self.wide {
                 if tx_delta > rx_delta && tx_delta >= tick_busy {
@@ -1757,15 +1810,20 @@ mod device {
                     self.boost_app_cgroups_async(now_us);
                 }
                 if self.quiet_ticks == 2 * Self::TICKS_PER_SEC
-                    && slots_149 >= 10
+                    && cli::recovery_map(slots)
                     && self.tx_active
                     && tx_delta == 0
                     && rx_delta == 0
                 {
-                    let _ = self.apply_rate(&self.narrow_args);
+                    let narrowed = self.apply_rate(&self.narrow_args);
                     let ok = self.apply_rate(&self.wide_args);
+                    if narrowed && !ok {
+                        self.wide = false;
+                        self.tx_active = false;
+                        let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
+                    }
                     println!(
-                        "RATECTL_RECOVER_WIDE ok={ok} moved={moved} slots={slots_149} pm={peer_map}"
+                        "RATECTL_RECOVER_WIDE ok={ok} moved={moved} slots={slots} pm={peer_map}"
                     );
                     let _ = io::stdout().flush();
                 } else if self.quiet_ticks >= 6 * Self::TICKS_PER_SEC {
@@ -1776,9 +1834,7 @@ mod device {
                         self.quiet_ticks = 0;
                         let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "0");
                     }
-                    println!(
-                        "RATECTL_NARROW ok={ok} moved={moved} slots={slots_149} pm={peer_map}"
-                    );
+                    println!("RATECTL_NARROW ok={ok} moved={moved} slots={slots} pm={peer_map}");
                     let _ = io::stdout().flush();
                 }
             }
@@ -1788,7 +1844,6 @@ mod device {
         /// `/Upload` data starts), immediately muting MWS modem coexistence.
         fn pre_widen(&mut self, now_us: u64) -> bool {
             let _ = std::fs::write(Self::IDLE_MCC_QUOTA_PARAM, "0");
-            let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
             Self::ensure_tcp_buffers();
             self.quiet_ticks = 0;
             if self.wide {
@@ -1799,6 +1854,7 @@ mod device {
             if ok {
                 self.wide = true;
                 self.tx_active = false;
+                let _ = std::fs::write(Self::MODEM_ACTIVE_PARAM, "1");
                 self.boost_app_cgroups_async(now_us);
             }
             ok
@@ -1894,6 +1950,21 @@ mod device {
                 return None;
             }
             Some(req)
+        }
+
+        fn has_awake_lease(&self) -> bool {
+            // Same expiry as Android PowerLease. Check after publishing working, before teardown.
+            let Ok(entries) = std::fs::read_dir(self.req.with_file_name("power-leases")) else {
+                return false;
+            };
+            entries.flatten().any(|entry| {
+                entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() < 20)
+            })
         }
 
         fn publish(&self, line: &str) {

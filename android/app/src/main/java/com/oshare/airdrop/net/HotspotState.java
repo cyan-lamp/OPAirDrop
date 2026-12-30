@@ -180,13 +180,7 @@ public final class HotspotState {
                                     reachedEnabledSinceEnabling = true;
                                     lastEnablingAt = 0L;
                                     broadcastActive = Boolean.TRUE;
-                                    boolean airdropActive = isAirdropActive(app);
-                                    if (conflict && airdropActive && !CoexArbiter.isSuppressingYieldDialog()) {
-                                        Log.i(TAG, "hotspot| 检测到 5G/6G 冲突热点已开启(state=13)且隔空投送活跃 -> 触发反向系统弹窗");
-                                        CoexArbiter.requestYieldForActiveHotspot(app);
-                                    } else {
-                                        update(app, conflict, "broadcast state=13");
-                                    }
+                                    update(app, conflict, "broadcast state=13");
                                 } else {
                                     Log.i(TAG, "hotspot| 忽略瞬态 state=13（iw dev 无活跃 AP 信道，等待结果）");
                                 }
@@ -349,16 +343,28 @@ public final class HotspotState {
         return probeRawHotspot(app);
     }
 
+    static boolean deferConflict(boolean deciding, boolean airdropActive,
+            java.util.function.BooleanSupplier requestDialog) {
+        return deciding || (airdropActive && requestDialog.getAsBoolean());
+    }
+
     private static void update(Context app, boolean now, String source) {
-        if (now && CoexArbiter.isDialogOrTransitionActive()) {
-            Log.i(TAG, "hotspot| 仲裁弹窗或切换执行中，暂不更新热点冲突态 (" + source + ")");
+        if (now && !active && deferConflict(CoexArbiter.isDialogOrTransitionActive(),
+                isAirdropActive(app), () -> CoexArbiter.requestYieldForActiveHotspot(app))) {
             return;
         }
-        if (now && isAirdropActive(app) && !CoexArbiter.isSuppressingYieldDialog()) {
-            Log.i(TAG, "hotspot| 检测到热点冲突但隔空投送活跃，优先弹窗裁决而非静默关闭 (" + source + ")");
-            CoexArbiter.requestYieldForActiveHotspot(app);
-            return;
+        applyConflict(app, now, source);
+    }
+
+    static void onYieldUnavailable(Context app) {
+        // sendBroadcast can succeed with no receiver. Recheck the AP after the pending timeout.
+        if (probeRawHotspot(app) && CoexArbiter.isHotspotHardConflict(app)
+                && !CoexArbiter.isDialogOrTransitionActive()) {
+            applyConflict(app, true, "no SystemUI acknowledgement");
         }
+    }
+
+    private static void applyConflict(Context app, boolean now, String source) {
         boolean changed;
         synchronized (HotspotState.class) {
             changed = active != now;
@@ -377,6 +383,8 @@ public final class HotspotState {
                 }
                 AwdlPower.evaluate(app);
             }
+        } else {
+            AwdlPower.onHotspotCleared(app);
         }
         AirdropTile.refresh(app);
         Handler handler = mainHandler;
@@ -419,7 +427,9 @@ public final class HotspotState {
         if (!probeRawHotspot(app)) {
             return false;
         }
-        return CoexArbiter.isHotspotHardConflictCached(app, () -> onRadioFreqsRefreshed(app));
+        // Unknown band is a reason to recheck, not evidence for tearing down a live link.
+        // activeOrEnabling still uses the conservative preflight for explicit user actions.
+        return CoexArbiter.isHotspotHardConflictCached(app, () -> onRadioFreqsRefreshed(app), active);
     }
 
     private static boolean probeRawHotspot(Context app) {

@@ -769,6 +769,7 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// unicast IPv6 packet (`!dst.is_group()`). Ignores L2 presence frames (`rx_other`) and
     /// periodic unsolicited multicast announcements so Tier-1 sparse discovery actually engages.
     last_unicast_or_rx_us: u64,
+    last_unicast_tx_us: u64,
     /// The node whose clock this link keeps, once one has been heard.
     ///
     /// One at a time. Adopting every sender's phase in range would put us on a
@@ -910,6 +911,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             sparse_discovery: false,
             mif_urgent: false,
             last_unicast_or_rx_us: 0,
+            last_unicast_tx_us: 0,
             peer: None,
             peer_tlvs: None,
             last_anchor_us: 0,
@@ -1598,6 +1600,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.last_unicast_or_rx_us
     }
 
+    /// Latest outbound unicast, excluding multicast discovery and unrelated inbound packets.
+    pub fn last_unicast_tx_us(&self) -> u64 {
+        self.last_unicast_tx_us
+    }
+
     /// Consume the link and return its underlying `(radio, tunnel)` so callers can keep
     /// `awdltun0` persistent across kernel hot-suspend/resume cycles.
     pub fn into_parts(self) -> (R, T) {
@@ -1685,6 +1692,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
 
         if !dst.is_group() {
             self.last_unicast_or_rx_us = now_us;
+            self.last_unicast_tx_us = now_us;
         }
         let tcp_data = !dst.is_group() && is_established_tcp_data(packet);
         if tcp_data && packet.len() > BURST_MAX {
@@ -2307,11 +2315,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         if !self.live_override || !self.peer_live(now_us) {
             return false;
         }
-        // When the peer already gives us >= 8/16 slots on our channel (e.g. 15/16 on ch 149,
-        // only slot 8 on ch 6), never blast bulk TCP data into a known off-channel slot via
-        // live_override; reserve unowned-slot live_override for pure ACKs / small control
-        // frames or sparse maps (< 8 owned slots).
-        if bulk_data && self.schedule.peer_owned_slots() >= 8 {
+        // Never blast bulk TCP data into an explicit off-channel slot (e.g. ch 6 or ch 36 on
+        // a 7/16 cross-channel MacBook map), or into any unowned slot when the peer already
+        // gives us >= 8/16 slots. Reserve unowned-slot live_override for pure ACKs / small
+        // control frames, or for `ch = 0` idle/unassigned slots in a stale sparse map.
+        let explicit_other_ch = matches!(
+            self.schedule.peer_slot_channel(now_us),
+            Some(ch) if ch != 0 && ch != self.schedule.channel()
+        );
+        if bulk_data && (self.schedule.peer_owned_slots() >= 8 || explicit_other_ch) {
             return false;
         }
         if group {
@@ -2365,6 +2377,16 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         (frame_len as u64 * 8) / u64::from(rate_mbps.max(1)) + 120
     }
 
+    /// Whether `frame` carries a radiotap CHANNEL frequency belonging to a different channel
+    /// than `self.schedule.channel()` (e.g. a peer frame overheard on ch 36 during an MCC
+    /// excursion away from ch 149). Frames without a radiotap CHANNEL field return `false`.
+    fn is_off_channel_frame(&self, frame: &[u8]) -> bool {
+        matches!(
+            frame::phy_mhz(frame).and_then(frame::channel_of_mhz),
+            Some(ch) if ch != self.schedule.channel()
+        )
+    }
+
     /// Move one frame from the air to the tunnel.
     ///
     /// `now_us` is the instant the frame was read, on the same clock the schedule runs
@@ -2382,6 +2404,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         if let Some(mhz) = frame::phy_mhz(frame) {
             self.phy_mhz = Some(mhz);
         }
+        let off_channel_rx = self.is_off_channel_frame(frame);
         // 802.11 QoS A-MSDU data frames carry multiple AWDL IPv6 subframes behind one MAC
         // header (used by iPhone whenever our ADDBA Response advertises A-MSDU Supported).
         let mut amsdu_forwarded = false;
@@ -2393,17 +2416,20 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 return;
             }
             self.note_dms_peer(sub.src, now_us);
-            if self.data_peer == Some(sub.src)
-                || self.peer == Some(sub.src)
-                || (self.data_peer.is_none() && self.peer.is_none())
-                || sub.dst == self.node.addr
+            if !off_channel_rx
+                && (self.data_peer == Some(sub.src)
+                    || self.peer == Some(sub.src)
+                    || (self.data_peer.is_none() && self.peer.is_none())
+                    || sub.dst == self.node.addr)
             {
                 self.last_data_us = now_us;
             }
             if self.peer == Some(sub.src) {
                 self.last_anchor_us = now_us;
             }
-            self.note_heard_for_park(sub.src, now_us, false);
+            if !off_channel_rx {
+                self.note_heard_for_park(sub.src, now_us, false);
+            }
             if sub.dst != self.node.addr && !sub.dst.is_group() {
                 self.stats.rx_not_ours += 1;
                 return;
@@ -2467,11 +2493,13 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 self.note_dms_peer(src, now_us);
                 // Record liveness for our active peer, traffic addressed to us, or before any
                 // peer has been chosen, so unrelated third-party Apple traffic cannot falsely
-                // open `live_override` during an off-channel slot.
-                if self.data_peer == Some(src)
-                    || self.peer == Some(src)
-                    || (self.data_peer.is_none() && self.peer.is_none())
-                    || dst == self.node.addr
+                // open `live_override` during an off-channel slot. Off-channel MCC captures
+                // prove the peer is elsewhere, not on our channel.
+                if !off_channel_rx
+                    && (self.data_peer == Some(src)
+                        || self.peer == Some(src)
+                        || (self.data_peer.is_none() && self.peer.is_none())
+                        || dst == self.node.addr)
                 {
                     self.last_data_us = now_us;
                 }
@@ -2488,7 +2516,9 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 if self.peer == Some(src) {
                     self.last_anchor_us = now_us;
                 }
-                self.note_heard_for_park(src, now_us, false);
+                if !off_channel_rx {
+                    self.note_heard_for_park(src, now_us, false);
+                }
                 if dst != self.node.addr && !dst.is_group() {
                     self.stats.rx_not_ours += 1;
                     return Ok(Step::Discarded);
@@ -2628,11 +2658,14 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             // not on, and following it would be following two schedules at once.
             return;
         }
+        let off_channel_rx = self.is_off_channel_frame(frame);
         // Reachable at all is proof of life, and it is refreshed before the clock is used
         // rather than after: a frame from this node that this crate cannot read a clock
         // out of is still a reason not to hand the anchor to somebody else.
         self.last_anchor_us = now_us;
-        self.note_heard_for_park(src, now_us, true);
+        if !off_channel_rx {
+            self.note_heard_for_park(src, now_us, true);
+        }
 
         // 刚认下的对端：把 MIF 拉到 20 ms 内。它此刻正在扫，而我们的名字只在 MIF 里，
         // 等半个时隙（约 56 ms）之后再发就等于让它的这一轮白扫。只提前、不推后。
@@ -2689,6 +2722,15 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
                 }
                 MapVerdict::Believed | MapVerdict::Learning(_) => {}
             }
+        }
+
+        // An action frame overheard on another channel during an MCC excursion (e.g.
+        // `phy=36!5180MHz` while this node announces ch 149) still proves liveness and
+        // carries the peer's channel map, but its receive timestamp includes arbitrary
+        // MCC switching/queueing delay. Once this link already has an anchored clock,
+        // do not let off-channel frames pull the slot phase or consume `anchor_rejects`.
+        if off_channel_rx && !adopted && self.stats.anchored > 0 {
+            return;
         }
 
         // Both halves of the announcement are needed: the counter says how many slots
@@ -3341,7 +3383,8 @@ mod tests {
         let packet = ipv6_to(&peer().link_local(), 8);
         l.tunnel.inbound.push(packet.clone());
         let mut buf = [0u8; 2048];
-        assert!(l.up(&mut buf, 0).expect("up"));
+        assert!(l.up(&mut buf, 1).expect("up"));
+        assert_eq!(l.last_unicast_tx_us(), 1);
         // Queued, not sent: `flush` is what releases it into a slot window.
         assert!(l.radio.outbound.is_empty());
         assert_eq!(l.flush(open_us()), 1);
@@ -4832,6 +4875,11 @@ mod tests {
         l.tunnel.inbound.push(mcast.clone());
         assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
         assert_eq!(
+            l.last_unicast_tx_us(),
+            0,
+            "DMS discovery must allow idle sleep"
+        );
+        assert_eq!(
             l.queue.len(),
             2,
             "first DMS packet to a new peer must be preceded by one TCP RST target prime"
@@ -5028,5 +5076,102 @@ mod tests {
         assert!(l2
             .schedule()
             .owns_now(ANCHOR_US + 12 * SLOT_US + 16 * TU_US));
+    }
+
+    /// Replace the minimal 9-byte TX radiotap header on `frame` with a 12-byte radiotap
+    /// header carrying an IEEE80211_RADIOTAP_CHANNEL frequency in MHz.
+    fn with_radiotap_freq(frame: &[u8], freq_mhz: u16) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + frame.len() - frame::RADIOTAP_LEN);
+        out.extend_from_slice(&[0, 0]); // version, pad
+        out.extend_from_slice(&12u16.to_le_bytes()); // length
+        out.extend_from_slice(&(1u32 << 3).to_le_bytes()); // CHANNEL present
+        out.extend_from_slice(&freq_mhz.to_le_bytes());
+        out.extend_from_slice(&0x0140u16.to_le_bytes()); // OFDM + 5 GHz
+        out.extend_from_slice(&frame[frame::RADIOTAP_LEN..]);
+        out
+    }
+
+    #[test]
+    fn bulk_data_does_not_use_live_override_in_explicit_off_channel_slot_on_seven_slot_map() {
+        // Real MacBook Air associated to a 5 GHz ch 36 AP: 7/16 slots on ch 149, 8/16 on
+        // ch 36, 1/16 on ch 6. Bulk TCP data must never use `live_override` to blast into an
+        // explicit off-channel slot even though `peer_owned_slots() == 7 < 8`.
+        let mut l = single_link();
+        let map = [
+            149, 149, 149, 149, 36, 36, 36, 36, 6, 149, 149, 149, 36, 36, 36, 36,
+        ];
+        for _ in 0..3 {
+            l.schedule.offer_map(map, ANCHOR_US);
+        }
+        let in_ch36 = ANCHOR_US + 5 * SLOT_US + 30 * TU_US;
+        let payload = ipv6_to(&node().addr.link_local(), 64);
+        let raw_data = frame::data_frame(peer(), node().addr, 7, 7, &payload, 36);
+        let on_ch149 = with_radiotap_freq(&raw_data, 5745);
+        l.radio.inbound.push(on_ch149);
+        let mut buf = [0u8; 2048];
+        assert!(l.down(&mut buf, in_ch36).expect("down"));
+
+        let after = in_ch36 + TU_US;
+        assert!(
+            !l.window_open_for(after, false, true),
+            "bulk data must stay gated during explicit ch 36 slot"
+        );
+        assert!(
+            l.window_open_for(after, false, false),
+            "small ACK/control frames keep existing live_override behavior"
+        );
+    }
+
+    #[test]
+    fn off_channel_rx_frames_do_not_pollute_clock_live_override_or_park() {
+        let mut l = single_link();
+        l.set_ack_park(6);
+        let map = [
+            149, 149, 149, 149, 36, 36, 36, 36, 6, 149, 149, 149, 36, 36, 36, 36,
+        ];
+        let mut ps = Schedule::anchored(ANCHOR_US, 149);
+        ps.announce(map);
+        let pnode = NodeInfo::master_of(peer(), "mac", 149);
+        let mut buf = [0u8; 2048];
+
+        // Anchor cleanly on ch 149 and adopt the 7-slot map.
+        for i in 0..3u64 {
+            let t = ANCHOR_US + i * 2_000;
+            let raw = action::presence(&pnode, &ps, t, i as u16, false, 36);
+            l.radio.inbound.push(with_radiotap_freq(&raw, 5745));
+            l.down(&mut buf, t).expect("on-channel anchor");
+        }
+        assert_eq!(l.stats.anchored, 3);
+        let anchored_before = l.stats.anchored;
+        let next_before = l.schedule.next_slot_tu(ANCHOR_US + 10_000);
+
+        // Simulate receiving a bulk packet right before slot 3 ends so ACK parking arms.
+        let late = ANCHOR_US + 3 * SLOT_US + 44 * TU_US;
+        l.rx_bulk_us = late - 1_000;
+        l.tunnel.inbound.push(checked_ack(peer(), 2_386, 0x09a0));
+        assert!(l.up(&mut buf, late).expect("up"));
+        assert_eq!(l.flush(late), 1);
+        assert_eq!(l.stats.park_acks, 1);
+
+        // Inside the predicted ch 36 absence (slot 5), MCC briefly hops to 5180 MHz and
+        // overhears a delayed PSF (+20 TU phase skew) plus a data frame stamped 5180 MHz.
+        let in_ch36 = ANCHOR_US + 5 * SLOT_US + 30 * TU_US;
+        let skewed_psf = action::presence(&pnode, &ps, in_ch36 + 20 * TU_US, 9, false, 36);
+        l.radio.inbound.push(with_radiotap_freq(&skewed_psf, 5180));
+        l.down(&mut buf, in_ch36).expect("off-channel psf");
+
+        let payload = ipv6_to(&node().addr.link_local(), 64);
+        let raw_data = frame::data_frame(peer(), node().addr, 10, 10, &payload, 36);
+        let off_data = with_radiotap_freq(&raw_data, 5180);
+        l.radio.inbound.push(off_data);
+        assert!(l.down(&mut buf, in_ch36 + 1_000).expect("off-channel data"));
+
+        // Diagnostics still see 5180 MHz, while clock anchor, live_override, and park
+        // mispredict counters stay completely unpolluted.
+        assert_eq!(l.phy_mhz(), Some(5180));
+        assert_eq!(l.stats.anchored, anchored_before);
+        assert_eq!(l.schedule.next_slot_tu(ANCHOR_US + 10_000), next_before);
+        assert!(!l.peer_live(in_ch36 + 2_000));
+        assert_eq!(l.stats.park_mispredicts, 0);
     }
 }
