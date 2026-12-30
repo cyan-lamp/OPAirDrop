@@ -743,21 +743,19 @@ public final class Responder {
             if (!MulticastHop.raise(opened, MulticastHop.MDNS)) {
                 Log.w(TAG, "hop limit left at the kernel default; a checking peer may drop us");
             }
-        } catch (IOException failed) {
+            // Without this lock the kernel drops multicast when the screen goes off.
+            WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                WifiManager.MulticastLock lock = wifi.createMulticastLock("opairdrop-respond");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+                this.multicastLock = lock;
+            }
+            return opened;
+        } catch (IOException | RuntimeException failed) {
             closeQuietly(opened);
             throw failed;
         }
-
-        // Without this lock the kernel drops multicast packets as soon as the screen goes off:
-        // the power policy concludes nobody is listening.
-        WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-        if (wifi != null) {
-            WifiManager.MulticastLock lock = wifi.createMulticastLock("opairdrop-respond");
-            lock.setReferenceCounted(false);
-            lock.acquire();
-            this.multicastLock = lock;
-        }
-        return opened;
     }
 
     /**

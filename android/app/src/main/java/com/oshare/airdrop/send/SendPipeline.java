@@ -79,6 +79,17 @@ public final class SendPipeline {
     /** TCP 连接：选项在 connect 之前设，地址带 scope。预查询也用这条，不登记 live。 */
     public static Socket rawSocket(Peers.Peer peer, int connectMs, int readMs) throws IOException {
         Socket raw = new Socket();
+        try {
+            configureSocket(raw, peer, connectMs, readMs);
+            return raw;
+        } catch (IOException | RuntimeException failure) {
+            closeQuietly(raw);
+            throw failure;
+        }
+    }
+
+    private static void configureSocket(Socket raw, Peers.Peer peer, int connectMs, int readMs)
+            throws IOException {
         // 两个选项都要在 connect 之前设，理由见 {@link #SEND_BUFFER}：队列的尺寸是建 socket
         // 时定的。失败不算致命——不设也能传，只是进度会变成「写进队列了多少」。
         try {
@@ -100,7 +111,6 @@ public final class SendPipeline {
         } catch (SocketException refused) {
             Log.i(TAG, "so_linger refused: " + refused);
         }
-        return raw;
     }
 
     /**
