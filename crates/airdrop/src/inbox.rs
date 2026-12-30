@@ -223,12 +223,21 @@ impl Member {
         let target = root.join(&name);
         let parent = target.parent().unwrap_or(root).to_path_buf();
         fs::create_dir_all(&parent).map_err(Error::Io)?;
-
-        // Use a short fixed-prefix sibling temp name so valid 240..255-byte filenames
-        // never trip ENAMETOOLONG when the `.opairdrop-part` suffix is appended.
-        let temp = parent.join(format!("{PARTIAL}-{seq}"));
+        // A received name or a concurrent inbox can already own a staging path.
+        let mut candidate = seq;
+        let (temp, handle) = loop {
+            let temp = parent.join(format!("{PARTIAL}-{candidate}"));
+            if temp != target {
+                match File::options().write(true).create_new(true).open(&temp) {
+                    Ok(handle) => break (temp, handle),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(Error::Io(e)),
+                }
+            }
+            candidate += 1;
+        };
         let buf_cap = (size as usize).clamp(4096, WRITE_BUFFER_BYTES);
-        let file = BufWriter::with_capacity(buf_cap, File::create(&temp).map_err(Error::Io)?);
+        let file = BufWriter::with_capacity(buf_cap, handle);
 
         Ok(Member {
             name,
@@ -702,6 +711,23 @@ mod tests {
         }
         found.sort();
         found
+    }
+
+    #[test]
+    fn a_staging_name_cannot_truncate_an_existing_file() {
+        let root = scratch("temp-name");
+        let mut inbox = Inbox::new(&root).unwrap();
+        let reserved = root.join(format!("{PARTIAL}-1"));
+        fs::write(&reserved, b"original").unwrap();
+        inbox
+            .open("photo", 3, opairdrop_cpio::MODE_REGULAR)
+            .unwrap()
+            .write_all(b"new")
+            .unwrap();
+        inbox.close();
+        assert_eq!(read(&reserved), b"original");
+        assert_eq!(read(&root.join("photo")), b"new");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
