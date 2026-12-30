@@ -119,6 +119,16 @@ public final class AwdlPower {
     private static volatile long unverifiedBackoffUntil;
     private static volatile long lastPeerLogAt;
     private static volatile Runnable pendingSleep;
+    private static PowerLease lease;
+    private static final Runnable CHECK_LEASE = AwdlPower::evaluate;
+    private static boolean leasing;
+    private static final Runnable RENEW_LEASE = () -> {
+        synchronized (STATE_LOCK) {
+            if (leasing) {
+                renewLease();
+            }
+        }
+    };
     private static volatile Runnable pendingBleExpire;
     /** 连续唤醒失败次数与下一次允许自动重试的时刻（elapsedRealtime），都在 {@link #STATE_LOCK} 下改。 */
     private static volatile int wakeFailures;
@@ -126,6 +136,43 @@ public final class AwdlPower {
     private static volatile Runnable pendingWakeRetry;
 
     private AwdlPower() {}
+
+    private static void renewLease() {
+        MAIN.removeCallbacks(RENEW_LEASE);
+        try {
+            lease.renew();
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "power| lease update failed: " + e);
+        }
+        MAIN.postDelayed(RENEW_LEASE, PowerLease.TTL_MS / 2);
+    }
+
+    private static void setLease(Context app, boolean needed) {
+        synchronized (STATE_LOCK) {
+            if (lease == null) {
+                lease = new PowerLease(app.getFilesDir(), android.os.Process.myPid());
+            }
+            if (leasing == needed) {
+                return;
+            }
+            leasing = needed;
+            if (needed) {
+                renewLease();
+            } else {
+                MAIN.removeCallbacks(RENEW_LEASE);
+                lease.release();
+            }
+        }
+    }
+
+    static boolean otherProcessActive(Context app) {
+        return new PowerLease(app.getFilesDir(), android.os.Process.myPid()).otherActive();
+    }
+
+    private static void retryAfterLease() {
+        MAIN.removeCallbacks(CHECK_LEASE);
+        MAIN.postDelayed(CHECK_LEASE, PowerLease.TTL_MS);
+    }
 
     /** 在 {@link App#onCreate} 注册一次屏幕亮灭广播，并初始化当前亮屏状态。 */
     public static void install(Context context) {
@@ -389,6 +436,11 @@ public final class AwdlPower {
         evaluate(context, null);
     }
 
+    static void onHotspotCleared(Context app) {
+        cancelSleep();
+        evaluate(app);
+    }
+
     private static void evaluate(Context context, Boolean explicitScreenOn) {
         Context app = context.getApplicationContext();
         appContext = app;
@@ -402,6 +454,7 @@ public final class AwdlPower {
         }
         boolean bleScanActive = syncBleScanner(app);
         boolean need = needAwake(app, bleScanActive);
+        setLease(app, need);
         if (need) {
             cancelSleep();
             boolean shouldWake = false;
@@ -422,6 +475,11 @@ public final class AwdlPower {
         if (cur == State.SLEEPING_OUT || !driverReadyThisBoot(app)) {
             return;
         }
+        if (otherProcessActive(app)) {
+            cancelSleep();
+            retryAfterLease();
+            return;
+        }
         if (cur == State.SLEEPING) {
             if (!isRadioLive(app)) {
                 return;
@@ -429,9 +487,10 @@ public final class AwdlPower {
             // 底层射频实际在线（非热挂起且 awdltun0 在），与内存态 SLEEPING 失步：
             // 对齐回 AWAKE 后走正常休眠调度，避免 awdld 空转数小时持续触发 mgmt_txrx 内核唤醒。
             synchronized (STATE_LOCK) {
-                if (state == State.SLEEPING) {
-                    state = State.AWAKE;
+                if (state != State.SLEEPING) {
+                    return;
                 }
+                state = State.AWAKE;
             }
             Log.i(TAG, "power| reconciled stale SLEEPING state with live AWDL radio -> scheduling sleep");
         }
@@ -844,6 +903,7 @@ public final class AwdlPower {
 
     private static void cancelSleep() {
         synchronized (STATE_LOCK) {
+            MAIN.removeCallbacks(CHECK_LEASE);
             Runnable old = pendingSleep;
             if (old != null) {
                 MAIN.removeCallbacks(old);
@@ -865,39 +925,43 @@ public final class AwdlPower {
             if (pendingSleep != null) {
                 return;
             }
-            Runnable[] holder = new Runnable[1];
-            Runnable task = () -> {
-                synchronized (STATE_LOCK) {
-                    if (pendingSleep == holder[0]) {
-                        pendingSleep = null;
-                    }
+            Runnable task = new Runnable() {
+                @Override public void run() {
+                    WORKER.execute(() -> doSleep(app, this));
                 }
-                if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
-                        || !driverReadyThisBoot(app)) {
-                    return;
-                }
-                WORKER.execute(() -> doSleep(app));
             };
-            holder[0] = task;
             pendingSleep = task;
             MAIN.postDelayed(task, delayMs);
         }
     }
 
-    private static void doSleep(Context app) {
+    private static void doSleep(Context app, Runnable task) {
+        if (pendingSleep != task) {
+            return;
+        }
+        boolean idle = !needAwake(app) && driverReadyThisBoot(app);
+        boolean leased = otherProcessActive(app);
         synchronized (STATE_LOCK) {
-            if (needAwake(app) || state == State.SLEEPING || state == State.SLEEPING_OUT
-                    || DriverSetup.busy()) {
+            if (pendingSleep != task) {
+                return;
+            }
+            if (leased || !idle || state != State.AWAKE || DriverSetup.busy()) {
+                pendingSleep = null;
+                if (leased) {
+                    retryAfterLease();
+                }
                 return;
             }
             state = State.SLEEPING_OUT;
         }
         DriverSetup.Result result;
+        boolean paused;
         try {
             Log.i(TAG, "power| suspending AWDL link (screenOn=" + screenOn
                     + " receive=" + ReceiveService.listening(app)
                     + " send=" + SendSession.active() + ")");
-            if (ReceiveService.running() && Listener.of(app).pauseAnnouncing()) {
+            paused = ReceiveService.running() && Listener.of(app).pauseAnnouncing();
+            if (paused) {
                 // 仅在确实刚停掉活跃 Responder 并发出 TTL=0 撤回包时，留出 ~350 ms 穿过对端 ch149 时隙。
                 try {
                     Thread.sleep(GOODBYE_FLUSH_MS);
@@ -905,9 +969,30 @@ public final class AwdlPower {
                     Thread.currentThread().interrupt();
                 }
             }
+            // A wake or a cancelled conflict can arrive during the goodbye flush.
+            boolean abort = needAwake(app) || otherProcessActive(app) || DriverSetup.busy();
+            synchronized (STATE_LOCK) {
+                abort |= pendingSleep != task || state != State.SLEEPING_OUT;
+                if (pendingSleep == task) {
+                    pendingSleep = null;
+                }
+                if (abort && state == State.SLEEPING_OUT) {
+                    state = State.AWAKE;
+                }
+            }
+            if (abort) {
+                if (paused && ReceiveService.running()) {
+                    Listener.of(app).rebindAnnouncing();
+                }
+                MAIN.post(() -> evaluate(app));
+                return;
+            }
             result = DriverSetup.sleep(app);
         } catch (Throwable failed) {
             synchronized (STATE_LOCK) {
+                if (pendingSleep == task) {
+                    pendingSleep = null;
+                }
                 if (state == State.SLEEPING_OUT) {
                     state = State.AWAKE;
                 }
@@ -951,6 +1036,13 @@ public final class AwdlPower {
                 if (state == State.SLEEPING_OUT) {
                     state = State.AWAKE;
                 }
+            }
+            if (paused && ReceiveService.running()) {
+                Listener.of(app).rebindAnnouncing();
+            }
+            if (result.code() == DriverSetup.SLEEP_DEFERRED_RC) {
+                MAIN.postDelayed(() -> evaluate(app), 2_000L);
+                return;
             }
             Log.w(TAG, "power| sleep failed rc=" + result.code() + " " + result.problem()
                     + tailOutput(result));

@@ -377,6 +377,8 @@ public final class HotspotState {
                 }
                 AwdlPower.evaluate(app);
             }
+        } else {
+            AwdlPower.onHotspotCleared(app);
         }
         AirdropTile.refresh(app);
         Handler handler = mainHandler;
@@ -419,7 +421,9 @@ public final class HotspotState {
         if (!probeRawHotspot(app)) {
             return false;
         }
-        return CoexArbiter.isHotspotHardConflictCached(app, () -> onRadioFreqsRefreshed(app));
+        // Unknown band is a reason to recheck, not evidence for tearing down a live link.
+        // activeOrEnabling still uses the conservative preflight for explicit user actions.
+        return CoexArbiter.isHotspotHardConflictCached(app, () -> onRadioFreqsRefreshed(app), active);
     }
 
     private static boolean probeRawHotspot(Context app) {

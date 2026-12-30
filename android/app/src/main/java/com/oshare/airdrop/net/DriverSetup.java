@@ -71,6 +71,7 @@ public final class DriverSetup {
     static final int STACK_BUSY_RC = 23;
     /** awdld 已接手 power-req 却超过 {@link #POWER_DONE_MS} 没给结果；与 coreutils timeout 同值。 */
     static final int CTL_TIMEOUT_RC = 124;
+    static final int SLEEP_DEFERRED_RC = -3;
     private static volatile String bundledKoFingerprint;
     /**
      * How long {@code boot} is given before the app stops waiting for an answer.
@@ -363,12 +364,23 @@ public final class DriverSetup {
 
     /** Lightweight suspend: prefers zero-su `awdld` ctl channel (kernel hot-suspend + persistent awdltun0); falls back to `su` script. */
     public static Result sleep(Context context) {
+        if (AwdlPower.otherProcessActive(context)) {
+            return deferredSleep(context.getFilesDir());
+        }
         Result fast = tryCtlPower(context, "sleep");
         if (fast != null) {
             return fast;
         }
         // su 回退不常走，但走到时往往正是出问题的时候，逐行记下来。
+        if (AwdlPower.otherProcessActive(context)) {
+            return deferredSleep(context.getFilesDir());
+        }
         return runRuntime("sleep", context, "sleep-su");
+    }
+
+    private static Result deferredSleep(File filesDir) {
+        return new Result(SLEEP_DEFERRED_RC, Collections.emptyList(), StackState.read(filesDir),
+                "radio in use");
     }
 
     /** Full interface teardown suspend (tears down wonder0 & awdltun0; used for 149 <-> 44 channel switch). */
@@ -390,6 +402,10 @@ public final class DriverSetup {
             return false;
         }
         String line = readPowerState(stateFile);
+        if (line != null && line.startsWith("working ")) {
+            String request = readPowerState(new File(context.getFilesDir(), POWER_REQ_FILE));
+            return ("sleep " + parsePowerSeq(line)).equals(request);
+        }
         return line != null && line.startsWith("sleeping ");
     }
 
@@ -443,52 +459,68 @@ public final class DriverSetup {
             return null;
         }
         File reqFile = new File(filesDir, POWER_REQ_FILE);
-        File tmpFile = new File(filesDir, POWER_REQ_FILE + ".tmp");
-        // awdld 只收比它见过的都大的序号：它启动时从 power-req 取起点，之后每收一个就记一个，
-        // 而收下的序号会出现在 power-state 里。两处取大再加一，墙钟往回调也不会被当成旧请求。
-        long floor = Math.max(lastPowerSeq(reqFile), lastPowerSeq(stateFile));
-        POWER_SEQ.accumulateAndGet(floor, Math::max);
-        long seq = POWER_SEQ.incrementAndGet();
-        String seqStr = Long.toString(seq);
+        String seqStr;
         try {
+            seqStr = publishPowerRequest(filesDir, reqFile, stateFile, verb);
+        } catch (IOException e) {
+            Log.w("OPAirDrop", "power-ctl| write failed: " + e.getMessage());
+            return "sleep".equals(verb) ? deferredSleep(filesDir) : null;
+        }
+        return awaitPowerResult(filesDir, stateFile, reqFile, verb, seqStr);
+    }
+
+    // Serialize the sequence allocation and rename across PIDs, never the acknowledgement wait.
+    private static synchronized String publishPowerRequest(File filesDir, File reqFile,
+            File stateFile, String verb) throws IOException {
+        File tmpFile = new File(filesDir, POWER_REQ_FILE + ".tmp");
+        try (FileOutputStream lock = new FileOutputStream(new File(filesDir, "power.lock"), true);
+                java.nio.channels.FileLock ignored = lock.getChannel().lock()) {
+            // Stay above the daemon's high-water mark even after a wall-clock rollback.
+            long floor = Math.max(lastPowerSeq(reqFile), lastPowerSeq(stateFile));
+            POWER_SEQ.accumulateAndGet(floor, Math::max);
+            String seqStr = Long.toString(POWER_SEQ.incrementAndGet());
             try (FileOutputStream out = new FileOutputStream(tmpFile)) {
                 out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
             }
             if (!tmpFile.renameTo(reqFile)) {
-                try (FileOutputStream out = new FileOutputStream(reqFile)) {
-                    out.write((verb + " " + seqStr + "\n").getBytes(StandardCharsets.UTF_8));
-                    out.flush();
-                }
+                throw new IOException("cannot publish " + reqFile);
             }
-        } catch (IOException e) {
-            Log.w("OPAirDrop", "power-ctl| write failed, fallback su: " + e.getMessage());
-            return null;
+            return seqStr;
         }
+    }
 
+    private static Result awaitPowerResult(File filesDir, File stateFile, File reqFile,
+            String verb, String seqStr) {
         String wantDone = ("sleep".equals(verb) || "sleep-full".equals(verb))
                 ? ("sleeping " + seqStr) : ("awake " + seqStr);
-        String workingPrefix = "working " + seqStr;
+        String working = "working " + seqStr;
         String failedPrefix = "failed " + seqStr;
 
-        long startMs = System.currentTimeMillis();
+        long startMs = android.os.SystemClock.elapsedRealtime();
         boolean acked = false;
         while (true) {
-            long elapsed = System.currentTimeMillis() - startMs;
+            long elapsed = android.os.SystemClock.elapsedRealtime() - startMs;
             String line = readPowerState(stateFile);
             if (line != null) {
+                if ("sleep".equals(verb) && line.equals("awake " + seqStr)) {
+                    return deferredSleep(filesDir);
+                }
                 if (line.equals(wantDone)) {
                     Log.i("OPAirDrop", "power-ctl| " + verb + " ok (" + elapsed + "ms, zero-su)");
                     return new Result(0, Collections.singletonList("CTL_POWER " + line),
                             StackState.read(filesDir), "");
                 }
-                if (line.startsWith(failedPrefix)) {
+                if (line.equals(failedPrefix) || line.startsWith(failedPrefix + " ")) {
                     Log.w("OPAirDrop", "power-ctl| " + verb + " daemon failed (" + line + "), fallback su");
                     return null;
                 }
-                if (line.startsWith(workingPrefix)) {
+                if (line.equals(working)) {
                     acked = true;
                 }
+            }
+            if ("sleep".equals(verb) && lastPowerSeq(reqFile) > Long.parseLong(seqStr)) {
+                return deferredSleep(filesDir);
             }
             if (!acked && elapsed >= POWER_ACK_MS) {
                 Log.i("OPAirDrop", "power-ctl| " + verb + " no ack in " + elapsed + "ms, fallback su");

@@ -769,6 +769,7 @@ pub struct Link<R: Radio, T: Tunnel> {
     /// unicast IPv6 packet (`!dst.is_group()`). Ignores L2 presence frames (`rx_other`) and
     /// periodic unsolicited multicast announcements so Tier-1 sparse discovery actually engages.
     last_unicast_or_rx_us: u64,
+    last_unicast_tx_us: u64,
     /// The node whose clock this link keeps, once one has been heard.
     ///
     /// One at a time. Adopting every sender's phase in range would put us on a
@@ -910,6 +911,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
             sparse_discovery: false,
             mif_urgent: false,
             last_unicast_or_rx_us: 0,
+            last_unicast_tx_us: 0,
             peer: None,
             peer_tlvs: None,
             last_anchor_us: 0,
@@ -1598,6 +1600,11 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
         self.last_unicast_or_rx_us
     }
 
+    /// Latest outbound unicast, excluding multicast discovery and unrelated inbound packets.
+    pub fn last_unicast_tx_us(&self) -> u64 {
+        self.last_unicast_tx_us
+    }
+
     /// Consume the link and return its underlying `(radio, tunnel)` so callers can keep
     /// `awdltun0` persistent across kernel hot-suspend/resume cycles.
     pub fn into_parts(self) -> (R, T) {
@@ -1685,6 +1692,7 @@ impl<R: Radio, T: Tunnel> Link<R, T> {
 
         if !dst.is_group() {
             self.last_unicast_or_rx_us = now_us;
+            self.last_unicast_tx_us = now_us;
         }
         let tcp_data = !dst.is_group() && is_established_tcp_data(packet);
         if tcp_data && packet.len() > BURST_MAX {
@@ -3375,7 +3383,8 @@ mod tests {
         let packet = ipv6_to(&peer().link_local(), 8);
         l.tunnel.inbound.push(packet.clone());
         let mut buf = [0u8; 2048];
-        assert!(l.up(&mut buf, 0).expect("up"));
+        assert!(l.up(&mut buf, 1).expect("up"));
+        assert_eq!(l.last_unicast_tx_us(), 1);
         // Queued, not sent: `flush` is what releases it into a slot window.
         assert!(l.radio.outbound.is_empty());
         assert_eq!(l.flush(open_us()), 1);
@@ -4865,6 +4874,11 @@ mod tests {
 
         l.tunnel.inbound.push(mcast.clone());
         assert_eq!(l.up_step(&mut buf, 10_000).unwrap(), Step::Forwarded);
+        assert_eq!(
+            l.last_unicast_tx_us(),
+            0,
+            "DMS discovery must allow idle sleep"
+        );
         assert_eq!(
             l.queue.len(),
             2,

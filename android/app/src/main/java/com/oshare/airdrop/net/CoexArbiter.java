@@ -165,6 +165,7 @@ public final class CoexArbiter {
         lastProbeAt = 0L;
         lastProbeOk = false;
         cachedApFreq = 0;
+        cachedStaFreq = 0;
     }
 
     /**
@@ -208,11 +209,19 @@ public final class CoexArbiter {
 
     /** 非阻塞读取热点硬冲突判定（仅使用缓存频率），若缓存过期则合并调度异步刷新并回调。 */
     public static boolean isHotspotHardConflictCached(Context context, Runnable onRefreshed) {
+        return isHotspotHardConflictCached(context, onRefreshed, null);
+    }
+
+    static boolean isHotspotHardConflictCached(Context context, Runnable onRefreshed,
+            Boolean lastConfirmed) {
         if (context == null) {
             return true;
         }
         if (isProbeStale()) {
             refreshRadioFreqsAsync(context, onRefreshed);
+            if (lastConfirmed != null) {
+                return lastConfirmed;
+            }
         }
         return evaluateHotspotHardConflict(context);
     }
@@ -285,7 +294,7 @@ public final class CoexArbiter {
     /** 简短清晰的正文说明。 */
     public static String describeConflict(Context context) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            refreshRadioFreqsAsync(context, null);
+            refreshRadioFreqsAsync(context, () -> HotspotState.onRadioFreqsRefreshed(context));
         } else {
             refreshRadioFreqsIfStale(context);
         }
@@ -567,7 +576,8 @@ public final class CoexArbiter {
                     Matcher m = FREQ_PATTERN.matcher(trimmed);
                     if (m.find()) {
                         int freq = Integer.parseInt(m.group(1));
-                        if ("AP".equals(currentType) && apFreq == 0) {
+                        // A bridged hotspot can list its 2.4 GHz AP before its 5/6 GHz AP.
+                        if ("AP".equals(currentType) && freq > apFreq) {
                             apFreq = freq;
                         } else if ("managed".equals(currentType) && staFreq == 0) {
                             staFreq = freq;
@@ -652,7 +662,7 @@ public final class CoexArbiter {
                             lastYieldDialogAt = 0L;
                             if ("airdrop_active_ap".equals(p.conflictType)) {
                                 // 用户取消切换到 5G 热点 -> 关掉刚才刚开启的冲突热点，保留隔空投送
-                                disableHotspotAndRun(app, null);
+                                disableHotspotAndRun(app, () -> AwdlPower.onHotspotCleared(app));
                             } else if (p.onCancelled != null) {
                                 MAIN.post(p.onCancelled);
                             }

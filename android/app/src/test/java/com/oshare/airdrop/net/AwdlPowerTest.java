@@ -9,6 +9,33 @@ import org.junit.Test;
 public class AwdlPowerTest {
 
     @Test
+    public void anotherProcessProtectsTheLinkUntilReleaseOrExpiry() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("radio").toFile();
+        PowerLease sender = new PowerLease(dir, 101);
+        PowerLease receiver = new PowerLease(dir, 102);
+        try {
+            sender.renew();
+            assertFalse(sender.otherActive());
+            assertTrue(receiver.otherActive());
+            receiver.renew();
+            sender.release();
+            assertTrue(sender.otherActive());
+            java.io.File file = new java.io.File(dir, "power-leases/102");
+            assertTrue(file.setLastModified(System.currentTimeMillis() - PowerLease.TTL_MS));
+            assertFalse(sender.otherActive());
+            receiver.renew();
+            assertTrue(sender.otherActive());
+            receiver.release();
+            assertFalse(sender.otherActive());
+        } finally {
+            sender.release();
+            receiver.release();
+            new java.io.File(dir, "power-leases").delete();
+            dir.delete();
+        }
+    }
+
+    @Test
     public void activeTransferAlwaysStaysAwakeEvenWithHotspotOrScreenOff() {
         assertTrue(AwdlPower.Policy.shouldKeepAwake(true, true, false, false, false, true, 1000, 0));
     }
