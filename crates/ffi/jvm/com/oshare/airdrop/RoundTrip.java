@@ -56,6 +56,7 @@ public final class RoundTrip {
         aStreamThatGivesUpKeepsItsOwnException(archive, inbox);
         aVanishingPeerIsOneConnectionAndNotTheProcess(scratch);
         aMissingStreamIsRefusedRatherThanDereferenced(inbox);
+        aSinglePathCannotInjectAnotherFile();
         aSettingOutsideItsRangeIsRefusedBeforeAByteIsRead(archive, scratch);
         overwritingReplacesRatherThanNumbering(archive, scratch);
 
@@ -405,6 +406,18 @@ public final class RoundTrip {
                 "report named " + (frame == null ? "<none>" : Report.of(frame).names().toString()));
         check("an abandoned control body leaves no temporary file behind",
                 listTemporaries(inbox).isEmpty(), "found " + listTemporaries(inbox));
+    }
+
+    private static void aSinglePathCannotInjectAnotherFile() throws IOException {
+        try {
+            Native.send("localhost", "", "", "", "", "1B4E28BA-2FA1-41D2-883F-0016D3CCA427",
+                    new String[]{"first\0second"}, new ByteArrayInputStream(new byte[0]),
+                    new ByteArrayOutputStream(), null);
+            check("a send path containing NUL is refused", false, "accepted");
+        } catch (IllegalArgumentException error) {
+            check("a send path containing NUL is refused", error.getMessage().contains("NUL"),
+                    error.getMessage());
+        }
     }
 
     private static void aMissingStreamIsRefusedRatherThanDereferenced(Path inbox) {

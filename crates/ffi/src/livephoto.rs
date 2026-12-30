@@ -836,7 +836,8 @@ fn timing(video: &[u8]) -> (u32, u64) {
             let kind = &bytes[at + 4..at + 8];
             let header = if read_u32(bytes, at) == 1 { 16 } else { 8 };
             let body = at + header;
-            if kind == b"moov" {
+            // Only a top-level movie can contain the movie header. Ignore nested movies.
+            if kind == b"moov" && start == 0 {
                 walk(bytes, body, at + size, out);
             } else if kind == b"mvhd" {
                 let Some(&version) = bytes.get(body) else {
@@ -1170,6 +1171,15 @@ mod tests {
         out.extend_from_slice(kind);
         out.extend_from_slice(body);
         out
+    }
+
+    #[test]
+    fn timing_ignores_nested_movie_boxes() {
+        let mut header = [0u8; 20];
+        header[12..16].copy_from_slice(&900u32.to_be_bytes());
+        let movie = boxed(b"moov", &boxed(b"mvhd", &header));
+        assert_eq!(timing(&movie), (900, 0));
+        assert_eq!(timing(&boxed(b"moov", &movie)), (600, 0));
     }
 
     /// 相机形状的视频：`ftyp, moov(trak/stbl/co64), [free], mdat`，mdat 用 64 位长度。
