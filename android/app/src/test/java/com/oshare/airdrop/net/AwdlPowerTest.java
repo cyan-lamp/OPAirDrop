@@ -9,6 +9,15 @@ import org.junit.Test;
 public class AwdlPowerTest {
 
     @Test
+    public void hotspotConsentCoversOnlyWarnedLocalTransfers() {
+        assertTrue(AwdlPower.Policy.canYieldToHotspot(false, false, false, false));
+        assertFalse(AwdlPower.Policy.canYieldToHotspot(false, true, false, false));
+        assertTrue(AwdlPower.Policy.canYieldToHotspot(true, true, false, false));
+        assertFalse(AwdlPower.Policy.canYieldToHotspot(true, true, true, false));
+        assertFalse(AwdlPower.Policy.canYieldToHotspot(true, false, false, true));
+    }
+
+    @Test
     public void anotherProcessProtectsTheLinkUntilReleaseOrExpiry() throws Exception {
         java.io.File dir = java.nio.file.Files.createTempDirectory("radio").toFile();
         PowerLease sender = new PowerLease(dir, 101);

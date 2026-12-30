@@ -805,6 +805,11 @@ public final class AwdlPower {
     static final class Policy {
         private Policy() {}
 
+        static boolean canYieldToHotspot(boolean warnedBusy, boolean busy, boolean otherLease,
+                boolean driverBusy) {
+            return !driverBusy && !otherLease && (!busy || warnedBusy);
+        }
+
         /**
          * 唤醒连续失败后的自动重试间隔：第 1 次失败后等 30 秒，第 2 次后等 2 分钟，
          * 第 {@link #WAKE_PAUSE_AFTER} 次后暂停自动唤醒，等人手动开接收、打开发送页或重装驱动。
@@ -954,14 +959,14 @@ public final class AwdlPower {
             }
             state = State.SLEEPING_OUT;
         }
-        DriverSetup.Result result;
-        boolean paused;
+        DriverSetup.Result result = null;
+        boolean rebind = false;
         try {
             Log.i(TAG, "power| suspending AWDL link (screenOn=" + screenOn
                     + " receive=" + ReceiveService.listening(app)
                     + " send=" + SendSession.active() + ")");
-            paused = ReceiveService.running() && Listener.of(app).pauseAnnouncing();
-            if (paused) {
+            rebind = ReceiveService.running();
+            if (rebind && Listener.of(app).pauseAnnouncing()) {
                 // 仅在确实刚停掉活跃 Responder 并发出 TTL=0 撤回包时，留出 ~350 ms 穿过对端 ch149 时隙。
                 try {
                     Thread.sleep(GOODBYE_FLUSH_MS);
@@ -981,23 +986,24 @@ public final class AwdlPower {
                 }
             }
             if (abort) {
-                if (paused && ReceiveService.running()) {
-                    Listener.of(app).rebindAnnouncing();
-                }
                 MAIN.post(() -> evaluate(app));
                 return;
             }
             result = DriverSetup.sleep(app);
-        } catch (Throwable failed) {
-            synchronized (STATE_LOCK) {
-                if (pendingSleep == task) {
-                    pendingSleep = null;
+        } finally {
+            if (result == null || result.code() != 0) {
+                synchronized (STATE_LOCK) {
+                    if (pendingSleep == task) {
+                        pendingSleep = null;
+                    }
+                    if (state == State.SLEEPING_OUT) {
+                        state = State.AWAKE;
+                    }
                 }
-                if (state == State.SLEEPING_OUT) {
-                    state = State.AWAKE;
+                if (rebind && ReceiveService.running()) {
+                    Listener.of(app).rebindAnnouncing();
                 }
             }
-            throw failed;
         }
         if (result.code() == 0) {
             boolean alreadyWaking = false;
@@ -1032,14 +1038,6 @@ public final class AwdlPower {
             }
             AirdropTile.refresh(app);
         } else {
-            synchronized (STATE_LOCK) {
-                if (state == State.SLEEPING_OUT) {
-                    state = State.AWAKE;
-                }
-            }
-            if (paused && ReceiveService.running()) {
-                Listener.of(app).rebindAnnouncing();
-            }
             if (result.code() == DriverSetup.SLEEP_DEFERRED_RC) {
                 MAIN.postDelayed(() -> evaluate(app), 2_000L);
                 return;

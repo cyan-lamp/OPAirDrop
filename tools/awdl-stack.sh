@@ -3291,9 +3291,27 @@ RATE_BUSY_BYTES=${RATE_BUSY_BYTES:-32768}
 # patched qca_cld3_peach_v2.ko loaded and wlan0 untouched. `wake` brings the
 # link back in ~1 s.
 # ---------------------------------------------------------------------------
+# A confirmed hotspot switch can relinquish only the caller's own lease. Recheck
+# after waiting for the stack lock, using the same 20s lifetime as PowerLease.
+other_power_lease() {
+    local lease now modified
+    now=$(date +%s) || return 0
+    for lease in "$(app_dir)"/power-leases/*; do
+        [ -f "$lease" ] || continue
+        [ "${lease##*/}" = "$1" ] && continue
+        modified=$(stat -c %Y "$lease" 2>/dev/null) || return 0
+        [ "$((now - modified))" -lt 20 ] && return 0
+    done
+    return 1
+}
+
 cmd_sleep() {
     [ "$(id -u)" = 0 ] || die 'must run as root'
     say 'STACK_SCRIPT_BEGIN'
+    if [ -n "$1" ] && other_power_lease "$1"; then
+        say 'STACK_BUSY sleep refused: another process holds a power lease'
+        return 23
+    fi
     mkdir -p "$STATE"
     date +%s > "$STATE/stack-sleeping"
     stop_guard || true
@@ -3568,7 +3586,7 @@ case "${1:-status}" in
     # which is how `boot 'Air'` used to start a daemon called `OPAirDrop`.
     boot) locked 30 cmd_boot "$@" ;;
     stop) locked 30 cmd_stop ;;
-    sleep) locked 3 cmd_sleep ;;
+    sleep) locked 3 cmd_sleep "${2:-}" ;;
     sleep-iface) locked 3 cmd_sleep_iface ;;
     wake) locked 3 cmd_wake "$@" ;;
     wake-iface) locked 3 cmd_wake_iface ;;
